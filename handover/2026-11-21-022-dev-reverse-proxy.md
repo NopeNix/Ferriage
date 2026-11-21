@@ -31,3 +31,12 @@ credentials. **Use the `.de` form** — bare
 **Live instance after this session:** peer `:18082` + BFF
 `:8435` running (stop: `deploy/dev/dev-up.sh --stop`).
 Dex localhost flow (:19080/:18081) untouched.
+
+**Post-session outage (same day):** the `:8435` BFF died with
+its shell — it was a plain nohup child, not a service. Peer
+`:18082` (from an earlier session) survived; only the BFF
+was down, so the proxy entry 502'd. Fixed by re-running
+`deploy/dev/dev-up.sh` (idempotent, reused the peer).
+Lesson: `:8435` is **not durable** across session exits —
+re-run the script whenever the entry stops answering.
+`--status` now reports both ports without starting anything.

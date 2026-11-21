@@ -28,3 +28,11 @@ topics: [dev, reverse-proxy, usability, bff]
   (:19080/:18081, ADR 0003) untouched.
 - Live after session: peer `:18082` + BFF `:8435` running;
   stop with `deploy/dev/dev-up.sh --stop`.
+- **Outage lesson (same day, operator-reported):** the
+  `:8435` BFF died with its shell — plain nohup child, not
+  a service. Peer `:18082` survived (older session), so the
+  failure was BFF-only. `:8435` is **not durable** across
+  session exits; re-run `deploy/dev/dev-up.sh` to restore
+  (idempotent). Added `--status` (reports both ports).
+  A systemd user unit would be the durable fix — deferred,
+  not asked for.
