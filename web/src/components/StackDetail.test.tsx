@@ -85,4 +85,16 @@ describe("StackDetail", () => {
     expect(screen.getByTestId("detail-error")).toHaveTextContent("stack not found");
     unmount();
   });
+
+  it("gates adopted stacks: no deploy/export/compose, with an explanation", async () => {
+    mockFetch(() => ({ ok: true, status: 200, statusText: "OK", json: async () => ({}) }));
+    const adopted: Stack = { ...STACK, name: "labelonly", origin: "adopted" };
+    const { unmount } = render(<StackDetail stack={adopted} onBack={() => {}} onChanged={() => {}} />);
+    await waitFor(() => expect(screen.getByTestId("detail-name")).toHaveTextContent("labelonly"));
+    expect(screen.getByTestId("adopted-note")).toBeInTheDocument();
+    expect(screen.getByTestId("deploy-btn")).toBeDisabled();
+    expect(screen.getByTestId("export-btn")).toBeDisabled();
+    expect(screen.queryByTestId("compose-editor")).not.toBeInTheDocument();
+    unmount();
+  });
 });

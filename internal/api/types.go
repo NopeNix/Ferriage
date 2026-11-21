@@ -18,9 +18,12 @@ type Service struct {
 	Running   bool   `json:"running"`
 }
 
-// Stack is one adopted Compose project.
+// Stack is one adopted Compose project. Origin is "state" when
+// Ferriage holds compose.yaml for it under the state dir, else
+// "adopted" (label-only: observable, not file-manageable).
 type Stack struct {
 	Name           string    `json:"name"`
+	Origin         string    `json:"origin,omitempty"`
 	ComposeFile    string    `json:"compose_file,omitempty"`
 	WorkingDir     string    `json:"working_dir,omitempty"`
 	Services       []Service `json:"services"`

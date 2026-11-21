@@ -8,12 +8,15 @@
 package compose
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"os"
 	"path/filepath"
 
+	"github.com/NopeNix/Ferriage/internal/adopt"
 	"github.com/NopeNix/Ferriage/internal/api"
+	"github.com/NopeNix/Ferriage/internal/state"
 )
 
 // MaxBytes caps a single compose file write (4MB).
@@ -22,6 +25,39 @@ const MaxBytes = 4 << 20
 // Handler serves GET and PUT /stacks/{name}/compose.
 type Handler struct {
 	StateDir string
+	// Lister overrides the adoption check (tests); nil = daemon.
+	Lister func(context.Context) ([]adopt.Stack, error)
+}
+
+// isAdopted reports whether name is a label-adopted stack.
+func (h *Handler) isAdopted(ctx context.Context, name string) bool {
+	if h.Lister != nil {
+		stacks, err := h.Lister(ctx)
+		if err != nil {
+			return false
+		}
+		for _, s := range stacks {
+			if s.Name == name {
+				return true
+			}
+		}
+		return false
+	}
+	c, err := adopt.NewClient()
+	if err != nil {
+		return false
+	}
+	defer func() { _ = c.Close() }()
+	stacks, err := adopt.List(ctx, c)
+	if err != nil {
+		return false
+	}
+	for _, s := range stacks {
+		if s.Name == name {
+			return true
+		}
+	}
+	return false
 }
 
 // Register wires the compose routes onto the peer mux.
@@ -35,6 +71,16 @@ func (h *Handler) file(name string) string {
 	return filepath.Join(h.StateDir, name, "compose.yaml")
 }
 
+// noStateErr reports 409 for a label-adopted stack (no state dir)
+// and 404 for a stack that exists nowhere.
+func (h *Handler) noStateErr(w http.ResponseWriter, r *http.Request, name string) {
+	if h.isAdopted(r.Context(), name) {
+		writeErr(w, http.StatusConflict, state.ErrAdopted(name))
+		return
+	}
+	writeErr(w, http.StatusNotFound, "compose file not found")
+}
+
 func (h *Handler) serveGet(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	if !validName(name) {
@@ -43,7 +89,7 @@ func (h *Handler) serveGet(w http.ResponseWriter, r *http.Request) {
 	}
 	data, err := os.ReadFile(h.file(name))
 	if err != nil {
-		writeErr(w, http.StatusNotFound, "compose file not found")
+		h.noStateErr(w, r, name)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -74,7 +120,7 @@ func (h *Handler) servePut(w http.ResponseWriter, r *http.Request) {
 	path := h.file(name)
 	if _, err := os.Stat(path); err != nil {
 		if os.IsNotExist(err) {
-			writeErr(w, http.StatusNotFound, "compose file not found")
+			h.noStateErr(w, r, name)
 			return
 		}
 		writeErr(w, http.StatusInternalServerError, "compose file check failed")

@@ -18,9 +18,16 @@ export function StackCard({ stack, onOpen }: { stack: Stack; onOpen?: () => void
             <Container className="size-5" />
             <span data-testid="stack-name">{stack.name}</span>
           </CardTitle>
-          <Badge variant={healthy ? "default" : "secondary"}>
-            {stack.running_count}/{stack.container_count} running
-          </Badge>
+          <div className="flex items-center gap-2">
+            {stack.origin === "adopted" && (
+              <Badge variant="secondary" data-testid="stack-origin">
+                adopted
+              </Badge>
+            )}
+            <Badge variant={healthy ? "default" : "secondary"}>
+              {stack.running_count}/{stack.container_count} running
+            </Badge>
+          </div>
         </div>
         {stack.compose_file && (
           <CardDescription className="flex items-center gap-1.5">

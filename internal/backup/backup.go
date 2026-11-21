@@ -35,6 +35,9 @@ import (
 	"time"
 
 	"github.com/docker/docker/api/types/volume"
+
+	"github.com/NopeNix/Ferriage/internal/adopt"
+	"github.com/NopeNix/Ferriage/internal/state"
 )
 
 // Pseudo-paths the repo tags select by.
@@ -100,6 +103,7 @@ func (e *Error) Error() string { return e.Msg }
 func badRequest(msg string) error { return &Error{Code: "bad_request", Msg: msg} }
 func notFound(msg string) error   { return &Error{Code: "not_found", Msg: msg} }
 func upstream(msg string) error   { return &Error{Code: "upstream", Msg: msg} }
+func conflict(msg string) error   { return &Error{Code: "conflict", Msg: msg} }
 
 // password reads the repo password from its env/file sources.
 // Empty when neither is configured (restic will fail closed).
@@ -141,6 +145,39 @@ type Manager struct {
 	Restic   string // binary override (tests); empty = env/default
 	Password string // override (tests); empty = env/file
 	Now      func() time.Time
+	// Lister overrides the adoption check (tests); nil = daemon.
+	Lister func(context.Context) ([]adopt.Stack, error)
+}
+
+// isAdopted reports whether name is a label-adopted stack.
+func (m *Manager) isAdopted(ctx context.Context, name string) bool {
+	if m.Lister != nil {
+		stacks, err := m.Lister(ctx)
+		if err != nil {
+			return false
+		}
+		for _, s := range stacks {
+			if s.Name == name {
+				return true
+			}
+		}
+		return false
+	}
+	c, err := adopt.NewClient()
+	if err != nil {
+		return false
+	}
+	defer func() { _ = c.Close() }()
+	stacks, err := adopt.List(ctx, c)
+	if err != nil {
+		return false
+	}
+	for _, s := range stacks {
+		if s.Name == name {
+			return true
+		}
+	}
+	return false
 }
 
 // NewManager builds a Manager for a state dir.
@@ -387,6 +424,9 @@ func (m *Manager) Run(ctx context.Context, stack string, vols volumeBackend) (*R
 	if stack != "" {
 		scope = ScopeStack
 		if _, err := os.Stat(filepath.Join(m.StateDir, stack)); err != nil {
+			if m.isAdopted(ctx, stack) {
+				return nil, conflict(state.ErrAdopted(stack))
+			}
 			return nil, notFound("stack not found")
 		}
 		target = stack

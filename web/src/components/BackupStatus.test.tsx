@@ -41,10 +41,22 @@ describe("BackupStatus", () => {
 
   it("handles uninitialized repo", async () => {
     mocked.backup.mockResolvedValue({
-      status: { repo: "/stacks/.ferriage/restic-repo", initialized: false, snapshots: 0, password_set: false },
+      status: { repo: "/stacks/.ferriage/restic-repo", initialized: false, snapshots: 0, password_set: true },
       snapshots: [],
     } as never);
     render(<BackupStatus />);
     await waitFor(() => expect(screen.getByText(/Repo not initialized/)).toBeInTheDocument());
+  });
+
+  it("disables run/forget when no password is configured", async () => {
+    mocked.backup.mockResolvedValue({
+      status: { repo: "/stacks/.ferriage/restic-repo", initialized: false, snapshots: 0, password_set: false },
+      snapshots: [],
+    } as never);
+    render(<BackupStatus />);
+    await waitFor(() => expect(screen.getByText(/No password configured/)).toBeInTheDocument());
+    expect(screen.getByTestId("backup-run-node")).toBeDisabled();
+    expect(screen.getByTestId("backup-forget")).toBeDisabled();
+    expect(screen.queryByText(/Repo not initialized/)).not.toBeInTheDocument();
   });
 });

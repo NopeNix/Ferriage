@@ -5,7 +5,7 @@
 > `.openhands/memory/`. Read order: this file → memory index →
 > `AGENTS.md`.
 
-**Updated:** 2026-11-21, session 022
+**Updated:** 2026-11-21, session 023
 **Where the work is:** Phases 0–2 done. Phase 1 (milestone, 1.1–1.6):
 peer+`/healthz`, state dir + adopt by labels, ADR 0001 manifest
 file-sync + identity, ADR 0002 snapshot export/import, health-gated
@@ -78,6 +78,15 @@ peer + BFF report them on their `/healthz`), compose ships peer +
 UI (`nopenix/ferriage-ui`), `scripts/release.sh` (dry-run mode)
 + CI `release.yml` (v* tag → Docker Hub + ghcr.io + release).
 Full routine 67/0; compose stack smoke healthy.
+**Session 023 — adopted stacks are honest now:** `GET /stacks`
+gains `origin` (`state` vs `adopted`); file-backed actions on
+adopted stacks answer **409** (import first) instead of
+misleading 404, ghosts stay 404; UI badges adopted stacks,
+gates Deploy/Export/compose in detail, disables backups
+without a restic password, and surfaces update-policy
+errors. Layer 1 6/6; live-proved on a host peer + rebuilt
+dist. Dev compose stack still runs v0.1.0 images (rebuild
+operator-gated); baselines not regenerated (sign-off).
 **Still open:** the ship itself — first tag e.g. `v0.1.0`, needs
 operator confirmation + `docker login` (Docker Hub
 `nopenix/ferriage` still 404, CI needs `DOCKERHUB_*` secrets).
@@ -103,6 +112,7 @@ smoke-probe container and the host `:18082` peer are gone.
 
 ## Session log
 
+- [023 — adopted-stack 409](handover/2026-11-21-023-adopted-stack-409.md) — adopted stacks 409 (import first) instead of misleading 404; origin field; UI gates adopt/backup/update errors; layer 1 6/6, live-proved
 - [022 — dev reverse proxy](handover/2026-11-21-022-dev-reverse-proxy.md) — ferriage-nbg.sec.nopenix.de → UI :8435 wired; host procs died, moved to Docker compose (unless-stopped)
 - [021 — phase 4 release path](handover/2026-11-21-021-phase4-release-path.md) — version stamping fix, BFF /healthz, compose ui service, release.sh + CI release.yml; full routine 67/0; ship still operator-gated
 - [020 — multi-peer e2e](handover/2026-11-21-020-multi-peer-e2e.md) — ADR 0012: origin-gated deletes (+origin_id wire), local-delete tombstones; 3-peer Go tests + container Layer 2.5; full routine 67/0

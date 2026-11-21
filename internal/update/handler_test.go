@@ -101,3 +101,32 @@ func TestHandlerBadNames(t *testing.T) {
 		}
 	}
 }
+
+// TestHandlerAdoptedIs409Not404: a label-adopted stack (running,
+// no state dir) gets 409 with the import hint; a ghost gets 404.
+func TestHandlerAdoptedIs409Not404(t *testing.T) {
+	m := testManager(t)
+	m.Peers = fakePeers{stacks: []adoptedStack{{Name: "labelonly", Services: []adoptedService{{Name: "app", Image: "nginx:1"}}}}}
+	for _, tc := range []struct {
+		name  string
+		serve func() *httptest.ResponseRecorder
+		want  int
+	}{
+		{"policy adopted", func() *httptest.ResponseRecorder {
+			return serve(t, m, "PUT", "/update/labelonly/policy", `{"policy":"auto"}`)
+		}, http.StatusConflict},
+		{"run adopted", func() *httptest.ResponseRecorder { return serve(t, m, "POST", "/update/labelonly/run", "") }, http.StatusConflict},
+		{"policy ghost", func() *httptest.ResponseRecorder {
+			return serve(t, m, "PUT", "/update/ghost/policy", `{"policy":"auto"}`)
+		}, http.StatusNotFound},
+		{"run ghost", func() *httptest.ResponseRecorder { return serve(t, m, "POST", "/update/ghost/run", "") }, http.StatusNotFound},
+	} {
+		rec := tc.serve()
+		if rec.Code != tc.want {
+			t.Errorf("%s: got %d, want %d (%s)", tc.name, rec.Code, tc.want, rec.Body.String())
+		}
+		if tc.want == http.StatusConflict && !strings.Contains(rec.Body.String(), "is adopted only") {
+			t.Errorf("%s: body = %q, want adopted hint", tc.name, rec.Body.String())
+		}
+	}
+}

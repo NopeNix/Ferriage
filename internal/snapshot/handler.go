@@ -4,9 +4,11 @@
 package snapshot
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 
+	"github.com/NopeNix/Ferriage/internal/adopt"
 	"github.com/NopeNix/Ferriage/internal/api"
 )
 
@@ -27,6 +29,39 @@ func Register(mux *http.ServeMux, stateDir, peerID string) {
 type Handler struct {
 	StateDir string
 	PeerID   string
+	// Lister overrides the adoption check (tests); nil = daemon.
+	Lister func(context.Context) ([]adopt.Stack, error)
+}
+
+// isAdopted reports whether name is a label-adopted stack.
+func (h *Handler) isAdopted(ctx context.Context, name string) bool {
+	if h.Lister != nil {
+		stacks, err := h.Lister(ctx)
+		if err != nil {
+			return false
+		}
+		for _, s := range stacks {
+			if s.Name == name {
+				return true
+			}
+		}
+		return false
+	}
+	c, err := adopt.NewClient()
+	if err != nil {
+		return false
+	}
+	defer func() { _ = c.Close() }()
+	stacks, err := adopt.List(ctx, c)
+	if err != nil {
+		return false
+	}
+	for _, s := range stacks {
+		if s.Name == name {
+			return true
+		}
+	}
+	return false
 }
 
 func (h *Handler) export(w http.ResponseWriter, r *http.Request) {
@@ -38,6 +73,15 @@ func (h *Handler) export(w http.ResponseWriter, r *http.Request) {
 	if name == "" || name == "." || name == ".." {
 		writeErr(w, http.StatusBadRequest, "bad stack name")
 		return
+	}
+	// Label-adopted stacks have no state dir: 409, not 404. Check
+	// before Export so Export's own missing-dir 404 stays for true
+	// ghosts (Export has no daemon access of its own).
+	if h.isAdopted(r.Context(), name) {
+		if missing, _ := ExportMissingDir(h.StateDir, name); missing {
+			writeErr(w, http.StatusConflict, "stack \""+name+"\" is adopted only (no Ferriage state dir) — import it first (POST /stacks/{name}/import)")
+			return
+		}
 	}
 	backend, done, err := clientFor(r)
 	if err != nil {
@@ -88,6 +132,8 @@ func statusFor(err error) int {
 			return http.StatusBadRequest
 		case "not_found":
 			return http.StatusNotFound
+		case "conflict":
+			return http.StatusConflict
 		}
 	}
 	return http.StatusInternalServerError

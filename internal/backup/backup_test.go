@@ -12,8 +12,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/docker/docker/api/types/volume"
+
+	"github.com/NopeNix/Ferriage/internal/adopt"
 )
 
 // fakeBackend fakes the daemon's volume surface (same shape as
@@ -173,5 +176,21 @@ func TestParseSnapshotID(t *testing.T) {
 	}
 	if got := parseSnapshotID("no snapshot here"); got != "" {
 		t.Errorf("parseSnapshotID(garbage) = %q, want empty", got)
+	}
+}
+
+// TestRunAdoptedIs409Not404: a label-adopted stack gets 409 with
+// the import hint (before any restic password check); a ghost 404.
+func TestRunAdoptedIs409Not404(t *testing.T) {
+	m := &Manager{StateDir: t.TempDir(), Now: func() time.Time { return time.Now() }, Lister: func(context.Context) ([]adopt.Stack, error) {
+		return []adopt.Stack{{Name: "labelonly"}}, nil
+	}}
+	_, err := m.Run(context.Background(), "labelonly", &fakeBackend{volumes: map[string]string{}})
+	if err == nil || !strings.Contains(err.Error(), "is adopted only") {
+		t.Fatalf("adopted run err = %v, want adopted hint", err)
+	}
+	_, err = m.Run(context.Background(), "ghost", &fakeBackend{volumes: map[string]string{}})
+	if err == nil || !strings.Contains(err.Error(), "stack not found") {
+		t.Fatalf("ghost run err = %v, want not found", err)
 	}
 }

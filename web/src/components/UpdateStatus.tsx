@@ -14,6 +14,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "./ui/
 export function UpdateStatus() {
   const [stacks, setStacks] = useState<UpdateStatusT[] | null>(null);
   const [loading, setLoading] = useState(true);
+  const [policyError, setPolicyError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -32,12 +33,14 @@ export function UpdateStatus() {
   }, [load]);
 
   async function setPolicy(name: string, policy: "poll" | "auto") {
+    setPolicyError(null);
     try {
       await api.setUpdatePolicy(name, policy);
       await load();
-    } catch {
-      // The banner above will show the stale state; a refresh
-      // re-reads. Keep it simple: the peer is the source of truth.
+    } catch (e) {
+      // Surface the peer's answer (409 for adopted stacks) —
+      // silently swallowing it looked like a no-op (session 023).
+      setPolicyError(e instanceof Error ? e.message : String(e));
       await load();
     }
   }
@@ -55,6 +58,11 @@ export function UpdateStatus() {
         </CardDescription>
       </CardHeader>
       <CardContent className="grid gap-3">
+        {policyError && (
+          <p data-testid="update-policy-error" className="text-sm text-destructive">
+            {policyError}
+          </p>
+        )}
         {stacks === null ? (
           <p data-testid="update-error" className="text-sm text-muted-foreground">
             Could not load update status.

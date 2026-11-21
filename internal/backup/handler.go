@@ -211,6 +211,8 @@ func statusFor(err error) int {
 			return http.StatusBadRequest
 		case "not_found":
 			return http.StatusNotFound
+		case "conflict":
+			return http.StatusConflict
 		case "upstream":
 			return http.StatusBadGateway
 		}

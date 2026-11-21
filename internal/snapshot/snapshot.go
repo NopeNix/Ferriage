@@ -164,6 +164,14 @@ func sha256File(path string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
+// ExportMissingDir reports whether the stack has no state dir
+// (adopted-or-ghost). The handler pairs it with the daemon
+// adoption check to choose 409 vs 404.
+func ExportMissingDir(stateDir, stack string) (bool, bool) {
+	st, err := os.Stat(filepath.Join(stateDir, stack))
+	return err != nil || !st.IsDir(), true
+}
+
 // Export writes the snapshot archive for stack (found under stateDir)
 // to w. Volume contents are captured via helper containers (vols).
 func Export(ctx context.Context, w io.Writer, stateDir, stack, peerID string, vols Backend) error {

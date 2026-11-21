@@ -1,12 +1,15 @@
 package compose
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/NopeNix/Ferriage/internal/adopt"
 )
 
 func TestGetPutRoundTrip(t *testing.T) {
@@ -49,5 +52,37 @@ func TestMissingComposeIs404(t *testing.T) {
 	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/stacks/ghost/compose", nil))
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("status %d", rec.Code)
+	}
+}
+
+// TestAdoptedComposeIs409Not404: a label-adopted stack (no state
+// dir) gets 409 with the import hint; a ghost gets 404.
+func TestAdoptedComposeIs409Not404(t *testing.T) {
+	h := &Handler{StateDir: t.TempDir(), Lister: func(context.Context) ([]adopt.Stack, error) {
+		return []adopt.Stack{{Name: "labelonly"}}, nil
+	}}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /stacks/{name}/compose", h.serveGet)
+	mux.HandleFunc("PUT /stacks/{name}/compose", h.servePut)
+
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/stacks/labelonly/compose", nil))
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("adopted get: status %d (%s)", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "is adopted only") {
+		t.Fatalf("adopted get body = %q", rec.Body.String())
+	}
+
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("PUT", "/stacks/labelonly/compose", strings.NewReader(`{"content":"services: {}"}`)))
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("adopted put: status %d (%s)", rec.Code, rec.Body.String())
+	}
+
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/stacks/ghost/compose", nil))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("ghost get: status %d", rec.Code)
 	}
 }

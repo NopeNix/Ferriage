@@ -85,7 +85,7 @@ func main() {
 	mux.Handle("/healthz", health.NewHandler())
 	mux.Handle("/openapi.json", api.Handler())
 	mux.Handle("/openapi.yaml", api.Handler())
-	mux.Handle("/stacks", stacks.NewHandler())
+	mux.Handle("/stacks", stacks.NewHandlerFor(stateDir))
 	mux.Handle("/", sync.NewHandler(store, idn.ID()))
 	snapshot.Register(mux, stateDir, idn.ID())
 	// Notifications (ADR 0007, option A): Shoutrrr URLs from

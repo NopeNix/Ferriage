@@ -1,14 +1,17 @@
 package deploy
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"os"
 	"path/filepath"
 	"time"
 
+	"github.com/NopeNix/Ferriage/internal/adopt"
 	"github.com/NopeNix/Ferriage/internal/api"
 	"github.com/NopeNix/Ferriage/internal/notify"
+	"github.com/NopeNix/Ferriage/internal/state"
 )
 
 // Register serves POST /stacks/{name}/deploy on the peer mux.
@@ -23,6 +26,40 @@ type Handler struct {
 	StateDir string
 	Cfg      Config
 	Notifier *notify.Notifier
+	// Lister overrides the adoption check (tests); nil = daemon.
+	Lister func(context.Context) ([]adopt.Stack, error)
+}
+
+// isAdopted reports whether name is a label-adopted stack (running
+// under Docker, no Ferriage state dir).
+func (h *Handler) isAdopted(ctx context.Context, name string) bool {
+	if h.Lister != nil {
+		stacks, err := h.Lister(ctx)
+		if err != nil {
+			return false
+		}
+		for _, s := range stacks {
+			if s.Name == name {
+				return true
+			}
+		}
+		return false
+	}
+	c, err := adopt.NewClient()
+	if err != nil {
+		return false
+	}
+	defer func() { _ = c.Close() }()
+	stacks, err := adopt.List(ctx, c)
+	if err != nil {
+		return false
+	}
+	for _, s := range stacks {
+		if s.Name == name {
+			return true
+		}
+	}
+	return false
 }
 
 func (h *Handler) deploy(w http.ResponseWriter, r *http.Request) {
@@ -34,6 +71,12 @@ func (h *Handler) deploy(w http.ResponseWriter, r *http.Request) {
 	stackDir := filepath.Join(h.StateDir, name)
 	compose := filepath.Join(stackDir, "compose.yaml")
 	if _, err := os.Stat(compose); err != nil {
+		// Label-adopted stacks have no state dir: 409, not the
+		// misleading 404 of a stack that does not exist.
+		if h.isAdopted(r.Context(), name) {
+			writeErr(w, http.StatusConflict, state.ErrAdopted(name))
+			return
+		}
 		writeErr(w, http.StatusNotFound, "stack not found")
 		return
 	}

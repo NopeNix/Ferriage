@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/NopeNix/Ferriage/internal/api"
+	"github.com/NopeNix/Ferriage/internal/state"
 )
 
 // Register serves the auto-update surfaces (ADR 0009) on the peer
@@ -83,6 +84,20 @@ func (h *handler) check(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(st)
 }
 
+// noState reports 409 for a label-adopted stack (running, no
+// state dir) and 404 for a stack that exists nowhere.
+func (h *handler) noState(w http.ResponseWriter, r *http.Request, name string) {
+	if stacks, err := h.m.Peers.List(r.Context()); err == nil {
+		for _, s := range stacks {
+			if s.Name == name {
+				writeErr(w, http.StatusConflict, state.ErrAdopted(name))
+				return
+			}
+		}
+	}
+	writeErr(w, http.StatusNotFound, "stack not found")
+}
+
 // setPolicy writes one stack's policy override. Clears the
 // "available" state so the next check re-evaluates under the new
 // policy. Audited via the middleware (update.policy).
@@ -93,7 +108,7 @@ func (h *handler) setPolicy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !stackExists(h.m.StateDir, name) {
-		writeErr(w, http.StatusNotFound, "stack not found")
+		h.noState(w, r, name)
 		return
 	}
 	var req api.UpdatePolicyRequest
@@ -155,7 +170,7 @@ func (h *handler) run(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !stackExists(h.m.StateDir, name) {
-		writeErr(w, http.StatusNotFound, "stack not found")
+		h.noState(w, r, name)
 		return
 	}
 	run := h.m.run(r.Context(), name, "manual run")

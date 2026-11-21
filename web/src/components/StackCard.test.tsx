@@ -19,5 +19,11 @@ describe("StackCard", () => {
     render(<StackCard stack={STACK} />);
     expect(screen.getByTestId("stack-name")).toHaveTextContent("db");
     expect(screen.getByText("1/2 running")).toBeInTheDocument();
+    expect(screen.queryByTestId("stack-origin")).not.toBeInTheDocument();
+  });
+
+  it("badges label-adopted stacks", () => {
+    render(<StackCard stack={{ ...STACK, origin: "adopted" }} />);
+    expect(screen.getByTestId("stack-origin")).toHaveTextContent("adopted");
   });
 });

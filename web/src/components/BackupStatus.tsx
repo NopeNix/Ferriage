@@ -31,6 +31,11 @@ export function BackupStatus() {
     void load();
   }, [load]);
 
+  // Without a repo password every run/forget fails with 502 —
+  // disable the actions and say why instead of letting the
+  // operator trigger the error (session 023).
+  const noPassword = data?.status !== undefined && !data.status.password_set;
+
   async function act(fn: () => Promise<{ detail?: string; healthy?: boolean }>, ok: string) {
     setBusy(true);
     setMsg(null);
@@ -54,8 +59,8 @@ export function BackupStatus() {
         </CardTitle>
         <CardDescription>
           Incremental, deduplicated snapshots of stacks + volumes (ADR 0011). The repo password lives in the peer's env/file only — never here.
-          {data?.status && !data.status.initialized && " Repo not initialized yet — run a backup to create it."}
-          {data?.status && data.status.initialized && !data.status.password_set && " No password configured on the peer — backups are disabled."}
+          {noPassword && " No password configured on the peer (FERRIAGE_RESTIC_PASSWORD) — backups are disabled until one is set."}
+          {data?.status && !noPassword && !data.status.initialized && " Repo not initialized yet — run a backup to create it."}
         </CardDescription>
       </CardHeader>
       <CardContent className="grid gap-3">
@@ -93,10 +98,10 @@ export function BackupStatus() {
           </p>
         )}
         <div className="flex flex-wrap gap-2">
-          <Button variant="outline" size="sm" disabled={busy} onClick={() => void act(() => api.runBackup(""), "Node backup complete")} data-testid="backup-run-node">
+          <Button variant="outline" size="sm" disabled={busy || noPassword} onClick={() => void act(() => api.runBackup(""), "Node backup complete")} data-testid="backup-run-node">
             {busy ? <Loader2 className="size-4 animate-spin" /> : null} Back up node
           </Button>
-          <Button variant="outline" size="sm" disabled={busy} onClick={() => void act(() => api.forgetBackups(), "Retention pruning done")} data-testid="backup-forget">
+          <Button variant="outline" size="sm" disabled={busy || noPassword} onClick={() => void act(() => api.forgetBackups(), "Retention pruning done")} data-testid="backup-forget">
             Prune (keep last)
           </Button>
           <Button variant="outline" size="sm" onClick={() => void load()} data-testid="backup-refresh">

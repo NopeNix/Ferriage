@@ -30,6 +30,7 @@ export interface Service {
 
 export interface Stack {
   name: string;
+  origin?: string;
   compose_file?: string;
   working_dir?: string;
   services: Service[];

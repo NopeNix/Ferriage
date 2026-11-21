@@ -116,6 +116,7 @@ const Document = `{
           },
           "400": { "$ref": "#/components/responses/BadRequest" },
           "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
           "502": { "$ref": "#/components/responses/UpstreamError" }
         }
       }
@@ -136,6 +137,7 @@ const Document = `{
           },
           "400": { "$ref": "#/components/responses/BadRequest" },
           "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
           "502": { "$ref": "#/components/responses/UpstreamError" }
         }
       }
@@ -268,7 +270,8 @@ const Document = `{
               }
             }
           },
-          "404": { "$ref": "#/components/responses/NotFound" }
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" }
         }
       },
       "put": {
@@ -294,6 +297,7 @@ const Document = `{
           },
           "400": { "$ref": "#/components/responses/BadRequest" },
           "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
           "413": { "$ref": "#/components/responses/TooLarge" }
         }
       }
@@ -457,7 +461,8 @@ const Document = `{
             }
           },
           "400": { "$ref": "#/components/responses/BadRequest" },
-          "404": { "$ref": "#/components/responses/NotFound" }
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" }
         }
       }
     },
@@ -475,7 +480,8 @@ const Document = `{
               }
             }
           },
-          "404": { "$ref": "#/components/responses/NotFound" }
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" }
         }
       }
     },
@@ -608,6 +614,7 @@ const Document = `{
           },
           "400": { "$ref": "#/components/responses/BadRequest" },
           "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
           "502": { "$ref": "#/components/responses/UpstreamError" }
         }
       }
@@ -691,6 +698,14 @@ const Document = `{
           }
         }
       },
+      "Conflict": {
+        "description": "Conflict: label-adopted stack (no Ferriage state dir)",
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/Error" }
+          }
+        }
+      },
       "UpstreamError": {
         "description": "Upstream (Docker daemon / compose CLI) failure",
         "content": {
@@ -748,6 +763,7 @@ const Document = `{
         "required": ["name", "services", "running_count", "container_count"],
         "properties": {
           "name": { "type": "string" },
+          "origin": { "type": "string" },
           "compose_file": { "type": "string" },
           "working_dir": { "type": "string" },
           "services": { "type": "array", "items": { "$ref": "#/components/schemas/Service" } },

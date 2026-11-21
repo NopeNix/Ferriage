@@ -7,7 +7,10 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/NopeNix/Ferriage/internal/adopt"
 )
 
 func TestHandlerExportImport(t *testing.T) {
@@ -62,5 +65,40 @@ func TestHandlerExportImport(t *testing.T) {
 	}
 	if m.Stack != "demo" {
 		t.Errorf("stack = %q", m.Stack)
+	}
+}
+
+// TestHandlerExportAdoptedIs409Not404: a label-adopted stack gets
+// 409 with the import hint; a ghost gets 404.
+func TestHandlerExportAdoptedIs409Not404(t *testing.T) {
+	mux := http.NewServeMux()
+	h := &Handler{StateDir: t.TempDir(), PeerID: "peer-test", Lister: func(context.Context) ([]adopt.Stack, error) {
+		return []adopt.Stack{{Name: "labelonly"}}, nil
+	}}
+	mux.HandleFunc("POST /stacks/{name}/export", h.export)
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	resp, err := http.Post(srv.URL+"/stacks/labelonly/export", "application/octet-stream", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := make([]byte, 4096)
+	n, _ := resp.Body.Read(body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusConflict {
+		t.Errorf("adopted export: got %d, want 409", resp.StatusCode)
+	}
+	if !strings.Contains(string(body[:n]), "is adopted only") {
+		t.Errorf("adopted body = %q, want adopted hint", body[:n])
+	}
+
+	resp, err = http.Post(srv.URL+"/stacks/ghost/export", "application/octet-stream", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Errorf("ghost export: got %d, want 404", resp.StatusCode)
 	}
 }

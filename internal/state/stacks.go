@@ -57,3 +57,30 @@ func (d *Dir) EnsureStack(name string) error {
 	}
 	return nil
 }
+
+// Stack origins (the `origin` field on GET /stacks). A stack is
+// "state" when its directory (with compose.yaml) exists under the
+// state dir — the peer manages it. It is "adopted" when it is only
+// known by Docker labels: list/logs/stats/exec/check observe it,
+// but file-backed actions (deploy, export, compose, update policy
+// or run, backup run) refuse with 409 until it is imported or
+// otherwise given a state dir.
+const (
+	OriginState   = "state"
+	OriginAdopted = "adopted"
+)
+
+// Origin reports whether the stack has Ferriage state on disk.
+func (d *Dir) Origin(name string) string {
+	if _, err := os.Stat(filepath.Join(d.StackPath(name), "compose.yaml")); err != nil {
+		return OriginAdopted
+	}
+	return OriginState
+}
+
+// ErrAdopted builds the shared 409 message for file-backed actions
+// on an adopted stack. One wording across every handler so the UI
+// and CLI can match on it.
+func ErrAdopted(name string) string {
+	return "stack \"" + name + "\" is adopted only (no Ferriage state dir) — import it first (POST /stacks/{name}/import)"
+}

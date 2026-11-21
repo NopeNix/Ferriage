@@ -8,6 +8,7 @@ import (
 
 	"github.com/NopeNix/Ferriage/internal/adopt"
 	"github.com/NopeNix/Ferriage/internal/api"
+	"github.com/NopeNix/Ferriage/internal/state"
 )
 
 // Lister supplies the adopted stacks for a request.
@@ -27,7 +28,15 @@ type Response = api.StacksResponse
 // connectivity failures visible as 502s rather than caching a broken
 // client for the life of the process.
 func NewHandler() http.Handler {
-	return NewHandlerWithLister(defaultLister{})
+	// State dir is read per request so `origin` always reflects disk.
+	return NewHandlerWithLister(defaultLister{}, "")
+}
+
+// NewHandlerFor returns the stacks endpoint handler for a state dir
+// (origin is computed against it). Empty stateDir means origins are
+// not computed.
+func NewHandlerFor(stateDir string) http.Handler {
+	return NewHandlerWithLister(defaultLister{}, stateDir)
 }
 
 type defaultLister struct{}
@@ -42,17 +51,29 @@ func (defaultLister) List(ctx context.Context) ([]adopt.Stack, error) {
 }
 
 // NewHandlerWithLister allows tests to inject a fake lister.
-func NewHandlerWithLister(l Lister) http.Handler {
+func NewHandlerWithLister(l Lister, stateDir string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		stacks, err := l.List(r.Context())
 		if err != nil {
 			writeError(w, err)
 			return
 		}
+		origins := map[string]string{}
+		if stateDir != "" {
+			if d, err := state.New(stateDir); err == nil {
+				for _, s := range stacks {
+					origins[s.Name] = d.Origin(s.Name)
+				}
+			}
+		}
 		w.Header().Set("Content-Type", "application/json")
 		out := make([]api.Stack, 0, len(stacks))
 		for _, s := range stacks {
-			out = append(out, toAPIStack(s))
+			origin := origins[s.Name]
+			if origin == "" {
+				origin = state.OriginAdopted
+			}
+			out = append(out, toAPIStack(s, origin))
 		}
 		_ = json.NewEncoder(w).Encode(Response{Stacks: out})
 	})
@@ -67,7 +88,7 @@ func writeError(w http.ResponseWriter, err error) {
 // toAPIStack maps the adopt package's wire shape onto the typed
 // API contract (internal/api). The two are kept structurally
 // identical by the drift test in internal/api.
-func toAPIStack(s adopt.Stack) api.Stack {
+func toAPIStack(s adopt.Stack, origin string) api.Stack {
 	svcs := make([]api.Service, 0, len(s.Services))
 	for _, svc := range s.Services {
 		svcs = append(svcs, api.Service{
@@ -80,6 +101,7 @@ func toAPIStack(s adopt.Stack) api.Stack {
 	}
 	return api.Stack{
 		Name:           s.Name,
+		Origin:         origin,
 		ComposeFile:    s.ComposeFile,
 		WorkingDir:     s.WorkingDir,
 		Services:       svcs,

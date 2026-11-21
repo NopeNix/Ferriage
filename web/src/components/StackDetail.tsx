@@ -21,6 +21,10 @@ export function StackDetail({ stack, onBack, onChanged }: { stack: Stack; onBack
   const [result, setResult] = useState<DeployResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [file, setFile] = useState<File | null>(null);
+  // Label-adopted stacks have no Ferriage state dir: the peer
+  // answers file-backed actions with 409. Gate them up front so
+  // the operator sees why instead of a raw error.
+  const adopted = stack.origin === "adopted";
 
   const run = async (what: Action, fn: () => Promise<DeployResult | Blob | unknown>) => {
     setAction(what);
@@ -62,6 +66,12 @@ export function StackDetail({ stack, onBack, onChanged }: { stack: Stack; onBack
           </div>
           {stack.compose_file && <CardDescription className="truncate">{stack.compose_file}</CardDescription>}
           {stack.working_dir && <CardDescription className="truncate">working dir: {stack.working_dir}</CardDescription>}
+          {adopted && (
+            <CardDescription data-testid="adopted-note">
+              Adopted only — running under Docker labels, no Ferriage state dir. Deploy, export, and the compose editor need an
+              import first (Import snapshot below). Logs, stats, and exec still work.
+            </CardDescription>
+          )}
         </CardHeader>
         <CardContent className="space-y-4">
           <ul className="space-y-2">
@@ -81,13 +91,13 @@ export function StackDetail({ stack, onBack, onChanged }: { stack: Stack; onBack
             <ServiceTools key={`${s.name}-${s.container}`} stack={stack.name} service={s.name} />
           ))}
           <StatsPanel stack={stack.name} />
-          <ComposeEditor stack={stack.name} onSaved={onChanged} />
+          {!adopted && <ComposeEditor stack={stack.name} onSaved={onChanged} />}
 
           <div className="flex flex-wrap items-center gap-2">
-            <Button size="sm" onClick={() => void run("deploy", () => api.deploy(stack.name))} disabled={action !== null} data-testid="deploy-btn">
+            <Button size="sm" onClick={() => void run("deploy", () => api.deploy(stack.name))} disabled={action !== null || adopted} data-testid="deploy-btn">
               <Rocket className="size-4" /> Deploy
             </Button>
-            <Button size="sm" variant="outline" onClick={() => void run("export", () => api.exportStack(stack.name))} disabled={action !== null} data-testid="export-btn">
+            <Button size="sm" variant="outline" onClick={() => void run("export", () => api.exportStack(stack.name))} disabled={action !== null || adopted} data-testid="export-btn">
               <Download className="size-4" /> Export snapshot
             </Button>
             <span className="inline-flex items-center gap-2">
