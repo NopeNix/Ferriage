@@ -33,6 +33,19 @@ Everything reachable without authentication is treated as hostile.
 - **Audit log** records who did what, when — it observes trusted
   users; it does not constrain them.
 
+## Dev exception — reverse-proxy verification
+
+The one sanctioned Zone-1 relaxation, **dev only**: the home-box
+BFF on `:8435` (`deploy/dev/dev-up.sh`) runs with no OIDC issuer,
+so it proxies `/api/*` unauthenticated. It is safe **only**
+because the operator's reverse proxy
+(`ferriage-nbg.sec.nopenix.de`) terminates TLS and gates access
+with NetBird forward-auth in front of it. The port must never
+listen on a public interface, and prod always runs the OIDC
+gate (ADR 0004). The `localhost:19080` Dex flow (ADR 0003)
+remains the Zone-1 gate test path. Rationale + wire-in:
+`docs/deployment.md` § Dev reverse-proxy entry.
+
 ## Secrets hygiene
 
 - Per-host env files, file-based secrets, rotation on demand.

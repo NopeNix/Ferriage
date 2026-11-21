@@ -50,3 +50,11 @@ the minimum-viable record-keeping discipline for dev iteration.
 
 Code layout (`cmd/`, `internal/`, `web/`) arrives with the first
 implementation milestone — see `docs/architecture.md`.
+
+## Running it
+
+Dev (home box): `deploy/dev/dev-up.sh` starts a peer + UI BFF on
+`:8435` — the target of the dev reverse-proxy entry
+`ferriage-nbg.sec.nopenix.de` (NetBird forward-auth in front).
+Full detail (incl. the Zone-1 caveat for auth-off dev mode):
+[`docs/deployment.md`](docs/deployment.md) § Dev reverse-proxy entry.

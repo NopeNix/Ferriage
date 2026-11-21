@@ -54,3 +54,9 @@ later is config-only.
   be `https://` (security.md: TLS everywhere).
 - Bcrypt example hash from Dex docs is invalid ("hashedSecret
   too short") — generate real hashes (e.g. with python `bcrypt`).
+- The `localhost:19080` Dex flow stays the Zone-1 gate test
+  path even with the dev reverse-proxy entry
+  (`ferriage-nbg.sec.nopenix.de` → `:8435`, auth-off BFF
+  behind NetBird forward-auth) in place — that entry
+  verifies the UI behind a proxy, not the OIDC gate
+  (`docs/deployment.md` § Dev reverse-proxy entry).

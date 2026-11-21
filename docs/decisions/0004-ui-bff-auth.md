@@ -44,7 +44,11 @@ considered:
 - The peer can be swapped / reimplemented without touching auth;
   the BFF is the only Zone-1 code.
 - Dev mode: with `FERRIAGE_OIDC_ISSUER` unset the BFF proxies
-  without auth (home-box prototyping only; never prod).
+  without auth (home-box prototyping only; never prod). The
+  dev reverse-proxy entry (`ferriage-nbg.sec.nopenix.de` →
+  `:8435`, NetBird forward-auth in front) is the sanctioned
+  use of this mode — see `docs/security.md` § Dev exception
+  and `docs/deployment.md` § Dev reverse-proxy entry.
 - Phase 3's CLI/MCP surfaces will need their own auth story
   (API keys over passwords, per security.md) — they arrive with
   the typed API, not here.

@@ -111,6 +111,15 @@ running it against any host that isn't the dev box.
 Point users at a URL from the instance you actually changed — never
 from memory. State in `HANDOVER.md` which host a change was tested on.
 
+**Dev reverse-proxy entry (home box):** the operator's
+`ferriage-nbg.sec.nopenix.de` (NetBird forward-auth) points at
+`:8435` on this box — start/stop it with
+`deploy/dev/dev-up.sh` (`--stop` to tear down). That BFF runs
+auth-off (ADR 0004 dev mode): it must only ever be reached
+through the proxy, never directly. The `localhost:19080` Dex
+flow (ADR 0003) stays the Zone-1 gate test path. Detail:
+`docs/deployment.md` § Dev reverse-proxy entry.
+
 **Fast loop during prototyping:** edit → rebuild → run on home box →
 screenshot. No commits/pushes between micro-iterations, and no full
 `scripts/test.sh` run — that's for "ship it" moments. Full rule: §9.

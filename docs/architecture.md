@@ -32,6 +32,20 @@ sync code (see `AGENTS.md` §3, mesh-first contract).
   declarative reconciliation. A restore/deploy isn't done until
   the stack is healthy.
 
+## UI access (how the browser reaches the UI)
+
+- In prod the UI container (BFF + SPA, ADR 0004) sits behind the
+  operator's existing reverse proxy (TLS at the edge, CONCEPT
+  req. 8); the BFF enforces the OIDC gate before proxying
+  `/api/*` to the peer.
+- On the dev box the same BFF additionally serves as the target
+  of the dev reverse-proxy entry `ferriage-nbg.sec.nopenix.de`
+  → `:8435` (`deploy/dev/dev-up.sh`), which runs auth-off
+  behind NetBird forward-auth for verification. This exception
+  is documented in `docs/security.md` § Dev exception and
+  `docs/deployment.md` § Dev reverse-proxy entry — it does not
+  change the prod shape above.
+
 ## Bootstrap & onboarding
 
 - Ferriage talks to new hosts over **SSH only**. First contact:

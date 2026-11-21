@@ -83,11 +83,14 @@ operator confirmation + `docker login` (Docker Hub
 `nopenix/ferriage` still 404, CI needs `DOCKERHUB_*` secrets).
 **Next session:** Phase 4 ship — confirm the tag, then
 `scripts/release.sh <tag>` (or push `v*` tag for CI) → verify
-`nopenix/ferriage:<tag>` + `ferriage-ui:<tag>`.
+`nopenix/ferriage:<tag>` + `ferriage-ui:<tag>`. (v0.1.0 is
+already tagged locally — confirm whether the ship is done or
+still pending.)
 **Dev host:** home box (prototyping). **Prod:** VPS + LAN hosts —
 never test mesh/agent changes against them without confirmation.
 Dev ports on this box: peer 18080, BFF 19080, Dex 18081 (8080 is
-Open WebUI). Kill the dev peer before `scripts/test.sh` —
+Open WebUI); reverse-proxy BFF `:8435` → peer `:18082`.
+Kill the dev peer before `scripts/test.sh` —
 layer 2/3 use fixed ports (poisoning, session 018); layer 2.5
 allocates dynamic ports and is immune (session 020).
 **Live instance:** dev peer `:18082` + BFF `:8435` (reverse-proxy

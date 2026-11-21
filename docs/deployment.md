@@ -4,7 +4,7 @@
 
 | Host | Role | Notes |
 |---|---|---|
-| Home box | **DEV** — prototyping, agent iteration | Edit → rebuild → run here → screenshot |
+| Home box | **DEV** — prototyping, agent iteration | Edit → rebuild → run here → screenshot; dev BFF on `:8435` behind `ferriage-nbg.sec.nopenix.de` (see below) |
 | VPS | **PROD** | First-milestone peer. Never test mesh/agent changes without confirmation |
 | LAN host(s) | **PROD** | Additional peers |
 
