@@ -39,15 +39,15 @@ isn't the dev box.
   forward-auth, 302 → `netbird.nopenix.de/oauth2/auth`) →
   **`:8435` on this box**. It stays for development
   verification of the UI behind the proxy.
-- **Wire-in:** `deploy/dev/dev-up.sh` starts (or reuses) the dev
-  peer + BFF with the BFF on `:8435`, **auth off** (ADR 0004
-  dev mode). `curl http://127.0.0.1:8435/healthz` → 200.
-  `--status` reports both ports without starting anything.
-  ⚠ The processes are plain nohup children — they do **not**
-  survive shell/session exits (the `:8435` BFF died this way
-  on 2026-11-21 and the entry 502'd until re-run). If the
-  entry stops answering, re-run the script. A systemd user
-  unit is the durable fix.
+- **Wire-in:** the shipped `deploy/docker-compose.yml` (peer +
+  UI, `restart: unless-stopped` — Docker autostarts it on
+  daemon restart/reboot), started via `deploy/dev/dev-up.sh`
+  — or directly: `FERRIAGE_TAG=v0.1.0 FERRIAGE_PORT=18080
+  FERRIAGE_UI_PORT=8435 docker compose -f deploy/docker-compose.yml up -d`.
+  UI on `:8435`, peer on `:18080` (8080 is Open WebUI on this
+  box), both **auth off** (ADR 0004 dev mode).
+  `curl http://127.0.0.1:8435/healthz` → 200. `--status`
+  reports both ports; `--stop` runs `compose down`.
 - ⚠ **Zone-1 caveat:** with auth off, `:8435` proxies `/api/*`
   unauthenticated — it must **never** listen on a public
   interface without the proxy in front. The proxy entry

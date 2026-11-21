@@ -35,8 +35,19 @@ Dex localhost flow (:19080/:18081) untouched.
 **Post-session outage (same day):** the `:8435` BFF died with
 its shell — it was a plain nohup child, not a service. Peer
 `:18082` (from an earlier session) survived; only the BFF
-was down, so the proxy entry 502'd. Fixed by re-running
-`deploy/dev/dev-up.sh` (idempotent, reused the peer).
-Lesson: `:8435` is **not durable** across session exits —
-re-run the script whenever the entry stops answering.
-`--status` now reports both ports without starting anything.
+was down, so the proxy entry 502'd.
+
+**Fix (operator ask: UI on :8435 with Docker autostart):**
+moved off host processes entirely. Stopped both host procs +
+the leftover `mystifying_swirles` smoke-probe container
+(`restart=no`, no ports, no socket — it was decoration) and
+started the **shipped compose stack**:
+`FERRIAGE_TAG=v0.1.0 FERRIAGE_PORT=18080 FERRIAGE_UI_PORT=8435
+docker compose -f deploy/docker-compose.yml up -d`.
+v0.1.0 images were already current (no code changes since
+the tag). Both containers `restart: unless-stopped` +
+healthy; UI `0.0.0.0:8435->5173`, peer `0.0.0.0:18080->8080`.
+Screenshot vs baseline 0.48% (threshold 2%) — pass.
+`deploy/dev/dev-up.sh` rewritten as a thin compose wrapper
+(`--status` / `--stop` → `compose down`). Docker daemon
+restart/reboot now restarts the stack automatically.

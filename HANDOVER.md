@@ -89,17 +89,21 @@ still pending.)
 **Dev host:** home box (prototyping). **Prod:** VPS + LAN hosts —
 never test mesh/agent changes against them without confirmation.
 Dev ports on this box: peer 18080, BFF 19080, Dex 18081 (8080 is
-Open WebUI); reverse-proxy BFF `:8435` → peer `:18082`.
+Open WebUI); reverse-proxy UI `:8435` → peer `:18080` (Docker,
+`restart: unless-stopped`).
 Kill the dev peer before `scripts/test.sh` —
 layer 2/3 use fixed ports (poisoning, session 018); layer 2.5
 allocates dynamic ports and is immune (session 020).
-**Live instance:** dev peer `:18082` + BFF `:8435` (reverse-proxy
-target for `ferriage-nbg.sec.nopenix.de`, auth-off dev mode;
-stop: `deploy/dev/dev-up.sh --stop`).
+**Live instance:** Docker compose stack — peer `:18080` +
+UI `:8435` (reverse-proxy target for
+`ferriage-nbg.sec.nopenix.de`, auth-off dev mode,
+`restart: unless-stopped`; stop: `deploy/dev/dev-up.sh --stop` /
+`docker compose down`). The leftover `mystifying_swirles`
+smoke-probe container and the host `:18082` peer are gone.
 
 ## Session log
 
-- [022 — dev reverse proxy](handover/2026-11-21-022-dev-reverse-proxy.md) — ferriage-nbg.sec.nopenix.de → BFF :8435 wired (dev-up.sh); screenshot 0.43% vs baseline
+- [022 — dev reverse proxy](handover/2026-11-21-022-dev-reverse-proxy.md) — ferriage-nbg.sec.nopenix.de → UI :8435 wired; host procs died, moved to Docker compose (unless-stopped)
 - [021 — phase 4 release path](handover/2026-11-21-021-phase4-release-path.md) — version stamping fix, BFF /healthz, compose ui service, release.sh + CI release.yml; full routine 67/0; ship still operator-gated
 - [020 — multi-peer e2e](handover/2026-11-21-020-multi-peer-e2e.md) — ADR 0012: origin-gated deletes (+origin_id wire), local-delete tombstones; 3-peer Go tests + container Layer 2.5; full routine 67/0
 - [019 — phase 3 restic](handover/2026-11-20-019-phase3-restic.md) — ADR 0011: restic CLI-in-peer, incremental per-stack + node backups, retention, health-gated restore, CLI + MCP (19) + UI card; full routine 60/0

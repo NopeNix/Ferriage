@@ -113,8 +113,9 @@ from memory. State in `HANDOVER.md` which host a change was tested on.
 
 **Dev reverse-proxy entry (home box):** the operator's
 `ferriage-nbg.sec.nopenix.de` (NetBird forward-auth) points at
-`:8435` on this box — start/stop it with
-`deploy/dev/dev-up.sh` (`--stop` to tear down). That BFF runs
+`:8435` on this box — the Docker compose stack
+(`deploy/docker-compose.yml`, `restart: unless-stopped`;
+start/stop via `deploy/dev/dev-up.sh`). That BFF runs
 auth-off (ADR 0004 dev mode): it must only ever be reached
 through the proxy, never directly. The `localhost:19080` Dex
 flow (ADR 0003) stays the Zone-1 gate test path. Detail:

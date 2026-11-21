@@ -26,13 +26,19 @@ topics: [dev, reverse-proxy, usability, bff]
   forward-auth) in front. That's the dev-verification deal;
   prod stays BFF OIDC behind the proxy. Localhost Dex flow
   (:19080/:18081, ADR 0003) untouched.
-- Live after session: peer `:18082` + BFF `:8435` running;
-  stop with `deploy/dev/dev-up.sh --stop`.
+- Live after session: Docker compose stack — UI `:8435` +
+  peer `:18080` (`restart: unless-stopped`); stop with
+  `deploy/dev/dev-up.sh --stop`.
 - **Outage lesson (same day, operator-reported):** the
   `:8435` BFF died with its shell — plain nohup child, not
   a service. Peer `:18082` survived (older session), so the
-  failure was BFF-only. `:8435` is **not durable** across
-  session exits; re-run `deploy/dev/dev-up.sh` to restore
-  (idempotent). Added `--status` (reports both ports).
-  A systemd user unit would be the durable fix — deferred,
-  not asked for.
+  failure was BFF-only. **Fix per operator ask (Docker
+  autostart):** killed host procs + the leftover
+  `mystifying_swirles` probe container (`restart=no`, no
+  ports, no socket) and started the shipped compose stack
+  (v0.1.0 images current; `restart: unless-stopped`).
+  UI `0.0.0.0:8435->5173`, peer `:18080`. Screenshot
+  0.48%. `deploy/dev/dev-up.sh` is now a compose wrapper.
+  Gotcha: `docker run` leftovers with `restart=no` look
+  alive but contribute nothing — check `RestartPolicy` +
+  `PortBindings`, not just `docker ps`.
