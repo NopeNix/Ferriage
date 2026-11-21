@@ -5,7 +5,7 @@
 > `.openhands/memory/`. Read order: this file → memory index →
 > `AGENTS.md`.
 
-**Updated:** 2026-11-21, session 021
+**Updated:** 2026-11-21, session 022
 **Where the work is:** Phases 0–2 done. Phase 1 (milestone, 1.1–1.6):
 peer+`/healthz`, state dir + adopt by labels, ADR 0001 manifest
 file-sync + identity, ADR 0002 snapshot export/import, health-gated
@@ -90,10 +90,13 @@ Dev ports on this box: peer 18080, BFF 19080, Dex 18081 (8080 is
 Open WebUI). Kill the dev peer before `scripts/test.sh` —
 layer 2/3 use fixed ports (poisoning, session 018); layer 2.5
 allocates dynamic ports and is immune (session 020).
-**Live instance:** none (dev stack stopped after session 020).
+**Live instance:** dev peer `:18082` + BFF `:8435` (reverse-proxy
+target for `ferriage-nbg.sec.nopenix.de`, auth-off dev mode;
+stop: `deploy/dev/dev-up.sh --stop`).
 
 ## Session log
 
+- [022 — dev reverse proxy](handover/2026-11-21-022-dev-reverse-proxy.md) — ferriage-nbg.sec.nopenix.de → BFF :8435 wired (dev-up.sh); screenshot 0.43% vs baseline
 - [021 — phase 4 release path](handover/2026-11-21-021-phase4-release-path.md) — version stamping fix, BFF /healthz, compose ui service, release.sh + CI release.yml; full routine 67/0; ship still operator-gated
 - [020 — multi-peer e2e](handover/2026-11-21-020-multi-peer-e2e.md) — ADR 0012: origin-gated deletes (+origin_id wire), local-delete tombstones; 3-peer Go tests + container Layer 2.5; full routine 67/0
 - [019 — phase 3 restic](handover/2026-11-20-019-phase3-restic.md) — ADR 0011: restic CLI-in-peer, incremental per-stack + node backups, retention, health-gated restore, CLI + MCP (19) + UI card; full routine 60/0

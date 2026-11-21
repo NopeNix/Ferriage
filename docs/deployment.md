@@ -32,6 +32,27 @@ isn't the dev box.
 - **OIDC**: one canonical hostname per instance; aliases
   canonicalize at the edge (OIDC sessions bind to the entering host).
 
+### Dev reverse-proxy entry (home box, 2026-11-21)
+
+- Operator-provided entry: **`ferriage-nbg.sec.nopenix.de`**
+  (resolves to 134.255.181.123; live behind NetBird OAuth2
+  forward-auth, 302 → `netbird.nopenix.de/oauth2/auth`) →
+  **`:8435` on this box**. It stays for development
+  verification of the UI behind the proxy.
+- **Wire-in:** `deploy/dev/dev-up.sh` starts (or reuses) the dev
+  peer + BFF with the BFF on `:8435`, **auth off** (ADR 0004
+  dev mode). `curl http://127.0.0.1:8435/healthz` → 200.
+- ⚠ **Zone-1 caveat:** with auth off, `:8435` proxies `/api/*`
+  unauthenticated — it must **never** listen on a public
+  interface without the proxy in front. The proxy entry
+  terminates TLS and gates access (NetBird forward-auth);
+  that satisfies Zone 1 for dev verification only. Prod
+  remains BFF OIDC (ADR 0004) behind the proxy.
+- The bare `ferriage-nbg.sec.nopenix` (no `.de`) is NXDOMAIN
+  from this host — use the `.de` form.
+- The `localhost:19080` Dex flow (ADR 0003) is unchanged and
+  remains the Zone-1 gate test path.
+
 ## Mesh networking
 
 - Outbound-only connections, NAT-safe, keypair-based identity
