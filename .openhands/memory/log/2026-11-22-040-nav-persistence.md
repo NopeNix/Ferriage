@@ -64,3 +64,6 @@ state should be remembered too.
 - Dev stack was stopped for layer 3 (port clash) and
   restarted — it serves the pre-change build (commit
   `d4059c7`); this session's build was not deployed yet.
+- Dev stack rebuilt + redeployed at `81f6751` (peer + UI
+  healthz ok, `/api/peer/mesh` live). Operator confirmed the
+  persistence works ("ok that works") — session wrapped.

@@ -43,3 +43,7 @@ the section folds) is remembered across refreshes.
   pre-change build (`d4059c7`); rebuild + redeploy the new
   UI onto `:8435` and verify on the live instance. No
   baseline regeneration needed (fresh profile = default leaf).
+
+**Wrap:** dev stack rebuilt + redeployed at `81f6751`
+(peer + UI healthy, `/api/peer/mesh` live); operator
+confirmed both persistences work. Not pushed to origin.
