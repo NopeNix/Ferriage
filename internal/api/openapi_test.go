@@ -92,6 +92,10 @@ func TestSchemasMatchGoStructs(t *testing.T) {
 		{"PeerMeshPeer", reflect.TypeOf(PeerMeshPeer{})},
 		{"PeerStats", reflect.TypeOf(PeerStatsResponse{})},
 		{"PeerStatsSample", reflect.TypeOf(PeerStatsSample{})},
+		{"PeerConfig", reflect.TypeOf(PeerConfig{})},
+		{"PeerConfigSet", reflect.TypeOf(PeerConfigSet{})},
+		{"RemoveRequest", reflect.TypeOf(RemoveRequest{})},
+		{"RemoveResponse", reflect.TypeOf(RemoveResponse{})},
 	}
 	for _, tc := range cases {
 		s, ok := schemas[tc.name]

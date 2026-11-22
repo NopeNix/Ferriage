@@ -7,6 +7,9 @@
 //
 // ferriage [--peer URL] [--json] stacks
 // ferriage [--peer URL] [--json] peer
+// ferriage [--peer URL] [--json] peer config get
+// ferriage [--peer URL] [--json] peer config set <url>...
+// ferriage [--peer URL] [--json] hosts remove <address> --key <file> [--user U] [--backup] [--peer-url URL]
 // ferriage [--peer URL] [--json] deploy <stack>
 // ferriage [--peer URL] export <stack> [-o file.tar.gz]
 // ferriage [--peer URL] import <stack> <file.tar.gz>
@@ -58,6 +61,9 @@ const usage = `ferriage — CLI twin of the Ferriage UI (same typed peer API)
 Usage:
   ferriage [--peer URL] [--json] stacks
   ferriage [--peer URL] [--json] peer
+  ferriage [--peer URL] [--json] peer config get
+  ferriage [--peer URL] [--json] peer config set <url>...
+  ferriage [--peer URL] [--json] hosts remove <address> --key <file> [--user U] [--backup] [--peer-url URL]
   ferriage [--peer URL] [--json] deploy <stack>
   ferriage [--peer URL] export <stack> [-o file.tar.gz]
   ferriage [--peer URL] import <stack> <file.tar.gz>
@@ -152,6 +158,14 @@ func run(args []string, stdout, stderr io.Writer) error {
 		}
 		return nil
 	case "peer":
+		// "peer config get|set" — the mutable sync-peer
+		// list (ADR 0016); bare "peer" stays identity.
+		if len(argv) > 0 && argv[0] == "config" {
+			if len(argv) < 2 {
+				return usageErr("peer config needs a subcommand: get | set")
+			}
+			return runPeerConfig(c, opts, argv[1:], stdout)
+		}
 		var resp api.PeerResponse
 		if err := c.get("/peer", &resp); err != nil {
 			return err
@@ -161,6 +175,11 @@ func run(args []string, stdout, stderr io.Writer) error {
 		}
 		_, _ = fmt.Fprintf(stdout, "peer %s  version %s  commit %s\n", resp.PeerID, resp.Version, resp.Commit)
 		return nil
+	case "hosts":
+		if len(argv) < 2 || argv[0] != "remove" {
+			return usageErr("hosts needs a subcommand: remove")
+		}
+		return runHostsRemove(c, opts, argv[1:], stdout)
 	case "deploy":
 		if len(argv) < 1 {
 			return usageErr("deploy needs a stack name")
@@ -502,6 +521,127 @@ func run(args []string, stdout, stderr io.Writer) error {
 // runBackup is the CLI twin of the restic backup surfaces
 // (ADR 0011): list, run, restore, forget. Backup never asks
 // for the repo password — it is env/file-only on the peer.
+// runPeerConfig is the CLI twin of GET|PUT /peer/config
+// (ADR 0016): read or replace this peer's sync-peer list.
+func runPeerConfig(c *client, opts options, argv []string, stdout io.Writer) error {
+	switch argv[0] {
+	case "get":
+		if len(argv) > 1 {
+			return usageErr("peer config get takes no arguments")
+		}
+		var resp api.PeerConfig
+		if err := c.get("/peer/config", &resp); err != nil {
+			return err
+		}
+		if opts.json {
+			return writeJSON(stdout, &resp)
+		}
+		_, _ = fmt.Fprintf(stdout, "source: %s\n", resp.Source)
+		if len(resp.SyncPeers) == 0 {
+			_, _ = fmt.Fprintln(stdout, "  (no sync peers — single-peer mesh)")
+		}
+		for _, u := range resp.SyncPeers {
+			_, _ = fmt.Fprintf(stdout, "  %s\n", u)
+		}
+		return nil
+	case "set":
+		var resp api.PeerConfig
+		peers := append([]string{}, argv[1:]...)
+		if err := c.doPUT("/peer/config", jsonBytes(api.PeerConfigSet{SyncPeers: peers}), &resp); err != nil {
+			return err
+		}
+		if opts.json {
+			return writeJSON(stdout, &resp)
+		}
+		_, _ = fmt.Fprintf(stdout, "source: %s\n", resp.Source)
+		for _, u := range resp.SyncPeers {
+			_, _ = fmt.Fprintf(stdout, "  %s\n", u)
+		}
+		return nil
+	default:
+		return usageErr("peer config: unknown subcommand %q (get | set)", argv[0])
+	}
+}
+
+// runHostsRemove is the CLI twin of POST /hosts/remove
+// (ADR 0016): SSH teardown (volume kept), optional
+// pre-remove node backup, unlink from the mesh config.
+func runHostsRemove(c *client, opts options, argv []string, stdout io.Writer) error {
+	if len(argv) < 1 {
+		return usageErr("hosts remove needs an address (host or host:port)")
+	}
+	req := api.RemoveRequest{Address: argv[0]}
+	keyFile := ""
+	for i := 1; i < len(argv); i++ {
+		switch argv[i] {
+		case "--key":
+			if i+1 >= len(argv) {
+				return usageErr("hosts remove --key needs a file path")
+			}
+			i++
+			keyFile = argv[i]
+		case "--user":
+			if i+1 >= len(argv) {
+				return usageErr("hosts remove --user needs a value")
+			}
+			i++
+			req.User = argv[i]
+		case "--peer-url":
+			if i+1 >= len(argv) {
+				return usageErr("hosts remove --peer-url needs a value")
+			}
+			i++
+			req.PeerURL = argv[i]
+		case "--backup":
+			req.Backup = true
+		default:
+			return usageErr("hosts remove: unknown flag %q", argv[i])
+		}
+	}
+	if keyFile == "" {
+		return usageErr("hosts remove needs --key <file> (SSH private key)")
+	}
+	keyBytes, err := os.ReadFile(keyFile)
+	if err != nil {
+		return fmt.Errorf("read %s: %w", keyFile, err)
+	}
+	req.PrivateKey = string(keyBytes)
+	code, raw, err := c.doRaw(http.MethodPost, "/hosts/remove", jsonBytes(req), strPtr("application/json"))
+	if err != nil && code == 0 {
+		return err
+	}
+	var resp api.RemoveResponse
+	if jerr := json.Unmarshal(raw, &resp); jerr != nil {
+		if err != nil {
+			return err
+		}
+		return fmt.Errorf("parse remove response: %v", jerr)
+	}
+	if opts.json {
+		return writeJSON(stdout, &resp)
+	}
+	for _, s := range resp.Steps {
+		mark := "✓"
+		if !s.OK {
+			mark = "✗"
+		}
+		_, _ = fmt.Fprintf(stdout, "%s %s", mark, s.Name)
+		if s.Detail != "" {
+			_, _ = fmt.Fprintf(stdout, " — %s", s.Detail)
+		}
+		_, _ = fmt.Fprintln(stdout)
+	}
+	if err != nil {
+		return fmt.Errorf("%s: %v", resp.Address, err)
+	}
+	if resp.Error != "" {
+		return fmt.Errorf("%s: %s", resp.Address, resp.Error)
+	}
+	_, _ = fmt.Fprintf(stdout, "%s removed: backup=%v volume_kept=%v unlinked=%v\n",
+		resp.Address, resp.BackupDone, resp.VolumeKept, resp.Unlinked)
+	return nil
+}
+
 func runBackup(c *client, opts options, argv []string, stdout io.Writer) error {
 	if len(argv) == 0 {
 		var resp api.BackupList

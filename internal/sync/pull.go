@@ -289,22 +289,50 @@ func SyncOnce(ctx context.Context, store *Store, ledger *Ledger, fetch Fetcher, 
 	return nil
 }
 
+// PeerList resolves the current sync-peer list. The loop
+// and meshread pass a getter so a runtime config change
+// (PUT /peer/config, ADR 0016) takes effect on the next
+// tick with no restart; a plain slice still works (a
+// constant list).
+type PeerList interface {
+	Get() []string
+}
+
+// peersOf takes either a static []string or a live
+// PeerList getter. cmd/peer passes the peerconfig
+// Provider; tests and legacy callers pass a slice.
+func peersOf(peers any) []string {
+	switch v := peers.(type) {
+	case nil:
+		return nil
+	case []string:
+		return v
+	case PeerList:
+		return v.Get()
+	case func() []string:
+		return v()
+	default:
+		return nil
+	}
+}
+
 // Loop pulls from the configured peers immediately on start, then on
 // every tick, until ctx ends. A single goroutine owns the ledger, so
-// no locking is needed.
-func Loop(ctx context.Context, store *Store, ledger *Ledger, fetch Fetcher, peers []string, interval time.Duration) {
+// no locking is needed. peers may be a []string or a PeerList
+// getter (ADR 0016: live mutable config).
+func Loop(ctx context.Context, store *Store, ledger *Ledger, fetch Fetcher, peers any, interval time.Duration) {
 	LoopWith(ctx, store, ledger, fetch, peers, interval, nil)
 }
 
 // LoopWith is Loop with an optional invalidation bus: after every
 // sync round a stacks-topic event fires (the bus debounces, so a
 // burst of file writes becomes one event). The bus is nil-safe.
-func LoopWith(ctx context.Context, store *Store, ledger *Ledger, fetch Fetcher, peers []string, interval time.Duration, bus interface{ Publish(events.Topic) }) {
+func LoopWith(ctx context.Context, store *Store, ledger *Ledger, fetch Fetcher, peers any, interval time.Duration, bus interface{ Publish(events.Topic) }) {
 	if interval <= 0 {
 		interval = 30 * time.Second
 	}
 	syncAndPublish := func() {
-		_ = SyncOnce(ctx, store, ledger, fetch, peers)
+		_ = SyncOnce(ctx, store, ledger, fetch, peersOf(peers))
 		if bus != nil {
 			bus.Publish(events.TopicStacks)
 		}

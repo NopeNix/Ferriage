@@ -5,7 +5,7 @@
 > `.openhands/memory/`. Read order: this file → memory index →
 > `AGENTS.md`.
 
-**Updated:** 2026-11-22, session 032
+**Updated:** 2026-11-22, session 033
 **Where the work is:** Phases 0–2 done. Phase 1 (milestone, 1.1–1.6):
 peer+`/healthz`, state dir + adopt by labels, ADR 0001 manifest
 file-sync + identity, ADR 0002 snapshot export/import, health-gated
@@ -151,7 +151,7 @@ Layer 1 **6/0**; mesh tests 9/9; new light+dark baselines
 `ui-2026-11-22-mesh-status*.png` (ephemeral A+B+dead mesh,
 CDP). Dev stack rebuilt + redeployed at `fa6e734` (healthz
 ok, `/api/peer/mesh` live, screenshot verified on `:8435`).
-Next: **WP 5.2 #2 Mesh → Peer List**.
+Next: **WP 5.2 #2 Mesh → Peer List (UI)** — session 034: Nodes section deleted, Peer Performance placeholder under Mesh, Peer List table + Remove dialog (optional backup checkbox). Backend shipped session 033 (ADR 0016).
 **Sessions 026–027 — roadmap rewritten twice (no code):**
 026 made ROADMAP.md Phase 5 menu-point-first (5.0
 prerequisites → 5.1 cross-cutting → 5.2 pages → 5.3 gate);
@@ -191,6 +191,7 @@ smoke-probe container and the host `:18082` peer are gone.
 
 ## Session log
 
+- [033 — mutable config + remove](handover/2026-11-22-033-mutable-config-remove.md) — ADR 0016 accepted: .ferriage/peer.json + GET/PUT /peer/config (env=bootstrap, file wins, live swap) + POST /hosts/remove (SSH teardown, volume kept, optional backup); CLI + MCP 19→22; layer 1 6/0; live SSH round-trip; dev stack redeployed
 - [032 — WP 5.2.1 Mesh Status](handover/2026-11-22-032-mesh-status.md) — React Flow 13 + d3-force settled off-screen (force-directed physics); edges=sync relationships (fresh/stale/offline); node click→details; light+dark baselines; Layer 1 6/0, mesh tests 9/9; dev stack redeployed
 - [031 — WP 5.1 live+theme](handover/2026-11-22-031-wp51-live-theme.md) — useLiveTopic + SSE singleton + LiveIndicator (5s stale grace), zero Refresh buttons, Light/Dark/System theme; layer-3 CDP screenshots + light/dark baselines; Layer 1 6/0, web 51, layer 3 8/8
 - [030 — WP 5.0.3 meshread](handover/2026-11-22-030-wp503-meshread.md) — ADR 0015 GET /peer/mesh peer-side aggregation (peer-side decided); per-peer 3s timeout, dead peer = offline row; Layer 1 6/0, gen:check green (48)

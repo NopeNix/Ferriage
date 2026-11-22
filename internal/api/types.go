@@ -444,3 +444,46 @@ type PeerMeshResponse struct {
 	Self  PeerMeshSelf   `json:"self"`
 	Peers []PeerMeshPeer `json:"peers"`
 }
+
+// PeerConfig is the body of GET /peer/config and
+// PUT /peer/config (ADR 0016): the peer's live sync-peer
+// list plus which source is authoritative ("file" once
+// .ferriage/peer.json exists, "env" while FERRIAGE_PEER
+// seeds it).
+type PeerConfig struct {
+	SyncPeers []string `json:"sync_peers"`
+	Source    string   `json:"source"`
+}
+
+// PeerConfigSet is the body of PUT /peer/config.
+type PeerConfigSet struct {
+	SyncPeers []string `json:"sync_peers"`
+}
+
+// RemoveRequest is the body of POST /hosts/remove
+// (ADR 0016). Same key-only SSH auth as onboarding; the
+// key is kept in memory for one connection only. Backup
+// requests a node restic backup on the host peer before
+// teardown; PeerURL, when present in this peer's live
+// sync list, is dropped from the mesh config.
+type RemoveRequest struct {
+	Address    string `json:"address"`
+	User       string `json:"user,omitempty"`
+	PrivateKey string `json:"private_key"`
+	PeerURL    string `json:"peer_url,omitempty"`
+	Backup     bool   `json:"backup,omitempty"`
+}
+
+// RemoveResponse is the body of POST /hosts/remove. On
+// failure after partial progress the peer still returns
+// HTTP 502 with the partial result and a non-empty Error
+// (same rule as onboarding).
+type RemoveResponse struct {
+	Address    string        `json:"address"`
+	Removed    bool          `json:"removed"`
+	BackupDone bool          `json:"backup_done,omitempty"`
+	VolumeKept bool          `json:"volume_kept"`
+	Unlinked   bool          `json:"unlinked,omitempty"`
+	Steps      []OnboardStep `json:"steps"`
+	Error      string        `json:"error,omitempty"`
+}

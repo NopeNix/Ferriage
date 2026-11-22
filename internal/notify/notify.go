@@ -79,6 +79,9 @@ const (
 	// Backup events (ADR 0011).
 	EventBackupOK     Event = "backup.ok"
 	EventBackupFailed Event = "backup.failed"
+	// Host removal events (ADR 0016).
+	EventRemoveOK     Event = "remove.ok"
+	EventRemoveFailed Event = "remove.failed"
 )
 
 // message is one notification: an event, its subject (stack or

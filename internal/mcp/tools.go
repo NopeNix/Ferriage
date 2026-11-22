@@ -369,6 +369,80 @@ var tools = []tool{
 		},
 	},
 	{
+		Name:        "get_peer_config",
+		Description: "This peer's live sync-peer list and which source is authoritative (file .ferriage/peer.json once written, env FERRIAGE_PEER as bootstrap seed).",
+		ReadOnly:    true,
+		Properties:  map[string]any{},
+		Required:    nil,
+		build: func(args map[string]any) (string, string, []byte, error) {
+			return "GET", "/peer/config", nil, nil
+		},
+	},
+	{
+		Name:        "set_peer_config",
+		Description: "Replace this peer's sync-peer list (persisted to .ferriage/peer.json, takes effect on the next sync tick without a restart). Empty list makes this peer a single-peer mesh.",
+		ReadOnly:    false,
+		Properties: map[string]any{
+			"sync_peers": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Peer URLs (http://host:port)"},
+		},
+		Required: []string{"sync_peers"},
+		build: func(args map[string]any) (string, string, []byte, error) {
+			body := map[string]any{}
+			if raw, ok := args["sync_peers"]; ok {
+				arr, ok := raw.([]any)
+				if !ok {
+					return "", "", nil, fmt.Errorf("set_peer_config requires argument \"sync_peers\" (array of URLs)")
+				}
+				peers := make([]string, 0, len(arr))
+				for _, v := range arr {
+					str, _ := v.(string)
+					if str == "" {
+						return "", "", nil, fmt.Errorf("set_peer_config: sync_peers entries must be non-empty strings")
+					}
+					peers = append(peers, str)
+				}
+				body["sync_peers"] = peers
+			} else {
+				body["sync_peers"] = []string{}
+			}
+			return "PUT", "/peer/config", jsonBody(body), nil
+		},
+	},
+	{
+		Name:        "remove_host",
+		Description: "Remove a host: SSH in, optional node restic backup on the host peer first (aborts if it fails), then docker compose down — the state volume is always kept — and drop the host's URL from this peer's mesh config. Destructive across the mesh; never point this at a host that isn't yours.",
+		ReadOnly:    false,
+		Destructive: true,
+		Properties: map[string]any{
+			"address":     map[string]any{"type": "string", "description": "SSH address (host or host:port)"},
+			"user":        map[string]any{"type": "string", "description": "SSH user (default root)"},
+			"private_key": map[string]any{"type": "string", "description": "PEM-encoded SSH private key"},
+			"peer_url":    map[string]any{"type": "string", "description": "Removed peer's URL in this peer's sync list (optional; unlinks it from the mesh)"},
+			"backup":      map[string]any{"type": "boolean", "description": "Run a node backup on the host peer before teardown (optional)"},
+		},
+		Required: []string{"address", "private_key"},
+		build: func(args map[string]any) (string, string, []byte, error) {
+			address := stringArg(args, "address")
+			key := stringArg(args, "private_key")
+			if address == "" || key == "" {
+				return "", "", nil, fmt.Errorf("remove_host requires arguments \"address\" and \"private_key\"")
+			}
+			body := map[string]any{"address": address, "private_key": key}
+			if u := stringArg(args, "user"); u != "" {
+				body["user"] = u
+			}
+			if pu := stringArg(args, "peer_url"); pu != "" {
+				body["peer_url"] = pu
+			}
+			if b, ok := args["backup"]; ok {
+				if bv, _ := b.(bool); bv {
+					body["backup"] = true
+				}
+			}
+			return "POST", "/hosts/remove", jsonBody(body), nil
+		},
+	},
+	{
 		Name:        "list_backups",
 		Description: "List restic snapshots in this peer's backup repo (newest first): repo status, snapshot ids, times, tags. The repo password is never returned.",
 		ReadOnly:    true,

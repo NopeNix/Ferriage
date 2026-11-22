@@ -13,6 +13,7 @@
 //	GET  /peer                       peer identity (internal/sync)
 //	GET  /peer/mesh                  mesh aggregation: self + configured peers (internal/meshread, ADR 0015)
 //	GET  /peer/stats                 peer host performance snapshot (internal/peerstats, ADR 0014)
+//	GET|PUT /peer/config             mutable sync-peer list, file-backed (internal/peerconfig, ADR 0016)
 //	GET  /stacks                     adopted stacks (internal/stacks)
 //	POST /stacks/{name}/deploy       deploy + health gate (internal/deploy)
 //	GET  /stacks/{name}/services/{svc}/logs  tails (internal/logs)
@@ -23,6 +24,7 @@
 //	POST /stacks/{name}/export       snapshot out (internal/snapshot)
 //	POST /stacks/{name}/import       snapshot in (internal/snapshot)
 //	POST /hosts/onboard              SSH onboarding (internal/onboard, ADR 0006)
+//	POST /hosts/remove               SSH host removal + mesh unlink (internal/onboard, ADR 0016)
 //	GET  /notify, POST /notify/test  redacted Shoutrrr status/test (internal/notify, ADR 0007)
 //	GET  /audit                      audit log, newest first (internal/audit, ADR 0008)
 //	GET  /update                     auto-update reports (internal/update, ADR 0009)
@@ -115,6 +117,45 @@ const Document = `{
               }
             }
           }
+        }
+      }
+    },
+    "/peer/config": {
+      "get": {
+        "operationId": "getPeerConfig",
+        "summary": "This peer's live sync-peer list and which source is authoritative (ADR 0016)",
+        "responses": {
+          "200": {
+            "description": "Live sync-peer list",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/PeerConfig" }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "operationId": "setPeerConfig",
+        "summary": "Replace the sync-peer list (persisted to .ferriage/peer.json, live without restart; ADR 0016)",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/PeerConfigSet" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "New live config",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/PeerConfig" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" }
         }
       }
     },
@@ -355,6 +396,32 @@ const Document = `{
             "content": {
               "application/json": {
                 "schema": { "$ref": "#/components/schemas/OnboardResponse" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "502": { "$ref": "#/components/responses/UpstreamError" }
+        }
+      }
+    },
+    "/hosts/remove": {
+      "post": {
+        "operationId": "removeHost",
+        "summary": "Remove a host: optional node backup, SSH docker compose down (volume kept), unlink from this peer's mesh config (ADR 0016)",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/RemoveRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Host removed",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/RemoveResponse" }
               }
             }
           },
@@ -1207,6 +1274,45 @@ const Document = `{
         "properties": {
           "self": { "$ref": "#/components/schemas/PeerMeshSelf" },
           "peers": { "type": "array", "items": { "$ref": "#/components/schemas/PeerMeshPeer" } }
+        }
+      },
+      "PeerConfig": {
+        "type": "object",
+        "required": ["sync_peers", "source"],
+        "properties": {
+          "sync_peers": { "type": "array", "items": { "type": "string" } },
+          "source": { "type": "string" }
+        }
+      },
+      "PeerConfigSet": {
+        "type": "object",
+        "required": ["sync_peers"],
+        "properties": {
+          "sync_peers": { "type": "array", "items": { "type": "string" } }
+        }
+      },
+      "RemoveRequest": {
+        "type": "object",
+        "required": ["address", "private_key"],
+        "properties": {
+          "address": { "type": "string" },
+          "user": { "type": "string" },
+          "private_key": { "type": "string" },
+          "peer_url": { "type": "string" },
+          "backup": { "type": "boolean" }
+        }
+      },
+      "RemoveResponse": {
+        "type": "object",
+        "required": ["address", "removed", "volume_kept", "steps"],
+        "properties": {
+          "address": { "type": "string" },
+          "removed": { "type": "boolean" },
+          "backup_done": { "type": "boolean" },
+          "volume_kept": { "type": "boolean" },
+          "unlinked": { "type": "boolean" },
+          "steps": { "type": "array", "items": { "$ref": "#/components/schemas/OnboardStep" } },
+          "error": { "type": "string" }
         }
       },
       "PeerMeshSelf": {

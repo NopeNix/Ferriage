@@ -28,6 +28,7 @@ import (
 	"github.com/NopeNix/Ferriage/internal/meshread"
 	"github.com/NopeNix/Ferriage/internal/notify"
 	"github.com/NopeNix/Ferriage/internal/onboard"
+	"github.com/NopeNix/Ferriage/internal/peerconfig"
 	"github.com/NopeNix/Ferriage/internal/peerstats"
 	"github.com/NopeNix/Ferriage/internal/snapshot"
 	"github.com/NopeNix/Ferriage/internal/stacks"
@@ -67,7 +68,15 @@ func main() {
 	// never masquerades as an original (ADR 0012).
 	store.SetOrigins(ledger.Origins())
 
-	peers := splitPeers(os.Getenv("FERRIAGE_PEER"))
+	// Mutable peer config (ADR 0016): FERRIAGE_PEER is the
+	// bootstrap seed only — .ferriage/peer.json wins once it
+	// exists. The provider fans out to the sync loop and
+	// meshread as a live list, so PUT /peer/config needs
+	// no restart.
+	peerCfg, err := peerconfig.New(stateDir, splitPeers(os.Getenv("FERRIAGE_PEER")), "")
+	if err != nil {
+		log.Fatalf("peer config: %v", err)
+	}
 	// The URL new hosts pull mesh state from when they are
 	// onboarded through this peer (ADR 0001 pull, ADR 0006).
 	selfURL := os.Getenv("FERRIAGE_SELF_URL")
@@ -80,7 +89,7 @@ func main() {
 			syncInterval = d
 		}
 	}
-	if len(peers) > 0 {
+	if peers := peerCfg.Get(); len(peers) > 0 {
 		log.Printf("ferriage sync: pulling from %v every %s", peers, syncInterval)
 	}
 
@@ -111,7 +120,9 @@ func main() {
 	exec.Register(mux)
 	compose.RegisterWith(mux, stateDir, bus)
 	console.Register(mux)
-	onboard.RegisterWith(mux, stateDir, selfURL, notifier, bus)
+	onboardHandler := &onboard.Handler{StateDir: stateDir, SelfURL: selfURL, Notifier: notifier, Bus: bus, Config: peerCfg}
+	onboardHandler.RegisterHandler(mux)
+	peerconfig.RegisterWith(mux, peerCfg, bus)
 	notify.Register(mux, notifier)
 	// Restic backups (ADR 0011): repo in .ferriage/restic-repo,
 	// password env/file-only. Repo creation happens on first run;
@@ -167,9 +178,10 @@ func main() {
 	// starts. FERRIAGE_PEER_STATS_DISABLE=1.
 	// Multi-peer read layer (ADR 0015): GET /peer/mesh
 	// aggregates this peer's configured sync peers
-	// (FERRIAGE_PEER) on the request path, per-peer
-	// tolerant. No loop, no cache — derived live.
-	meshread.RegisterWith(mux, meshread.New(idn.ID(), peers))
+	// on the request path, per-peer tolerant. No loop,
+	// no cache — derived live. ADR 0016: the peer list
+	// is the live provider, not a frozen slice.
+	meshread.RegisterWith(mux, meshread.New(idn.ID(), peerCfg))
 
 	sampler := peerstats.New(bus)
 	peerstats.RegisterWith(mux, sampler)
@@ -200,10 +212,12 @@ func main() {
 		go sampler.Loop(ctx)
 	}
 
-	if len(peers) > 0 {
-		fetch := &sync.HTTPFetcher{Client: &http.Client{Timeout: 30 * time.Second}}
-		go sync.LoopWith(ctx, store, ledger, fetch, peers, syncInterval, bus)
-	}
+	// The sync loop reads the live peer list per tick
+	// (ADR 0016): a peer added via PUT /peer/config
+	// joins the mesh with no restart, one removed
+	// stops being probed on the next tick.
+	fetch := &sync.HTTPFetcher{Client: &http.Client{Timeout: 30 * time.Second}}
+	go sync.LoopWith(ctx, store, ledger, fetch, peerCfg, syncInterval, bus)
 
 	go updateMgr.Loop(ctx)
 

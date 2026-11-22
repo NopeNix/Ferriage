@@ -106,11 +106,18 @@ func (f *HTTPFetcher) GetManifest(ctx context.Context, base string) (*manifest, 
 	return &m, nil
 }
 
+// PeerList resolves the current sync-peer list (ADR
+// 0016: the peerconfig Provider, so GET /peer/mesh
+// reflects a PUT /peer/config on the next request).
+type PeerList interface {
+	Get() []string
+}
+
 // Aggregator probes the configured peers and renders the
 // PeerMeshResponse for GET /peer/mesh.
 type Aggregator struct {
 	Self    Self
-	Peers   []string // configured sync-peer URLs, verbatim (FERRIAGE_PEER)
+	Peers   any // []string or PeerList (ADR 0016 live config)
 	Fetch   Fetcher
 	Timeout time.Duration // per-peer probe budget; Timeout when zero
 	Now     func() time.Time
@@ -132,8 +139,22 @@ func (a *Aggregator) Aggregate(ctx context.Context) api.PeerMeshResponse {
 		fetch = &HTTPFetcher{Client: &http.Client{Timeout: timeout}}
 	}
 
-	syncPeers := a.Peers
-	if syncPeers == nil {
+	var syncPeers []string
+	switch v := a.Peers.(type) {
+	case nil:
+		syncPeers = []string{}
+	case []string:
+		syncPeers = v
+		if syncPeers == nil {
+			syncPeers = []string{}
+		}
+	case PeerList:
+		if l := v.Get(); l != nil {
+			syncPeers = l
+		} else {
+			syncPeers = []string{}
+		}
+	default:
 		syncPeers = []string{}
 	}
 	out := api.PeerMeshResponse{
@@ -229,8 +250,9 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request) {
 }
 
 // New returns an Aggregator for cmd/peer: the reporting
-// peer's identity and the configured sync-peer list.
-func New(peerID string, peers []string) *Aggregator {
+// peer's identity and the configured sync-peer list
+// ([]string or PeerList, ADR 0016 live config).
+func New(peerID string, peers any) *Aggregator {
 	return &Aggregator{
 		Self:    Self{PeerID: peerID, Version: version.Version, Commit: version.Commit},
 		Peers:   peers,

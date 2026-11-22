@@ -255,6 +255,15 @@ export interface OnboardRequest {
   port?: number;
 }
 
+export interface PeerConfig {
+  sync_peers: string[];
+  source: string;
+}
+
+export interface PeerConfigSet {
+  sync_peers: string[];
+}
+
 export interface PeerMeshSelf {
   peer_id: string;
   version: string;
@@ -301,6 +310,24 @@ export interface PeerStatsSample {
 export interface PeerStats {
   latest: PeerStatsSample;
   history: PeerStatsSample[];
+}
+
+export interface RemoveRequest {
+  address: string;
+  user?: string;
+  private_key: string;
+  peer_url?: string;
+  backup?: boolean;
+}
+
+export interface RemoveResponse {
+  address: string;
+  removed: boolean;
+  backup_done?: boolean;
+  volume_kept: boolean;
+  unlinked?: boolean;
+  steps: OnboardStep[];
+  error?: string;
 }
 
 export interface Stats {
