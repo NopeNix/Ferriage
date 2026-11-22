@@ -5,7 +5,7 @@
 > `.openhands/memory/`. Read order: this file → memory index →
 > `AGENTS.md`.
 
-**Updated:** 2026-11-22, session 024
+**Updated:** 2026-11-22, session 027
 **Where the work is:** Phases 0–2 done. Phase 1 (milestone, 1.1–1.6):
 peer+`/healthz`, state dir + adopt by labels, ADR 0001 manifest
 file-sync + identity, ADR 0002 snapshot export/import, health-gated
@@ -87,23 +87,28 @@ without a restic password, and surfaces update-policy
 errors. Layer 1 6/6; live-proved on a host peer + rebuilt
 dist. Dev compose stack still runs v0.1.0 images (rebuild
 operator-gated); baselines not regenerated (sign-off).
-**Session 024 — app shell (operator decision):** collapsible
-shadcn sidebar (`web/src/nav/`): Nodes / Stacks / Mesh / Settings
-IA, 5 wired leaves (Stacks, Nodes→OnboardHost, Audit, Defaults=
-Backup+Notify+Update stacked, About=peer `/peer` + BFF `/healthz`)
-and 3 placeholder leaves (Node Performance, Mesh Status, Peers).
-Web tests 27→44; unused shadcn files pruned; layer 3 now diffs
-the app-shell baseline. Full routine **67/0**. Dev UI redeployed
-from the rebuilt `ferriage-ui:skeleton` image; live at `:8435`.
+**Sessions 026–027 — roadmap rewritten twice (no code):**
+026 made ROADMAP.md Phase 5 menu-point-first (5.0
+prerequisites → 5.1 cross-cutting → 5.2 pages → 5.3 gate);
+027 applied the operator's raw menu input and rewrote it as
+**LLM-executable work packages** (goal → current state →
+tasks → open decisions → done). IA now: **Mesh first** —
+Mesh Status (visual, WP), Peer List (UI + normal peers,
+details + actions), Peer Performance (on-peer sampler via
+mesh); Nodes removed. Settings inversion: auto-update
+default per peer (UI), per-stack override; notifications
+UI-configurable (secrets line needs confirmation).
+Graph pick: **React Flow** (Cytoscape only if algorithms
+needed). Mesh-independence principle locks every package:
+read what the mesh knows, dead peer degrades its row only.
+New blocker WP 5.0.3 = multi-peer read layer (fan-out
+direction is the biggest open decision, rec: peer-side).
 **Still open:** the ship itself — first tag e.g. `v0.1.0`, needs
 operator confirmation + `docker login` (Docker Hub
 `nopenix/ferriage` still 404, CI needs `DOCKERHUB_*` secrets).
-**Next session:** Phase 4 ship — confirm the tag, then
-`scripts/release.sh <tag>` (or push `v*` tag for CI) → verify
-`nopenix/ferriage:<tag>` + `ferriage-ui:<tag>`. (v0.1.0 is
-already tagged locally — confirm whether the ship is done or
-still pending.) Or wire a placeholder leaf (Mesh Peers needs the
-UI to consume `GET /sync/manifest` — no API change).
+Ship happens only via the 5.3 gate: full routine green +
+both theme baselines signed off, then tag → release → push
+images on explicit confirmation.
 **Dev host:** home box (prototyping). **Prod:** VPS + LAN hosts —
 never test mesh/agent changes against them without confirmation.
 Dev ports on this box: peer 18080, BFF 19080, Dex 18081 (8080 is
@@ -121,6 +126,9 @@ smoke-probe container and the host `:18082` peer are gone.
 
 ## Session log
 
+- [027 — operator input](handover/2026-11-22-027-v010-operator-input.md) — operator raw menu input → LLM work packages (Mesh-first IA, React Flow rec, per-peer defaults + UI notifications, WP 5.0.3 multi-peer layer, mesh-independence principle)
+- [026 — menu roadmap](handover/2026-11-22-026-v010-menu-roadmap.md) — Phase 5 reworked menu-point by menu-point (5.0 prerequisites → 5.1 cross-cutting → 5.2 pages 1–7 → 5.3 gate)
+- [025 — v0.1.0 roadmap](handover/2026-11-22-025-v010-roadmap.md) — Phase 5: SSE push + zero refresh buttons + on-peer perf sampler; Nodes→Peers; theme System-default; foundation→theme→menus→ship gate order
 - [024 — app shell](handover/2026-11-22-024-app-shell.md) — collapsible sidebar nav (5 wired + 3 placeholder leaves), About page, web 27→44 tests, layer-3 app-shell baseline; full routine 67/0
 - [023 — adopted-stack 409](handover/2026-11-21-023-adopted-stack-409.md) — adopted stacks 409 (import first) instead of misleading 404; origin field; UI gates adopt/backup/update errors; layer 1 6/6, live-proved
 - [022 — dev reverse proxy](handover/2026-11-21-022-dev-reverse-proxy.md) — ferriage-nbg.sec.nopenix.de → UI :8435 wired; host procs died, moved to Docker compose (unless-stopped)

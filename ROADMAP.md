@@ -84,10 +84,408 @@ its volume, healthy on arrival. Record host + URL in `HANDOVER.md`.
 8. **Backup/restore polish** — incremental restic snapshots,
    retention, node-level disaster recovery
 
+## Phase 5 — v0.1.0 polish (decided 2026-11-22, sessions 025–027)
+
+The last work before the operator-gated Phase-4 ship.
+Worked **menu point by menu point**, one session per point:
+shape with the operator → code → live screenshot vs
+baseline → sign-off. **Audience: any LLM picking up a work
+package cold.** Each work package below is self-contained —
+goal, current state (what the code does today), concrete
+tasks, explicit open decisions (with the recommendation to
+confirm in-session per AGENTS.md §7), and a done criterion.
+If a detail seems unclear, ask the operator (one question
+per turn, AGENTS.md §7) — do not guess at wire formats,
+naming, or IA.
+
+> **How to read this phase.** 5.0 = two shared backend
+> prerequisites several menu points need. 5.1 = the live
+> layer + theme that every page inherits. 5.2 = the menu
+> points themselves, in work order. 5.3 = ship gate.
+
+### Phase 5.0 — Shared backend prerequisites
+
+Two new peer endpoints. Wire formats need an ADR
+(docs/decisions/) *before* implementation, per AGENTS.md §7.
+
+#### WP 5.0.1 — Peer event bus (SSE)
+
+- **Goal:** `GET /events` on the peer pushes invalidation
+  signals to the UI. Events are *signals* (`topic` + `rev`),
+  not payloads — the UI refetches the affected resource.
+  Correctness never depends on delivery: SSE reconnect
+  (`Last-Event-ID`/revision) → full resync; 60s full-refetch
+  safety net per page.
+- **Topics:** `stacks` (state-dir writes, adopt/deploy/
+  import), `audit` (mutation middleware), `backup`,
+  `update`, `notify`, `peerstats`.
+- **Current state:** no endpoint exists. The UI talks to
+  the BFF (`web/bff/index.mjs`), which proxies `/api/*` to
+  the peer. SSE rides the streaming `proxyApi` fetch path
+  (no upgrade/pipe needed — unlike the WS console, which
+  uses `proxyWsUpgrade`); OIDC gate is free via same-origin
+  EventSource + cookies.
+- **Tasks:** pub/sub bus in the peer (subscribe/publish,
+  non-blocking publish, per-subscriber backpressure rule);
+  `GET /events` SSE handler; publish points listed above;
+  BFF passthrough if needed; Go tests (publish → subscriber
+  receives; reconnect/resync; slow-subscriber behaviour);
+  OpenAPI drift test green.
+- **Open decisions:** ADR for the envelope shape (topic,
+  rev source: per-topic monotonic counter vs wall-clock?);
+  per-topic rate limiting/debounce (e.g. disk writes during
+  sync → how often does `stacks` fire?).
+- **Done when:** CLI-driven stack change appears in the
+  browser with no click; reconnect test passes.
+
+#### WP 5.0.2 — Peer performance sampler
+
+- **Goal:** `GET /peer/stats` — current-peer performance
+  snapshot, sampled *on the peer*, served from cache, never
+  per-request. Emits `peerstats` topic (WP 5.0.1).
+- **Design (decided):** sampler goroutine, 5s tick, one
+  aggregated Docker `Info` + `/proc` read (CPU delta, mem,
+  disk, container count, load, IO) into an in-memory ring
+  buffer (~60 samples = 5 minutes). This is the "fast, not
+  slow" answer: sample once, serve many. *Never* query
+  Docker per UI request; never read remote peers' stats
+  over HTTP (see "mesh independence" §5.2 intro).
+- **Tasks:** sampler + ring buffer; `GET /peer/stats`
+  (latest snapshot + history window); Go tests (delta math,
+  no-daemon behaviour — zero/empty, not 500).
+- **Open decisions:** exact metric set + units (ask the
+  operator: CPU %, mem, disk used/total, IO net/disk?,
+  container count, load average, uptime — and the wire
+  shape); ADR for the wire format (new `/peer/stats`).
+- **Done when:** `curl /peer/stats` returns a full snapshot
+  with no daemon call on the request path; history buffer
+  fills within ~5 min.
+
+#### WP 5.0.3 — Multi-peer read layer (blocks Peers + Topology)
+
+- **Goal:** let one UI instance see *all* mesh peers —
+  including UI peers — honestly. *Only* aggregate what the
+  mesh already knows; never fan out synchronous HTTP calls
+  that a dead peer can stall (mesh independence §5.2 intro).
+- **Current state (the blocker):** `GET /sync/manifest` and
+  `GET /peer` return *only the local peer's* data. Mesh
+  config is env-only (`FERRIAGE_PEER` list of peer URLs for
+  pull-sync). The UI container is a mesh participant today
+  only by convention (BFF proxies to one peer; it holds no
+  state of its own).
+- **Tasks:** a peer endpoint that reports *configuration +
+  last-known mesh view*: configured peer URLs, per-peer
+  reachable status, last successful sync pull (time, peer,
+  entries), the peer's own identity. The UI aggregates from
+  the peers it is *configured* to reach, within a per-peer
+  timeout, rendering each peer independently (per-peer
+  tolerance, ADR 0012). UI peers are marked as UI peers in
+  the payload (a UI peer that has no state dir reports as a
+  UI participant, not a stack host).
+- **Open decisions (must be settled with the operator in-
+  session — this is the biggest single item in the
+  roadmap):** (a) peer-to-peer stat/discovery fan-out (peer
+  asks its configured peers, aggregates, serves one response)
+  vs (b) UI-side fan-out (UI asks the peers it knows about).
+  Recommendation: (a) — one HTTP hop, consistent error
+  semantics, matches "every peer manages itself". Either
+  way: per-peer timeout + per-peer error rows, never a
+  whole-page failure on one dead peer.
+- **Done when:** two peers in the dev stack + one dead peer
+  → Peers page shows both live rows + one offline row, page
+  itself never errors on the dead one.
+
+### Phase 5.1 — Cross-cutting: live layer + theme
+
+Applies to **every** menu point; done once, inherited
+everywhere.
+
+**Live, no refresh buttons.** Goal: zero Refresh buttons
+(6 today: header, About, Backup, Audit, Update, Logs — all
+deleted). One `useLiveTopic(topic, refetch)` hook; mutations
+refetch immediately after success; reconnect → resync all.
+User is told: header **"● Live · updated Xs ago"** + stale
+banner when the stream dies (dead peer degrades to "offline
+in UI", never "management dead"). Error-state *retry*
+buttons stay (recovery ≠ refresh). Logs/console/stats keep
+their existing live streams (documented exception: streams,
+not state).
+
+**Theme.** Light/Dark/System in the header, System default,
+localStorage only (presentation pref — never mesh state,
+never synced), inline `index.html` script against flash,
+Tailwind v4 `@custom-variant dark`, Monaco follows the
+switch, dark baselines added.
+
+**Done when:** `grep RefreshCw web/src` = 0 outside tests;
+`scripts/test.sh --fast` green; theme switcher live.
+
+### Phase 5.2 — Menu points, one by one
+
+Worked in this order. **Mesh independence (non-negotiable,
+applies to every work package here):** the mesh construct
+must always work with no direct dependencies. Peers join,
+sync, and leave without any peer or UI container being a
+dependency of any other. Where the UI needs cross-peer
+data (Peer List, Topology, Peer Performance), it reads what
+the *mesh itself* already knows (manifests, cached
+samplers, last-seen) — data flows peer→UI through existing
+channels, and a peer that is down degrades its own row to
+"offline", never the page. No work package may introduce a
+new synchronous fan-out that hangs on a dead peer.
+
+#### 1. Mesh → Mesh Status (visual topology)
+
+- **Goal:** a visual representation of the mesh and its
+  connections between peers — a zoomable, panable map. Nodes
+  = peers (including UI peers), edges = sync relationships,
+  node badges = status/freshness.
+- **Current state:** no page exists (placeholder). No
+  graph component in the tree today.
+- **Tasks:** pick a library (suggestion below — confirm in-
+  session); build `MeshTopology` in `web/src/nav/`: nodes
+  from WP 5.0.3 aggregation (self + peers), edges from
+  configured `FERRIAGE_PEER` relationships, status colour
+  from manifest freshness; zoom/pan controls; node click →
+  Peer List detail; component tests (pure: node/edge builder
+  from a fixture payload).
+- **Library suggestion (do not reinvent the wheel):**
+  **React Flow (`@xyflow/react`)** — the shadcn-adjacent
+  default, declarative React API, built-in zoom/pan/minimap,
+  mature, MIT. Fits "<500 nodes" trivially. Alternatives:
+  **Cytoscape.js** (strongest if graph *algorithms* —
+  layout search, path finding — matter; heavier imperative
+  API), **Sigma.js + Graphology** (WebGL, only if the graph
+  must scale to thousands of nodes). Have the operator
+  confirm React Flow in-session; note the bundle-size impact
+  on the UI image.
+- **Open decisions:** layout mode (force-directed live
+  physics vs static ring/radial? — for a handful of peers a
+  static radial layout is calmer and cheaper);
+  click-through target (Peer List?); what an edge means
+  (configured pull direction A→B? manifest freshness? both?);
+  legend + offline styling.
+- **Done when:** layout is deterministic for a fixture
+  (same payload → same positions), screenshot baseline
+  signed off, offline peer renders greyed with "offline".
+
+#### 2. Mesh → Peer List (was Nodes/Peers placeholder)
+
+- **Goal:** a list of *all* peers — UI peers and normal
+  peers — with details and action buttons (add, remove,
+  onboard, inspect).
+- **Current state:** the old "Nodes" page shows *only* the
+  `OnboardHost` form — there is no peer list at all. The UI
+  never consumes `GET /sync/manifest`.
+- **Tasks (`web/src/nav/` + client):** new table (peer_id,
+  type: ui/peer, version, state-dir entries, last sync,
+  last-seen, status) from WP 5.0.3; self badge; onboard form
+  as the "add a peer" action on this page; action buttons
+  per row (inspect → About-ish detail, remove); empty
+  state (single-peer mesh: "only this peer — add a peer to
+  form a mesh"); live topic: `stacks` (manifest freshness).
+- **Open decisions:** peer naming (free-form name stored
+  where — localStorage? peer state dir? ask); remove-a-peer
+  semantics (config change vs ledger tombstone? — probably
+  config-only + honest copy); TOFU known-hosts list
+  (`.ferriage/known_hosts` has no API reader — add one?);
+  onboarding progress: synchronous form today (`POST
+  /hosts/onboard` blocks) — keep synchronous for v0.1.0 or
+  job/poll?
+- **Done when:** single-peer and two-peer+one-dead cases
+  screenshot-verified; web tests for empty/offline rows.
+
+#### 3. Mesh → Peer Performance
+
+- **Goal:** peer performance data — IO, CPU, memory, disk,
+  container count, load — captured *on the peer itself* and
+  read "via the mesh", displayed fast (WP 5.0.2).
+- **Current state:** only per-stack `StatsPanel` exists
+  (polls per stack). No peer-level endpoint (WP 5.0.2 is
+  the prerequisite).
+- **Tasks:** page renders `GET /peer/stats` current snapshot
+  + sparkline history from the sampler ring buffer; peer
+  picker (current peer vs all peers — needs WP 5.0.3
+  read-through, live topic `peerstats`); gauges/cards for
+  CPU, mem, disk, IO; web tests.
+- **Open decisions:** per-peer or current-peer-first? (only
+  current-peer data is cheap and honest in v0.1.0); history
+  retention display (5 min ring vs longer?); alert thresholds
+  (colour only, or Shoutrrr event on sustained high CPU —
+  probably v0.2.0, ask).
+- **Done when:** numbers update live without reload (SSE
+  topic), first-load-before-sampler is an honest "collecting
+ …" state, baseline signed off.
+
+#### 4. Stacks (list)
+
+- **Goal:** all stacks *in the mesh*, as a list with filters
+  and useful columns. Columns/spaces to be worked out with
+  the operator in-session (proposal below, not locked).
+- **Current state:** `StackCard` grid (name, running/total,
+  compose path, per-service rows) in `App.tsx`; adopted badge
+  (session 023). No filters, no per-stack actions on the
+  card, no multi-peer aggregation.
+- **Tasks:** convert grid → table/list with columns (proposal:
+  name · origin [state/adopted] · health running/total ·
+  per-service status dots · image tags · last deploy/update
+  · peer/host); text filter + origin/health filter chips;
+  sort by name/status; row click → StackDetail; live topic:
+  `stacks`.
+- **Open decisions (work out together, per operator):** the
+  exact column set (propose: name, health, services count,
+  origin, images, peer, last event — pick in-session); does
+  "in the mesh" mean *aggregate across peers* (needs
+  WP 5.0.3 read-through — same blocker as Peer List) or
+  current-peer only for v0.1.0? Recommendation: current-
+  peer table now, peer column added when WP 5.0.3 lands.
+- **Open for later (not v0.1.0):** create/delete/rename
+  stack flows, stack-level start/stop, import wizard outside
+  detail, "move stack with volume to another peer" as one
+  UI operation (backend exists via export/import).
+
+#### 5. Stack detail (drill-down, not a menu entry)
+
+- **Goal:** per-stack workbench — services with status,
+  per-service restart/stop/console/logs, compose editor,
+  deploy/export/import.
+- **Current state:** `StackDetail.tsx` renders
+  `ServiceTools` for *every* service stacked inline (own
+  Logs/Exec/Console buttons each — unusable for >2
+  services), plus `StatsPanel`, `ComposeEditor`,
+  deploy/export/import. Monaco `path` can collide across
+  stacks (`compose-${stack}.yaml`).
+- **Tasks:** tabbed per-service tools (service tabs → one
+  Logs/Exec/Console at a time); unique Monaco model path
+  per stack; deploy-after-save affordance in the editor;
+  logs follow/tail toggle + auto-scroll + stream filter;
+  deploy result section that clears/replaces honestly.
+- **Open decisions:** service lifecycle actions need a new
+  backend endpoint (`POST /stacks/{name}/services/{svc}/
+  restart|stop|start` — does not exist today; Docker
+  restart = ContainerRestart on the daemon, check existing
+  deploy code paths first); keep one-shot exec *and* WS
+  console, or merge? (recommendation: keep both — exec is
+  scripted one-shot, console is interactive; label them as
+  such); tabs vs accordion for services.
+- **Done when:** a 3-service stack screenshot shows one
+  service's tools at a time; per-service restart/stop
+  round-trip verified live; baseline signed off.
+
+#### 6. Settings → Defaults (Backup + Notifications + Auto-Update)
+
+- **Goal (rewritten by the operator, session 027):**
+  auto-update **default is set per peer** in the UI
+  (today it is env-only `FERRIAGE_UPDATE_*` + `update.json`,
+  default `poll`); the **per-stack setting under Settings
+  → Stacks settings *overrides* the peer default**. The
+  page stays stacked (Backup + Notifications + Auto-Update),
+  not split into separate menu entries. *Rename note: the
+  operator's "stacks → stacksettings" override lives here as
+  the existing per-stack policy toggle — clarify the exact
+  name in-session.*
+- **Current state:** Backup card: node backup + prune ✓,
+  snapshot list ✓ — but **restore (`api.restoreBackup`)
+  has zero UI**, per-stack backup exists in the API and
+  only node backup is exposed. Notify card: read-only
+  (env-only per ADR 0007, decided). Update card: per-stack
+  poll/auto toggle + status ✓ — but `checkUpdate` /
+  `runUpdate` client fns are unused in UI.
+- **Tasks:**
+  - *Notifications — fully UI-configurable:* new peer
+    endpoints to read/write notification config (channel
+    list, per-event switches) persisted in the peer state
+    dir (`.ferriage/`, same pattern as `update.json`);
+    **secrets stay env-only** — UI edits names/types/
+    switches, URLs/secrets still come from env (ADR 0007
+    spirit survives; ask the operator to confirm this line).
+    UI: channel list editor, per-event toggles
+    (deploy, onboard, update.*, backup), test-send per
+    channel. `notify` topic.
+  - *Auto-update — per-peer default + per-stack override:*
+    new `GET/PUT /update/defaults` (default policy, default
+    interval); effective policy = stack override ?
+    peer default (today: stack override ? env default ?
+    poll). Reuse the `update.json` file-backend pattern;
+    audited via existing middleware. UI: Defaults card gets
+    the peer-default form; per-stack rows keep their
+    override toggle (clear vs explicit — the "clear" state
+    means "inherit from peer", already supported by
+    `setPolicy` empty path — verify in-session).
+  - *Backup:* restore UI (per-stack snapshot chip + node
+    restore with health-gated result display), per-stack
+    backup button, retention value surfaced (prune is
+    hardcoded keep-7 today — expose or at least print it).
+- **Open decisions:** notification secrets line (above);
+  auto-update default values (poll/24h today — keep?);
+  restore confirmation UX (destructive — confirm dialog
+  wording is operator-visible, ask before finalising copy).
+- **Done when:** notification config change via UI survives
+  peer restart and shows in `GET /notify`; per-peer update
+  default change flips effective policy of a stack with no
+  override; restore round-trip health-gated live; baseline
+  signed off. Live topics: `backup`, `notify`, `update`.
+
+#### 7. Audit Log
+
+- **Goal:** who did what, when — filterable, paginated,
+  exportable.
+- **Current state:** filters (actor/action) ✓ but fire per
+  keystroke; hard limit 50, no offset; `GET /audit`
+  already supports `since` and the UI never sends it; error
+  state has no retry; no export.
+- **Tasks:** debounced filters; time filter (`since` + named
+  ranges); pagination (limit/offset — needs an API change,
+  verify server supports offset before promising it); error
+  retry button; export button (download JSONL from the
+  existing API — verify shape in-session). Live topic:
+  `audit`.
+- **Open decisions:** pagination vs "load more" vs infinite
+  scroll? Export format (JSONL download vs copy-to-clipboard)?
+- **Done when:** keystroke filter = ≤1 request/300ms;
+  paginated navigation works against a >50-entry fixture;
+  baseline signed off.
+
+#### 8. About (Settings sub-leaf)
+
+- **Goal:** build + deployment identity, honest about what
+  it is.
+- **Current state:** peer id/version/commit (`GET /peer`)
+  + BFF version/commit + signed-in `sub` (session 024);
+  data arrives via App-level `load()` — after 5.1 it must
+  come from its own refetch.
+- **Tasks:** own refetch on mount; add honest dev-mode
+  badge when BFF auth is off; confirm what else is cheap
+  and useful (state dir path? mesh peer count from WP
+  5.0.3? `FERRIAGE_PEER` configured list?).
+- **Open decisions:** keep it lean (identity + liveness) or
+  become the deployment-facts page? (recommendation: lean
+  for v0.1.0 — facts belong on Peers/Topology pages anyway).
+- **Done when:** page renders correctly with the peer down
+  (honest offline state, no App-level coupling); baseline
+  signed off.
+
+**Non-goals for every package above (CONCEPT):** no RBAC,
+no new DB, no built-in reverse proxy, no new dependency
+without operator sign-off (the graph library is the one
+exception, confirmed in the Mesh Status session). State/
+wire changes need an ADR (AGENTS.md §7).
+
+### Phase 5.3 — Ship gate
+
+- Full routine `scripts/test.sh` green (67/0 was the Phase-4
+  bar; it only grows), both theme baselines committed and
+  signed off.
+- **Then stop.** Phase 4 ship (tag → release → push images)
+  happens only on explicit operator confirmation (AGENTS.md
+  §6). No new features after this point — a change request
+  becomes a v0.2.0 item.
+
 ## Phase 4 — Ship (only when user says so)
 
 Tag → release → push image (AGENTS.md §6). Never push/tag/release
-without explicit confirmation.
+without explicit confirmation. Reached only via the Phase 5.3
+gate.
 
 ## Record-keeping (minimum viable)
 
