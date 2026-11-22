@@ -1,0 +1,297 @@
+package meshread
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/NopeNix/Ferriage/internal/api"
+)
+
+// fakeFetcher is an in-memory Fetcher: peers maps base URL
+// to a canned outcome. A nil map value means "dead peer"
+// (GetPeer fails). It records which bases were probed.
+type fakeFetcher struct {
+	mu     sync.Mutex
+	probed []string
+	peers  map[string]*fakePeer
+}
+
+type fakePeer struct {
+	peerID    string
+	version   string
+	commit    string
+	sizes     []int64
+	generated string
+	peerErr   error
+	manErr    error
+	delay     time.Duration
+}
+
+func (f *fakeFetcher) record(base string) {
+	f.mu.Lock()
+	f.probed = append(f.probed, base)
+	f.mu.Unlock()
+}
+
+func (f *fakeFetcher) GetPeer(ctx context.Context, base string) (*api.PeerResponse, error) {
+	f.record(base + "/peer")
+	p := f.peers[base]
+	if p == nil || p.peerErr != nil {
+		if p != nil && p.peerErr != nil {
+			return nil, p.peerErr
+		}
+		return nil, fmt.Errorf("peer %s: dial tcp 127.0.0.1:1: connect: connection refused", base)
+	}
+	if p.delay > 0 {
+		select {
+		case <-time.After(p.delay):
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	return &api.PeerResponse{PeerID: p.peerID, Version: p.version, Commit: p.commit}, nil
+}
+
+func (f *fakeFetcher) GetManifest(ctx context.Context, base string) (*manifest, error) {
+	f.record(base + "/manifest")
+	p := f.peers[base]
+	if p == nil || p.manErr != nil {
+		if p != nil && p.manErr != nil {
+			return nil, p.manErr
+		}
+		return nil, fmt.Errorf("manifest %s: connection refused", base)
+	}
+	m := &manifest{PeerID: p.peerID}
+	for _, s := range p.sizes {
+		m.Entries = append(m.Entries, struct {
+			Size int64 `json:"size"`
+		}{Size: s})
+	}
+	if p.generated != "" {
+		if t, err := time.Parse(time.RFC3339, p.generated); err == nil {
+			m.GeneratedAt = t
+		}
+	}
+	return m, nil
+}
+
+func TestAggregateTwoLivePeers(t *testing.T) {
+	now := time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC)
+	f := &fakeFetcher{peers: map[string]*fakePeer{
+		"http://b:8080": {peerID: "peer-b", version: "v1", commit: "abc", sizes: []int64{10, 20, 5}, generated: "2026-11-22T11:59:00Z"},
+		"http://c:8080": {peerID: "peer-c", version: "v2", commit: "def", sizes: []int64{100}, generated: "2026-11-22T11:58:00Z"},
+	}}
+	agg := &Aggregator{
+		Self:  Self{PeerID: "peer-a", Version: "dev", Commit: "2fb942d"},
+		Peers: []string{"http://b:8080", "http://c:8080"},
+		Fetch: f,
+		Now:   func() time.Time { return now },
+	}
+	resp := agg.Aggregate(context.Background())
+
+	if resp.Self.PeerID != "peer-a" || resp.Self.Version != "dev" || resp.Self.Commit != "2fb942d" {
+		t.Fatalf("self = %+v", resp.Self)
+	}
+	if len(resp.Self.SyncPeers) != 2 || resp.Self.SyncPeers[0] != "http://b:8080" {
+		t.Fatalf("sync_peers = %v", resp.Self.SyncPeers)
+	}
+	if len(resp.Peers) != 2 {
+		t.Fatalf("peers = %d rows, want 2", len(resp.Peers))
+	}
+	b := resp.Peers[0]
+	if !b.Reachable || b.PeerID != "peer-b" || b.Version != "v1" || b.Commit != "abc" {
+		t.Fatalf("B row = %+v", b)
+	}
+	if b.Entries != 3 || b.EntriesTotalBytes != 35 {
+		t.Fatalf("B entries = %d, bytes = %d; want 3/35", b.Entries, b.EntriesTotalBytes)
+	}
+	if b.GeneratedAt != "2026-11-22T11:59:00Z" {
+		t.Fatalf("B generated_at = %q", b.GeneratedAt)
+	}
+	if b.LastSeen != "2026-11-22T12:00:00Z" {
+		t.Fatalf("B last_seen = %q", b.LastSeen)
+	}
+	if b.IsUI {
+		t.Fatal("B is_ui must be false in v0.1.0")
+	}
+	c := resp.Peers[1]
+	if !c.Reachable || c.PeerID != "peer-c" || c.Entries != 1 || c.EntriesTotalBytes != 100 {
+		t.Fatalf("C row = %+v", c)
+	}
+}
+
+func TestAggregateDeadPeerDegradesRowOnly(t *testing.T) {
+	f := &fakeFetcher{peers: map[string]*fakePeer{
+		"http://b:8080":    {peerID: "peer-b", version: "v1", commit: "abc", sizes: []int64{7}},
+		"http://dead:8080": nil,
+	}}
+	agg := &Aggregator{
+		Self:  Self{PeerID: "peer-a", Version: "dev", Commit: "x"},
+		Peers: []string{"http://b:8080", "http://dead:8080"},
+		Fetch: f,
+	}
+	resp := agg.Aggregate(context.Background())
+	if len(resp.Peers) != 2 {
+		t.Fatalf("peers = %d, want 2", len(resp.Peers))
+	}
+	if !resp.Peers[0].Reachable {
+		t.Fatalf("live peer degraded: %+v", resp.Peers[0])
+	}
+	dead := resp.Peers[1]
+	if dead.Reachable {
+		t.Fatalf("dead peer reachable: %+v", dead)
+	}
+	if dead.Error == "" {
+		t.Fatal("dead peer must carry an error string")
+	}
+	// No identity fields leak into a dead row.
+	if dead.PeerID != "" || dead.Entries != 0 {
+		t.Fatalf("dead row leaked identity: %+v", dead)
+	}
+}
+
+func TestAggregateSinglePeerMesh(t *testing.T) {
+	agg := &Aggregator{
+		Self:  Self{PeerID: "peer-a", Version: "dev", Commit: "x"},
+		Peers: nil,
+		Fetch: &fakeFetcher{peers: map[string]*fakePeer{}},
+	}
+	resp := agg.Aggregate(context.Background())
+	if resp.Peers == nil {
+		t.Fatal("peers must be [] not null (UI empty state)")
+	}
+	if len(resp.Peers) != 0 {
+		t.Fatalf("peers = %v, want []", resp.Peers)
+	}
+	if resp.Self.SyncPeers == nil || len(resp.Self.SyncPeers) != 0 {
+		t.Fatalf("sync_peers = %v, want []", resp.Self.SyncPeers)
+	}
+}
+
+func TestAggregateManifestFailureDegradesRow(t *testing.T) {
+	f := &fakeFetcher{peers: map[string]*fakePeer{
+		"http://b:8080": {peerID: "peer-b", version: "v1", commit: "abc", manErr: fmt.Errorf("manifest http://b:8080: 503 Service Unavailable")},
+	}}
+	agg := &Aggregator{Self: Self{PeerID: "peer-a"}, Peers: []string{"http://b:8080"}, Fetch: f}
+	resp := agg.Aggregate(context.Background())
+	if resp.Peers[0].Reachable {
+		t.Fatalf("manifest failure must degrade row: %+v", resp.Peers[0])
+	}
+	if !strings.Contains(resp.Peers[0].Error, "503") {
+		t.Fatalf("error = %q, want it to mention 503", resp.Peers[0].Error)
+	}
+}
+
+func TestAggregatePerPeerTimeout(t *testing.T) {
+	f := &fakeFetcher{peers: map[string]*fakePeer{
+		"http://slow:8080": {peerID: "peer-slow", delay: 5 * time.Second},
+	}}
+	agg := &Aggregator{
+		Self:    Self{PeerID: "peer-a"},
+		Peers:   []string{"http://slow:8080"},
+		Fetch:   f,
+		Timeout: 100 * time.Millisecond,
+	}
+	start := time.Now()
+	resp := agg.Aggregate(context.Background())
+	elapsed := time.Since(start)
+	if resp.Peers[0].Reachable {
+		t.Fatalf("slow peer must time out: %+v", resp.Peers[0])
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("probe took %s, want bounded by the 100ms timeout", elapsed)
+	}
+}
+
+func TestHandlerServes200WithDeadPeer(t *testing.T) {
+	f := &fakeFetcher{peers: map[string]*fakePeer{
+		"http://b:8080":    {peerID: "peer-b", version: "v1", commit: "abc", sizes: []int64{1}},
+		"http://dead:8080": nil,
+	}}
+	mux := http.NewServeMux()
+	RegisterWith(mux, &Aggregator{
+		Self:  Self{PeerID: "peer-a", Version: "dev", Commit: "x"},
+		Peers: []string{"http://b:8080", "http://dead:8080"},
+		Fetch: f,
+	})
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/peer/mesh", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200 (a dead peer is a row, not an error)", rec.Code)
+	}
+	var resp api.PeerMeshResponse
+	if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(resp.Peers) != 2 || !resp.Peers[0].Reachable || resp.Peers[1].Reachable {
+		t.Fatalf("resp = %+v", resp)
+	}
+}
+
+func TestHTTPFetcherAgainstRealServers(t *testing.T) {
+	// Two httptest servers stand in for real peers: one
+	// healthy, serving /peer + /sync/manifest; one 500s on
+	// /sync/manifest (so the row degrades, not the page).
+	healthy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/peer":
+			_ = json.NewEncoder(w).Encode(api.PeerResponse{PeerID: "peer-b", Version: "v9", Commit: "zzz"})
+		case "/sync/manifest":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"peer_id":      "peer-b",
+				"generated_at": "2026-11-22T11:59:00Z",
+				"entries": []map[string]any{
+					{"path": "a/compose.yaml", "sha256": "aa", "size": 42, "mtime": "2026-11-22T11:00:00Z", "updated_at": "2026-11-22T11:00:00Z", "peer_id": "peer-b"},
+					{"path": "b/compose.yaml", "sha256": "bb", "size": 8, "mtime": "2026-11-22T11:00:00Z", "updated_at": "2026-11-22T11:00:00Z", "peer_id": "peer-b"},
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer healthy.Close()
+	broken := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/peer" {
+			_ = json.NewEncoder(w).Encode(api.PeerResponse{PeerID: "peer-c", Version: "v9", Commit: "yyy"})
+			return
+		}
+		http.Error(w, "boom", http.StatusInternalServerError)
+	}))
+	defer broken.Close()
+
+	agg := &Aggregator{
+		Self:  Self{PeerID: "peer-a", Version: "dev", Commit: "x"},
+		Peers: []string{healthy.URL, broken.URL},
+	}
+	resp := agg.Aggregate(context.Background())
+	if len(resp.Peers) != 2 {
+		t.Fatalf("peers = %d, want 2", len(resp.Peers))
+	}
+	h := resp.Peers[0]
+	if !h.Reachable || h.PeerID != "peer-b" || h.Entries != 2 || h.EntriesTotalBytes != 50 {
+		t.Fatalf("healthy row = %+v", h)
+	}
+	if h.GeneratedAt != "2026-11-22T11:59:00Z" {
+		t.Fatalf("healthy generated_at = %q", h.GeneratedAt)
+	}
+	br := resp.Peers[1]
+	if br.Reachable || br.Error == "" {
+		t.Fatalf("broken row must degrade with error: %+v", br)
+	}
+	// The unreachable peer (nothing listening) also degrades.
+	dead := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	deadURL := dead.URL
+	dead.Close()
+	agg2 := &Aggregator{Self: Self{PeerID: "peer-a"}, Peers: []string{deadURL}}
+	resp2 := agg2.Aggregate(context.Background())
+	if resp2.Peers[0].Reachable || resp2.Peers[0].Error == "" {
+		t.Fatalf("unreachable row must degrade with error: %+v", resp2.Peers[0])
+	}
+}
