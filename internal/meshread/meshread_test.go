@@ -34,6 +34,9 @@ type fakePeer struct {
 	delay     time.Duration
 	syncPeers []string // reported via /peer (ADR 0017)
 	meshPeers []string // direct peers reported via /peer/mesh (transitive)
+	hostname  string   // reported via /peer/stats (mesh graph labels)
+	uptime    float64
+	statsErr  error
 }
 
 func (f *fakeFetcher) record(base string) {
@@ -63,6 +66,19 @@ func (f *fakeFetcher) GetPeer(ctx context.Context, base string) (*api.PeerRespon
 		sp = []string{}
 	}
 	return &api.PeerResponse{PeerID: p.peerID, Version: p.version, Commit: p.commit, SyncPeers: sp}, nil
+}
+
+// GetStats mimics a peer's /peer/stats (cached snapshot).
+func (f *fakeFetcher) GetStats(ctx context.Context, base string) (*api.PeerStatsResponse, error) {
+	f.record(base + "/stats")
+	p := f.peers[base]
+	if p == nil {
+		return nil, fmt.Errorf("stats %s: connection refused", base)
+	}
+	if p.statsErr != nil {
+		return nil, p.statsErr
+	}
+	return &api.PeerStatsResponse{Latest: api.PeerStatsSample{Hostname: p.hostname, UptimeSec: p.uptime}}, nil
 }
 
 // GetMesh mimics a peer's /peer/mesh: self + its direct mesh peers.

@@ -47,6 +47,9 @@ type Fetcher interface {
 	GetPeer(ctx context.Context, base string) (*api.PeerResponse, error)
 	GetManifest(ctx context.Context, base string) (*manifest, error)
 	GetMesh(ctx context.Context, base string) (*api.PeerMeshResponse, error)
+	// GetStats reads the peer's own performance sample
+	// (hostname, uptime — the sampler's cheapest data).
+	GetStats(ctx context.Context, base string) (*api.PeerStatsResponse, error)
 }
 
 // manifest is the minimal /sync/manifest shape the
@@ -108,6 +111,29 @@ func (f *HTTPFetcher) GetMesh(ctx context.Context, base string) (*api.PeerMeshRe
 		return nil, fmt.Errorf("mesh %s: decode: %w", base, err)
 	}
 	return &m, nil
+}
+
+// GetStats fetches GET {base}/peer/stats (the sampler's
+// cached snapshot — zero daemon calls on that peer per
+// request; latency comes from the aggregation budget).
+func (f *HTTPFetcher) GetStats(ctx context.Context, base string) (*api.PeerStatsResponse, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(base, "/")+"/peer/stats", nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := f.Client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("stats %s: %s", base, resp.Status)
+	}
+	var s api.PeerStatsResponse
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(&s); err != nil {
+		return nil, fmt.Errorf("stats %s: decode: %w", base, err)
+	}
+	return &s, nil
 }
 
 // GetManifest fetches GET {base}/sync/manifest.
@@ -341,6 +367,18 @@ func probe(ctx context.Context, fetch Fetcher, base string, timeout time.Duratio
 		row.GeneratedAt = m.GeneratedAt.UTC().Format(time.RFC3339)
 	}
 	row.LastSeen = nowFn().UTC().Format(time.RFC3339)
+	// Hostname/uptime via the peer's cached sampler
+	// snapshot (best-effort; a missing stats endpoint
+	// must not degrade the row).
+	if s, serr := fetch.GetStats(pctx, base); serr == nil && s != nil {
+		if s.Latest.Hostname != "" {
+			row.Hostname = s.Latest.Hostname
+		}
+		if s.Latest.UptimeSec > 0 {
+			up := s.Latest.UptimeSec
+			row.UptimeSec = &up
+		}
+	}
 	// IsUI: no UI-participant binary exists in v0.1.0 (the
 	// UI is a BFF proxying one peer), so every mesh peer
 	// reports false. The field exists for the 5.2 pages

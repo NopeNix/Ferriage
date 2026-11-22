@@ -388,6 +388,12 @@ type PeerStatsSample struct {
 	Load1          float64 `json:"load1"`
 	UptimeSec      float64 `json:"uptime_sec"`
 	DockerOK       bool    `json:"docker_ok"`
+	// Hostname is the Docker daemon's host name (from the
+	// Info call the sampler already makes, ADR 0006
+	// spirit of "adopt, don't rewrite"). A peer IS a
+	// Docker host; the hostname is the interesting label
+	// for operators, not the ed25519 peer_id.
+	Hostname string `json:"hostname,omitempty"`
 }
 
 // PeerStatsResponse is the body of GET /peer/stats (ADR
@@ -436,6 +442,16 @@ type PeerMeshPeer struct {
 	LastSeen          string   `json:"last_seen,omitempty"`
 	Error             string   `json:"error,omitempty"`
 	IsUI              bool     `json:"is_ui,omitempty"`
+	// Hostname is the peer host's Docker daemon name
+	// (a peer IS a Docker host — ADR 0016 spirit of
+	// adopt, don't rewrite). Operators read labels,
+	// not ed25519 IDs; the mesh graph labels nodes by
+	// hostname when present, URL as fallback.
+	Hostname string `json:"hostname,omitempty"`
+	// Stats carries the remote peer's own sampler
+	// snapshot (hostname/uptime/load/containers) — the
+	// connection-quality detail panel reads this.
+	UptimeSec *float64 `json:"uptime_sec,omitempty"`
 	// LoadStatus is the incremental load state for the
 	// mesh UI refresh (depth/pending/delivered info —
 	// the UI fetches direct + transitive peers one at a

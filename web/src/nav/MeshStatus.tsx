@@ -24,7 +24,7 @@ import {
   type SimulationLinkDatum,
   type SimulationNodeDatum,
 } from "d3-force";
-import { AlertTriangle, Loader2, Network, X } from "lucide-react";
+import { AlertTriangle, ChevronDown, Loader2, Network, X } from "lucide-react";
 import { api } from "../api/client";
 import type { PeerMesh } from "../api/types";
 import { useLiveTopic } from "../hooks/useLiveTopic";
@@ -161,6 +161,33 @@ function PeerDetails({ node, onClose }: { node: MeshGraphNode | null; onClose: (
     if (Number.isNaN(age)) return null;
     return age > 5 * 60_000 ? `manifest is ${Math.round(age / 60_000)}m old — may be syncing slowly` : null;
   })();
+  // Connection-quality snapshot from the peer's own sampler
+  // (hostname/uptime — the details panel's "all relevant
+  // infos for peers"). Mirrors what a plain HTTP-pulled
+  // transport can say: latency is manifest freshness +
+  // last-seen delta, not TCP path quality.
+  const connRows: Array<[string, string]> = (() => {
+    const out: Array<[string, string]> = [];
+    if (d.hostname) out.push(["hostname", d.hostname]);
+    // manifest freshness (staleness window = 5 min)
+    if (d.generatedAt && node.kind === "peer") {
+      const age = Date.now() - new Date(d.generatedAt).getTime();
+      if (!Number.isNaN(age)) {
+        const m = Math.max(0, Math.round(age / 1000));
+        out.push(["manifest age", m < 90 ? `${m}s` : `${Math.round(m / 60)}m`]);
+      }
+    }
+    if (d.lastSeen && node.kind === "peer") {
+      const lag = Date.now() - new Date(d.lastSeen).getTime();
+      if (!Number.isNaN(lag) && lag >= 0) out.push(["last aggregate", `${Math.round(lag / 1000)}s ago`]);
+    }
+    if (d.uptimeSec !== undefined && d.uptimeSec > 0) {
+      const h = Math.floor(d.uptimeSec / 3600);
+      const m = Math.floor((d.uptimeSec % 3600) / 60);
+      out.push(["host uptime", h > 0 ? `${h}h ${m}m` : `${m}m`]);
+    }
+    return out;
+  })();
   const rows: Array<[string, string]> =
     node.kind === "self"
       ? [
@@ -180,12 +207,14 @@ function PeerDetails({ node, onClose }: { node: MeshGraphNode | null; onClose: (
         : [
             ["peer_id", d.fullId],
             ["url", d.url ?? "—"],
+            ["hostname", d.hostname ?? "—"],
             ["role", role],
             ["version", d.version],
             ["commit", d.commit],
             ["entries", d.entries !== undefined ? String(d.entries) : "—"],
             ["manifest generated", fmtTs(d.generatedAt)],
             ["last seen", fmtTs(d.lastSeen)],
+            ...connRows,
             ...pullRows,
             ...loadRows,
             ...(stale ? [["warning", stale] as [string, string]] : []),
@@ -262,10 +291,17 @@ export function MeshStatus() {
   const [mesh, setMesh] = useState<PeerMesh | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
+  // Phase indicator for the honest busy bar: "direct" while
+  // depth=0 is in flight, "full" while the transitive walk
+  // runs, null when idle. The bar is visible whenever this
+  // is non-null — including on Refresh — so the user sees
+  // the request re-running (the old tally never moved
+  // because phases batched into one tick).
+  const [phase, setPhase] = useState<"direct" | "full" | null>(null);
   const [delivered, setDelivered] = useState(0);
   const [totalKnown, setTotalKnown] = useState(0);
   const [pendingCount, setPendingCount] = useState(0);
+  const [showExplainer, setShowExplainer] = useState(false); // collapsed by default
   const now = useMemo(() => new Date(), [mesh]);
 
   const applyMesh = useCallback((data: PeerMesh) => {
@@ -285,38 +321,33 @@ export function MeshStatus() {
   }, []);
 
   const load = useCallback(async () => {
-    setLoading(true);
-    // Don't zero the tally at refetch start: the previous
-    // counts stay until phase 1 lands, so the banner never
-    // flashes "0 of 0" mid-refresh. (Zeroing only when we
-    // have no mesh at all yet — i.e. truly first paint.)
+    // Phases run **sequentially** so the UI actually
+    // renders between them: phase 1 (direct, depth=0)
+    // paints the reporting peer's own connections with a
+    // visible spinner swap, phase 2 (full transitive)
+    // expands the graph with cross-connections. Concurrent
+    // Promise.all batched both setStates into one tick —
+    // the banner could never move (operator report).
+    let firstErr: unknown = null;
     try {
-      // Phase 1 (direct-only, depth=0): the reporting
-      // peer's own connections paint immediately. Phase 2
-      // (full transitive depth): the graph expands with
-      // cross-connections as peers deliver. Both run
-      // concurrently; phase 1 resolves first and phase 2
-      // merges over it — this is what "connections first,
-      // others flying in" means in practice.
-      let firstErr: unknown = null;
-      const [direct, full] = await Promise.all([
-        api.peerMesh(0).catch((e) => {
-          firstErr = firstErr ?? e;
-          return null;
-        }),
-        api.peerMesh().catch((e) => {
-          firstErr = firstErr ?? e;
-          return null;
-        }),
-      ]);
+      setPhase("direct");
+      const direct = await api.peerMesh(0).catch((e) => {
+        firstErr = firstErr ?? e;
+        return null;
+      });
       if (direct) applyMesh(direct);
+      setPhase("full");
+      const full = await api.peerMesh().catch((e) => {
+        firstErr = firstErr ?? e;
+        return null;
+      });
       if (full) applyMesh(full);
       if (!direct && !full) throw firstErr instanceof Error ? firstErr : new Error("/peer/mesh: unreachable");
     } catch (err) {
       setMesh(null);
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setLoading(false);
+      setPhase(null);
     }
   }, [applyMesh]);
 
@@ -463,11 +494,13 @@ export function MeshStatus() {
           fetched peer-by-peer; show how much has delivered
           vs is still pending instead of a blocking spinner. */}
       <div data-testid="mesh-load-status" className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-        {!mesh && loading ? (
+        {phase !== null ? (
           <>
             <Loader2 className="size-3.5 animate-spin" />
             <span>
-              Loading mesh… {delivered} delivered · {pendingCount} pending{totalKnown > 0 ? ` of ${totalKnown} known` : ""}
+              {phase === "direct"
+                ? `Loading direct connections… (${delivered} of ${totalKnown || "?"})`
+                : `Expanding mesh… ${delivered} delivered · ${pendingCount} pending`}
             </span>
           </>
         ) : mesh ? (
@@ -478,12 +511,12 @@ export function MeshStatus() {
         ) : (
           <span>Load failed — retry below.</span>
         )}
-        <Button variant="ghost" size="sm" className="h-6 px-2 text-xs" onClick={() => void load()} data-testid="mesh-refresh">
+        <Button variant="ghost" size="sm" className="h-6 px-2 text-xs" onClick={() => void load()} data-testid="mesh-refresh" disabled={phase !== null}>
           Refresh now
         </Button>
       </div>
 
-      <div className="relative h-[480px] overflow-hidden rounded-lg border border-border bg-card">
+      <div className="relative min-h-[540px] h-[calc(100vh-240px)] overflow-hidden rounded-lg border border-border bg-card">
         <ReactFlow<PeerNode, PeerEdge>
           nodes={nodes}
           edges={edges}
@@ -511,11 +544,21 @@ export function MeshStatus() {
       )}
 
       <Card data-testid="mesh-explainer">
-        <CardHeader>
-          <CardTitle>How the mesh works</CardTitle>
-          <CardDescription>The live diagram above is drawn straight from mesh state — this is what it's telling you.</CardDescription>
-        </CardHeader>
-        <CardContent className="grid gap-3 text-sm">
+        <button
+          type="button"
+          data-testid="mesh-explainer-toggle"
+          className="flex w-full items-center justify-between gap-2 px-6 py-4 text-left"
+          onClick={() => setShowExplainer((v) => !v)}
+          aria-expanded={showExplainer}
+        >
+          <span className="flex items-baseline gap-3">
+            <span className="text-base font-semibold">How the mesh works</span>
+            <span className="text-sm text-muted-foreground">Why the diagram looks like it does</span>
+          </span>
+          <ChevronDown className={`size-4 shrink-0 transition-transform ${showExplainer ? "rotate-180" : ""}`} aria-hidden />
+        </button>
+        {showExplainer && (
+          <CardContent className="grid gap-3 text-sm pt-0">
           <section>
             <h3 className="font-medium">Peers, not clients</h3>
             <p className="text-muted-foreground">
@@ -559,7 +602,8 @@ export function MeshStatus() {
               graph unchanged — no new shape needed. See <code className="font-mono">docs/decisions/0017-*</code>.
             </p>
           </section>
-        </CardContent>
+          </CardContent>
+        )}
       </Card>
     </div>
   );

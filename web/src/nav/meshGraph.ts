@@ -7,6 +7,10 @@ export interface MeshNodeData {
   syncPeers?: string[];
   /** Incremental-delivery hints (load_status, ADR 0017). */
   loadStatus?: { depth?: number; delivered_at?: string; quarantine?: number };
+  /** Docker host name of the peer (labels the node). */
+  hostname?: string;
+  /** Host uptime in seconds (sampler snapshot). */
+  uptimeSec?: number;
   /** Display label: short peer_id, or the peer URL when offline. */
   label: string;
   /** Short peer_id (self + reachable peers) or peer URL (offline). */
@@ -100,7 +104,12 @@ export function buildMeshGraph(mesh: PeerMesh, _now: Date): MeshGraph {
     const id = `peer-${i}`;
     const data: MeshNodeData = peer.reachable
       ? {
-          label: shortId(peer.peer_id ?? peer.url),
+          // Label: hostname (a peer IS a Docker host —
+          // the hostname is what operators read), falling
+          // back to the short peer_id (offline peers keep
+          // their URL — the only thing knowable about a
+          // dead peer).
+          label: peer.hostname ?? shortId(peer.peer_id ?? peer.url),
           peerId: peer.peer_id ?? peer.url,
           version: peer.version ?? "—",
           commit: peer.commit ?? "—",
@@ -110,6 +119,8 @@ export function buildMeshGraph(mesh: PeerMesh, _now: Date): MeshGraph {
           lastSeen: peer.last_seen,
           isUi: peer.is_ui,
           syncPeers: peer.sync_peers ?? [],
+          hostname: peer.hostname,
+          uptimeSec: peer.uptime_sec,
           loadStatus: peer.load_status
             ? { depth: peer.load_status.depth, delivered_at: peer.load_status.delivered_at, quarantine: peer.load_status.quarantine }
             : undefined,

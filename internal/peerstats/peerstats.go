@@ -88,6 +88,7 @@ type hostReading struct {
 	diskWrite  uint64
 	containers int
 	dockerOK   bool
+	hostname   string
 	load1      float64
 	uptime     float64
 }
@@ -171,6 +172,7 @@ func (s *Sampler) tick(ctx context.Context) {
 		Load1:          r.load1,
 		UptimeSec:      r.uptime,
 		DockerOK:       r.dockerOK,
+		Hostname:       r.hostname,
 	}
 	if s.prev != nil {
 		sample.CPUPercent = cpuPercent(*s.prev, r.cpu)
@@ -221,6 +223,9 @@ func readHost(ctx context.Context, newDock func() (dockerClient, error)) hostRea
 		if info, err := c.Info(ctx); err == nil {
 			r.containers = info.Containers
 			r.dockerOK = true
+			// Hostname = the Docker daemon's own name
+			// (same Info RPC — zero extra cost).
+			r.hostname = info.Name
 		}
 		if closer, ok := any(c).(interface{ Close() error }); ok {
 			_ = closer.Close()

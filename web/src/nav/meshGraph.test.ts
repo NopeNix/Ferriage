@@ -26,7 +26,19 @@ describe("meshGraph", () => {
     expect(g.edges[0].source).toBe("self");
     expect(g.edges[0].target).toBe("peer-0");
     expect(g.edges[0].freshness).toBe("fresh");
+    // No hostname in the fixture → label falls back to short peer_id.
     expect(g.nodes[1].data.label).toBe("peerb1234567…");
+  });
+
+  it("node label uses the Docker hostname when present (peers are Docker hosts)", () => {
+    const g = buildMeshGraph(
+      mesh([
+        { url: "http://b:8080", reachable: true, peer_id: "peerb1234567890abcdef", hostname: "nbg-edge-01", version: "v0.1.0", commit: "def", generated_at: NOW.toISOString() },
+      ]),
+      NOW,
+    );
+    expect(g.nodes[1].data.label).toBe("nbg-edge-01");
+    expect(g.nodes[1].data.hostname).toBe("nbg-edge-01");
   });
 
   it("a dead peer is an offline node + offline edge (never an error)", () => {

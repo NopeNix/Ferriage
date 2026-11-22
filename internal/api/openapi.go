@@ -1345,6 +1345,8 @@ const Document = `{
           "last_seen": { "type": "string", "format": "date-time" },
           "error": { "type": "string" },
           "is_ui": { "type": "boolean" },
+          "hostname": { "type": "string" },
+          "uptime_sec": { "type": "number" },
           "load_status": { "$ref": "#/components/schemas/PeerLoadStatus" }
         }
       },
@@ -1383,7 +1385,8 @@ const Document = `{
           "containers": { "type": "integer" },
           "load1": { "type": "number" },
           "uptime_sec": { "type": "number" },
-          "docker_ok": { "type": "boolean" }
+          "docker_ok": { "type": "boolean" },
+          "hostname": { "type": "string" }
         }
       }
     }

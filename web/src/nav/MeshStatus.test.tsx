@@ -53,10 +53,15 @@ describe("MeshStatus", () => {
     expect(screen.getByTestId("mesh-legend")).toBeInTheDocument();
   });
 
-  it("shows the mesh explainer instead of the old peers-at-a-glance list", async () => {
+  it("shows the mesh explainer (collapsed by default, expandable)", async () => {
     peerMeshMock.mockResolvedValue(SELF);
     render(<MeshStatus />);
     await waitFor(() => expect(screen.getByTestId("mesh-explainer")).toBeInTheDocument());
+    // Collapsed by default: header present, body hidden.
+    expect(screen.getByTestId("mesh-explainer-toggle")).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByText("Peers, not clients")).toBeNull();
+    fireEvent.click(screen.getByTestId("mesh-explainer-toggle"));
+    expect(screen.getByTestId("mesh-explainer-toggle")).toHaveAttribute("aria-expanded", "true");
     expect(screen.getByTestId("mesh-explainer")).toHaveTextContent("Peers, not clients");
     expect(screen.getByTestId("mesh-explainer")).toHaveTextContent("State is files");
     expect(screen.getByTestId("mesh-explainer")).toHaveTextContent("What the lines mean");

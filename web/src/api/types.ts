@@ -293,6 +293,8 @@ export interface PeerMeshPeer {
   last_seen?: string;
   error?: string;
   is_ui?: boolean;
+  hostname?: string;
+  uptime_sec?: number;
   load_status?: PeerLoadStatus;
 }
 
@@ -316,6 +318,7 @@ export interface PeerStatsSample {
   load1: number;
   uptime_sec: number;
   docker_ok: boolean;
+  hostname?: string;
 }
 
 export interface PeerStats {
