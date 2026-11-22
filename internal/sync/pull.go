@@ -3,13 +3,16 @@ package sync
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/NopeNix/Ferriage/internal/events"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -80,13 +83,24 @@ func newer(r, l Entry) bool {
 	return r.SHA256 > l.SHA256
 }
 
+// RoundStats counts what one Apply call did (ADR 0018
+// sync-health reporting): files pulled (blobs fetched and
+// written), files deleted (origin-gated delete propagation),
+// and bytes pulled (sum of pulled entry sizes).
+type RoundStats struct {
+	FilesPulled  int64
+	FilesDeleted int64
+	BytesPulled  int64
+}
+
 // Apply reconciles one fetched manifest into the local store under the
 // tombstone rules of ADR 0001 (as amended by ADR 0012). ledger records
 // what was applied, including each path's lineage peer.
-func Apply(ctx context.Context, store *Store, ledger *Ledger, fetch Fetcher, base string, m *Manifest) error {
+func Apply(ctx context.Context, store *Store, ledger *Ledger, fetch Fetcher, base string, m *Manifest) (RoundStats, error) {
+	var stats RoundStats
 	local, err := store.BuildManifest()
 	if err != nil {
-		return err
+		return stats, err
 	}
 	localByPath := map[string]Entry{}
 	for _, e := range local.Entries {
@@ -143,8 +157,10 @@ func Apply(ctx context.Context, store *Store, ledger *Ledger, fetch Fetcher, bas
 				}
 			}
 			if err := pullOne(ctx, store, fetch, base, r); err != nil {
-				return err
+				return stats, err
 			}
+			stats.FilesPulled++
+			stats.BytesPulled += r.Size
 			ledger.Entries[r.Path] = LedgerEntry{UpdatedAt: r.UpdatedAt, PeerID: r.PeerID, OriginID: originOfEntry(r, m.PeerID), SHA256: r.SHA256}
 			continue
 		}
@@ -155,8 +171,10 @@ func Apply(ctx context.Context, store *Store, ledger *Ledger, fetch Fetcher, bas
 			continue // local write is newer; keep it, converge later
 		}
 		if err := pullOne(ctx, store, fetch, base, r); err != nil {
-			return err
+			return stats, err
 		}
+		stats.FilesPulled++
+		stats.BytesPulled += r.Size
 		ledger.Entries[r.Path] = LedgerEntry{UpdatedAt: r.UpdatedAt, PeerID: r.PeerID, OriginID: originOfEntry(r, m.PeerID), SHA256: r.SHA256}
 	}
 
@@ -200,8 +218,9 @@ func Apply(ctx context.Context, store *Store, ledger *Ledger, fetch Fetcher, bas
 			continue // not the origin peer: absence is not a delete
 		}
 		if err := store.Remove(l.Path); err != nil {
-			return err
+			return stats, err
 		}
+		stats.FilesDeleted++
 		// Tombstone keeps the deleted entry's own lineage
 		// (prev UpdatedAt/OriginID/SHA), not the manifest's
 		// generation time: a stale re-offer of the same bytes
@@ -231,7 +250,7 @@ func Apply(ctx context.Context, store *Store, ledger *Ledger, fetch Fetcher, bas
 			ledger.Entries[l.Path] = LedgerEntry{UpdatedAt: l.MTime, PeerID: l.PeerID, OriginID: l.OriginID, SHA256: l.SHA256}
 		}
 	}
-	return ledger.Save()
+	return stats, ledger.Save()
 }
 
 // originOfEntry resolves an entry's true origin: the manifest's
@@ -271,22 +290,100 @@ func pullOne(ctx context.Context, store *Store, fetch Fetcher, base string, r En
 // An error is returned only when every peer failed, so callers
 // can tell "mesh is down" from "mesh is partial". In the
 // single-peer case this is exactly the old behavior.
-func SyncOnce(ctx context.Context, store *Store, ledger *Ledger, fetch Fetcher, peers []string) error {
+func SyncOnce(ctx context.Context, store *Store, ledger *Ledger, fetch Fetcher, peers []string) (RoundStats, error) {
+	stats, _, err := SyncOnceDetailed(ctx, store, ledger, fetch, peers)
+	return stats, err
+}
+
+// PeerOutcome is one peer's result in a sync round: its
+// error (nil = success) and how long the peer took.
+type PeerOutcome struct {
+	Err error
+	Dur time.Duration
+}
+
+// SyncOnceDetailed is SyncOnce plus the per-peer outcome map
+// the sync-health tracker needs (ADR 0018). The returned
+// error stays the SyncOnce contract: non-nil only when
+// every peer failed.
+func SyncOnceDetailed(ctx context.Context, store *Store, ledger *Ledger, fetch Fetcher, peers []string) (RoundStats, map[string]PeerOutcome, error) {
+	var stats RoundStats
 	var errs []error
+	perPeer := map[string]PeerOutcome{}
 	for _, base := range peers {
+		start := time.Now()
 		m, err := fetch.GetManifest(ctx, base)
 		if err != nil {
-			errs = append(errs, fmt.Errorf("sync: peer %s: %w", base, err))
+			wrapped := fmt.Errorf("sync: peer %s: %w", base, err)
+			errs = append(errs, wrapped)
+			perPeer[base] = PeerOutcome{Err: wrapped, Dur: time.Since(start)}
 			continue
 		}
-		if err := Apply(ctx, store, ledger, fetch, base, m); err != nil {
-			return fmt.Errorf("sync: apply %s: %w", base, err)
+		st, err := Apply(ctx, store, ledger, fetch, base, m)
+		addInto(&stats, st)
+		if err != nil {
+			wrapped := fmt.Errorf("sync: apply %s: %w", base, err)
+			perPeer[base] = PeerOutcome{Err: wrapped, Dur: time.Since(start)}
+			return stats, perPeer, wrapped
 		}
+		perPeer[base] = PeerOutcome{Dur: time.Since(start)}
 	}
 	if len(errs) == len(peers) && len(errs) > 0 {
-		return errs[0]
+		return stats, perPeer, errs[0]
 	}
-	return nil
+	return stats, perPeer, nil
+}
+
+func addInto(dst *RoundStats, src RoundStats) {
+	dst.FilesPulled += src.FilesPulled
+	dst.FilesDeleted += src.FilesDeleted
+	dst.BytesPulled += src.BytesPulled
+}
+
+// ErrorKind classifies a sync/mesh transport error for
+// UI display (ADR 0018): timeout, refused, http, decode,
+// apply, or "" when it cannot be determined. Best-effort:
+// the raw error string is always kept alongside.
+func ErrorKind(err error) string {
+	if err == nil {
+		return ""
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "timeout"
+	}
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		inner := ue.Err
+		if inner == nil {
+			return "refused"
+		}
+		if errors.Is(inner, context.DeadlineExceeded) {
+			return "timeout"
+		}
+		var ne net.Error
+		if errors.As(inner, &ne) && ne.Timeout() {
+			return "timeout"
+		}
+		if errors.Is(inner, syscall.ECONNREFUSED) {
+			return "refused"
+		}
+		// URL errors reaching here without a specific
+		// transport signal: treat as refused (nothing
+		// answered).
+		return "refused"
+	}
+	msg := err.Error()
+	switch {
+	case strings.Contains(msg, "decode"):
+		return "decode"
+	case strings.Contains(msg, "apply"):
+		return "apply"
+	case strings.Contains(msg, "500") || strings.Contains(msg, "502") ||
+		strings.Contains(msg, "503") || strings.Contains(msg, "404") ||
+		strings.Contains(msg, "403") || strings.Contains(msg, "401"):
+		return "http"
+	}
+	return ""
 }
 
 // PeerList resolves the current sync-peer list. The loop
@@ -328,11 +425,30 @@ func Loop(ctx context.Context, store *Store, ledger *Ledger, fetch Fetcher, peer
 // sync round a stacks-topic event fires (the bus debounces, so a
 // burst of file writes becomes one event). The bus is nil-safe.
 func LoopWith(ctx context.Context, store *Store, ledger *Ledger, fetch Fetcher, peers any, interval time.Duration, bus interface{ Publish(events.Topic) }) {
+	LoopWithTracker(ctx, store, ledger, fetch, peers, interval, bus, nil)
+}
+
+// LoopWithTracker is LoopWith plus sync-health recording
+// (ADR 0018): every round folds into the tracker (nil
+// tracker = no recording, the legacy behavior).
+func LoopWithTracker(ctx context.Context, store *Store, ledger *Ledger, fetch Fetcher, peers any, interval time.Duration, bus interface{ Publish(events.Topic) }, tracker *Tracker) {
 	if interval <= 0 {
 		interval = 30 * time.Second
 	}
 	syncAndPublish := func() {
-		_ = SyncOnce(ctx, store, ledger, fetch, peersOf(peers))
+		start := time.Now()
+		roundPeers := peersOf(peers)
+		stats, perPeer, roundErr := SyncOnceDetailed(ctx, store, ledger, fetch, roundPeers)
+		if tracker != nil {
+			durs := map[string]time.Duration{}
+			for u, o := range perPeer {
+				durs[u] = o.Dur
+			}
+			tracker.RecordRound(roundPeers, start, stats, roundErr, durs)
+			for _, u := range roundPeers {
+				tracker.RecordPeerResult(u, perPeer[u].Err, perPeer[u].Dur)
+			}
+		}
 		if bus != nil {
 			bus.Publish(events.TopicStacks)
 		}

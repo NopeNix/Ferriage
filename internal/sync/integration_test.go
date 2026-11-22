@@ -47,7 +47,7 @@ func TestTwoPeersSyncOverHTTP(t *testing.T) {
 
 	// A creates a stack; B pulls it.
 	write(rootA, "web/compose.yaml", []byte("services:\n  web:\n    image: nginx\n"))
-	if err := sync.SyncOnce(context.Background(), storeB, ledgerB, fetch, []string{srvA.URL}); err != nil {
+	if _, err := sync.SyncOnce(context.Background(), storeB, ledgerB, fetch, []string{srvA.URL}); err != nil {
 		t.Fatalf("B pulls A: %v", err)
 	}
 	got, err := os.ReadFile(filepath.Join(rootB, "web", "compose.yaml"))
@@ -58,7 +58,7 @@ func TestTwoPeersSyncOverHTTP(t *testing.T) {
 	// B edits it with a newer mtime; A pulls the edit.
 	time.Sleep(10 * time.Millisecond)
 	write(rootB, "web/compose.yaml", []byte("services:\n  web:\n    image: caddy\n"))
-	if err := sync.SyncOnce(context.Background(), storeA, ledgerA, fetch, []string{srvB.URL}); err != nil {
+	if _, err := sync.SyncOnce(context.Background(), storeA, ledgerA, fetch, []string{srvB.URL}); err != nil {
 		t.Fatalf("A pulls B: %v", err)
 	}
 	got, err = os.ReadFile(filepath.Join(rootA, "web", "compose.yaml"))
@@ -71,7 +71,7 @@ func TestTwoPeersSyncOverHTTP(t *testing.T) {
 	if err := os.Remove(filepath.Join(rootB, "web", "compose.yaml")); err != nil {
 		t.Fatal(err)
 	}
-	if err := sync.SyncOnce(context.Background(), storeA, ledgerA, fetch, []string{srvB.URL}); err != nil {
+	if _, err := sync.SyncOnce(context.Background(), storeA, ledgerA, fetch, []string{srvB.URL}); err != nil {
 		t.Fatalf("A pulls B delete: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(rootA, "web", "compose.yaml")); !os.IsNotExist(err) {
@@ -80,7 +80,7 @@ func TestTwoPeersSyncOverHTTP(t *testing.T) {
 
 	// The other direction: A creates a file, B gets it on next pull.
 	write(rootA, "db/compose.yaml", []byte("services:\n  db:\n    image: postgres\n"))
-	if err := sync.SyncOnce(context.Background(), storeB, ledgerB, fetch, []string{srvA.URL}); err != nil {
+	if _, err := sync.SyncOnce(context.Background(), storeB, ledgerB, fetch, []string{srvA.URL}); err != nil {
 		t.Fatalf("B pulls A again: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(rootB, "db", "compose.yaml")); err != nil {

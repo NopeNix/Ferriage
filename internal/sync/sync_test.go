@@ -109,7 +109,7 @@ func TestApplyPullsNewerAndDeletesTombstoned(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := Apply(context.Background(), dstStore, ledger, fetch, "http://b", m); err != nil {
+	if _, err := Apply(context.Background(), dstStore, ledger, fetch, "http://b", m); err != nil {
 		t.Fatal(err)
 	}
 	got, err := os.ReadFile(filepath.Join(dst, "web", "compose.yaml"))
@@ -119,7 +119,7 @@ func TestApplyPullsNewerAndDeletesTombstoned(t *testing.T) {
 
 	// Remote deletes the file; the next manifest is empty.
 	m2 := &Manifest{PeerID: "peer-b", GeneratedAt: time.Now().UTC(), Entries: []Entry{}}
-	if err := Apply(context.Background(), dstStore, ledger, fetch, "http://b", m2); err != nil {
+	if _, err := Apply(context.Background(), dstStore, ledger, fetch, "http://b", m2); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(dst, "web", "compose.yaml")); !os.IsNotExist(err) {
@@ -130,7 +130,7 @@ func TestApplyPullsNewerAndDeletesTombstoned(t *testing.T) {
 	stale := &Manifest{PeerID: "peer-b", GeneratedAt: time.Now().UTC(), Entries: []Entry{
 		{Path: "web/compose.yaml", SHA256: sha([]byte("v1")), UpdatedAt: time.Now().Add(-time.Hour)},
 	}}
-	if err := Apply(context.Background(), dstStore, ledger, fetch, "http://b", stale); err != nil {
+	if _, err := Apply(context.Background(), dstStore, ledger, fetch, "http://b", stale); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(dst, "web", "compose.yaml")); !os.IsNotExist(err) {
@@ -147,7 +147,7 @@ func TestBrandNewPeerNeverDeletes(t *testing.T) {
 	}
 	empty := &Manifest{PeerID: "peer-b", GeneratedAt: time.Now().UTC(), Entries: []Entry{}}
 	fetch := memFetcher{blobs: map[string][]byte{}}
-	if err := Apply(context.Background(), New(root, "peer-a"), ledger, fetch, "http://b", empty); err != nil {
+	if _, err := Apply(context.Background(), New(root, "peer-a"), ledger, fetch, "http://b", empty); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(root, "local", "compose.yaml")); err != nil {

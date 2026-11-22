@@ -98,13 +98,18 @@ func main() {
 	// endpoint alive but stops publishing.
 	bus := events.NewWith(16, os.Getenv("FERRIAGE_EVENTS_DISABLE") == "1")
 
+	// Sync-health tracker (ADR 0018): the sync loop records
+	// per-peer last success/failure here; /peer and
+	// /peer/mesh expose it. In-memory only.
+	syncTracker := sync.NewTracker()
+
 	mux := http.NewServeMux()
 	mux.Handle("/healthz", health.NewHandler())
 	mux.Handle("/openapi.json", api.Handler())
 	mux.Handle("/openapi.yaml", api.Handler())
 	mux.Handle("/events", bus.Handler())
 	mux.Handle("/stacks", stacks.NewHandlerFor(stateDir))
-	mux.Handle("/", sync.NewHandlerWithPeers(store, idn.ID(), peerCfg.Get))
+	mux.Handle("/", sync.NewHandlerWithPeersAndTracker(store, idn.ID(), peerCfg.Get, syncTracker))
 	snapshot.RegisterWith(mux, stateDir, idn.ID(), bus)
 	// Notifications (ADR 0007, option A): Shoutrrr URLs from
 	// FERRIAGE_NOTIFY_URLS only; a nil/disabled notifier is a
@@ -181,7 +186,9 @@ func main() {
 	// on the request path, per-peer tolerant. No loop,
 	// no cache — derived live. ADR 0016: the peer list
 	// is the live provider, not a frozen slice.
-	meshread.RegisterWith(mux, meshread.New(idn.ID(), peerCfg))
+	meshAgg := meshread.New(idn.ID(), peerCfg)
+	meshAgg.SyncStatus = syncTracker.Snapshot
+	meshread.RegisterWith(mux, meshAgg)
 
 	sampler := peerstats.New(bus)
 	peerstats.RegisterWith(mux, sampler)
@@ -217,7 +224,7 @@ func main() {
 	// joins the mesh with no restart, one removed
 	// stops being probed on the next tick.
 	fetch := &sync.HTTPFetcher{Client: &http.Client{Timeout: 30 * time.Second}}
-	go sync.LoopWith(ctx, store, ledger, fetch, peerCfg, syncInterval, bus)
+	go sync.LoopWithTracker(ctx, store, ledger, fetch, peerCfg, syncInterval, bus, syncTracker)
 
 	go updateMgr.Loop(ctx)
 

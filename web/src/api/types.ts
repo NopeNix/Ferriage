@@ -14,11 +14,32 @@ export interface Health {
   status: string;
 }
 
+export interface SyncPeerStatus {
+  url: string;
+  last_attempt_at?: string;
+  last_success_at?: string;
+  consecutive_failures: number;
+  last_error?: string;
+  last_error_kind?: string;
+  last_round_ms?: number;
+}
+
+export interface SyncStatus {
+  peers: SyncPeerStatus[];
+  last_round_at?: string;
+  last_round_duration_ms?: number;
+  rounds_total: number;
+  ok_rounds_total: number;
+  files_pulled_total: number;
+  bytes_pulled_total: number;
+}
+
 export interface Peer {
   peer_id: string;
   version: string;
   commit: string;
   sync_peers?: string[];
+  sync_status?: SyncStatus;
 }
 
 export interface Service {
@@ -278,29 +299,7 @@ export interface PeerMeshSelf {
   version: string;
   commit: string;
   sync_peers: string[];
-}
-
-export interface PeerMeshPeer {
-  url: string;
-  reachable: boolean;
-  peer_id?: string;
-  version?: string;
-  commit?: string;
-  sync_peers?: string[];
-  entries?: number;
-  entries_total_bytes?: number;
-  generated_at?: string;
-  last_seen?: string;
-  error?: string;
-  is_ui?: boolean;
-  hostname?: string;
-  uptime_sec?: number;
-  load_status?: PeerLoadStatus;
-}
-
-export interface PeerMesh {
-  self: PeerMeshSelf;
-  peers: PeerMeshPeer[];
+  sync_status?: SyncStatus;
 }
 
 export interface PeerStatsSample {
@@ -319,6 +318,32 @@ export interface PeerStatsSample {
   uptime_sec: number;
   docker_ok: boolean;
   hostname?: string;
+}
+
+export interface PeerMeshPeer {
+  url: string;
+  reachable: boolean;
+  peer_id?: string;
+  version?: string;
+  commit?: string;
+  sync_peers?: string[];
+  entries?: number;
+  entries_total_bytes?: number;
+  generated_at?: string;
+  last_seen?: string;
+  error?: string;
+  error_kind?: string;
+  probe_ms?: number;
+  stats?: PeerStatsSample;
+  is_ui?: boolean;
+  hostname?: string;
+  uptime_sec?: number;
+  load_status?: PeerLoadStatus;
+}
+
+export interface PeerMesh {
+  self: PeerMeshSelf;
+  peers: PeerMeshPeer[];
 }
 
 export interface PeerStats {

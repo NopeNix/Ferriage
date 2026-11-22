@@ -1,5 +1,14 @@
 import type { PeerMesh, PeerMeshPeer } from "../api/types";
 
+/** The reporting peer's sync health (ADR 0018), as the
+ *  wire type carries it — per-peer last ok/attempt/error
+ *  plus round aggregates. Absent = no round has run yet. */
+export type SyncHealth = NonNullable<import("../api/types").Peer["sync_status"]>;
+
+/** Latest sampler snapshot forwarded with the mesh row
+ *  (ADR 0018) — a single sample, not the history ring. */
+export type PeerSample = import("../api/types").PeerStatsSample;
+
 /** A peer in the mesh graph, rendered as a React Flow node. */
 export interface MeshNodeData {
   /** Configured pull relationships of this peer (URLs verbatim,
@@ -21,10 +30,27 @@ export interface MeshNodeData {
   fullId: string;
   /** Manifest + last-seen summary for the details panel. */
   entries?: number;
+  /** Summed manifest entry sizes (entries_total_bytes). */
+  entriesTotalBytes?: number;
   generatedAt?: string;
   lastSeen?: string;
   isUi?: boolean;
   error?: string;
+  /** Classified offline cause (error_kind, ADR 0018). */
+  errorKind?: string;
+  /** Probe round-trip in ms (probe_ms, ADR 0018). */
+  probeMs?: number;
+  /** Remote peer's latest sampler snapshot (ADR 0018). */
+  stats?: PeerSample;
+  /** True when version or commit differs from self (skew). */
+  versionSkew?: boolean;
+  /** Clock-skew hint in ms: last_seen minus generated_at
+   *  (remote manifest clock vs local aggregate clock). */
+  clockSkewMs?: number;
+  /** Pull degree: how many peers this node pulls from /
+   *  is pulled by (derived, ADR 0018 graph aggregates). */
+  pullsFrom?: number;
+  pullsBy?: number;
   url?: string;
 }
 
@@ -52,6 +78,13 @@ export interface MeshGraphEdge {
 export interface MeshGraph {
   nodes: MeshGraphNode[];
   edges: MeshGraphEdge[];
+  /** sync_peers URLs that resolve to no node (abandoned /
+   *  alias-mismatched config entries) — surfaced, never
+   *  silently dropped (ADR 0018). */
+  unresolved: string[];
+  /** The reporting peer's sync health (ADR 0018), if the
+   *  reporting peer ran at least one round. */
+  syncHealth?: SyncHealth;
 }
 
 /** Freshness window for a manifest: peers sync on their own
@@ -115,12 +148,16 @@ export function buildMeshGraph(mesh: PeerMesh, _now: Date): MeshGraph {
           commit: peer.commit ?? "—",
           fullId: peer.peer_id ?? peer.url,
           entries: peer.entries,
+          entriesTotalBytes: peer.entries_total_bytes,
           generatedAt: peer.generated_at,
           lastSeen: peer.last_seen,
           isUi: peer.is_ui,
           syncPeers: peer.sync_peers ?? [],
           hostname: peer.hostname,
           uptimeSec: peer.uptime_sec,
+          errorKind: peer.error_kind,
+          probeMs: peer.probe_ms,
+          stats: peer.stats,
           loadStatus: peer.load_status
             ? { depth: peer.load_status.depth, delivered_at: peer.load_status.delivered_at, quarantine: peer.load_status.quarantine }
             : undefined,
@@ -132,6 +169,8 @@ export function buildMeshGraph(mesh: PeerMesh, _now: Date): MeshGraph {
           commit: "—",
           fullId: peer.url,
           error: peer.error,
+          errorKind: peer.error_kind,
+          probeMs: peer.probe_ms,
           url: peer.url,
         };
     nodes.push({ id, kind: peer.reachable ? "peer" : "offline", data });
@@ -152,10 +191,19 @@ export function buildMeshGraph(mesh: PeerMesh, _now: Date): MeshGraph {
   const unreach = new Map<string, boolean>(); // nodeId → offline?
   for (const n of nodes) unreach.set(n.id, n.kind === "offline");
 
+  const unresolvedSet = new Set<string>();
+  const pullsFrom = new Map<string, number>();
+  const pullsBy = new Map<string, number>();
   for (const n of nodes) {
     for (const u of n.data.syncPeers ?? []) {
       const toId = resolve(u);
-      if (!toId || toId === n.id) continue;
+      if (!toId) {
+        unresolvedSet.add(u);
+        continue;
+      }
+      if (toId === n.id) continue;
+      pullsFrom.set(n.id, (pullsFrom.get(n.id) ?? 0) + 1);
+      pullsBy.set(toId, (pullsBy.get(toId) ?? 0) + 1);
       const [lo, hi] = n.id < toId ? [n.id, toId] : [toId, n.id];
       const k = `${lo}|${hi}`;
       pairCount.set(k, (pairCount.get(k) ?? 0) + 1);
@@ -181,5 +229,22 @@ export function buildMeshGraph(mesh: PeerMesh, _now: Date): MeshGraph {
         count,
       };
     });
-  return { nodes, edges };
+
+  // Derived per-node facts (ADR 0018): version skew vs
+  // self, clock-skew hint, pull degree. Pure derivations
+  // from the payload — no new fetches.
+  for (const n of nodes) {
+    const d = n.data;
+    if (n.kind === "peer") {
+      d.versionSkew = d.version !== nodes[0].data.version || d.commit !== nodes[0].data.commit;
+      if (d.generatedAt && d.lastSeen) {
+        const skew = new Date(d.lastSeen).getTime() - new Date(d.generatedAt).getTime();
+        if (!Number.isNaN(skew)) d.clockSkewMs = skew;
+      }
+    }
+    d.pullsFrom = pullsFrom.get(n.id) ?? 0;
+    d.pullsBy = pullsBy.get(n.id) ?? 0;
+  }
+
+  return { nodes, edges, unresolved: [...unresolvedSet].sort(), syncHealth: mesh.self.sync_status ?? undefined };
 }

@@ -36,12 +36,41 @@ type StacksResponse struct {
 	Stacks []Stack `json:"stacks"`
 }
 
+// SyncPeerStatus is one configured sync peer's health as
+// observed by this peer's sync loop (ADR 0018): last
+// attempt/success, consecutive failures, and the last error
+// (raw string + classified kind). In-memory only, resets on
+// restart — absence means no round has run yet.
+type SyncPeerStatus struct {
+	URL                 string `json:"url"`
+	LastAttemptAt       string `json:"last_attempt_at,omitempty"`
+	LastSuccessAt       string `json:"last_success_at,omitempty"`
+	ConsecutiveFailures int    `json:"consecutive_failures"`
+	LastError           string `json:"last_error,omitempty"`
+	LastErrorKind       string `json:"last_error_kind,omitempty"`
+	LastRoundMs         int64  `json:"last_round_ms,omitempty"`
+}
+
+// SyncStatus is the reporting peer's sync-loop health
+// (ADR 0018): per-peer rows plus round aggregates. All
+// counters are cumulative since process start.
+type SyncStatus struct {
+	Peers               []SyncPeerStatus `json:"peers"`
+	LastRoundAt         string           `json:"last_round_at,omitempty"`
+	LastRoundDurationMs int64            `json:"last_round_duration_ms,omitempty"`
+	RoundsTotal         int64            `json:"rounds_total"`
+	OKRoundsTotal       int64            `json:"ok_rounds_total"`
+	FilesPulledTotal    int64            `json:"files_pulled_total"`
+	BytesPulledTotal    int64            `json:"bytes_pulled_total"`
+}
+
 // PeerResponse is the body of GET /peer.
 type PeerResponse struct {
-	PeerID    string   `json:"peer_id"`
-	Version   string   `json:"version"`
-	Commit    string   `json:"commit"`
-	SyncPeers []string `json:"sync_peers,omitempty"`
+	PeerID     string      `json:"peer_id"`
+	Version    string      `json:"version"`
+	Commit     string      `json:"commit"`
+	SyncPeers  []string    `json:"sync_peers,omitempty"`
+	SyncStatus *SyncStatus `json:"sync_status,omitempty"`
 }
 
 // DeploySvc is one service's gated state after a deploy.
@@ -411,10 +440,11 @@ type PeerStatsResponse struct {
 // verbatim FERRIAGE_PEER config — the only mesh topology
 // this peer actually knows.
 type PeerMeshSelf struct {
-	PeerID    string   `json:"peer_id"`
-	Version   string   `json:"version"`
-	Commit    string   `json:"commit"`
-	SyncPeers []string `json:"sync_peers"`
+	PeerID     string      `json:"peer_id"`
+	Version    string      `json:"version"`
+	Commit     string      `json:"commit"`
+	SyncPeers  []string    `json:"sync_peers"`
+	SyncStatus *SyncStatus `json:"sync_status,omitempty"`
 }
 
 // PeerMeshPeer is one configured peer's aggregation row
@@ -441,7 +471,16 @@ type PeerMeshPeer struct {
 	GeneratedAt       string   `json:"generated_at,omitempty"`
 	LastSeen          string   `json:"last_seen,omitempty"`
 	Error             string   `json:"error,omitempty"`
-	IsUI              bool     `json:"is_ui,omitempty"`
+	// ErrorKind classifies Error (ADR 0018): timeout,
+	// refused, http, decode, apply, or "" when unknown.
+	ErrorKind string `json:"error_kind,omitempty"`
+	// ProbeMs is how long meshread.probe() spent on this
+	// peer (peer+manifest+stats, ADR 0018).
+	ProbeMs int64 `json:"probe_ms,omitempty"`
+	// Stats is the remote peer's latest sampler snapshot
+	// (ADR 0018) — a single sample, not the history ring.
+	Stats *PeerStatsSample `json:"stats,omitempty"`
+	IsUI  bool             `json:"is_ui,omitempty"`
 	// Hostname is the peer host's Docker daemon name
 	// (a peer IS a Docker host — ADR 0016 spirit of
 	// adopt, don't rewrite). Operators read labels,

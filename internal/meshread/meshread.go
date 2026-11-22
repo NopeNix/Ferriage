@@ -17,9 +17,12 @@ package meshread
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -167,11 +170,14 @@ type PeerList interface {
 // Aggregator probes the configured peers and renders the
 // PeerMeshResponse for GET /peer/mesh.
 type Aggregator struct {
-	Self    Self
-	Peers   any // []string or PeerList (ADR 0016 live config)
-	Fetch   Fetcher
-	Timeout time.Duration // per-peer probe budget; Timeout when zero
-	Now     func() time.Time
+	Self  Self
+	Peers any // []string or PeerList (ADR 0016 live config)
+	Fetch Fetcher
+	// SyncStatus supplies the reporting peer's sync health
+	// for the self row (ADR 0018). Nil = omitted.
+	SyncStatus func() *api.SyncStatus
+	Timeout    time.Duration // per-peer probe budget; Timeout when zero
+	Now        func() time.Time
 	// Transitive controls (ADR 0017): MaxDepth bounds how
 	// many hops /peer/mesh follows; MaxPeers caps total
 	// discovered peers (including self). Zero = default.
@@ -221,6 +227,9 @@ func (a *Aggregator) Aggregate(ctx context.Context) api.PeerMeshResponse {
 			SyncPeers: append([]string{}, syncPeers...),
 		},
 		Peers: make([]api.PeerMeshPeer, len(syncPeers)),
+	}
+	if a.SyncStatus != nil {
+		out.Self.SyncStatus = a.SyncStatus()
 	}
 	if len(syncPeers) == 0 {
 		return out
@@ -336,15 +345,18 @@ func probe(ctx context.Context, fetch Fetcher, base string, timeout time.Duratio
 	row := api.PeerMeshPeer{URL: base}
 	pctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	start := time.Now()
 
 	p, err := fetch.GetPeer(pctx, base)
 	if err != nil {
 		row.Error = err.Error()
+		row.ErrorKind = errorKind(err)
 		return row
 	}
 	m, err := fetch.GetManifest(pctx, base)
 	if err != nil {
 		row.Error = err.Error()
+		row.ErrorKind = errorKind(err)
 		return row
 	}
 
@@ -369,21 +381,61 @@ func probe(ctx context.Context, fetch Fetcher, base string, timeout time.Duratio
 	row.LastSeen = nowFn().UTC().Format(time.RFC3339)
 	// Hostname/uptime via the peer's cached sampler
 	// snapshot (best-effort; a missing stats endpoint
-	// must not degrade the row).
+	// must not degrade the row). The full latest sample
+	// is forwarded as stats (ADR 0018); the flat
+	// hostname/uptime fields stay for older readers.
 	if s, serr := fetch.GetStats(pctx, base); serr == nil && s != nil {
-		if s.Latest.Hostname != "" {
-			row.Hostname = s.Latest.Hostname
+		latest := s.Latest
+		row.Stats = &latest
+		if latest.Hostname != "" {
+			row.Hostname = latest.Hostname
 		}
-		if s.Latest.UptimeSec > 0 {
-			up := s.Latest.UptimeSec
+		if latest.UptimeSec > 0 {
+			up := latest.UptimeSec
 			row.UptimeSec = &up
 		}
 	}
+	row.ProbeMs = time.Since(start).Milliseconds()
 	// IsUI: no UI-participant binary exists in v0.1.0 (the
 	// UI is a BFF proxying one peer), so every mesh peer
 	// reports false. The field exists for the 5.2 pages
 	// to branch on when UI peers join.
 	return row
+}
+
+// errorKind classifies a probe failure for the UI
+// (ADR 0018): timeout, refused, http, decode, or "" when
+// unknown. Mirrors sync.ErrorKind's vocabulary but stays
+// local — meshread intentionally does not import
+// internal/sync (see the manifest struct note above).
+func errorKind(err error) string {
+	if err == nil {
+		return ""
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "timeout"
+	}
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		if errors.Is(ue.Err, context.DeadlineExceeded) {
+			return "timeout"
+		}
+		var ne net.Error
+		if errors.As(ue.Err, &ne) && ne.Timeout() {
+			return "timeout"
+		}
+		return "refused"
+	}
+	msg := err.Error()
+	switch {
+	case strings.Contains(msg, "decode"):
+		return "decode"
+	case strings.Contains(msg, "500") || strings.Contains(msg, "502") ||
+		strings.Contains(msg, "503") || strings.Contains(msg, "404") ||
+		strings.Contains(msg, "403") || strings.Contains(msg, "401"):
+		return "http"
+	}
+	return ""
 }
 
 // fetchMesh probes one peer's /peer/mesh under a bounded

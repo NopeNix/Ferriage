@@ -16,6 +16,9 @@ type Handler struct {
 	// for the /peer topology field (ADR 0017). Nil means the
 	// field is omitted (legacy callers/tests).
 	SyncPeersGetter func() []string
+	// Tracker records sync health (ADR 0018); nil means the
+	// /peer sync_status field is omitted.
+	Tracker *Tracker
 }
 
 // NewHandler returns an http.Handler for /sync/manifest and
@@ -34,6 +37,17 @@ func NewHandler(store *Store, peerID string) http.Handler {
 // cmd/peer passes the peerconfig provider's Get.
 func NewHandlerWithPeers(store *Store, peerID string, getPeers func() []string) http.Handler {
 	h := &Handler{Store: store, PeerID: peerID, SyncPeersGetter: getPeers}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/sync/manifest", h.manifest)
+	mux.HandleFunc("/sync/blob", h.blob)
+	mux.HandleFunc("/peer", h.peer)
+	return mux
+}
+
+// NewHandlerWithPeersAndTracker is NewHandlerWithPeers plus
+// the sync-health tracker (ADR 0018) for /peer sync_status.
+func NewHandlerWithPeersAndTracker(store *Store, peerID string, getPeers func() []string, tracker *Tracker) http.Handler {
+	h := &Handler{Store: store, PeerID: peerID, SyncPeersGetter: getPeers, Tracker: tracker}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/sync/manifest", h.manifest)
 	mux.HandleFunc("/sync/blob", h.blob)
@@ -89,6 +103,9 @@ func (h *Handler) peer(w http.ResponseWriter, r *http.Request) {
 		}
 		// Clone so callers never mutate the live list.
 		resp.SyncPeers = append([]string{}, sp...)
+	}
+	if h.Tracker != nil {
+		resp.SyncStatus = h.Tracker.Snapshot()
 	}
 	_ = json.NewEncoder(w).Encode(resp)
 }

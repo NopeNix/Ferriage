@@ -81,7 +81,7 @@ func (p *meshPeer) syncFrom(t *testing.T, from ...*meshPeer) {
 		urls = append(urls, f.url)
 	}
 	fetch := &sync.HTTPFetcher{Client: p.srv.Client()}
-	if err := sync.SyncOnce(context.Background(), p.store, p.ledger, fetch, urls); err != nil {
+	if _, err := sync.SyncOnce(context.Background(), p.store, p.ledger, fetch, urls); err != nil {
 		t.Fatalf("%s sync from %v: %v", p.id, urls, err)
 	}
 	p.store.SetOrigins(p.ledger.Origins())
@@ -377,7 +377,7 @@ func TestSyncOnceDeadPeerReturnsErrorDirectly(t *testing.T) {
 	dead.srv.Close()
 
 	fetch := &sync.HTTPFetcher{Client: &http.Client{Timeout: 2 * time.Second}}
-	err := sync.SyncOnce(context.Background(), a.store, a.ledger, fetch, []string{dead.url})
+	_, err := sync.SyncOnce(context.Background(), a.store, a.ledger, fetch, []string{dead.url})
 	if err == nil {
 		t.Fatal("SyncOnce from a dead peer must return an error")
 	}

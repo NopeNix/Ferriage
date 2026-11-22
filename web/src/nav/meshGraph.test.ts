@@ -123,4 +123,80 @@ describe("meshGraph", () => {
     expect(freshnessOf({ url: "http://b:8080", reachable: true }, NOW)).toBe("stale");
     expect(freshnessOf({ url: "http://b:8080", reachable: false }, NOW)).toBe("offline");
   });
+
+  it("maps entries_total_bytes, probe_ms, error_kind and stats sample", () => {
+    const g = buildMeshGraph(
+      mesh([
+        {
+          url: "http://b:8080",
+          reachable: true,
+          peer_id: "peerb1234567890abcdef",
+          entries: 3,
+          entries_total_bytes: 2048,
+          generated_at: NOW.toISOString(),
+          last_seen: NOW.toISOString(),
+          probe_ms: 42,
+          stats: { ts: NOW.toISOString(), cpu_percent: 12, mem_used_bytes: 100, mem_total_bytes: 200, disk_used_bytes: 0, disk_total_bytes: 0, net_rx_bytes: 0, net_tx_bytes: 0, disk_read_bytes: 0, disk_write_bytes: 0, containers: 2, load1: 0.5, uptime_sec: 100, docker_ok: true },
+        },
+        { url: "http://dead:8080", reachable: false, error: "dial refused", error_kind: "refused", probe_ms: 3000 },
+      ]),
+      NOW,
+    );
+    const b = g.nodes[1].data;
+    expect(b.entriesTotalBytes).toBe(2048);
+    expect(b.probeMs).toBe(42);
+    expect(b.stats?.cpu_percent).toBe(12);
+    const dead = g.nodes[2].data;
+    expect(dead.errorKind).toBe("refused");
+    expect(dead.probeMs).toBe(3000);
+  });
+
+  it("derives version skew, clock skew and pull degree", () => {
+    const g = buildMeshGraph(
+      {
+        self: { peer_id: "selfpeer1234567890abcdef", version: "v0.1.0", commit: "abc", sync_peers: ["http://b:8080"] },
+        peers: [
+          {
+            url: "http://b:8080",
+            reachable: true,
+            peer_id: "peerb1234567890abcdef",
+            version: "v0.0.9",
+            commit: "zzz",
+            sync_peers: [],
+            generated_at: "2026-11-22T11:59:58Z",
+            last_seen: "2026-11-22T12:00:00Z",
+          },
+        ],
+      },
+      NOW,
+    );
+    expect(g.nodes[1].data.versionSkew).toBe(true);
+    expect(g.nodes[1].data.clockSkewMs).toBe(2000);
+    expect(g.nodes[0].data.pullsFrom).toBe(1);
+    expect(g.nodes[1].data.pullsBy).toBe(1);
+    expect(g.nodes[1].data.pullsFrom).toBe(0);
+  });
+
+  it("surfaces unresolved sync_peers URLs instead of dropping them", () => {
+    const g = buildMeshGraph(
+      mesh([{ url: "http://b:8080", reachable: true, peer_id: "peerb1234567890abcdef", sync_peers: ["http://unknown:8080"], generated_at: NOW.toISOString() }]),
+      NOW,
+    );
+    expect(g.unresolved).toEqual(["http://unknown:8080"]);
+    expect(g.edges).toHaveLength(1);
+  });
+
+  it("carries the self sync health through", () => {
+    const m = mesh([{ url: "http://b:8080", reachable: true, peer_id: "peerb1234567890abcdef", generated_at: NOW.toISOString() }]);
+    m.self.sync_status = {
+      peers: [{ url: "http://b:8080", consecutive_failures: 2, last_error_kind: "timeout" }],
+      rounds_total: 10,
+      ok_rounds_total: 9,
+      files_pulled_total: 5,
+      bytes_pulled_total: 100,
+    };
+    const g = buildMeshGraph(m, NOW);
+    expect(g.syncHealth?.rounds_total).toBe(10);
+    expect(g.syncHealth?.peers[0].consecutive_failures).toBe(2);
+  });
 });

@@ -68,6 +68,13 @@ function PeerNodeView({ data, selected }: NodeProps<Node<PeerNodeData, "peer">>)
             title="online"
           />
         )}
+        {data.versionSkew && (
+          <span
+            data-testid="mesh-skew-dot"
+            className="absolute -left-0.5 -top-0.5 size-3 rounded-full border-2 border-background bg-amber-500"
+            title="version differs from this peer"
+          />
+        )}
       </div>
       <span
         className="mt-1 rounded bg-background/90 px-1.5 py-0.5 text-[11px] font-medium leading-tight text-foreground"
@@ -132,13 +139,90 @@ function fmtTs(ts?: string): string {
   return Number.isNaN(d.getTime()) ? ts : d.toLocaleString();
 }
 
-function PeerDetails({ node, onClose }: { node: MeshGraphNode | null; onClose: () => void }) {
+function fmtBytes(n?: number): string | null {
+  if (n === undefined || n === null) return null;
+  if (n < 1024) return `${n} B`;
+  const units = ["KiB", "MiB", "GiB", "TiB"];
+  let v = n;
+  let u = -1;
+  while (v >= 1024 && u < units.length - 1) {
+    v /= 1024;
+    u++;
+  }
+  return `${v.toFixed(u === 0 ? 0 : 1)} ${units[u]}`;
+}
+
+function fmtPct(used?: number, total?: number): string | null {
+  if (!used || !total) return null;
+  return `${Math.round((used / total) * 100)}%`;
+}
+
+function PeerDetails({ node, onClose, syncHealth }: { node: MeshGraphNode | null; onClose: () => void; syncHealth?: import("./meshGraph").SyncHealth }) {
   if (!node) return null;
   const d = node.data;
   const pullRows: Array<[string, string]> =
     d.syncPeers && d.syncPeers.length > 0
       ? [["pulls from", d.syncPeers.join(", ")]]
       : [];
+  // Connection degree (derived, ADR 0018): pulls from X,
+  // pulled by Y. Counts resolved edges only.
+  const degreeRows: Array<[string, string]> =
+    d.pullsFrom !== undefined && d.pullsBy !== undefined && (d.pullsFrom > 0 || d.pullsBy > 0)
+      ? [["pull degree", `${d.pullsFrom} out · ${d.pullsBy} in`]]
+      : d.pullsFrom !== undefined && d.pullsBy !== undefined
+        ? [["pull degree", "isolated (no pull relationships)"]]
+        : [];
+  // Rows derived from the forwarded stats sample
+  // (ADR 0018 parity with /peer/stats latest).
+  const statsRows: Array<[string, string]> = (() => {
+    const s = d.stats;
+    if (!s) return [];
+    const out: Array<[string, string]> = [];
+    if (s.cpu_percent) out.push(["cpu", `${s.cpu_percent.toFixed(0)}%`]);
+    const mem = fmtPct(s.mem_used_bytes, s.mem_total_bytes);
+    if (mem) out.push(["memory", mem]);
+    const disk = fmtPct(s.disk_used_bytes, s.disk_total_bytes);
+    if (disk) out.push(["disk", disk]);
+    if (s.load1) out.push(["load1", s.load1.toFixed(2)]);
+    if (s.containers) out.push(["containers", String(s.containers)]);
+    out.push(["docker", s.docker_ok ? "ok" : "down"]);
+    const sampleAt = s.ts ? new Date(s.ts).getTime() : NaN;
+    if (!Number.isNaN(sampleAt)) {
+      const age = Date.now() - sampleAt;
+      if (age >= 0) out.push(["sample age", age < 90_000 ? `${Math.round(age / 1000)}s` : `${Math.round(age / 60_000)}m`]);
+    }
+    return out;
+  })();
+  // Clock-skew hint (ADR 0018): ignore sub-second noise.
+  const skewRows: Array<[string, string]> =
+    d.clockSkewMs !== undefined && Math.abs(d.clockSkewMs) > 1000
+      ? [["clock skew", `${d.clockSkewMs > 0 ? "+" : "−"}${(Math.abs(d.clockSkewMs) / 1000).toFixed(1)}s`]]
+      : [];
+  // Probe latency + offline classification (ADR 0018).
+  const probeRows: Array<[string, string]> = [
+    ...(d.probeMs !== undefined ? [["probe", d.probeMs < 1000 ? `${d.probeMs} ms` : `${(d.probeMs / 1000).toFixed(1)} s`] as [string, string]] : []),
+    ...(d.errorKind ? [["error kind", d.errorKind] as [string, string]] : []),
+  ];
+  // Self sync-health rows (ADR 0018): last round + per-peer
+  // failures. Only meaningful on the self node; peers'
+  // sync_status is not fetched (meshread forwards only
+  // stats, not sync health, of remote peers).
+  const syncRows: Array<[string, string]> = (() => {
+    if (node.kind !== "self" || !syncHealth) return [];
+    const out: Array<[string, string]> = [];
+    out.push(["rounds", `${syncHealth.rounds_total} (${syncHealth.ok_rounds_total} ok)`]);
+    if (syncHealth.last_round_at) out.push(["last round", fmtTs(syncHealth.last_round_at)]);
+    const pulled = fmtBytes(syncHealth.bytes_pulled_total);
+    if (pulled) out.push(["pulled total", `${syncHealth.files_pulled_total} files · ${pulled}`]);
+    for (const p of syncHealth.peers ?? []) {
+      const bits: string[] = [];
+      if (p.last_success_at) bits.push(`last sync ${fmtTs(p.last_success_at)}`);
+      if (p.consecutive_failures > 0) bits.push(`${p.consecutive_failures} fail${p.consecutive_failures === 1 ? "" : "s"}${p.last_error_kind ? ` (${p.last_error_kind})` : ""}`);
+      if (p.last_round_ms) bits.push(`${p.last_round_ms} ms`);
+      if (bits.length > 0) out.push([`sync · ${p.url}`, bits.join(" · ")]);
+    }
+    return out;
+  })();
   // Role stamp (ADR 0017 UI-peer note): the UI is a BFF in
   // v0.1.0; is_ui=false here, reserved for the future
   // UI-participant binary.
@@ -197,12 +281,15 @@ function PeerDetails({ node, onClose }: { node: MeshGraphNode | null; onClose: (
           ["commit", d.commit],
           ["role", "this peer (self)"],
           ...pullRows,
+          ...degreeRows,
+          ...syncRows,
           ...loadRows,
         ]
       : node.kind === "offline"
         ? [
             ["url", d.url ?? d.fullId],
             ["status", "offline — no manifest received"],
+            ...probeRows,
             ...(d.error ? [["error", d.error] as [string, string]] : []),
           ]
         : [
@@ -212,11 +299,19 @@ function PeerDetails({ node, onClose }: { node: MeshGraphNode | null; onClose: (
             ["role", role],
             ["version", d.version],
             ["commit", d.commit],
+            ...(d.versionSkew ? [["warning", "version differs from this peer"] as [string, string]] : []),
             ["entries", d.entries !== undefined ? String(d.entries) : "—"],
+            ...(d.entriesTotalBytes !== undefined && fmtBytes(d.entriesTotalBytes) !== null
+              ? [["state size", fmtBytes(d.entriesTotalBytes) ?? "—"] as [string, string]]
+              : []),
             ["manifest generated", fmtTs(d.generatedAt)],
             ["last seen", fmtTs(d.lastSeen)],
             ...connRows,
+            ...statsRows,
+            ...skewRows,
+            ...probeRows,
             ...pullRows,
+            ...degreeRows,
             ...loadRows,
             ...(stale ? [["warning", stale] as [string, string]] : []),
           ];
@@ -478,6 +573,21 @@ export function MeshStatus() {
 
   const singlePeer = graphNodes.length === 1;
 
+  // Graph-level aggregates (ADR 0018): derived from the
+  // merged payload — no new fetches.
+  const onlineCount = graphNodes.filter((n) => n.kind === "peer").length;
+  const offlineCount = graphNodes.filter((n) => n.kind === "offline").length;
+  const staleCount = graphNodes.filter(
+    (n) => n.kind === "peer" && n.data.generatedAt && Date.now() - new Date(n.data.generatedAt).getTime() > 5 * 60_000,
+  ).length;
+  const skewedCount = graphNodes.filter((n) => n.data.versionSkew).length;
+  const mutualCount = (graph?.edges ?? []).filter((e) => !e.directed).length;
+  const isolatedCount = graphNodes.filter(
+    (n) => (n.data.pullsFrom ?? 0) + (n.data.pullsBy ?? 0) === 0,
+  ).length;
+  const unresolved = graph?.unresolved ?? [];
+  const failingPeers = graph?.syncHealth?.peers.filter((p) => p.consecutive_failures > 0) ?? [];
+
   return (
     <div data-testid="mesh-status" className="space-y-4">
       <div className="flex flex-wrap items-center gap-3">
@@ -490,6 +600,29 @@ export function MeshStatus() {
         {graphNodes.length} peer{graphNodes.length === 1 ? "" : "s"} in the mesh · edges are merged pull
         relationships (transitively queried) · click a peer for details.
       </CardDescription>
+      <div data-testid="mesh-summary" className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
+        <span data-testid="mesh-summary-online">{onlineCount} online</span>
+        <span data-testid="mesh-summary-offline">{offlineCount} offline</span>
+        <span data-testid="mesh-summary-stale">{staleCount} stale</span>
+        <span data-testid="mesh-summary-mutual">{mutualCount} mutual</span>
+        {skewedCount > 0 && <span data-testid="mesh-summary-skew" className="text-amber-600">{skewedCount} version-skewed</span>}
+        {isolatedCount > 0 && <span data-testid="mesh-summary-isolated">{isolatedCount} isolated</span>}
+        {unresolved.length > 0 && (
+          <span data-testid="mesh-summary-unresolved" className="text-amber-600" title={unresolved.join(", ")}>
+            {unresolved.length} unresolved config entr{unresolved.length === 1 ? "y" : "ies"}
+          </span>
+        )}
+        {failingPeers.length > 0 && (
+          <span data-testid="mesh-summary-sync" className="text-amber-600">
+            sync failing: {failingPeers.map((p) => p.url).join(", ")}
+          </span>
+        )}
+        {graph?.syncHealth && (
+          <span data-testid="mesh-summary-sync-ok" className="text-emerald-600">
+            last sync round: {graph.syncHealth.rounds_total} ({graph.syncHealth.ok_rounds_total} ok)
+          </span>
+        )}
+      </div>
 
       {/* Incremental load status (ADR 0017): the mesh is
           fetched peer-by-peer; show how much has delivered
@@ -532,7 +665,7 @@ export function MeshStatus() {
           <Background />
           <Controls />
         </ReactFlow>
-        <PeerDetails node={selected} onClose={() => setSelectedId(null)} />
+        <PeerDetails node={selected} syncHealth={graph?.syncHealth} onClose={() => setSelectedId(null)} />
       </div>
 
       {singlePeer && (

@@ -34,6 +34,53 @@ const SINGLE = {
   peers: [],
 };
 
+const RICH = {
+  self: {
+    peer_id: "selfpeer1234567890abcdef",
+    version: "v0.1.0",
+    commit: "abc123",
+    sync_peers: ["http://peer-b:8080"],
+    sync_status: {
+      peers: [{ url: "http://peer-b:8080", consecutive_failures: 0, last_success_at: new Date().toISOString(), last_round_ms: 120 }],
+      rounds_total: 7,
+      ok_rounds_total: 7,
+      files_pulled_total: 3,
+      bytes_pulled_total: 8192,
+      last_round_at: new Date().toISOString(),
+    },
+  },
+  peers: [
+    {
+      url: "http://peer-b:8080",
+      reachable: true,
+      peer_id: "peerb1234567890abcdef",
+      version: "v0.0.9",
+      commit: "old999",
+      entries: 4,
+      entries_total_bytes: 2048,
+      generated_at: new Date().toISOString(),
+      last_seen: new Date().toISOString(),
+      probe_ms: 42,
+      stats: {
+        ts: new Date().toISOString(),
+        cpu_percent: 12,
+        mem_used_bytes: 100,
+        mem_total_bytes: 200,
+        disk_used_bytes: 50,
+        disk_total_bytes: 100,
+        net_rx_bytes: 0,
+        net_tx_bytes: 0,
+        disk_read_bytes: 0,
+        disk_write_bytes: 0,
+        containers: 2,
+        load1: 0.5,
+        uptime_sec: 3600,
+        docker_ok: true,
+      },
+    },
+  ],
+};
+
 describe("MeshStatus", () => {
   beforeEach(() => {
     peerMeshMock.mockReset();
@@ -111,5 +158,25 @@ describe("MeshStatus", () => {
     expect(screen.getByTestId("mesh-details")).toHaveTextContent("This peer");
     fireEvent.click(screen.getByRole("button", { name: /close details/i }));
     await waitFor(() => expect(screen.queryByTestId("mesh-details")).toBeNull());
+  });
+
+  it("renders the ADR 0018 summary strip, skew dot and rich details", async () => {
+    peerMeshMock.mockResolvedValue(RICH);
+    const { container } = render(<MeshStatus />);
+    await waitFor(() => expect(screen.getByTestId("mesh-summary")).toBeInTheDocument());
+    expect(screen.getByTestId("mesh-summary-online")).toHaveTextContent("1 online");
+    expect(screen.getByTestId("mesh-summary-sync-ok")).toHaveTextContent("7 (7 ok)");
+    expect(screen.getByTestId("mesh-summary-skew")).toHaveTextContent("version-skewed");
+    await waitFor(() => expect(container.querySelector('[data-testid="mesh-skew-dot"]')).not.toBeNull());
+    // Click the peer node (peer-0 is the second mesh-node).
+    const nodes = container.querySelectorAll('[data-testid="mesh-node"]');
+    expect(nodes).toHaveLength(2);
+    fireEvent.click(nodes[1]);
+    await waitFor(() => expect(screen.getByTestId("mesh-details")).toBeInTheDocument(), { timeout: 3000 });
+    const details = screen.getByTestId("mesh-details");
+    expect(details).toHaveTextContent("state size");
+    expect(details).toHaveTextContent("probe");
+    expect(details).toHaveTextContent("cpu");
+    expect(details).toHaveTextContent("warning");
   });
 });

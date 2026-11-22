@@ -866,7 +866,34 @@ const Document = `{
           "peer_id": { "type": "string" },
           "version": { "type": "string" },
           "commit": { "type": "string" },
-          "sync_peers": { "type": "array", "items": { "type": "string" } }
+          "sync_peers": { "type": "array", "items": { "type": "string" } },
+          "sync_status": { "$ref": "#/components/schemas/SyncStatus" }
+        }
+      },
+      "SyncPeerStatus": {
+        "type": "object",
+        "required": ["url", "consecutive_failures"],
+        "properties": {
+          "url": { "type": "string" },
+          "last_attempt_at": { "type": "string", "format": "date-time" },
+          "last_success_at": { "type": "string", "format": "date-time" },
+          "consecutive_failures": { "type": "integer" },
+          "last_error": { "type": "string" },
+          "last_error_kind": { "type": "string" },
+          "last_round_ms": { "type": "integer", "format": "int64" }
+        }
+      },
+      "SyncStatus": {
+        "type": "object",
+        "required": ["peers", "rounds_total", "ok_rounds_total", "files_pulled_total", "bytes_pulled_total"],
+        "properties": {
+          "peers": { "type": "array", "items": { "$ref": "#/components/schemas/SyncPeerStatus" } },
+          "last_round_at": { "type": "string", "format": "date-time" },
+          "last_round_duration_ms": { "type": "integer", "format": "int64" },
+          "rounds_total": { "type": "integer", "format": "int64" },
+          "ok_rounds_total": { "type": "integer", "format": "int64" },
+          "files_pulled_total": { "type": "integer", "format": "int64" },
+          "bytes_pulled_total": { "type": "integer", "format": "int64" }
         }
       },
       "Service": {
@@ -1326,7 +1353,8 @@ const Document = `{
           "peer_id": { "type": "string" },
           "version": { "type": "string" },
           "commit": { "type": "string" },
-          "sync_peers": { "type": "array", "items": { "type": "string" } }
+          "sync_peers": { "type": "array", "items": { "type": "string" } },
+          "sync_status": { "$ref": "#/components/schemas/SyncStatus" }
         }
       },
       "PeerMeshPeer": {
@@ -1344,6 +1372,9 @@ const Document = `{
           "generated_at": { "type": "string", "format": "date-time" },
           "last_seen": { "type": "string", "format": "date-time" },
           "error": { "type": "string" },
+          "error_kind": { "type": "string" },
+          "probe_ms": { "type": "integer", "format": "int64" },
+          "stats": { "$ref": "#/components/schemas/PeerStatsSample" },
           "is_ui": { "type": "boolean" },
           "hostname": { "type": "string" },
           "uptime_sec": { "type": "number" },
