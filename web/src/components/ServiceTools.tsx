@@ -129,7 +129,7 @@ export function ServiceTools({ stack, service }: Props) {
         )}
         {tool === "logs" && (
           <Button size="sm" variant="ghost" onClick={() => void loadLogs()}>
-            Refresh
+            Reload now
           </Button>
         )}
       </div>

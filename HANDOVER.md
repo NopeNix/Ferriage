@@ -5,7 +5,7 @@
 > `.openhands/memory/`. Read order: this file → memory index →
 > `AGENTS.md`.
 
-**Updated:** 2026-11-22, session 029
+**Updated:** 2026-11-22, session 031
 **Where the work is:** Phases 0–2 done. Phase 1 (milestone, 1.1–1.6):
 peer+`/healthz`, state dir + adopt by labels, ADR 0001 manifest
 file-sync + identity, ADR 0002 snapshot export/import, health-gated
@@ -121,6 +121,23 @@ A/B/C + dead port; dev stack rebuilt + redeployed to
 `gen:check` green (48 interfaces). Layer 1 **6/0**.
 Next: **WP 5.1 live layer + theme** (`useLiveTopic`,
 zero Refresh buttons, Light/Dark/System).
+**Session 031 — WP 5.1 live + theme done:** SSE singleton
+(`api/events.ts`) + `useLiveTopic` (mount/topic/reconnect +
+60s safety net, serialized) adopted by App (`stacks`) and the
+backup/update/audit cards; header Live indicator ("● Live ·
+updated Xs ago", stale banner after 5s grace); **zero Refresh
+buttons** left in state views (Audit keeps Retry; logs button
+→ "Reload now"). Theme: Light/Dark/System in header, System
+default, localStorage-only, anti-flash script, Tailwind v4
+`@custom-variant dark`, Monaco follows. Layer 3 rewritten to
+CDP screenshots (`scripts/cdp-shot.mjs` waits for real content
+— virtual-time-budget stalls on the always-live page); light +
+dark baselines regenerated. Layer 1 **6/0**, web **51 tests**,
+layer 3 **8/8** (`--skip-container`; container layers not run,
+UI-only session). Dev stack redeploy pending §10.5 (see Next).
+Next: **§10.5 redeploy dev stack** (`:18080/:8435`, verify
+healthz + `/api/peer/mesh` + live header in browser), then
+**WP 5.2.1 Mesh Status** (React Flow — confirm in-session).
 **Sessions 026–027 — roadmap rewritten twice (no code):**
 026 made ROADMAP.md Phase 5 menu-point-first (5.0
 prerequisites → 5.1 cross-cutting → 5.2 pages → 5.3 gate);
@@ -160,6 +177,7 @@ smoke-probe container and the host `:18082` peer are gone.
 
 ## Session log
 
+- [031 — WP 5.1 live+theme](handover/2026-11-22-031-wp51-live-theme.md) — useLiveTopic + SSE singleton + LiveIndicator (5s stale grace), zero Refresh buttons, Light/Dark/System theme; layer-3 CDP screenshots + light/dark baselines; Layer 1 6/0, web 51, layer 3 8/8
 - [030 — WP 5.0.3 meshread](handover/2026-11-22-030-wp503-meshread.md) — ADR 0015 GET /peer/mesh peer-side aggregation (peer-side decided); per-peer 3s timeout, dead peer = offline row; Layer 1 6/0, gen:check green (48)
 - [029 — WP 5.0.2 peerstats](handover/2026-11-22-029-wp502-peerstats.md) — ADR 0014 on-peer 5s sampler (Docker Info + /proc) into 60-ring; cached GET /peer/stats, zero/empty never 500; Layer 1 6/0, gen:check green
 - [028 — WP 5.0.1 events](handover/2026-11-22-028-wp501-events.md) — ADR 0013 SSE bus: GET /events signals-only, per-topic revs, debounce/drop rules; Layer 1 6/0, live proof via BFF

@@ -1,18 +1,21 @@
-import { Ship, RefreshCw } from "lucide-react";
+import { Ship } from "lucide-react";
 import { Badge } from "../components/ui/badge";
-import { Button } from "../components/ui/button";
+import { LiveIndicator } from "../components/LiveIndicator";
+import { ThemeSwitcher } from "../components/ThemeSwitcher";
 import type { Peer } from "../api/types";
 
 type Props = {
   peer: Peer | null;
   sub: string | null;
-  onRefresh: () => void;
+  lastAt: number | null;
 };
 
-/** Top bar: brand, peer badge, user, refresh. Rendered inside the
- *  sidebar layout (Sidebar is position:fixed — a header above it
- *  would slide underneath and clip). */
-export function ShellHeader({ peer, sub, onRefresh }: Props) {
+/** Top bar: brand, peer badge, user, live indicator, theme.
+ *  Rendered inside the sidebar layout (Sidebar is
+ *  position:fixed — a header above it would slide underneath
+ *  and clip). No Refresh button (WP 5.1): the SSE live layer
+ *  refetches; recovery from errors stays a per-card retry. */
+export function ShellHeader({ peer, sub, lastAt }: Props) {
   return (
     <header className="border-b border-border">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3">
@@ -30,11 +33,9 @@ export function ShellHeader({ peer, sub, onRefresh }: Props) {
             {sub}
           </span>
         )}
-        <div className="ml-auto flex items-center gap-2">
-          <Button variant="outline" size="sm" onClick={onRefresh}>
-            <RefreshCw className="size-4" />
-            Refresh
-          </Button>
+        <div className="ml-auto flex items-center gap-3">
+          <LiveIndicator lastAt={lastAt} />
+          <ThemeSwitcher />
         </div>
       </div>
     </header>

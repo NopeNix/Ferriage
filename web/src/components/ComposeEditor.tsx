@@ -4,6 +4,7 @@ import type { Monaco } from "@monaco-editor/react";
 import { configureMonacoYaml } from "monaco-yaml";
 import { FileCode2, Save, X } from "lucide-react";
 import { api } from "../api/client";
+import { useTheme } from "../hooks/useTheme";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 
@@ -50,6 +51,7 @@ export function ComposeEditor({ stack, onSaved }: Props) {
   const [savedAt, setSavedAt] = useState<string | null>(null);
   const [dirty, setDirty] = useState(false);
   const editorRef = useRef<{ setValue: (v: string) => void } | null>(null);
+  const { resolved: theme } = useTheme();
 
   useEffect(() => {
     let cancelled = false;
@@ -112,6 +114,7 @@ export function ComposeEditor({ stack, onSaved }: Props) {
             height="420px"
             language="yaml"
             path={`compose-${stack}.yaml`}
+            theme={theme === "dark" ? "vs-dark" : "light"}
             value={content}
             onMount={(editor) => {
               editorRef.current = editor;

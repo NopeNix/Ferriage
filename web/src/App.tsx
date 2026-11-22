@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import { AlertTriangle } from "lucide-react";
 import { api } from "./api/client";
 import type { Peer, Stack } from "./api/types";
@@ -13,6 +13,7 @@ import { ShellHeader } from "./nav/Shell";
 import { Placeholder } from "./nav/Placeholder";
 import { NAV, findLeaf } from "./nav/model";
 import { AppSidebar } from "./nav/AppSidebar";
+import { useLiveTopic } from "./hooks/useLiveTopic";
 
 type State =
   | { status: "loading" }
@@ -37,7 +38,10 @@ export default function App() {
   const [uiIdentity, setUiIdentity] = useState<UiIdentity | null>(null);
 
   const load = useCallback(async () => {
-    setState({ status: "loading" });
+    // Only the first load shows the loading state; live
+    // refetches (WP 5.1) update in place so the list never
+    // flickers on an SSE event.
+    setState((cur) => (cur.status === "ok" || cur.status === "error" ? cur : { status: "loading" }));
     try {
       const [stacksResp, peer, session, ui] = await Promise.all([
         api.stacks(),
@@ -53,9 +57,12 @@ export default function App() {
     }
   }, []);
 
-  useEffect(() => {
-    void load();
-  }, [load]);
+  // WP 5.1 live layer: the `stacks` SSE topic (state-dir writes,
+  // adopt/deploy/import, sync pulls) refetches the stack list +
+  // peer identity, so App-level data — including AboutPage's —
+  // stays current with no Refresh button. The hook also runs
+  // the initial load, the 60s safety net, and reconnect resync.
+  const { lastAt } = useLiveTopic("stacks", load);
 
   const needsLogin = state.status === "error" && state.message.includes("401");
   const leaf = findLeaf(activeLeaf) ?? NAV[0].children[0];
@@ -69,7 +76,7 @@ export default function App() {
     <ShellHeader
       peer={state.status === "ok" ? state.peer : null}
       sub={state.status === "ok" ? state.sub : null}
-      onRefresh={() => void load()}
+      lastAt={lastAt}
     />
   );
 
@@ -131,7 +138,6 @@ export default function App() {
               sub={state.sub}
               uiVersion={uiIdentity?.version ?? "dev"}
               uiCommit={uiIdentity?.commit ?? "unknown"}
-              onRefresh={() => void load()}
             />
           ) : (
             <Placeholder leaf={leaf} />

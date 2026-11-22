@@ -1,5 +1,4 @@
-import { CircleDot, RefreshCw } from "lucide-react";
-import { Button } from "../components/ui/button";
+import { CircleDot } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "../components/ui/card";
 import type { Peer } from "../api/types";
 
@@ -8,20 +7,18 @@ type Props = {
   sub: string | null;
   uiVersion: string;
   uiCommit: string;
-  onRefresh: () => void;
 };
 
-/** Settings → About: build identity the peer and BFF already report. */
-export function AboutPage({ peer, sub, uiVersion, uiCommit, onRefresh }: Props) {
+/** Settings → About: build identity the peer and BFF already report.
+ *  No Refresh button (WP 5.1): the App-level live layer refetches
+ *  stacks/peer/audit; this page reads what it is given. */
+export function AboutPage({ peer, sub, uiVersion, uiCommit }: Props) {
   return (
     <div data-testid="about-page" className="space-y-6">
       <div className="flex flex-wrap items-center gap-3">
         <h2 className="flex items-center gap-2 text-lg font-semibold">
           <CircleDot className="size-5" /> About
         </h2>
-        <Button variant="outline" size="sm" onClick={onRefresh} data-testid="about-refresh">
-          <RefreshCw className="size-4" /> Refresh
-        </Button>
       </div>
       <Card>
         <CardHeader>

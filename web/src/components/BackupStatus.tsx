@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useState } from "react";
-import { DatabaseBackup, Loader2, RefreshCw } from "lucide-react";
+import { useCallback, useState } from "react";
+import { DatabaseBackup, Loader2 } from "lucide-react";
 import { api } from "../api/client";
 import type { BackupList } from "../api/types";
+import { useLiveTopic } from "../hooks/useLiveTopic";
 import { Button } from "./ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "./ui/card";
 
@@ -27,9 +28,9 @@ export function BackupStatus() {
     }
   }, []);
 
-  useEffect(() => {
-    void load();
-  }, [load]);
+  // WP 5.1: no Refresh button — the `backup` SSE topic refetches
+  // whenever the peer runs/restores/forgets a backup.
+  useLiveTopic("backup", load, { safetyNet: false });
 
   // Without a repo password every run/forget fails with 502 —
   // disable the actions and say why instead of letting the
@@ -103,9 +104,6 @@ export function BackupStatus() {
           </Button>
           <Button variant="outline" size="sm" disabled={busy || noPassword} onClick={() => void act(() => api.forgetBackups(), "Retention pruning done")} data-testid="backup-forget">
             Prune (keep last)
-          </Button>
-          <Button variant="outline" size="sm" onClick={() => void load()} data-testid="backup-refresh">
-            <RefreshCw className="size-4" /> Refresh
           </Button>
         </div>
       </CardContent>

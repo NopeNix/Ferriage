@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useState } from "react";
-import { Loader2, RefreshCw, RefreshCcw } from "lucide-react";
+import { useCallback, useState } from "react";
+import { Loader2, RefreshCcw } from "lucide-react";
 import { api } from "../api/client";
 import type { UpdateStatus as UpdateStatusT } from "../api/types";
+import { useLiveTopic } from "../hooks/useLiveTopic";
 import { Button } from "./ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "./ui/card";
 
@@ -28,9 +29,9 @@ export function UpdateStatus() {
     }
   }, []);
 
-  useEffect(() => {
-    void load();
-  }, [load]);
+  // WP 5.1: no Refresh button — the `update` SSE topic refetches
+  // whenever the peer reports, runs, or changes a policy.
+  useLiveTopic("update", load, { safetyNet: false });
 
   async function setPolicy(name: string, policy: "poll" | "auto") {
     setPolicyError(null);
@@ -99,12 +100,11 @@ export function UpdateStatus() {
             </div>
           ))
         )}
-        <div>
-          <Button variant="outline" size="sm" onClick={() => void load()} data-testid="update-refresh">
-            {loading ? <Loader2 className="size-4 animate-spin" /> : <RefreshCw className="size-4" />}
-            Refresh
-          </Button>
-        </div>
+        {loading && (
+          <p className="flex items-center gap-2 text-xs text-muted-foreground">
+            <Loader2 className="size-3.5 animate-spin" /> Updating…
+          </p>
+        )}
       </CardContent>
     </Card>
   );

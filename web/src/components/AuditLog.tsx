@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useState } from "react";
-import { History, Loader2, RefreshCw } from "lucide-react";
+import { useCallback, useState } from "react";
+import { History, Loader2 } from "lucide-react";
 import { api } from "../api/client";
 import type { AuditEntry } from "../api/types";
+import { useLiveTopic } from "../hooks/useLiveTopic";
 import { Button } from "./ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "./ui/card";
 
@@ -32,9 +33,10 @@ export function AuditLog() {
     }
   }, [actor, action]);
 
-  useEffect(() => {
-    void load();
-  }, [load]);
+  // WP 5.1: no Refresh button — the `audit` SSE topic refetches
+  // whenever the peer records a mutation. The error state keeps
+  // a Retry button (recovery, not a refresh).
+  const { refetch: retry } = useLiveTopic("audit", load, { safetyNet: false });
 
   return (
     <Card data-testid="audit-log">
@@ -70,15 +72,17 @@ export function AuditLog() {
               data-testid="audit-action-filter"
             />
           </label>
-          <Button variant="outline" size="sm" onClick={() => void load()} data-testid="audit-refresh">
-            {loading ? <Loader2 className="size-4 animate-spin" /> : <RefreshCw className="size-4" />}
-            Refresh
-          </Button>
+          {loading && <Loader2 className="size-4 animate-spin text-muted-foreground" aria-label="Loading" />}
         </div>
         {entries === null ? (
-          <p data-testid="audit-error" className="text-sm text-muted-foreground">
-            Could not load the audit log.
-          </p>
+          <div className="flex flex-wrap items-center gap-3">
+            <p data-testid="audit-error" className="text-sm text-muted-foreground">
+              Could not load the audit log.
+            </p>
+            <Button variant="outline" size="sm" onClick={() => void retry()} data-testid="audit-retry">
+              Retry
+            </Button>
+          </div>
         ) : entries.length === 0 ? (
           <p data-testid="audit-empty" className="text-sm text-muted-foreground">
             No audit entries yet — deploy a stack or run a command and it will be recorded here.

@@ -198,7 +198,7 @@ Two new peer endpoints. Wire formats need an ADR
   → Peers page shows both live rows + one offline row, page
   itself never errors on the dead one.
 
-### Phase 5.1 — Cross-cutting: live layer + theme
+### Phase 5.1 — Cross-cutting: live layer + theme **✓ 2026-11-22 (session 031)**
 
 Applies to **every** menu point; done once, inherited
 everywhere.
@@ -222,6 +222,19 @@ switch, dark baselines added.
 
 **Done when:** `grep RefreshCw web/src` = 0 outside tests;
 `scripts/test.sh --fast` green; theme switcher live.
+
+**Status ✓ 2026-11-22 (session 031):** shipped. `api/events.ts`
+singleton EventSource (ref-counted, starts online — fresh page
+≠ reconnect) + `useLiveTopic` (mount + topic + reconnect
+resync + 60s safety net, serialized/coalesced refetches);
+App (`stacks`) + backup/update/audit cards adopted; list no
+longer flashes on live refetch. `LiveIndicator` with 5s stale
+grace; Audit keeps Retry; logs button → "Reload now".
+`lib/theme.ts` + `useTheme` + shadcn `DropdownMenu` (new);
+Anti-flash script; `@custom-variant dark`; Monaco `vs-dark`.
+Layer 3 → `scripts/cdp-shot.mjs` (CDP waits for real content —
+virtual-time stalls on the live page) + light/dark baselines.
+Layer 1 6/0, web 51 tests, layer 3 8/8 (`--skip-container`).
 
 ### Phase 5.2 — Menu points, one by one
 

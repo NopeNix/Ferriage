@@ -5,6 +5,23 @@
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Ferriage</title>
+    <script>
+      // Theme anti-flash (WP 5.1): apply the stored preference
+      // before first paint. Storage key + logic mirror
+      // web/src/lib/theme.ts — keep them in sync.
+      (function () {
+        var pref = "system";
+        try {
+          var v = localStorage.getItem("ferriage-theme");
+          if (v === "light" || v === "dark" || v === "system") pref = v;
+        } catch (e) {}
+        var dark =
+          pref === "dark" ||
+          (pref === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+        if (dark) document.documentElement.classList.add("dark");
+        document.documentElement.style.colorScheme = dark ? "dark" : "light";
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

@@ -718,24 +718,52 @@ if [ "$SKIP_PLAYWRIGHT" -eq 0 ]; then
             BFF_PID=$!
             for i in $(seq 1 30); do curl -fsS http://127.0.0.1:19082/ >/dev/null 2>&1 && break; sleep 0.5; done
 
-            # Pixel diff: 1280x900 screenshot vs the app-shell
-            # baseline (session 024; the pre-shell stack-list
-            # baseline is kept for history). The threshold is
+            # Pixel diff: 1280x900 screenshots vs the app-shell
+            # baselines (light + dark, WP 5.1). The threshold is
             # generous on purpose — a tripwire for gross layout
             # breakage, not a font-renderer pin. The ephemeral
-            # peer has no stacks, so the shot is the empty
-            # app-shell; regenerate after sign-off if it drifts.
-            "$CHROME_BIN" --headless=new --no-sandbox --disable-gpu --disable-dev-shm-usage --hide-scrollbars --window-size=1280,900 --virtual-time-budget=5000 --screenshot="$VIS_TMP/shot.png" http://127.0.0.1:19082/ >/dev/null 2>&1
-            if [ -s "$VIS_TMP/shot.png" ]; then
-                DIFF_OUT="$(node scripts/png-diff.mjs "$VIS_TMP/shot.png" tests/baselines/ui-2026-11-22-app-shell.png 2 2>&1)"
-                if [ $? -eq 0 ]; then
-                    ok "layer3: app-shell baseline ($DIFF_OUT)"
+            # peer's state dir is empty, but it adopts the host's
+            # running stacks by labels, so the shot shows those;
+            # regenerate after sign-off if it drifts.
+            #
+            # Screenshots go through scripts/cdp-shot.mjs (CDP):
+            # the WP 5.1 live layer holds a permanent SSE
+            # connection, so plain --screenshot with
+            # --virtual-time-budget never goes idle (the budget
+            # stalls on the always-busy live page) and --timeout
+            # can catch the initial "Loading..." state. CDP waits
+            # for real rendered content, then captures.
+            shot() { # $1=out $2=extra chrome flags
+                local out="$1"; shift
+                local dbg_port=19300
+                for p in 19300 19301 19302 19303 19304; do
+                    if ! curl -fsS "http://127.0.0.1:$p/json/version" >/dev/null 2>&1; then dbg_port=$p; break; fi
+                done
+                "$CHROME_BIN" --headless=new --no-sandbox --disable-gpu --disable-dev-shm-usage --hide-scrollbars --window-size=1280,900 "$@" --remote-debugging-port=$dbg_port about:blank >/dev/null 2>&1 &
+                local chrome_pid=$!
+                sleep 3
+                node scripts/cdp-shot.mjs $dbg_port http://127.0.0.1:19082/ "$out" >/dev/null 2>&1
+                local rc=$?
+                kill "$chrome_pid" >/dev/null 2>&1
+                wait "$chrome_pid" >/dev/null 2>&1
+                return $rc
+            }
+            check_shot() { # $1=shot $2=baseline $3=label
+                if [ -s "$1" ]; then
+                    DIFF_OUT="$(node scripts/png-diff.mjs "$1" "$2" 2 2>&1)"
+                    if [ $? -eq 0 ]; then
+                        ok "layer3: $3 baseline ($DIFF_OUT)"
+                    else
+                        bad "layer3: $3 baseline drifted ($DIFF_OUT; regenerate after sign-off)"
+                    fi
                 else
-                    bad "layer3: app-shell baseline drifted ($DIFF_OUT; regenerate after sign-off)"
+                    bad "layer3: $3 screenshot failed"
                 fi
-            else
-                bad "layer3: screenshot failed"
-            fi
+            }
+            shot "$VIS_TMP/shot.png" || true
+            check_shot "$VIS_TMP/shot.png" tests/baselines/ui-2026-11-22-app-shell.png "app-shell (light)"
+            shot "$VIS_TMP/shot-dark.png" --force-dark-mode || true
+            check_shot "$VIS_TMP/shot-dark.png" tests/baselines/ui-2026-11-22-app-shell-dark.png "app-shell (dark)"
             cleanup_vis
             set -e
         fi
