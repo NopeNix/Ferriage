@@ -30,9 +30,34 @@ refresh and loses its position". Two compounding UI bugs:
   URL when offline (`web/src/nav/meshGraph.ts`).
 - `persistPositions` merges `{...saved, ...current}` —
   a subset paint can no longer erase not-yet-loaded peers.
-- `handleNodesChange` persists only on drag-end
-  (`position` change with `dragging === false`), as the
-  original comment claimed.
+- `onNodeDragStop` persists once per drag;
+  `onNodesChange` never persists (was: every batch).
+
+**Operator follow-up (same session):** the first cut
+made it worse — "before all except one kept its
+position, now none". Two regressions, both now fixed:
+
+1. **Orphaned legacy maps.** Positions saved pre-fix
+   were keyed `peer-0…peer-4`; the stable-ID change made
+   them match nothing, so *every* peer fell back to the
+   force layout. `savedPosition()` now falls back to the
+   legacy `peer-i` entry for the peer's slot, so the old
+   arranged layout migrates instead of being abandoned.
+   Verified live: seeded legacy map 111…555px restored
+   for all five peers.
+2. **Drag-end never persisted.** Gating on
+   `position && !dragging` never matches a real xyflow
+   drag — the final position batch still carries
+   `dragging=true` and mouse-up emits only a selection
+   batch. The old code "worked" because it persisted on
+   *every* batch (despite its comment claiming drag-end
+   only). CDP mouse-drag proof: LS was `null` after a
+   real drag before this fix; now the drag writes stable
+   IDs and a reload restores the exact spot
+   (`translate(157px,-55px)`). Lesson: **test the save
+   path with a real drag, not just the restore path** —
+   seeding localStorage and reloading only proves
+   reading, never writing.
 - Regression tests: `meshGraph.test.ts` stable-ID +
   order-invariance; `MeshStatus.test.tsx` transitive
   peer renders at saved coords and the entry survives
