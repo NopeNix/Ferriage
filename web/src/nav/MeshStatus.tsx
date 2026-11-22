@@ -383,6 +383,28 @@ function loadPositions(): Record<string, { x: number; y: number }> {
   return {};
 }
 
+/** Resolve a node's saved position. Current keys are the
+ *  peer's identity (peer_id / URL). Legacy maps (pre
+ *  session-042) used positional `peer-i` keys — fall back
+ *  to the entry for this peer's slot in the current node
+ *  list so an operator's arranged layout migrates instead
+ *  of being abandoned (the first stable-ID build left
+ *  everyone's positions orphaned under `peer-i`). */
+function savedPosition(
+  saved: Record<string, { x: number; y: number }>,
+  nodeId: string,
+  nodes: MeshGraphNode[],
+): { x: number; y: number } | undefined {
+  if (saved[nodeId]) return saved[nodeId];
+  const idx = nodes.findIndex((n) => n.id === nodeId);
+  if (idx < 0) return undefined;
+  // `self` is nodes[0] under both schemes; peers were
+  // peer-0..peer-(n-1) in array order under the old scheme.
+  const legacy =
+    nodeId === "self" ? "self" : `peer-${nodes.filter((n) => n.id !== "self").findIndex((n) => n.id === nodeId)}`;
+  return saved[legacy];
+}
+
 export function MeshStatus() {
   const [mesh, setMesh] = useState<PeerMesh | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -460,8 +482,9 @@ export function MeshStatus() {
     const out = new Map<string, { x: number; y: number }>();
     for (const n of graph.nodes) {
       // Saved position wins (user-arranged survives refresh);
+      // legacy peer-i entries migrate via savedPosition;
       // settled layout seeds new peers.
-      out.set(n.id, saved[n.id] ?? settled.get(n.id) ?? { x: 0, y: 0 });
+      out.set(n.id, savedPosition(saved, n.id, graph.nodes) ?? settled.get(n.id) ?? { x: 0, y: 0 });
     }
     return out;
   }, [graph]);
@@ -527,24 +550,13 @@ export function MeshStatus() {
   // (depth 0 → full) overwrote the map with a subset).
   const handleNodesChange = useCallback(
     (changes: Parameters<typeof onNodesChange>[0]) => {
+      // No persist here: every batch (including programmatic
+      // re-seeds during incremental paint) used to rewrite
+      // the map with a subset. Drag-end persists via
+      // onNodeDragStop below.
       onNodesChange(changes);
-      // Only drag-end commits (position with dragging=false).
-      // `changes` is always an array per the xyflow contract,
-      // but selection emits can pass it unarrayed in tests.
-      const list = Array.isArray(changes) ? changes : [changes];
-      if (!list.some((c) => c?.type === "position" && !c.dragging)) return;
-      setTimeout(() => {
-        try {
-          setNodes((cur) => {
-            persistPositions(cur);
-            return cur;
-          });
-        } catch {
-          /* ignore */
-        }
-      }, 0);
     },
-    [onNodesChange, setNodes, persistPositions],
+    [onNodesChange],
   );
 
   const graphNodes = graph?.nodes ?? [];
@@ -667,6 +679,17 @@ export function MeshStatus() {
           nodes={nodes}
           edges={edges}
           onNodesChange={handleNodesChange}
+          onNodeDragStop={() => {
+            // Drag end: persist the final positions once.
+            // (Persisting inside onNodesChange never fires —
+            // xyflow's drag-end batch still carries
+            // dragging=true; the old every-batch persist
+            // is what actually saved layout before.)
+            setNodes((cur) => {
+              persistPositions(cur);
+              return cur;
+            });
+          }}
           onEdgesChange={onEdgesChange}
           nodeTypes={nodeTypes}
           onNodeClick={(_, node) => setSelectedId(node.id)}

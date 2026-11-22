@@ -217,4 +217,30 @@ describe("MeshStatus", () => {
     expect(flowNode).not.toBeNull();
     expect(flowNode?.getAttribute("style")).toContain("translate(777px,555px)");
   });
+
+  it("migrates a legacy positional (peer-i) saved layout onto stable IDs (session 042 regression)", async () => {
+    // Pre-042 maps were keyed peer-0..peer-n by array index.
+    // A stable-ID read alone orphans them (everyone falls
+    // back to force layout — the "worse than before"
+    // regression). The legacy entries must be honoured.
+    window.localStorage.setItem("ferriage:mesh:layout:v1", JSON.stringify({
+      self: { x: 1, y: 2 },
+      "peer-0": { x: 111, y: 11 },
+      "peer-1": { x: 222, y: 22 },
+    }));
+    const MESH = {
+      self: { peer_id: "selfpeer1234567890abcdef", version: "v0.1.0", commit: "abc", sync_peers: ["http://peer-b:8080", "http://peer-c:8080"] },
+      peers: [
+        { url: "http://peer-b:8080", reachable: true, peer_id: "peerb1234567890abcdef", version: "v0.1.0", commit: "def", generated_at: new Date().toISOString(), last_seen: new Date().toISOString() },
+        { url: "http://peer-c:8080", reachable: true, peer_id: "peerc1234567890abcdef", version: "v0.1.0", commit: "ghi", generated_at: new Date().toISOString(), last_seen: new Date().toISOString() },
+      ],
+    };
+    peerMeshMock.mockResolvedValue(MESH);
+    const { container } = render(<MeshStatus />);
+    await waitFor(() => expect(screen.getAllByTestId("mesh-node")).toHaveLength(3));
+    const b = container.querySelector('[data-id="peerb1234567890abcdef"]');
+    const c = container.querySelector('[data-id="peerc1234567890abcdef"]');
+    expect(b?.getAttribute("style")).toContain("translate(111px,11px)");
+    expect(c?.getAttribute("style")).toContain("translate(222px,22px)");
+  });
 });
