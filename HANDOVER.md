@@ -5,7 +5,7 @@
 > `.openhands/memory/`. Read order: this file → memory index →
 > `AGENTS.md`.
 
-**Updated:** 2026-11-22, session 028
+**Updated:** 2026-11-22, session 029
 **Where the work is:** Phases 0–2 done. Phase 1 (milestone, 1.1–1.6):
 peer+`/healthz`, state dir + adopt by labels, ADR 0001 manifest
 file-sync + identity, ADR 0002 snapshot export/import, health-gated
@@ -94,7 +94,17 @@ non-blocking publish (slow subs dropped), 250ms stacks debounce,
 (audit/notify/update/backup/sync/compose/deploy/import/onboard);
 BFF proxies via streaming fetch (no change); Layer 1 6/0 +
 live proof (compose PUT → stacks+audit over `/api/events`).
-Next: **WP 5.0.2 peer performance sampler** (topic `peerstats`).
+**Session 029 — WP 5.0.2 peer performance sampler done
+(ADR 0014):** `internal/peerstats` — 5s ticks (Docker `Info` +
+/proc) into a 60-ring (~5 min), `GET /peer/stats` serves
+`{latest, history}` **cached — zero daemon calls on the
+request path**, publishes `peerstats` per tick, zero/empty
+never 500 (`docker_ok`); `FERRIAGE_PEER_STATS_DISABLE=1`.
+Live proof on an ephemeral peer :18099 (history grows,
+cumulative counters advance; dev stack on :18080/:8435 still
+runs old v0.1.0 image — rebuild operator-gated); `gen:check`
+green (45 interfaces). Layer 1 **6/0**. Next: **WP 5.0.3
+multi-peer read layer** (fan-out decision, rec: peer-side).
 **Sessions 026–027 — roadmap rewritten twice (no code):**
 026 made ROADMAP.md Phase 5 menu-point-first (5.0
 prerequisites → 5.1 cross-cutting → 5.2 pages → 5.3 gate);
@@ -134,6 +144,7 @@ smoke-probe container and the host `:18082` peer are gone.
 
 ## Session log
 
+- [029 — WP 5.0.2 peerstats](handover/2026-11-22-029-wp502-peerstats.md) — ADR 0014 on-peer 5s sampler (Docker Info + /proc) into 60-ring; cached GET /peer/stats, zero/empty never 500; Layer 1 6/0, gen:check green
 - [028 — WP 5.0.1 events](handover/2026-11-22-028-wp501-events.md) — ADR 0013 SSE bus: GET /events signals-only, per-topic revs, debounce/drop rules; Layer 1 6/0, live proof via BFF
 - [027 — operator input](handover/2026-11-22-027-v010-operator-input.md) — operator raw menu input → LLM work packages (Mesh-first IA, React Flow rec, per-peer defaults + UI notifications, WP 5.0.3 multi-peer layer, mesh-independence principle)
 - [026 — menu roadmap](handover/2026-11-22-026-v010-menu-roadmap.md) — Phase 5 reworked menu-point by menu-point (5.0 prerequisites → 5.1 cross-cutting → 5.2 pages 1–7 → 5.3 gate)

@@ -87,6 +87,8 @@ func TestSchemasMatchGoStructs(t *testing.T) {
 		{"BackupRestoreRequest", reflect.TypeOf(BackupRestoreRequest{})},
 		{"BackupResult", reflect.TypeOf(BackupResult{})},
 		{"EventEnvelope", reflect.TypeOf(EventEnvelope{})},
+		{"PeerStats", reflect.TypeOf(PeerStatsResponse{})},
+		{"PeerStatsSample", reflect.TypeOf(PeerStatsSample{})},
 	}
 	for _, tc := range cases {
 		s, ok := schemas[tc.name]

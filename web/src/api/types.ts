@@ -255,6 +255,28 @@ export interface OnboardRequest {
   port?: number;
 }
 
+export interface PeerStatsSample {
+  ts: string;
+  cpu_percent: number;
+  mem_used_bytes: number;
+  mem_total_bytes: number;
+  disk_used_bytes: number;
+  disk_total_bytes: number;
+  net_rx_bytes: number;
+  net_tx_bytes: number;
+  disk_read_bytes: number;
+  disk_write_bytes: number;
+  containers: number;
+  load1: number;
+  uptime_sec: number;
+  docker_ok: boolean;
+}
+
+export interface PeerStats {
+  latest: PeerStatsSample;
+  history: PeerStatsSample[];
+}
+
 export interface Stats {
   stats: ContainerStats[];
 }

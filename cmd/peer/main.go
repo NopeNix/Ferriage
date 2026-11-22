@@ -27,6 +27,7 @@ import (
 	"github.com/NopeNix/Ferriage/internal/mcp"
 	"github.com/NopeNix/Ferriage/internal/notify"
 	"github.com/NopeNix/Ferriage/internal/onboard"
+	"github.com/NopeNix/Ferriage/internal/peerstats"
 	"github.com/NopeNix/Ferriage/internal/snapshot"
 	"github.com/NopeNix/Ferriage/internal/stacks"
 	"github.com/NopeNix/Ferriage/internal/state"
@@ -158,6 +159,19 @@ func main() {
 	updateMgr.Bus = bus
 	update.Register(mux, updateMgr)
 
+	// Peer performance sampler (ADR 0014): 5s ticks into a
+	// 60-sample ring, served cached at GET /peer/stats;
+	// publishes peerstats per tick. Route registers even
+	// when disabled (zero snapshot); the loop just never
+	// starts. FERRIAGE_PEER_STATS_DISABLE=1.
+	sampler := peerstats.New(bus)
+	peerstats.RegisterWith(mux, sampler)
+	if os.Getenv("FERRIAGE_PEER_STATS_DISABLE") == "1" {
+		log.Printf("ferriage peerstats: disabled (FERRIAGE_PEER_STATS_DISABLE=1)")
+	} else {
+		log.Printf("ferriage peerstats: sampling every %s into %d-sample ring", peerstats.TickInterval, peerstats.RingSize)
+	}
+
 	// MCP server (ADR 0010): Streamable HTTP at POST /mcp.
 	// Tool calls dispatch in-process through this same mux,
 	// so they see the audit middleware and actor header
@@ -174,6 +188,10 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
+
+	if sampler != nil && os.Getenv("FERRIAGE_PEER_STATS_DISABLE") != "1" {
+		go sampler.Loop(ctx)
+	}
 
 	if len(peers) > 0 {
 		fetch := &sync.HTTPFetcher{Client: &http.Client{Timeout: 30 * time.Second}}

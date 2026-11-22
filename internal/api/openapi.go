@@ -11,6 +11,7 @@
 //
 //	GET  /healthz                    liveness (internal/health)
 //	GET  /peer                       peer identity (internal/sync)
+//	GET  /peer/stats                 peer host performance snapshot (internal/peerstats, ADR 0014)
 //	GET  /stacks                     adopted stacks (internal/stacks)
 //	POST /stacks/{name}/deploy       deploy + health gate (internal/deploy)
 //	GET  /stacks/{name}/services/{svc}/logs  tails (internal/logs)
@@ -78,6 +79,22 @@ const Document = `{
             "content": {
               "application/json": {
                 "schema": { "$ref": "#/components/schemas/Peer" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/peer/stats": {
+      "get": {
+        "operationId": "getPeerStats",
+        "summary": "Peer host performance snapshot, latest + 60-sample history (cached, sampled on the peer; ADR 0014)",
+        "responses": {
+          "200": {
+            "description": "Latest sample plus ring-buffer history, oldest first",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/PeerStats" }
               }
             }
           }
@@ -1165,6 +1182,34 @@ const Document = `{
           "topic": { "type": "string", "enum": ["stacks", "audit", "backup", "update", "notify", "peerstats"] },
           "rev": { "type": "integer" },
           "ts": { "type": "string", "format": "date-time" }
+        }
+      },
+      "PeerStats": {
+        "type": "object",
+        "required": ["latest", "history"],
+        "properties": {
+          "latest": { "$ref": "#/components/schemas/PeerStatsSample" },
+          "history": { "type": "array", "items": { "$ref": "#/components/schemas/PeerStatsSample" } }
+        }
+      },
+      "PeerStatsSample": {
+        "type": "object",
+        "required": ["ts", "cpu_percent", "mem_used_bytes", "mem_total_bytes", "disk_used_bytes", "disk_total_bytes", "net_rx_bytes", "net_tx_bytes", "disk_read_bytes", "disk_write_bytes", "containers", "load1", "uptime_sec", "docker_ok"],
+        "properties": {
+          "ts": { "type": "string", "format": "date-time" },
+          "cpu_percent": { "type": "number" },
+          "mem_used_bytes": { "type": "integer", "format": "int64" },
+          "mem_total_bytes": { "type": "integer", "format": "int64" },
+          "disk_used_bytes": { "type": "integer", "format": "int64" },
+          "disk_total_bytes": { "type": "integer", "format": "int64" },
+          "net_rx_bytes": { "type": "integer", "format": "int64" },
+          "net_tx_bytes": { "type": "integer", "format": "int64" },
+          "disk_read_bytes": { "type": "integer", "format": "int64" },
+          "disk_write_bytes": { "type": "integer", "format": "int64" },
+          "containers": { "type": "integer" },
+          "load1": { "type": "number" },
+          "uptime_sec": { "type": "number" },
+          "docker_ok": { "type": "boolean" }
         }
       }
     }

@@ -152,6 +152,17 @@ Two new peer endpoints. Wire formats need an ADR
 - **Done when:** `curl /peer/stats` returns a full snapshot
   with no daemon call on the request path; history buffer
   fills within ~5 min.
+- **Status ✓ 2026-11-22 (session 029, ADR 0014):** shipped.
+  `internal/peerstats` — 5s ticks (Docker `Info` + /proc:
+  stat, meminfo, loadavg, uptime, net/dev minus lo,
+  diskstats minus loop, root statfs), CPU% between-tick
+  delta, cumulative net/disk counters, `docker_ok` flag,
+  60-ring; `GET /peer/stats` `{latest, history}` from cache
+  only; `peerstats` published per tick; zero/empty never
+  500; `FERRIAGE_PEER_STATS_DISABLE=1` keeps the route,
+  stops the loop. Layer 1 6/0, `gen:check` green (45
+  interfaces); live proof on ephemeral :18099 (dev
+  compose stack still v0.1.0 — rebuild operator-gated).
 
 #### WP 5.0.3 — Multi-peer read layer (blocks Peers + Topology)
 

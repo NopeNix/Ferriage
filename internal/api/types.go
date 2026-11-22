@@ -364,3 +364,37 @@ type EventEnvelope struct {
 	Rev   uint64 `json:"rev"`
 	Ts    string `json:"ts"`
 }
+
+// PeerStatsSample is one performance snapshot of the peer
+// host (ADR 0014): CPU% is a delta between ticks over the
+// interval since the previous sample; net/disk byte counts
+// are cumulative counters (rates are a UI derivation from
+// consecutive samples). Zero values mean "unknown" — a
+// sample is never an error, so consumers render zeroes, not
+// 500s.
+type PeerStatsSample struct {
+	Ts             string  `json:"ts"`
+	CPUPercent     float64 `json:"cpu_percent"`
+	MemUsedBytes   uint64  `json:"mem_used_bytes"`
+	MemTotalBytes  uint64  `json:"mem_total_bytes"`
+	DiskUsedBytes  uint64  `json:"disk_used_bytes"`
+	DiskTotalBytes uint64  `json:"disk_total_bytes"`
+	NetRxBytes     uint64  `json:"net_rx_bytes"`
+	NetTxBytes     uint64  `json:"net_tx_bytes"`
+	DiskReadBytes  uint64  `json:"disk_read_bytes"`
+	DiskWriteBytes uint64  `json:"disk_write_bytes"`
+	Containers     int     `json:"containers"`
+	Load1          float64 `json:"load1"`
+	UptimeSec      float64 `json:"uptime_sec"`
+	DockerOK       bool    `json:"docker_ok"`
+}
+
+// PeerStatsResponse is the body of GET /peer/stats (ADR
+// 0014): the newest sample plus the ring-buffer history,
+// oldest first. History warms up over ~5 minutes after
+// (re)start; an empty history is a warming-up peer, not an
+// error.
+type PeerStatsResponse struct {
+	Latest  PeerStatsSample   `json:"latest"`
+	History []PeerStatsSample `json:"history"`
+}
