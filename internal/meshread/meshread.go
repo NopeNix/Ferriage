@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -376,7 +377,25 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	var resp api.PeerMeshResponse
 	if h.Aggregator != nil {
-		resp = h.Aggregator.Aggregate(r.Context())
+		// ?depth=N bounds the transitive walk for this
+		// request (ADR 0017): the UI first asks depth=0
+		// to paint its own connections immediately, then
+		// the default depth for the full merged view.
+		// Out-of-range values degrade to "depth=0" (fast
+		// direct-only paint) rather than failing.
+		agg := h.Aggregator
+		if d := r.URL.Query().Get("depth"); d != "" {
+			if n, err := strconv.Atoi(strings.TrimSpace(d)); err == nil && n >= 0 && n <= 10 {
+				cp := *agg
+				cp.MaxDepth = n
+				agg = &cp
+			} else {
+				cp := *agg
+				cp.MaxDepth = 0
+				agg = &cp
+			}
+		}
+		resp = agg.Aggregate(r.Context())
 	}
 	if resp.Self.SyncPeers == nil {
 		resp.Self.SyncPeers = []string{}

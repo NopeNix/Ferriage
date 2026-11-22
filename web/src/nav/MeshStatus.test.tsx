@@ -79,7 +79,8 @@ describe("MeshStatus", () => {
   });
 
   it("shows an error state with retry when the mesh is unreachable", async () => {
-    peerMeshMock.mockRejectedValueOnce(new Error("/peer/mesh: 502 peer unreachable"));
+    // Two concurrent calls (direct depth=0 + full); fail both.
+    peerMeshMock.mockRejectedValue(new Error("/peer/mesh: 502 peer unreachable"));
     render(<MeshStatus />);
     await waitFor(() => expect(screen.getByTestId("mesh-error")).toBeInTheDocument());
     expect(screen.getByTestId("mesh-error")).toHaveTextContent("peer unreachable");

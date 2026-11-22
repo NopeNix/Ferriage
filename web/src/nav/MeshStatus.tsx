@@ -268,33 +268,57 @@ export function MeshStatus() {
   const [pendingCount, setPendingCount] = useState(0);
   const now = useMemo(() => new Date(), [mesh]);
 
+  const applyMesh = useCallback((data: PeerMesh) => {
+    // Progressive tally from load_status hints (ADR 0017
+    // incremental): the UI shows how many peers have
+    // delivered so far vs still pending, instead of a
+    // single blocking spinner.
+    const rows = data.peers ?? [];
+    const deliveredN = rows.filter((r) => r.reachable).length;
+    const pendingN = rows.filter((r) => !r.reachable).length;
+    const totalN = rows.length;
+    setDelivered(deliveredN);
+    setTotalKnown(totalN);
+    setPendingCount(pendingN);
+    setMesh(data);
+    setError(null);
+  }, []);
+
   const load = useCallback(async () => {
     setLoading(true);
-    setDelivered(0);
-    setTotalKnown(0);
-    setPendingCount(0);
+    // Don't zero the tally at refetch start: the previous
+    // counts stay until phase 1 lands, so the banner never
+    // flashes "0 of 0" mid-refresh. (Zeroing only when we
+    // have no mesh at all yet — i.e. truly first paint.)
     try {
-      const data = await api.peerMesh();
-      // Progressive tally from load_status hints (ADR 0017
-      // incremental): the UI shows how many peers have
-      // delivered so far vs still pending, instead of a
-      // single blocking spinner.
-      const rows = data.peers ?? [];
-      const deliveredN = rows.filter((r) => r.reachable).length;
-      const pendingN = rows.filter((r) => !r.reachable).length;
-      const totalN = rows.length;
-      setDelivered(deliveredN);
-      setTotalKnown(totalN);
-      setPendingCount(pendingN);
-      setMesh(data);
-      setError(null);
+      // Phase 1 (direct-only, depth=0): the reporting
+      // peer's own connections paint immediately. Phase 2
+      // (full transitive depth): the graph expands with
+      // cross-connections as peers deliver. Both run
+      // concurrently; phase 1 resolves first and phase 2
+      // merges over it — this is what "connections first,
+      // others flying in" means in practice.
+      let firstErr: unknown = null;
+      const [direct, full] = await Promise.all([
+        api.peerMesh(0).catch((e) => {
+          firstErr = firstErr ?? e;
+          return null;
+        }),
+        api.peerMesh().catch((e) => {
+          firstErr = firstErr ?? e;
+          return null;
+        }),
+      ]);
+      if (direct) applyMesh(direct);
+      if (full) applyMesh(full);
+      if (!direct && !full) throw firstErr instanceof Error ? firstErr : new Error("/peer/mesh: unreachable");
     } catch (err) {
       setMesh(null);
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [applyMesh]);
 
   // Manifest freshness changes when sync pulls land (the
   // `stacks` topic) — refetch on that; the 60s safety net
@@ -387,10 +411,21 @@ export function MeshStatus() {
   const graphNodes = graph?.nodes ?? [];
   const selected = selectedId ? (graphNodes.find((n) => n.id === selectedId) ?? null) : null;
 
+  // No gate-blocks anymore: before first paint the header
+  // is already up (Phase 1 resolves in one round trip);
+  // the bare spinner below title doubles as the page.
   if (mesh === null && error === null) {
     return (
-      <div data-testid="mesh-status" className="flex items-center gap-2 text-sm text-muted-foreground">
-        <Loader2 className="size-4 animate-spin" /> Loading mesh…
+      <div data-testid="mesh-status" className="space-y-4">
+        <div className="flex flex-wrap items-center gap-3">
+          <h2 className="flex items-center gap-2 text-lg font-semibold">
+            <Network className="size-5" /> Mesh Status
+          </h2>
+          <Legend />
+        </div>
+        <div className="flex items-center gap-2 text-sm text-muted-foreground">
+          <Loader2 className="size-4 animate-spin" /> Loading mesh… {delivered} delivered · {pendingCount} pending
+        </div>
       </div>
     );
   }

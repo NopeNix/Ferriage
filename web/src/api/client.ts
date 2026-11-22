@@ -60,7 +60,12 @@ export const api = {
   peer: () => request<Peer>("GET", "/peer"),
   // Mesh aggregation (ADR 0015): self + one row per configured
   // sync peer; a dead peer is a reachable:false row, not an error.
-  peerMesh: () => request<PeerMesh>("GET", "/peer/mesh"),
+  // `depth` bounds the transitive walk for this request
+  // (ADR 0017): depth=0 paints the reporting peer's own
+  // connections immediately; the default fetches the full
+  // merged view. The UI fetches depth=0 first, then full.
+  peerMesh: (depth?: number) =>
+    request<PeerMesh>("GET", depth === undefined ? "/peer/mesh" : `/peer/mesh?depth=${Math.max(0, Math.min(10, depth))}`),
   // Mutable peer config (ADR 0016): live sync-peer list,
   // file-backed; PUT is validated then swapped live.
   peerConfig: () => request<PeerConfig>("GET", "/peer/config"),

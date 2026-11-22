@@ -91,7 +91,10 @@ const Document = `{
     "/peer/mesh": {
       "get": {
         "operationId": "getPeerMesh",
-        "summary": "Mesh view: reporting peer + one row per configured sync peer, per-peer tolerant (ADR 0015)",
+        "summary": "Mesh view: reporting peer + one row per configured sync peer, per-peer tolerant (ADR 0015); transitive by default (ADR 0017), ?depth bounds the walk (depth=0 = direct-only paint)",
+        "parameters": [
+          { "name": "depth", "in": "query", "schema": { "type": "integer", "minimum": 0, "maximum": 10 } }
+        ],
         "responses": {
           "200": {
             "description": "Self identity plus configured peers; a dead peer is a reachable:false row, never a 500",
