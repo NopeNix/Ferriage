@@ -364,36 +364,29 @@ new synchronous fan-out that hangs on a dead peer.
   service's tools at a time; per-service restart/stop
   round-trip verified live; baseline signed off.
 
-#### 6. Settings → Defaults (Backup + Notifications + Auto-Update)
+#### 6. Settings → Defaults (Backup + Auto-Update) + Notifications (own sub-item)
 
-- **Goal (rewritten by the operator, session 027):**
+- **Goal (rewritten by the operator, sessions 027–028):**
   auto-update **default is set per peer** in the UI
   (today it is env-only `FERRIAGE_UPDATE_*` + `update.json`,
   default `poll`); the **per-stack setting under Settings
   → Stacks settings *overrides* the peer default**. The
-  page stays stacked (Backup + Notifications + Auto-Update),
-  not split into separate menu entries. *Rename note: the
-  operator's "stacks → stacksettings" override lives here as
-  the existing per-stack policy toggle — clarify the exact
-  name in-session.*
+  Defaults page stays stacked (Backup + Auto-Update), **not
+  split into separate menu entries** — *except* Notifications,
+  which the operator (session 028) promoted to its own
+  Settings sub-item (see §6b). *Rename note: the operator's
+  "stacks → stacksettings" override lives here as the
+  existing per-stack policy toggle — clarify the exact name
+  in-session.*
 - **Current state:** Backup card: node backup + prune ✓,
   snapshot list ✓ — but **restore (`api.restoreBackup`)
   has zero UI**, per-stack backup exists in the API and
   only node backup is exposed. Notify card: read-only
-  (env-only per ADR 0007, decided). Update card: per-stack
+  (env-only per ADR 0007, decided) — moving to its own
+  Settings sub-item per §6b. Update card: per-stack
   poll/auto toggle + status ✓ — but `checkUpdate` /
   `runUpdate` client fns are unused in UI.
 - **Tasks:**
-  - *Notifications — fully UI-configurable:* new peer
-    endpoints to read/write notification config (channel
-    list, per-event switches) persisted in the peer state
-    dir (`.ferriage/`, same pattern as `update.json`);
-    **secrets stay env-only** — UI edits names/types/
-    switches, URLs/secrets still come from env (ADR 0007
-    spirit survives; ask the operator to confirm this line).
-    UI: channel list editor, per-event toggles
-    (deploy, onboard, update.*, backup), test-send per
-    channel. `notify` topic.
   - *Auto-update — per-peer default + per-stack override:*
     new `GET/PUT /update/defaults` (default policy, default
     interval); effective policy = stack override ?
@@ -408,15 +401,40 @@ new synchronous fan-out that hangs on a dead peer.
     restore with health-gated result display), per-stack
     backup button, retention value surfaced (prune is
     hardcoded keep-7 today — expose or at least print it).
-- **Open decisions:** notification secrets line (above);
-  auto-update default values (poll/24h today — keep?);
-  restore confirmation UX (destructive — confirm dialog
-  wording is operator-visible, ask before finalising copy).
-- **Done when:** notification config change via UI survives
-  peer restart and shows in `GET /notify`; per-peer update
-  default change flips effective policy of a stack with no
-  override; restore round-trip health-gated live; baseline
-  signed off. Live topics: `backup`, `notify`, `update`.
+- **Open decisions:** auto-update default values
+  (poll/24h today — keep?); restore confirmation UX
+  (destructive — confirm dialog wording is
+  operator-visible, ask before finalising copy).
+- **Done when:** per-peer update default change flips
+  effective policy of a stack with no override; restore
+  round-trip health-gated live; baseline signed off.
+  Live topics: `backup`, `update`.
+
+#### 6b. Settings → Notifications (own sub-item; decided session 028)
+
+- **Goal:** Notifications leaves the stacked Defaults page
+  and becomes its **own sub-item under Settings** —
+  the operator wants it visible and separate because it
+  will grow: general firing rules first, then
+  **per-stack and per-peer notification settings** (future,
+  explicitly in scope).
+- **Current state:** the `NotifyStatus` card is stacked
+  inside Defaults; it is read-only (env-only per ADR
+  0007). The peer's closed event set is `deploy.*`,
+  `onboard.*`, `update.*`, `backup.*`, `notify.test`.
+- **Tasks (when worked):** move the card into its own
+  `Settings → Notifications` page; peer endpoints to
+  read/write notification config (channel list, per-event
+  switches) persisted in `.ferriage/` (same pattern as
+  `update.json`); **secrets stay env-only** — UI edits
+  names/types/switches, URLs/secrets still come from env
+  (ADR 0007 spirit survives; ask the operator to confirm
+  this line). Then, in later passes: **per-stack** rules
+  (which events for this stack) and **per-peer** rules
+  scoped to one mesh peer. Live topic: `notify`.
+- **Done when:** notification config change via UI
+  survives peer restart and shows in `GET /notify`;
+  baseline signed off.
 
 #### 7. Audit Log
 
