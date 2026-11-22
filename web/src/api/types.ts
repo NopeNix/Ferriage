@@ -265,6 +265,14 @@ export interface PeerConfigSet {
   sync_peers: string[];
 }
 
+export interface PeerLoadStatus {
+  depth?: number;
+  delivered_at?: string;
+  total_known?: number;
+  pending_count?: number;
+  quarantine?: number;
+}
+
 export interface PeerMeshSelf {
   peer_id: string;
   version: string;
@@ -285,6 +293,7 @@ export interface PeerMeshPeer {
   last_seen?: string;
   error?: string;
   is_ui?: boolean;
+  load_status?: PeerLoadStatus;
 }
 
 export interface PeerMesh {

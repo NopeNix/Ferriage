@@ -5,6 +5,8 @@ export interface MeshNodeData {
   /** Configured pull relationships of this peer (URLs verbatim,
    *  as the peer reports them — ADR 0017 transitive topology). */
   syncPeers?: string[];
+  /** Incremental-delivery hints (load_status, ADR 0017). */
+  loadStatus?: { depth?: number; delivered_at?: string; quarantine?: number };
   /** Display label: short peer_id, or the peer URL when offline. */
   label: string;
   /** Short peer_id (self + reachable peers) or peer URL (offline). */
@@ -108,6 +110,9 @@ export function buildMeshGraph(mesh: PeerMesh, _now: Date): MeshGraph {
           lastSeen: peer.last_seen,
           isUi: peer.is_ui,
           syncPeers: peer.sync_peers ?? [],
+          loadStatus: peer.load_status
+            ? { depth: peer.load_status.depth, delivered_at: peer.load_status.delivered_at, quarantine: peer.load_status.quarantine }
+            : undefined,
         }
       : {
           label: peer.url,

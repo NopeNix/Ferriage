@@ -224,10 +224,10 @@ func (a *Aggregator) Aggregate(ctx context.Context) api.PeerMeshResponse {
 	if maxPeers <= 0 {
 		maxPeers = 64
 	}
-	// Build URL → node map for dedup (self first).
-	nodeByURL := map[string]*api.PeerMeshPeer{}
+	// Depth map for LoadStatus (0 = direct).
+	depthByURL := map[string]int{}
 	for i := range out.Peers {
-		nodeByURL[out.Peers[i].URL] = &out.Peers[i]
+		depthByURL[out.Peers[i].URL] = 0 // direct
 	}
 	// BFS: frontier = peer URLs whose mesh view we haven't
 	// queried yet.
@@ -242,6 +242,10 @@ func (a *Aggregator) Aggregate(ctx context.Context) api.PeerMeshResponse {
 		}
 	}
 	totalPeers := 1 + len(out.Peers) // self + direct
+	pendingTotal := len(frontier)    // peers we still need to query
+	deliveredCount := len(out.Peers) // peers delivered so far
+	_ = pendingTotal
+	_ = deliveredCount
 	for depth := 0; depth < maxDepth && len(frontier) > 0; depth++ {
 		var nextFrontier []string
 		for _, url := range frontier {
@@ -270,23 +274,30 @@ func (a *Aggregator) Aggregate(ctx context.Context) api.PeerMeshResponse {
 				}
 				// Probe the discovered peer (per-peer tolerance).
 				row := probe(ctx, fetch, cand, timeout, nowFn)
+				row.LoadStatus = &api.PeerLoadStatus{
+					Depth:        depth + 1,
+					DeliveredAt:  nowFn().UTC().Format(time.RFC3339),
+					TotalKnown:   totalPeers,
+					PendingCount: len(frontier) - 1, // rough: remaining frontier
+				}
+				depthByURL[cand] = depth + 1
 				out.Peers = append(out.Peers, row)
-				nodeByURL[cand] = &out.Peers[len(out.Peers)-1]
 				if row.Reachable {
 					nextFrontier = append(nextFrontier, cand)
 				}
 			}
-			// Also, if the remote mesh lists peers we haven't
-			// seen but this frontier node is one of them,
-			// they are covered above.
 		}
 		frontier = nextFrontier
-		// Note: &out.Peers[...] may invalidate on append;
-		// map holds pointers into slice — rebuild after each
-		// batch to avoid dangling references. Simpler: we
-		// use the slice directly in the loop above via
-		// nodeByURL refresh.
-		_ = nodeByURL
+	}
+	// Stamp direct rows too (depth 0).
+	for i := range out.Peers {
+		if out.Peers[i].LoadStatus == nil {
+			d := depthByURL[out.Peers[i].URL]
+			out.Peers[i].LoadStatus = &api.PeerLoadStatus{
+				Depth:       d,
+				DeliveredAt: nowFn().UTC().Format(time.RFC3339),
+			}
+		}
 	}
 	return out
 }

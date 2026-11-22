@@ -41,15 +41,34 @@ describe("MeshStatus", () => {
 
   it("renders self + peer + offline rows and fresh/offline edges", async () => {
     peerMeshMock.mockResolvedValue(SELF);
-    render(<MeshStatus />);
+    const { container } = render(<MeshStatus />);
     await waitFor(() => expect(screen.getByTestId("mesh-status")).toBeInTheDocument());
-    const rows = screen.getAllByTestId("mesh-row");
-    expect(rows).toHaveLength(3);
-    expect(rows[0]).toHaveAttribute("data-kind", "self");
-    expect(rows[1]).toHaveAttribute("data-kind", "peer");
-    expect(rows[2]).toHaveAttribute("data-kind", "offline");
-    expect(rows[2]).toHaveTextContent("offline");
+    // React Flow mounts nodes async (zero-rect jsdom init)
+    await waitFor(() => expect(container.querySelector(".react-flow__node")).not.toBeNull());
+    const nodes = screen.getAllByTestId("mesh-node");
+    expect(nodes).toHaveLength(3);
+    expect(nodes[0]).toHaveAttribute("data-kind", "self");
+    expect(nodes[1]).toHaveAttribute("data-kind", "peer");
+    expect(nodes[2]).toHaveAttribute("data-kind", "offline");
     expect(screen.getByTestId("mesh-legend")).toBeInTheDocument();
+  });
+
+  it("shows the mesh explainer instead of the old peers-at-a-glance list", async () => {
+    peerMeshMock.mockResolvedValue(SELF);
+    render(<MeshStatus />);
+    await waitFor(() => expect(screen.getByTestId("mesh-explainer")).toBeInTheDocument());
+    expect(screen.getByTestId("mesh-explainer")).toHaveTextContent("Peers, not clients");
+    expect(screen.getByTestId("mesh-explainer")).toHaveTextContent("State is files");
+    expect(screen.getByTestId("mesh-explainer")).toHaveTextContent("What the lines mean");
+    expect(screen.queryByText("Peers at a glance")).toBeNull();
+  });
+
+  it("shows incremental load status (delivered vs pending)", async () => {
+    peerMeshMock.mockResolvedValue(SELF);
+    render(<MeshStatus />);
+    await waitFor(() => expect(screen.getByTestId("mesh-load-status")).toBeInTheDocument());
+    expect(screen.getByTestId("mesh-load-status")).toHaveTextContent("delivered");
+    expect(screen.getByTestId("mesh-refresh")).toBeInTheDocument();
   });
 
   it("shows the single-peer empty state", async () => {

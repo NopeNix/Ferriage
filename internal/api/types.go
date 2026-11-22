@@ -436,6 +436,24 @@ type PeerMeshPeer struct {
 	LastSeen          string   `json:"last_seen,omitempty"`
 	Error             string   `json:"error,omitempty"`
 	IsUI              bool     `json:"is_ui,omitempty"`
+	// LoadStatus is the incremental load state for the
+	// mesh UI refresh (depth/pending/delivered info —
+	// the UI fetches direct + transitive peers one at a
+	// time, so it can show "n of N peers delivered").
+	LoadStatus *PeerLoadStatus `json:"load_status,omitempty"`
+}
+
+// PeerLoadStatus describes incremental delivery state so
+// the UI can show how many peers have delivered data and
+// how many are still pending during a (multi-round-trip)
+// mesh refresh. All fields are hints; absence means the
+// peer predates this field.
+type PeerLoadStatus struct {
+	Depth        int    `json:"depth,omitempty"`         // hop distance from the reporting peer (0 = direct)
+	DeliveredAt  string `json:"delivered_at,omitempty"`  // RFC3339; when this row was delivered
+	TotalKnown   int    `json:"total_known,omitempty"`   // peers known when this row was delivered
+	PendingCount int    `json:"pending_count,omitempty"` // still undiscovered/pending at delivery time
+	Quarantine   int    `json:"quarantine,omitempty"`    // entries quarantined by the remote peer (ADR 0012)
 }
 
 // PeerMeshResponse is the body of GET /peer/mesh (ADR

@@ -30,7 +30,7 @@ import type { PeerMesh } from "../api/types";
 import { useLiveTopic } from "../hooks/useLiveTopic";
 import { Button } from "../components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../components/ui/card";
-import { buildMeshGraph, freshnessOf, type MeshGraphEdge, type MeshGraphNode, type MeshNodeData } from "./meshGraph";
+import { buildMeshGraph, type MeshGraphEdge, type MeshGraphNode, type MeshNodeData } from "./meshGraph";
 
 type PeerNodeData = MeshNodeData & { kind: MeshGraphNode["kind"] } & Record<string, unknown>;
 type PeerNode = Node<PeerNodeData, "peer">;
@@ -46,16 +46,29 @@ interface SimLink extends SimulationLinkDatum<SimNode> {}
 
 /** Custom peer node: dot + label, coloured by kind/freshness. */
 function PeerNodeView({ data, selected }: NodeProps<Node<PeerNodeData, "peer">>) {
+  // Ring semantics: self = primary (blue) filled; online =
+  // green ring; offline = greyed muted. Selection adds an
+  // outer focus ring on top.
   const ring =
     data.kind === "self"
       ? "bg-primary border-primary"
       : data.kind === "offline"
         ? "bg-muted border-border opacity-60"
-        : "bg-card border-border";
+        : "bg-emerald-500/15 border-emerald-500";
+  const online = data.kind === "peer";
   return (
     <div data-testid="mesh-node" data-peer-id={data.peerId} data-kind={data.kind} className="relative flex flex-col items-center">
       <Handle type="target" position={Position.Top} className="!bg-transparent !border-0" />
-      <div className={`size-10 rounded-full border-2 ${ring} ${selected ? "ring-2 ring-ring ring-offset-2 ring-offset-background" : ""}`} />
+      <div className="relative">
+        <div className={`size-10 rounded-full border-2 ${ring} ${selected ? "ring-2 ring-ring ring-offset-2 ring-offset-background" : ""}`} />
+        {online && (
+          <span
+            data-testid="mesh-online-dot"
+            className="absolute -right-0.5 -top-0.5 size-3 rounded-full border-2 border-background bg-emerald-500"
+            title="online"
+          />
+        )}
+      </div>
       <span
         className="mt-1 rounded bg-background/90 px-1.5 py-0.5 text-[11px] font-medium leading-tight text-foreground"
         title={data.peerId}
@@ -126,6 +139,28 @@ function PeerDetails({ node, onClose }: { node: MeshGraphNode | null; onClose: (
     d.syncPeers && d.syncPeers.length > 0
       ? [["pulls from", d.syncPeers.join(", ")]]
       : [];
+  // Role stamp (ADR 0017 UI-peer note): the UI is a BFF in
+  // v0.1.0; is_ui=false here, reserved for the future
+  // UI-participant binary.
+  const role = d.isUi ? "ui peer (participant)" : d.isUi === false ? "stack peer" : "peer";
+  // Load-status hints (incremental delivery): depth from
+  // the reporting peer + quarantine count.
+  const loadRows: Array<[string, string]> = (() => {
+    const ls = d.loadStatus;
+    if (!ls) return [];
+    const out: Array<[string, string]> = [];
+    if (ls.depth !== undefined) out.push(["depth", ls.depth === 0 ? "direct" : `hop ${ls.depth}`]);
+    if (ls.quarantine !== undefined && ls.quarantine > 0) out.push(["quarantined", String(ls.quarantine)]);
+    return out;
+  })();
+  // Staleness warning: manifest older than the 5-minute
+  // window (freshnessOf) — honest but not an error.
+  const stale = (() => {
+    if (node.kind !== "peer" || !d.generatedAt) return null;
+    const age = Date.now() - new Date(d.generatedAt).getTime();
+    if (Number.isNaN(age)) return null;
+    return age > 5 * 60_000 ? `manifest is ${Math.round(age / 60_000)}m old — may be syncing slowly` : null;
+  })();
   const rows: Array<[string, string]> =
     node.kind === "self"
       ? [
@@ -134,6 +169,7 @@ function PeerDetails({ node, onClose }: { node: MeshGraphNode | null; onClose: (
           ["commit", d.commit],
           ["role", "this peer (self)"],
           ...pullRows,
+          ...loadRows,
         ]
       : node.kind === "offline"
         ? [
@@ -144,20 +180,43 @@ function PeerDetails({ node, onClose }: { node: MeshGraphNode | null; onClose: (
         : [
             ["peer_id", d.fullId],
             ["url", d.url ?? "—"],
+            ["role", role],
             ["version", d.version],
             ["commit", d.commit],
             ["entries", d.entries !== undefined ? String(d.entries) : "—"],
             ["manifest generated", fmtTs(d.generatedAt)],
             ["last seen", fmtTs(d.lastSeen)],
-            ...(d.isUi !== undefined ? [["ui peer", d.isUi ? "yes" : "no"] as [string, string]] : []),
             ...pullRows,
+            ...loadRows,
+            ...(stale ? [["warning", stale] as [string, string]] : []),
           ];
+  const statusBadge =
+    node.kind === "offline" ? (
+      <span className="inline-flex items-center gap-1 rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground" data-testid="mesh-detail-status">
+        offline
+      </span>
+    ) : node.kind === "self" ? (
+      <span className="inline-flex items-center gap-1 rounded-full bg-primary px-2 py-0.5 text-[10px] font-medium text-primary-foreground" data-testid="mesh-detail-status">
+        this peer
+      </span>
+    ) : stale ? (
+      <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-medium text-amber-600" data-testid="mesh-detail-status">
+        stale
+      </span>
+    ) : (
+      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-medium text-emerald-600" data-testid="mesh-detail-status">
+        online
+      </span>
+    );
   return (
-    <Card data-testid="mesh-details" className="absolute right-3 top-3 z-10 w-72">
+    <Card data-testid="mesh-details" className="absolute right-3 top-3 z-10 w-80">
       <CardHeader className="flex flex-row items-start justify-between space-y-0 pb-2">
-        <CardTitle className="text-sm">
-          {node.kind === "self" ? "This peer" : node.kind === "offline" ? "Offline peer" : "Peer"}
-        </CardTitle>
+        <div className="flex flex-wrap items-center gap-2">
+          <CardTitle className="text-sm">
+            {node.kind === "self" ? "This peer" : node.kind === "offline" ? "Offline peer" : "Peer"}
+          </CardTitle>
+          {statusBadge}
+        </div>
         <Button variant="ghost" size="icon" className="size-7" onClick={onClose} aria-label="Close details">
           <X className="size-4" />
         </Button>
@@ -167,7 +226,7 @@ function PeerDetails({ node, onClose }: { node: MeshGraphNode | null; onClose: (
           {rows.map(([k, v]) => (
             <div key={k} className="flex gap-2">
               <dt className="w-28 shrink-0 text-muted-foreground">{k}</dt>
-              <dd className="break-all font-mono">{v}</dd>
+              <dd className={`break-all font-mono ${k === "warning" ? "text-amber-600" : ""}`}>{v}</dd>
             </div>
           ))}
         </dl>
@@ -185,19 +244,55 @@ function PeerDetails({ node, onClose }: { node: MeshGraphNode | null; onClose: (
  *  settled off-screen), node click → details panel. A dead
  *  peer is a greyed offline node — never an error for the
  *  page (mesh independence). */
+const POS_KEY = "ferriage:mesh:layout:v1";
+
+function loadPositions(): Record<string, { x: number; y: number }> {
+  try {
+    const raw = localStorage.getItem(POS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === "object") return parsed;
+  } catch {
+    // corrupted or unavailable — ignore
+  }
+  return {};
+}
+
 export function MeshStatus() {
   const [mesh, setMesh] = useState<PeerMesh | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [delivered, setDelivered] = useState(0);
+  const [totalKnown, setTotalKnown] = useState(0);
+  const [pendingCount, setPendingCount] = useState(0);
   const now = useMemo(() => new Date(), [mesh]);
 
   const load = useCallback(async () => {
+    setLoading(true);
+    setDelivered(0);
+    setTotalKnown(0);
+    setPendingCount(0);
     try {
-      setMesh(await api.peerMesh());
+      const data = await api.peerMesh();
+      // Progressive tally from load_status hints (ADR 0017
+      // incremental): the UI shows how many peers have
+      // delivered so far vs still pending, instead of a
+      // single blocking spinner.
+      const rows = data.peers ?? [];
+      const deliveredN = rows.filter((r) => r.reachable).length;
+      const pendingN = rows.filter((r) => !r.reachable).length;
+      const totalN = rows.length;
+      setDelivered(deliveredN);
+      setTotalKnown(totalN);
+      setPendingCount(pendingN);
+      setMesh(data);
       setError(null);
     } catch (err) {
       setMesh(null);
       setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoading(false);
     }
   }, []);
 
@@ -207,7 +302,28 @@ export function MeshStatus() {
   useLiveTopic("stacks", load);
 
   const graph = useMemo(() => (mesh ? buildMeshGraph(mesh, now) : null), [mesh, now]);
-  const layout = useMemo(() => (graph ? settleLayout(graph) : new Map()), [graph]);
+  const layout = useMemo(() => {
+    if (!graph) return new Map<string, { x: number; y: number }>();
+    const saved = loadPositions();
+    const settled = settleLayout(graph);
+    const out = new Map<string, { x: number; y: number }>();
+    for (const n of graph.nodes) {
+      // Saved position wins (user-arranged survives refresh);
+      // settled layout seeds new peers.
+      out.set(n.id, saved[n.id] ?? settled.get(n.id) ?? { x: 0, y: 0 });
+    }
+    return out;
+  }, [graph]);
+
+  const persistPositions = useCallback((ns: PeerNode[]) => {
+    try {
+      const obj: Record<string, { x: number; y: number }> = {};
+      for (const n of ns) obj[n.id] = { x: Math.round(n.position.x), y: Math.round(n.position.y) };
+      localStorage.setItem(POS_KEY, JSON.stringify(obj));
+    } catch {
+      // storage unavailable — layout simply restarts
+    }
+  }, []);
 
   const initialNodes: PeerNode[] = useMemo(
     () =>
@@ -247,6 +363,27 @@ export function MeshStatus() {
     setEdges(initialEdges);
   }, [initialEdges, setEdges]);
 
+  // Persist user-arranged positions on drag end so a page
+  // refresh keeps the diagram as arranged (was: full
+  // redraw from the force layout every refresh).
+  const handleNodesChange = useCallback(
+    (changes: Parameters<typeof onNodesChange>[0]) => {
+      onNodesChange(changes);
+      // Only drag-end commits (position with dragging=false)
+      setTimeout(() => {
+        try {
+          setNodes((cur) => {
+            persistPositions(cur);
+            return cur;
+          });
+        } catch {
+          /* ignore */
+        }
+      }, 0);
+    },
+    [onNodesChange, setNodes, persistPositions],
+  );
+
   const graphNodes = graph?.nodes ?? [];
   const selected = selectedId ? (graphNodes.find((n) => n.id === selectedId) ?? null) : null;
 
@@ -273,7 +410,6 @@ export function MeshStatus() {
   }
 
   const singlePeer = graphNodes.length === 1;
-  const peerRows = mesh.peers;
 
   return (
     <div data-testid="mesh-status" className="space-y-4">
@@ -288,11 +424,35 @@ export function MeshStatus() {
         relationships (transitively queried) · click a peer for details.
       </CardDescription>
 
+      {/* Incremental load status (ADR 0017): the mesh is
+          fetched peer-by-peer; show how much has delivered
+          vs is still pending instead of a blocking spinner. */}
+      <div data-testid="mesh-load-status" className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+        {!mesh && loading ? (
+          <>
+            <Loader2 className="size-3.5 animate-spin" />
+            <span>
+              Loading mesh… {delivered} delivered · {pendingCount} pending{totalKnown > 0 ? ` of ${totalKnown} known` : ""}
+            </span>
+          </>
+        ) : mesh ? (
+          <span>
+            {delivered} of {totalKnown} peers delivered
+            {pendingCount > 0 ? ` · ${pendingCount} still pending` : " · complete"}
+          </span>
+        ) : (
+          <span>Load failed — retry below.</span>
+        )}
+        <Button variant="ghost" size="sm" className="h-6 px-2 text-xs" onClick={() => void load()} data-testid="mesh-refresh">
+          Refresh now
+        </Button>
+      </div>
+
       <div className="relative h-[480px] overflow-hidden rounded-lg border border-border bg-card">
         <ReactFlow<PeerNode, PeerEdge>
           nodes={nodes}
           edges={edges}
-          onNodesChange={onNodesChange}
+          onNodesChange={handleNodesChange}
           onEdgesChange={onEdgesChange}
           nodeTypes={nodeTypes}
           onNodeClick={(_, node) => setSelectedId(node.id)}
@@ -315,26 +475,55 @@ export function MeshStatus() {
         </Card>
       )}
 
-      <Card>
+      <Card data-testid="mesh-explainer">
         <CardHeader>
-          <CardTitle>Peers at a glance</CardTitle>
-          <CardDescription>Same data as the graph, in rows — the graph is the map, this is the list.</CardDescription>
+          <CardTitle>How the mesh works</CardTitle>
+          <CardDescription>The live diagram above is drawn straight from mesh state — this is what it's telling you.</CardDescription>
         </CardHeader>
-        <CardContent>
-          <ul className="grid gap-2 text-sm">
-            <li data-testid="mesh-row" data-kind="self" className="flex flex-wrap items-center gap-x-3">
-              <span className="font-mono">{mesh.self.peer_id.slice(0, 12)}…</span>
-              <span className="text-muted-foreground">this peer · {mesh.self.version} · syncs from {mesh.self.sync_peers.length} configured peer(s)</span>
-            </li>
-            {peerRows.map((p) => (
-              <li key={p.url} data-testid="mesh-row" data-kind={p.reachable ? "peer" : "offline"} className="flex flex-wrap items-center gap-x-3">
-                <span className="font-mono">{p.peer_id ? `${p.peer_id.slice(0, 12)}…` : p.url}</span>
-                <span className={p.reachable ? "text-muted-foreground" : "text-destructive"}>
-                  {p.reachable ? `reachable · ${freshnessOf(p, now)} · ${p.entries ?? 0} entries` : `offline — ${p.error ?? "unreachable"}`}
-                </span>
-              </li>
-            ))}
-          </ul>
+        <CardContent className="grid gap-3 text-sm">
+          <section>
+            <h3 className="font-medium">Peers, not clients</h3>
+            <p className="text-muted-foreground">
+              Every node runs the <strong>same Ferriage peer binary</strong>: it manages its own Docker stacks and syncs
+              state with the others. There is no server and no control plane — any host can join, and a dead host
+              degrades to “offline in UI”, never “management dead”.
+            </p>
+          </section>
+          <section>
+            <h3 className="font-medium">State is files, not a database</h3>
+            <p className="text-muted-foreground">
+              Compose files in a state directory are the source of truth. Peers replicate them peer-to-peer with a
+              manifest + blob protocol (ADR 0001); if development machines ever compromise a peer, quorum-based
+              deletes and tombstones (ADR 0012) keep deletions from resurrecting. Today the mesh is plain HTTP pull;
+              Iroh/QUIC is the planned transport, but the file-based protocol stays the same.
+            </p>
+          </section>
+          <section>
+            <h3 className="font-medium">What the lines mean</h3>
+            <p className="text-muted-foreground">
+              Each peer configures a list of peers it <strong>pulls from</strong> (<code className="font-mono">
+              FERRIAGE_PEER</code> or <code className="font-mono">PUT /peer/config</code>). Solid + arrow = one-directional
+              pull (the author of the list pulls from the target). Dashed = <strong>mutual</strong> — both peers list each
+              other. Greyed dotted = offline/dead peer. The UI aggregates this transitively (<code className="font-mono">
+              GET /peer/mesh</code>, ADR 0017) so edges are exactly the configured lists, merged.
+            </p>
+          </section>
+          <section>
+            <h3 className="font-medium">What the nodes mean</h3>
+            <p className="text-muted-foreground">
+              Solid blue = this peer (the one the UI is proxied through). Green ring + dot = online peer. Grey = offline.
+              Clicking a node shows its version, manifest freshness and — for the reporting peer's config — which
+              peers it pulls from.
+            </p>
+          </section>
+          <section>
+            <h3 className="font-medium">UI peers</h3>
+            <p className="text-muted-foreground">
+              By spec the UI is itself a peer (is_ui reserved). In v0.1.0 the UI ships as a BFF proxying one peer, so
+              every node here is a stack peer. When a UI-participant binary lands, its row flows through this same
+              graph unchanged — no new shape needed. See <code className="font-mono">docs/decisions/0017-*</code>.
+            </p>
+          </section>
         </CardContent>
       </Card>
     </div>

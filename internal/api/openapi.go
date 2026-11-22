@@ -1341,7 +1341,18 @@ const Document = `{
           "generated_at": { "type": "string", "format": "date-time" },
           "last_seen": { "type": "string", "format": "date-time" },
           "error": { "type": "string" },
-          "is_ui": { "type": "boolean" }
+          "is_ui": { "type": "boolean" },
+          "load_status": { "$ref": "#/components/schemas/PeerLoadStatus" }
+        }
+      },
+      "PeerLoadStatus": {
+        "type": "object",
+        "properties": {
+          "depth": { "type": "integer" },
+          "delivered_at": { "type": "string", "format": "date-time" },
+          "total_known": { "type": "integer" },
+          "pending_count": { "type": "integer" },
+          "quarantine": { "type": "integer" }
         }
       },
       "PeerStats": {
