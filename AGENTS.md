@@ -43,6 +43,16 @@ and ask for sign-off — not silently.
 Ferriage has a real UI (shadcn/ui + React + Tailwind, running as its own
 container). Pixels are the product.
 
+- **Use the framework's full potential.** When changing the UI, reach for
+  everything the stack already gives you — the right shadcn/ui component
+  (not a hand-rolled div), its built-in states (loading / empty / error /
+  disabled), its accessibility primitives, Tailwind design tokens, and
+  the idiomatic React patterns for the problem (e.g. primitives over
+  one-off effects). If you do not know a framework/component API 100%,
+  **research it in the official docs before coding** — never guess an
+  API from memory and never reinvent what the framework already solves.
+  Hand-rolling a worse version of a shipped component is a bug, not a
+  shortcut.
 - **Before any UI change**, open the live instance in a real browser
   (Chrome / Firefox — not curl). Navigate the affected flows, take a
   screenshot, compare against baselines under `tests/baselines/`.
