@@ -21,6 +21,7 @@
     "monaco-editor": "^0.57.0",
     "monaco-yaml": "^5.5.1",
     "openid-client": "^6.9.1",
+    "radix-ui": "^1.8.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "tailwind-merge": "^3.7.1"

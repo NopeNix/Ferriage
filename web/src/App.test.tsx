@@ -27,6 +27,9 @@ function mockFetch(impl: (url: string) => unknown) {
       if (u.includes("/auth/me")) {
         return { ok: true, status: 200, statusText: "OK", json: async () => ({ sub: "dev@example.com", csrf: "tok" }) };
       }
+      if (u === "/healthz") {
+        return { ok: true, status: 200, statusText: "OK", json: async () => ({ status: "ok", version: "dev", commit: "unknown" }) };
+      }
       if (u.includes("/audit")) {
         return { ok: true, status: 200, statusText: "OK", json: async () => ({ entries: [] }) };
       }
@@ -95,6 +98,68 @@ describe("App", () => {
     const { unmount } = render(<App />);
     await waitFor(() => expect(screen.getByTestId("error")).toBeInTheDocument());
     expect(screen.getByTestId("error")).toHaveTextContent("Could not reach the peer");
+    unmount();
+  });
+
+  it("navigates to the nodes page via the sidebar", async () => {
+    mockFetch((url) => (url.includes("/stacks") ? STACKS : PEER));
+    const { unmount } = render(<App />);
+    await waitFor(() => expect(screen.getByTestId("stack-card")).toBeInTheDocument());
+    // Nodes section starts folded; unfold it first.
+    fireEvent.click(screen.getByTestId("nav-toggle-nodes"));
+    fireEvent.click(screen.getByTestId("nav-leaf-nodes-list"));
+    await waitFor(() => expect(screen.getByTestId("onboard-host")).toBeInTheDocument());
+    expect(screen.queryByTestId("stack-card")).toBeNull();
+    unmount();
+  });
+
+  it("navigates to the audit log via the sidebar", async () => {
+    mockFetch((url) => (url.includes("/stacks") ? STACKS : PEER));
+    const { unmount } = render(<App />);
+    await waitFor(() => expect(screen.getByTestId("stack-card")).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId("nav-toggle-settings"));
+    fireEvent.click(screen.getByTestId("nav-leaf-settings-audit"));
+    await waitFor(() => expect(screen.getByTestId("audit-log")).toBeInTheDocument());
+    expect(screen.queryByTestId("stack-card")).toBeNull();
+    unmount();
+  });
+
+  it("stacks backup, notify, and update cards on the defaults page", async () => {
+    mockFetch((url) => (url.includes("/stacks") ? STACKS : PEER));
+    const { unmount } = render(<App />);
+    await waitFor(() => expect(screen.getByTestId("stack-card")).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId("nav-toggle-settings"));
+    fireEvent.click(screen.getByTestId("nav-leaf-settings-defaults"));
+    await waitFor(() => expect(screen.getByTestId("defaults-page")).toBeInTheDocument());
+    expect(screen.getByTestId("backup-status")).toBeInTheDocument();
+    expect(screen.getByTestId("notify-status")).toBeInTheDocument();
+    expect(screen.queryByTestId("stack-card")).toBeNull();
+    unmount();
+  });
+
+  it("shows build identity on the about page", async () => {
+    mockFetch((url) => (url.includes("/stacks") ? STACKS : PEER));
+    const { unmount } = render(<App />);
+    await waitFor(() => expect(screen.getByTestId("stack-card")).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId("nav-toggle-settings"));
+    fireEvent.click(screen.getByTestId("nav-leaf-settings-about"));
+    await waitFor(() => expect(screen.getByTestId("about-page")).toBeInTheDocument());
+    expect(screen.getByTestId("about-peer-version")).toHaveTextContent("dev");
+    expect(screen.getByTestId("about-peer-id")).toHaveTextContent("abcdef1234567890");
+    expect(screen.getByTestId("about-ui-version")).toHaveTextContent("dev");
+    expect(screen.getByTestId("about-user")).toHaveTextContent("dev@example.com");
+    unmount();
+  });
+
+  it("shows a skeleton placeholder for unwired leaves", async () => {
+    mockFetch((url) => (url.includes("/stacks") ? STACKS : PEER));
+    const { unmount } = render(<App />);
+    await waitFor(() => expect(screen.getByTestId("stack-card")).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId("nav-toggle-mesh"));
+    fireEvent.click(screen.getByTestId("nav-leaf-mesh-status"));
+    await waitFor(() => expect(screen.getByTestId("placeholder-page")).toBeInTheDocument());
+    expect(screen.getByTestId("placeholder-hint")).toHaveTextContent("peer graph");
+    expect(screen.queryByTestId("stack-card")).toBeNull();
     unmount();
   });
 

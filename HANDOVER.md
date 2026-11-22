@@ -5,7 +5,7 @@
 > `.openhands/memory/`. Read order: this file → memory index →
 > `AGENTS.md`.
 
-**Updated:** 2026-11-21, session 023
+**Updated:** 2026-11-22, session 024
 **Where the work is:** Phases 0–2 done. Phase 1 (milestone, 1.1–1.6):
 peer+`/healthz`, state dir + adopt by labels, ADR 0001 manifest
 file-sync + identity, ADR 0002 snapshot export/import, health-gated
@@ -87,6 +87,14 @@ without a restic password, and surfaces update-policy
 errors. Layer 1 6/6; live-proved on a host peer + rebuilt
 dist. Dev compose stack still runs v0.1.0 images (rebuild
 operator-gated); baselines not regenerated (sign-off).
+**Session 024 — app shell (operator decision):** collapsible
+shadcn sidebar (`web/src/nav/`): Nodes / Stacks / Mesh / Settings
+IA, 5 wired leaves (Stacks, Nodes→OnboardHost, Audit, Defaults=
+Backup+Notify+Update stacked, About=peer `/peer` + BFF `/healthz`)
+and 3 placeholder leaves (Node Performance, Mesh Status, Peers).
+Web tests 27→44; unused shadcn files pruned; layer 3 now diffs
+the app-shell baseline. Full routine **67/0**. Dev UI redeployed
+from the rebuilt `ferriage-ui:skeleton` image; live at `:8435`.
 **Still open:** the ship itself — first tag e.g. `v0.1.0`, needs
 operator confirmation + `docker login` (Docker Hub
 `nopenix/ferriage` still 404, CI needs `DOCKERHUB_*` secrets).
@@ -94,7 +102,8 @@ operator confirmation + `docker login` (Docker Hub
 `scripts/release.sh <tag>` (or push `v*` tag for CI) → verify
 `nopenix/ferriage:<tag>` + `ferriage-ui:<tag>`. (v0.1.0 is
 already tagged locally — confirm whether the ship is done or
-still pending.)
+still pending.) Or wire a placeholder leaf (Mesh Peers needs the
+UI to consume `GET /sync/manifest` — no API change).
 **Dev host:** home box (prototyping). **Prod:** VPS + LAN hosts —
 never test mesh/agent changes against them without confirmation.
 Dev ports on this box: peer 18080, BFF 19080, Dex 18081 (8080 is
@@ -112,6 +121,7 @@ smoke-probe container and the host `:18082` peer are gone.
 
 ## Session log
 
+- [024 — app shell](handover/2026-11-22-024-app-shell.md) — collapsible sidebar nav (5 wired + 3 placeholder leaves), About page, web 27→44 tests, layer-3 app-shell baseline; full routine 67/0
 - [023 — adopted-stack 409](handover/2026-11-21-023-adopted-stack-409.md) — adopted stacks 409 (import first) instead of misleading 404; origin field; UI gates adopt/backup/update errors; layer 1 6/6, live-proved
 - [022 — dev reverse proxy](handover/2026-11-21-022-dev-reverse-proxy.md) — ferriage-nbg.sec.nopenix.de → UI :8435 wired; host procs died, moved to Docker compose (unless-stopped)
 - [021 — phase 4 release path](handover/2026-11-21-021-phase4-release-path.md) — version stamping fix, BFF /healthz, compose ui service, release.sh + CI release.yml; full routine 67/0; ship still operator-gated

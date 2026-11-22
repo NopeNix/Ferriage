@@ -29,3 +29,4 @@
 | 2026-11-21 | [021-phase4-release-path](log/2026-11-21-021-phase4-release-path.md) | phase4 | version-stamping fix (ARG declared; ldflags had silently no-oped), BFF /healthz, compose ui service, release.sh + CI workflow; ship still operator-gated; full 67/0 |
 | 2026-11-21 | [022-dev-reverse-proxy](log/2026-11-21-022-dev-reverse-proxy.md) | dev | ferriage-nbg.sec.nopenix.de → UI :8435 via Docker compose (unless-stopped); host procs died, compose replaced them |
 | 2026-11-21 | [023-adopted-stack-409](log/2026-11-21-023-adopted-stack-409.md) | adopted | 409 for adopted stacks on file-backed actions (daemon-checked, ghosts stay 404) + origin field; web/node_modules breaks docker build context — verify host-side |
+| 2026-11-22 | [024-app-shell](log/2026-11-22-024-app-shell.md) | app-shell | collapsible sidebar nav (5 wired + 3 placeholder leaves); Radix collapsible drops folded leaves from DOM; stop dev stack before full routine (:18080 clash) |

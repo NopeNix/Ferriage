@@ -718,16 +718,20 @@ if [ "$SKIP_PLAYWRIGHT" -eq 0 ]; then
             BFF_PID=$!
             for i in $(seq 1 30); do curl -fsS http://127.0.0.1:19082/ >/dev/null 2>&1 && break; sleep 0.5; done
 
-            # Pixel diff: 1280x800 screenshot vs baseline; the
-            # threshold is generous on purpose — a tripwire for
-            # gross layout breakage, not a font-renderer pin.
-            "$CHROME_BIN" --headless=new --no-sandbox --disable-gpu --disable-dev-shm-usage --hide-scrollbars --window-size=1280,800 --virtual-time-budget=5000 --screenshot="$VIS_TMP/shot.png" http://127.0.0.1:19082/ >/dev/null 2>&1
+            # Pixel diff: 1280x900 screenshot vs the app-shell
+            # baseline (session 024; the pre-shell stack-list
+            # baseline is kept for history). The threshold is
+            # generous on purpose — a tripwire for gross layout
+            # breakage, not a font-renderer pin. The ephemeral
+            # peer has no stacks, so the shot is the empty
+            # app-shell; regenerate after sign-off if it drifts.
+            "$CHROME_BIN" --headless=new --no-sandbox --disable-gpu --disable-dev-shm-usage --hide-scrollbars --window-size=1280,900 --virtual-time-budget=5000 --screenshot="$VIS_TMP/shot.png" http://127.0.0.1:19082/ >/dev/null 2>&1
             if [ -s "$VIS_TMP/shot.png" ]; then
-                DIFF_OUT="$(node scripts/png-diff.mjs "$VIS_TMP/shot.png" tests/baselines/ui-2026-11-20-stack-list.png 2 2>&1)"
+                DIFF_OUT="$(node scripts/png-diff.mjs "$VIS_TMP/shot.png" tests/baselines/ui-2026-11-22-app-shell.png 2 2>&1)"
                 if [ $? -eq 0 ]; then
-                    ok "layer3: stack-list baseline ($DIFF_OUT)"
+                    ok "layer3: app-shell baseline ($DIFF_OUT)"
                 else
-                    bad "layer3: stack-list baseline drifted ($DIFF_OUT; regenerate after sign-off)"
+                    bad "layer3: app-shell baseline drifted ($DIFF_OUT; regenerate after sign-off)"
                 fi
             else
                 bad "layer3: screenshot failed"
