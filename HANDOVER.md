@@ -100,11 +100,13 @@ live proof (compose PUT → stacks+audit over `/api/events`).
 `{latest, history}` **cached — zero daemon calls on the
 request path**, publishes `peerstats` per tick, zero/empty
 never 500 (`docker_ok`); `FERRIAGE_PEER_STATS_DISABLE=1`.
-Live proof on an ephemeral peer :18099 (history grows,
-cumulative counters advance; dev stack on :18080/:8435 still
-runs old v0.1.0 image — rebuild operator-gated); `gen:check`
-green (45 interfaces). Layer 1 **6/0**. Next: **WP 5.0.3
-multi-peer read layer** (fan-out decision, rec: peer-side).
+Live proof on an ephemeral peer :18099, then **dev stack
+rebuilt + redeployed to :18080/:8435 (end-of-session push,
+operator rule, session 029)**: BFF `/api/peer/stats` live,
+`GET /api/events`, all green — the results are on
+`ferriage-nbg.sec.nopenix.de` now. `gen:check` green (45
+interfaces). Layer 1 **6/0**. Next: **WP 5.0.3 multi-peer
+read layer** (fan-out decision, rec: peer-side).
 **Sessions 026–027 — roadmap rewritten twice (no code):**
 026 made ROADMAP.md Phase 5 menu-point-first (5.0
 prerequisites → 5.1 cross-cutting → 5.2 pages → 5.3 gate);

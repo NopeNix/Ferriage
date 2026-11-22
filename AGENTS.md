@@ -253,8 +253,21 @@ in building it.
 3. `git commit` (the pre-commit hook runs layer 1).
 4. **Update memory/handover** per §8 — new log file + index row, in
    the same commit.
-5. **Stop.** Don't push. "Looks good to me" only means *you* can't see
-   a problem. The user gets the next say.
+5. **Push to the dev instance** (operator rule, session 029): rebuild
+   + redeploy the dev compose stack —
+   `FERRIAGE_TAG=skeleton FERRIAGE_PORT=18080 FERRIAGE_UI_PORT=8435
+   FERRIAGE_VERSION=dev FERRIAGE_COMMIT=<sha> docker compose -f
+   deploy/docker-compose.yml up -d --build peer ui` —
+   so `ferriage-nbg.sec.nopenix.de` shows the session's work.
+   Verify on `http://127.0.0.1:8435` (healthz + the new endpoint)
+   before calling it done. The public URL is NetBird forward-auth:
+   a curl there returns the OAuth2 redirect, which is the expected
+   "fronts the new stack" proof. The proxy is TLS + auth, never an
+   open face to the dev stack.
+6. **Stop.** Don't push the *release* side: "push to the dev
+   instance" deploys the dev stack only — tag/release/image push
+   stays operator-gated per §6. "Looks good to me" only means *you*
+   can't see a problem. The user gets the next say.
 
 When the user signals ship: confirm (§6), then tag → release → push image.
 
