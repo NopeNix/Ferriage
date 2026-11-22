@@ -32,6 +32,8 @@ type fakePeer struct {
 	peerErr   error
 	manErr    error
 	delay     time.Duration
+	syncPeers []string // reported via /peer (ADR 0017)
+	meshPeers []string // direct peers reported via /peer/mesh (transitive)
 }
 
 func (f *fakeFetcher) record(base string) {
@@ -56,7 +58,46 @@ func (f *fakeFetcher) GetPeer(ctx context.Context, base string) (*api.PeerRespon
 			return nil, ctx.Err()
 		}
 	}
-	return &api.PeerResponse{PeerID: p.peerID, Version: p.version, Commit: p.commit}, nil
+	sp := p.syncPeers
+	if sp == nil {
+		sp = []string{}
+	}
+	return &api.PeerResponse{PeerID: p.peerID, Version: p.version, Commit: p.commit, SyncPeers: sp}, nil
+}
+
+// GetMesh mimics a peer's /peer/mesh: self + its direct mesh peers.
+func (f *fakeFetcher) GetMesh(ctx context.Context, base string) (*api.PeerMeshResponse, error) {
+	f.record(base + "/mesh")
+	p := f.peers[base]
+	if p == nil || p.peerErr != nil {
+		// Dead peer or /peer failure → mesh view unavailable.
+		if p != nil && p.peerErr != nil {
+			return nil, p.peerErr
+		}
+		return nil, fmt.Errorf("mesh %s: connection refused", base)
+	}
+	// Build a minimal PeerMeshResponse for this peer: self's
+	// sync_peers + a row per meshPeer (only URL/reachable).
+	self := api.PeerMeshSelf{PeerID: p.peerID, Version: p.version, Commit: p.commit, SyncPeers: append([]string{}, p.syncPeers...)}
+	peers := make([]api.PeerMeshPeer, 0, len(p.meshPeers))
+	for _, url := range p.meshPeers {
+		if url == "" {
+			continue
+		}
+		// Mark reachable only if that target exists in the fake map.
+		rp := f.peers[url]
+		row := api.PeerMeshPeer{URL: url, Reachable: rp != nil}
+		if rp != nil {
+			row.PeerID = rp.peerID
+			row.Version = rp.version
+			row.Commit = rp.commit
+		}
+		peers = append(peers, row)
+	}
+	if peers == nil {
+		peers = []api.PeerMeshPeer{}
+	}
+	return &api.PeerMeshResponse{Self: self, Peers: peers}, nil
 }
 
 func (f *fakeFetcher) GetManifest(ctx context.Context, base string) (*manifest, error) {
@@ -293,5 +334,62 @@ func TestHTTPFetcherAgainstRealServers(t *testing.T) {
 	resp2 := agg2.Aggregate(context.Background())
 	if resp2.Peers[0].Reachable || resp2.Peers[0].Error == "" {
 		t.Fatalf("unreachable row must degrade with error: %+v", resp2.Peers[0])
+	}
+}
+
+func TestTransitiveDiscoversPeersBeyondDirect(t *testing.T) {
+	// A (self) -> B (direct). B's sync_peers -> C (transitive, not direct of A).
+	// The aggregator must discover C via B's /peer/mesh.
+	f := &fakeFetcher{peers: map[string]*fakePeer{
+		"http://b:8080": {peerID: "peer-b", version: "v1", commit: "abc", sizes: []int64{10}, syncPeers: []string{"http://c:8080"}, meshPeers: []string{"http://c:8080"}},
+		"http://c:8080": {peerID: "peer-c", version: "v2", commit: "def", sizes: []int64{5}, syncPeers: []string{}, meshPeers: []string{}},
+	}}
+	agg := &Aggregator{Self: Self{PeerID: "peer-a"}, Peers: []string{"http://b:8080"}, Fetch: f}
+	resp := agg.Aggregate(context.Background())
+	// Direct B + transitive C.
+	urls := map[string]bool{}
+	for _, p := range resp.Peers {
+		urls[p.URL] = true
+	}
+	if !urls["http://b:8080"] || !urls["http://c:8080"] {
+		t.Fatalf("Peers URLs = %v, want B + transitive C", resp.Peers)
+	}
+	// C row is reachable and carries its own (empty) sync_peers.
+	for _, p := range resp.Peers {
+		if p.URL == "http://c:8080" {
+			if !p.Reachable || p.PeerID != "peer-c" {
+				t.Fatalf("C row = %+v", p)
+			}
+			if p.SyncPeers == nil {
+				t.Fatal("C sync_peers must be [] not nil")
+			}
+		}
+		if p.URL == "http://b:8080" {
+			if len(p.SyncPeers) != 1 || p.SyncPeers[0] != "http://c:8080" {
+				t.Fatalf("B sync_peers = %v, want [http://c:8080] (from /peer)", p.SyncPeers)
+			}
+		}
+	}
+}
+
+func TestTransitiveStopsAtDepthCap(t *testing.T) {
+	// Chain A->B->C->D; MaxDepth=1 means only B is expanded
+	// (query B's mesh), but C is not further expanded.
+	f := &fakeFetcher{peers: map[string]*fakePeer{
+		"http://b:8080": {peerID: "peer-b", sizes: []int64{1}, syncPeers: []string{"http://c:8080"}, meshPeers: []string{"http://c:8080"}},
+		"http://c:8080": {peerID: "peer-c", sizes: []int64{1}, syncPeers: []string{"http://d:8080"}, meshPeers: []string{"http://d:8080"}},
+		"http://d:8080": {peerID: "peer-d", sizes: []int64{1}, syncPeers: []string{}, meshPeers: []string{}},
+	}}
+	agg := &Aggregator{Self: Self{PeerID: "peer-a"}, Peers: []string{"http://b:8080"}, Fetch: f, MaxDepth: 1, MaxPeers: 64}
+	resp := agg.Aggregate(context.Background())
+	urls := map[string]bool{}
+	for _, p := range resp.Peers {
+		urls[p.URL] = true
+	}
+	if !urls["http://b:8080"] || !urls["http://c:8080"] {
+		t.Fatalf("depth=1 should include B + C: %v", resp.Peers)
+	}
+	if urls["http://d:8080"] {
+		t.Fatalf("depth=1 must NOT discover D (2 hops): %v", resp.Peers)
 	}
 }

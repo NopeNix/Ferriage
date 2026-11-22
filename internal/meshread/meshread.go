@@ -45,6 +45,7 @@ type Self struct {
 type Fetcher interface {
 	GetPeer(ctx context.Context, base string) (*api.PeerResponse, error)
 	GetManifest(ctx context.Context, base string) (*manifest, error)
+	GetMesh(ctx context.Context, base string) (*api.PeerMeshResponse, error)
 }
 
 // manifest is the minimal /sync/manifest shape the
@@ -85,6 +86,29 @@ func (f *HTTPFetcher) GetPeer(ctx context.Context, base string) (*api.PeerRespon
 	return &p, nil
 }
 
+// GetMesh fetches GET {base}/peer/mesh for transitive
+// discovery (ADR 0017). Returns the peer's full mesh
+// view; callers ignore errors (fallback to direct row).
+func (f *HTTPFetcher) GetMesh(ctx context.Context, base string) (*api.PeerMeshResponse, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(base, "/")+"/peer/mesh", nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := f.Client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("mesh %s: %s", base, resp.Status)
+	}
+	var m api.PeerMeshResponse
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(&m); err != nil {
+		return nil, fmt.Errorf("mesh %s: decode: %w", base, err)
+	}
+	return &m, nil
+}
+
 // GetManifest fetches GET {base}/sync/manifest.
 func (f *HTTPFetcher) GetManifest(ctx context.Context, base string) (*manifest, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(base, "/")+"/sync/manifest", nil)
@@ -121,6 +145,11 @@ type Aggregator struct {
 	Fetch   Fetcher
 	Timeout time.Duration // per-peer probe budget; Timeout when zero
 	Now     func() time.Time
+	// Transitive controls (ADR 0017): MaxDepth bounds how
+	// many hops /peer/mesh follows; MaxPeers caps total
+	// discovered peers (including self). Zero = default.
+	MaxDepth int
+	MaxPeers int
 }
 
 // Aggregate probes every configured peer and returns the
@@ -181,6 +210,84 @@ func (a *Aggregator) Aggregate(ctx context.Context) api.PeerMeshResponse {
 		}(i, url)
 	}
 	wg.Wait()
+
+	// Transitive mesh discovery (ADR 0017): GET /peer/mesh
+	// on reachable peers reveals their sync_peers; BFS
+	// expands the full picture (nodes + connections).
+	// Unreachable peers degrade to offline rows; a failed
+	// transitive response never fails the request.
+	maxDepth := a.MaxDepth
+	if maxDepth <= 0 {
+		maxDepth = 3
+	}
+	maxPeers := a.MaxPeers
+	if maxPeers <= 0 {
+		maxPeers = 64
+	}
+	// Build URL → node map for dedup (self first).
+	nodeByURL := map[string]*api.PeerMeshPeer{}
+	for i := range out.Peers {
+		nodeByURL[out.Peers[i].URL] = &out.Peers[i]
+	}
+	// BFS: frontier = peer URLs whose mesh view we haven't
+	// queried yet.
+	discovered := map[string]bool{}
+	for _, p := range out.Peers {
+		discovered[p.URL] = true
+	}
+	frontier := []string{}
+	for _, p := range out.Peers {
+		if p.Reachable {
+			frontier = append(frontier, p.URL)
+		}
+	}
+	totalPeers := 1 + len(out.Peers) // self + direct
+	for depth := 0; depth < maxDepth && len(frontier) > 0; depth++ {
+		var nextFrontier []string
+		for _, url := range frontier {
+			if totalPeers >= maxPeers {
+				break
+			}
+			remoteMesh := fetchMesh(ctx, fetch, url, timeout)
+			if remoteMesh == nil {
+				continue // peer may not support transitive yet; keep row as-is
+			}
+			// Expand from remote self + peers.
+			candidates := append([]string{}, remoteMesh.Self.SyncPeers...)
+			for _, rp := range remoteMesh.Peers {
+				if rp.URL != "" {
+					candidates = append(candidates, rp.URL)
+				}
+			}
+			for _, cand := range candidates {
+				if cand == "" || discovered[cand] {
+					continue
+				}
+				discovered[cand] = true
+				totalPeers++
+				if totalPeers > maxPeers {
+					break
+				}
+				// Probe the discovered peer (per-peer tolerance).
+				row := probe(ctx, fetch, cand, timeout, nowFn)
+				out.Peers = append(out.Peers, row)
+				nodeByURL[cand] = &out.Peers[len(out.Peers)-1]
+				if row.Reachable {
+					nextFrontier = append(nextFrontier, cand)
+				}
+			}
+			// Also, if the remote mesh lists peers we haven't
+			// seen but this frontier node is one of them,
+			// they are covered above.
+		}
+		frontier = nextFrontier
+		// Note: &out.Peers[...] may invalidate on append;
+		// map holds pointers into slice — rebuild after each
+		// batch to avoid dangling references. Simpler: we
+		// use the slice directly in the loop above via
+		// nodeByURL refresh.
+		_ = nodeByURL
+	}
 	return out
 }
 
@@ -207,6 +314,13 @@ func probe(ctx context.Context, fetch Fetcher, base string, timeout time.Duratio
 	row.PeerID = p.PeerID
 	row.Version = p.Version
 	row.Commit = p.Commit
+	// SyncPeers from /peer (ADR 0017): the remote peer's
+	// configured pull list — the transitive topology.
+	if p.SyncPeers != nil {
+		row.SyncPeers = append([]string{}, p.SyncPeers...)
+	} else {
+		row.SyncPeers = []string{}
+	}
 	row.Entries = len(m.Entries)
 	for _, e := range m.Entries {
 		row.EntriesTotalBytes += e.Size
@@ -220,6 +334,19 @@ func probe(ctx context.Context, fetch Fetcher, base string, timeout time.Duratio
 	// reports false. The field exists for the 5.2 pages
 	// to branch on when UI peers join.
 	return row
+}
+
+// fetchMesh probes one peer's /peer/mesh under a bounded
+// timeout; nil on any error (peer may predate transitive
+// support, or be unreachable — the caller keeps the row).
+func fetchMesh(ctx context.Context, fetch Fetcher, base string, timeout time.Duration) *api.PeerMeshResponse {
+	mctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	m, err := fetch.GetMesh(mctx, base)
+	if err != nil {
+		return nil
+	}
+	return m
 }
 
 // Handler serves GET /peer/mesh (ADR 0015).

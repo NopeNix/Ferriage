@@ -12,12 +12,28 @@ import (
 type Handler struct {
 	Store  *Store
 	PeerID string
+	// SyncPeersGetter returns this peer's live sync-peer list
+	// for the /peer topology field (ADR 0017). Nil means the
+	// field is omitted (legacy callers/tests).
+	SyncPeersGetter func() []string
 }
 
 // NewHandler returns an http.Handler for /sync/manifest and
 // /sync/blob, and /peer (peer identity for the UI).
 func NewHandler(store *Store, peerID string) http.Handler {
 	h := &Handler{Store: store, PeerID: peerID}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/sync/manifest", h.manifest)
+	mux.HandleFunc("/sync/blob", h.blob)
+	mux.HandleFunc("/peer", h.peer)
+	return mux
+}
+
+// NewHandlerWithPeers is NewHandler with the live sync-peer
+// list getter for the /peer topology field (ADR 0017).
+// cmd/peer passes the peerconfig provider's Get.
+func NewHandlerWithPeers(store *Store, peerID string, getPeers func() []string) http.Handler {
+	h := &Handler{Store: store, PeerID: peerID, SyncPeersGetter: getPeers}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/sync/manifest", h.manifest)
 	mux.HandleFunc("/sync/blob", h.blob)
@@ -61,11 +77,20 @@ func (h *Handler) peer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(api.PeerResponse{
+	resp := api.PeerResponse{
 		PeerID:  h.PeerID,
 		Version: version.Version,
 		Commit:  version.Commit,
-	})
+	}
+	if h.SyncPeersGetter != nil {
+		sp := h.SyncPeersGetter()
+		if sp == nil {
+			sp = []string{}
+		}
+		// Clone so callers never mutate the live list.
+		resp.SyncPeers = append([]string{}, sp...)
+	}
+	_ = json.NewEncoder(w).Encode(resp)
 }
 
 func statusFor(err error) int {

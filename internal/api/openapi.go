@@ -862,7 +862,8 @@ const Document = `{
         "properties": {
           "peer_id": { "type": "string" },
           "version": { "type": "string" },
-          "commit": { "type": "string" }
+          "commit": { "type": "string" },
+          "sync_peers": { "type": "array", "items": { "type": "string" } }
         }
       },
       "Service": {
@@ -1334,6 +1335,7 @@ const Document = `{
           "peer_id": { "type": "string" },
           "version": { "type": "string" },
           "commit": { "type": "string" },
+          "sync_peers": { "type": "array", "items": { "type": "string" } },
           "entries": { "type": "integer" },
           "entries_total_bytes": { "type": "integer", "format": "int64" },
           "generated_at": { "type": "string", "format": "date-time" },

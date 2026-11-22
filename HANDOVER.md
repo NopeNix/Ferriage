@@ -5,7 +5,7 @@
 > `.openhands/memory/`. Read order: this file → memory index →
 > `AGENTS.md`.
 
-**Updated:** 2026-11-22, session 034
+**Updated:** 2026-11-22, session 035
 **Where the work is:** Phases 0–2 done. Phase 1 (milestone, 1.1–1.6):
 peer+`/healthz`, state dir + adopt by labels, ADR 0001 manifest
 file-sync + identity, ADR 0002 snapshot export/import, health-gated
@@ -171,6 +171,25 @@ config live).
 Next: **WP 5.2 #3 Peer Performance page** (session 035) —
 `GET /peer/stats` snapshot + sparkline history, peer
 picker, live `peerstats` topic.
+**Session 035 — Transitive mesh discovery done (ADR
+0017):** star was a wire limit, not reality. Additive
+`sync_peers` on `GET /peer` + peer rows of
+`GET /peer/mesh`; backend BFS-merges every peer's pull
+list (depth 3, cap 64, per-hop 3s, never 500); UI graph
+merges canonical directed (solid+arrow) / mutual
+(dashed) lines, unresolved URLs stay unresolved;
+details show "pulls from". UI-peer note: v0.1.0 UI is
+a BFF (`is_ui` false) — the field is reserved; a real
+UI-participant binary can use this path unchanged.
+Layer 1 **6/0**, web **74 tests**, `gen:check` green.
+Test peers rewired peer-to-peer (p1↔p2, p1↔p3,
+p3↔p4, p2→dev, p4→p2, p2→p4); dev stack rebuilt +
+redeployed at `8d9299d` (peer+UI healthz ok, mesh
+transitive live on the 5-peer graph).
+Next: **WP 5.2 #3 Peer Performance page** (session 036) —
+`GET /peer/stats` snapshot + sparkline history, peer
+picker (transitive `/peer/mesh` rows now feed it),
+live `peerstats` topic.
 **Sessions 026–027 — roadmap rewritten twice (no code):**
 026 made ROADMAP.md Phase 5 menu-point-first (5.0
 prerequisites → 5.1 cross-cutting → 5.2 pages → 5.3 gate);
@@ -210,6 +229,7 @@ smoke-probe container and the host `:18082` peer are gone.
 
 ## Session log
 
+- [035 — transitive mesh discovery](handover/2026-11-22-035-transitive-mesh-discovery.md) — ADR 0017: star was a wire limit; additive sync_peers on /peer + mesh rows; backend BFS merge (depth 3, cap 64) + UI canonical directed/mutual graph; UI-peer is still a BFF in v0.1.0; layer 1 6/0, web 74/74; dev stack + test peers on new binary, cross-connected live
 - [034 — peer list UI](handover/2026-11-22-034-peer-list-ui.md) — WP 5.2.2: Peer List page (self/offline/single-peer/live), add via OnboardHost, RemovePeer dialog (backup checkbox), MeshConfig; Nodes deleted, Peer Performance→Mesh placeholder; jsdom File.text() hang + submit quirks; web 70/70, layer 1 6/0; light+dark baselines; dev stack redeployed
 - [033 — mutable config + remove](handover/2026-11-22-033-mutable-config-remove.md) — ADR 0016 accepted: .ferriage/peer.json + GET/PUT /peer/config (env=bootstrap, file wins, live swap) + POST /hosts/remove (SSH teardown, volume kept, optional backup); CLI + MCP 19→22; layer 1 6/0; live SSH round-trip; dev stack redeployed
 - [032 — WP 5.2.1 Mesh Status](handover/2026-11-22-032-mesh-status.md) — React Flow 13 + d3-force settled off-screen (force-directed physics); edges=sync relationships (fresh/stale/offline); node click→details; light+dark baselines; Layer 1 6/0, mesh tests 9/9; dev stack redeployed

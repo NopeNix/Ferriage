@@ -2,6 +2,9 @@ import type { PeerMesh, PeerMeshPeer } from "../api/types";
 
 /** A peer in the mesh graph, rendered as a React Flow node. */
 export interface MeshNodeData {
+  /** Configured pull relationships of this peer (URLs verbatim,
+   *  as the peer reports them — ADR 0017 transitive topology). */
+  syncPeers?: string[];
   /** Display label: short peer_id, or the peer URL when offline. */
   label: string;
   /** Short peer_id (self + reachable peers) or peer URL (offline). */
@@ -33,6 +36,11 @@ export interface MeshGraphEdge {
   target: string;
   /** "fresh" | "stale" | "offline" — drives colour/style. */
   freshness: "fresh" | "stale" | "offline";
+  /** Pull relationships are directed (source pulls from target);
+   *  mutual = both peers list each other. */
+  directed: boolean;
+  /** Number of configured pull directions behind this line. */
+  count: number;
 }
 
 export interface MeshGraph {
@@ -55,12 +63,19 @@ export function freshnessOf(peer: PeerMeshPeer, now: Date): "fresh" | "stale" | 
   return age < STALE_AFTER_MS ? "fresh" : "stale";
 }
 
+function normURL(u: string): string {
+  return u.trim().replace(/\/+$/, "");
+}
+
 /** Pure builder: PeerMesh payload → React Flow graph data.
- *  Nodes: self + one per configured peer (dead peers stay as
- *  offline nodes — mesh independence: a dead peer degrades its
- *  own row, never the page). Edges: self → each peer (the
- *  configured FERRIAGE_PEER pull relationship). */
-export function buildMeshGraph(mesh: PeerMesh, now: Date): MeshGraph {
+ *  Nodes: self + one per peer in the (transitively merged)
+ *  payload — every peer carries its own `sync_peers` (ADR
+ *  0017), so edges are the *merged* pull relationships, not
+ *  just self → each direct peer: a peer-to-peer edge appears
+ *  whenever that relationship is configured anywhere in the
+ *  mesh. Dead peers stay as offline nodes (mesh independence:
+ *  a dead peer degrades its own row, never the page). */
+export function buildMeshGraph(mesh: PeerMesh, _now: Date): MeshGraph {
   const nodes: MeshGraphNode[] = [
     {
       id: "self",
@@ -71,13 +86,16 @@ export function buildMeshGraph(mesh: PeerMesh, now: Date): MeshGraph {
         version: mesh.self.version,
         commit: mesh.self.commit,
         fullId: mesh.self.peer_id,
+        syncPeers: mesh.self.sync_peers ?? [],
       },
     },
   ];
-  const edges: MeshGraphEdge[] = [];
+  const urlToNodeId = new Map<string, string>();
+  urlToNodeId.set(mesh.self.peer_id, "self");
+  // Reachable peer_ids resolve their URLs (a peer may be
+  // reachable via a local alias — map both).
   mesh.peers.forEach((peer, i) => {
     const id = `peer-${i}`;
-    const freshness = freshnessOf(peer, now);
     const data: MeshNodeData = peer.reachable
       ? {
           label: shortId(peer.peer_id ?? peer.url),
@@ -89,6 +107,7 @@ export function buildMeshGraph(mesh: PeerMesh, now: Date): MeshGraph {
           generatedAt: peer.generated_at,
           lastSeen: peer.last_seen,
           isUi: peer.is_ui,
+          syncPeers: peer.sync_peers ?? [],
         }
       : {
           label: peer.url,
@@ -100,7 +119,51 @@ export function buildMeshGraph(mesh: PeerMesh, now: Date): MeshGraph {
           url: peer.url,
         };
     nodes.push({ id, kind: peer.reachable ? "peer" : "offline", data });
-    edges.push({ id: `edge-self-${id}`, source: "self", target: id, freshness });
+    urlToNodeId.set(normURL(peer.url), id);
+    if (peer.peer_id) urlToNodeId.set(peer.peer_id, id);
   });
+
+  // Merge pull relationships from every node. A relationship
+  // is configured as "source pulls from target"; lines are
+  // canonical (unordered pair) so A→B and B→A collapse into
+  // one mutual line. Offline targets still get an edge
+  // (they are how the mesh saw them). URLs that resolve to
+  // no node (unknown/mismatched alias) stay unresolved.
+  const resolve = (u: string): string | null => urlToNodeId.get(normURL(u)) ?? null;
+  const pairCount = new Map<string, number>();
+  const pairFresh = new Map<string, MeshGraphEdge["freshness"]>();
+  const pairOrder = new Map<string, [string, string]>();
+  const unreach = new Map<string, boolean>(); // nodeId → offline?
+  for (const n of nodes) unreach.set(n.id, n.kind === "offline");
+
+  for (const n of nodes) {
+    for (const u of n.data.syncPeers ?? []) {
+      const toId = resolve(u);
+      if (!toId || toId === n.id) continue;
+      const [lo, hi] = n.id < toId ? [n.id, toId] : [toId, n.id];
+      const k = `${lo}|${hi}`;
+      pairCount.set(k, (pairCount.get(k) ?? 0) + 1);
+      pairOrder.set(k, [n.id, toId]); // keep a directed sample for arrows
+      const f: MeshGraphEdge["freshness"] =
+        unreach.get(n.id) || unreach.get(toId) ? "offline" : "fresh";
+      const cur = pairFresh.get(k);
+      if (cur === "offline" || f === "offline") pairFresh.set(k, "offline");
+      else pairFresh.set(k, "fresh");
+    }
+  }
+
+  const edges: MeshGraphEdge[] = [...pairCount.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([k, count]) => {
+      const [s, t] = pairOrder.get(k) ?? k.split("|");
+      return {
+        id: `edge-${k}`,
+        source: s,
+        target: t,
+        freshness: pairFresh.get(k) ?? "stale",
+        directed: count < 2,
+        count,
+      };
+    });
   return { nodes, edges };
 }

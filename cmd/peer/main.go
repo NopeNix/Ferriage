@@ -104,7 +104,7 @@ func main() {
 	mux.Handle("/openapi.yaml", api.Handler())
 	mux.Handle("/events", bus.Handler())
 	mux.Handle("/stacks", stacks.NewHandlerFor(stateDir))
-	mux.Handle("/", sync.NewHandler(store, idn.ID()))
+	mux.Handle("/", sync.NewHandlerWithPeers(store, idn.ID(), peerCfg.Get))
 	snapshot.RegisterWith(mux, stateDir, idn.ID(), bus)
 	// Notifications (ADR 0007, option A): Shoutrrr URLs from
 	// FERRIAGE_NOTIFY_URLS only; a nil/disabled notifier is a

@@ -38,9 +38,10 @@ type StacksResponse struct {
 
 // PeerResponse is the body of GET /peer.
 type PeerResponse struct {
-	PeerID  string `json:"peer_id"`
-	Version string `json:"version"`
-	Commit  string `json:"commit"`
+	PeerID    string   `json:"peer_id"`
+	Version   string   `json:"version"`
+	Commit    string   `json:"commit"`
+	SyncPeers []string `json:"sync_peers,omitempty"`
 }
 
 // DeploySvc is one service's gated state after a deploy.
@@ -423,17 +424,18 @@ type PeerMeshSelf struct {
 // v0.1.0; the field exists so Peers/Topology pages can
 // branch on it without a wire change.
 type PeerMeshPeer struct {
-	URL               string `json:"url"`
-	Reachable         bool   `json:"reachable"`
-	PeerID            string `json:"peer_id,omitempty"`
-	Version           string `json:"version,omitempty"`
-	Commit            string `json:"commit,omitempty"`
-	Entries           int    `json:"entries,omitempty"`
-	EntriesTotalBytes int64  `json:"entries_total_bytes,omitempty"`
-	GeneratedAt       string `json:"generated_at,omitempty"`
-	LastSeen          string `json:"last_seen,omitempty"`
-	Error             string `json:"error,omitempty"`
-	IsUI              bool   `json:"is_ui,omitempty"`
+	URL               string   `json:"url"`
+	Reachable         bool     `json:"reachable"`
+	PeerID            string   `json:"peer_id,omitempty"`
+	Version           string   `json:"version,omitempty"`
+	Commit            string   `json:"commit,omitempty"`
+	SyncPeers         []string `json:"sync_peers,omitempty"`
+	Entries           int      `json:"entries,omitempty"`
+	EntriesTotalBytes int64    `json:"entries_total_bytes,omitempty"`
+	GeneratedAt       string   `json:"generated_at,omitempty"`
+	LastSeen          string   `json:"last_seen,omitempty"`
+	Error             string   `json:"error,omitempty"`
+	IsUI              bool     `json:"is_ui,omitempty"`
 }
 
 // PeerMeshResponse is the body of GET /peer/mesh (ADR

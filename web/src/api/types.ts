@@ -18,6 +18,7 @@ export interface Peer {
   peer_id: string;
   version: string;
   commit: string;
+  sync_peers?: string[];
 }
 
 export interface Service {
@@ -277,6 +278,7 @@ export interface PeerMeshPeer {
   peer_id?: string;
   version?: string;
   commit?: string;
+  sync_peers?: string[];
   entries?: number;
   entries_total_bytes?: number;
   generated_at?: string;

@@ -4,6 +4,7 @@ import {
   Background,
   Controls,
   Handle,
+  MarkerType,
   Position,
   ReactFlow,
   useNodesState,
@@ -33,7 +34,7 @@ import { buildMeshGraph, freshnessOf, type MeshGraphEdge, type MeshGraphNode, ty
 
 type PeerNodeData = MeshNodeData & { kind: MeshGraphNode["kind"] } & Record<string, unknown>;
 type PeerNode = Node<PeerNodeData, "peer">;
-type PeerEdge = Edge<Record<string, never>>;
+type PeerEdge = Edge<{ directed: boolean; count: number }>;
 
 interface SimNode extends SimulationNodeDatum {
   id: string;
@@ -80,8 +81,8 @@ function settleLayout(graph: { nodes: MeshGraphNode[]; edges: MeshGraphEdge[] })
   });
   const simLinks: SimLink[] = graph.edges.map((e) => ({ source: e.source, target: e.target }));
   const sim = forceSimulation<SimNode>(simNodes)
-    .force("link", forceLink<SimNode, SimLink>(simLinks).id((d) => d.id).distance(190).strength(0.6))
-    .force("charge", forceManyBody().strength(-260))
+    .force("link", forceLink<SimNode, SimLink>(simLinks).id((d) => d.id).distance(230).strength(0.6))
+    .force("charge", forceManyBody().strength(-340))
     .force("center", forceCenter(0, 0).strength(0.4))
     .force("x", forceX(0).strength(0.12))
     .force("y", forceY(0).strength(0.12))
@@ -92,10 +93,24 @@ function settleLayout(graph: { nodes: MeshGraphNode[]; edges: MeshGraphEdge[] })
   return new Map(simNodes.map((n) => [n.id, { x: n.x, y: n.y }]));
 }
 
-function edgeStyle(freshness: MeshGraphEdge["freshness"]): React.CSSProperties {
-  if (freshness === "fresh") return { stroke: "var(--primary)", strokeWidth: 2 };
-  if (freshness === "stale") return { stroke: "var(--muted-foreground)", strokeWidth: 2, strokeDasharray: "6 4" };
-  return { stroke: "var(--muted-foreground)", strokeWidth: 1, strokeDasharray: "2 6", opacity: 0.5 };
+function edgeStyle(edge: MeshGraphEdge): React.CSSProperties {
+  // Direction encoding (ADR 0017): directed = solid +
+  // arrowhead; mutual = dashed, no arrow. Offline
+  // endpoints stay faint dotted; stale dials the colour
+  // down. (No animation — marching dashes read as "mutual".)
+  if (edge.freshness === "offline") {
+    return { stroke: "var(--muted-foreground)", strokeWidth: 1, strokeDasharray: "2 6", opacity: 0.5 };
+  }
+  const stroke = edge.freshness === "stale" ? "var(--muted-foreground)" : "var(--primary)";
+  if (!edge.directed) return { stroke, strokeWidth: 2, strokeDasharray: "7 5" };
+  return { stroke, strokeWidth: 2 };
+}
+
+function edgeMarker(edge: MeshGraphEdge): { type: MarkerType } | undefined {
+  // Directed pull lines get an arrowhead pointing into the
+  // pulled peer (source pulls from target); mutual lines are
+  // dashed and carry no arrow.
+  return edge.directed ? { type: MarkerType.ArrowClosed } : undefined;
 }
 
 function fmtTs(ts?: string): string {
@@ -107,6 +122,10 @@ function fmtTs(ts?: string): string {
 function PeerDetails({ node, onClose }: { node: MeshGraphNode | null; onClose: () => void }) {
   if (!node) return null;
   const d = node.data;
+  const pullRows: Array<[string, string]> =
+    d.syncPeers && d.syncPeers.length > 0
+      ? [["pulls from", d.syncPeers.join(", ")]]
+      : [];
   const rows: Array<[string, string]> =
     node.kind === "self"
       ? [
@@ -114,6 +133,7 @@ function PeerDetails({ node, onClose }: { node: MeshGraphNode | null; onClose: (
           ["version", d.version],
           ["commit", d.commit],
           ["role", "this peer (self)"],
+          ...pullRows,
         ]
       : node.kind === "offline"
         ? [
@@ -130,6 +150,7 @@ function PeerDetails({ node, onClose }: { node: MeshGraphNode | null; onClose: (
             ["manifest generated", fmtTs(d.generatedAt)],
             ["last seen", fmtTs(d.lastSeen)],
             ...(d.isUi !== undefined ? [["ui peer", d.isUi ? "yes" : "no"] as [string, string]] : []),
+            ...pullRows,
           ];
   return (
     <Card data-testid="mesh-details" className="absolute right-3 top-3 z-10 w-72">
@@ -156,13 +177,14 @@ function PeerDetails({ node, onClose }: { node: MeshGraphNode | null; onClose: (
 }
 
 
-/** Mesh → Mesh Status (5.2.1): visual topology of the mesh.
- *  Nodes = peers (self + configured sync peers from
- *  GET /peer/mesh), edges = FERRIAGE_PEER pull relationships,
- *  colour = manifest freshness. Force-directed physics
- *  (d3-force, settled off-screen), node click → details
- *  panel. A dead peer is a greyed offline node — never an
- *  error for the page (mesh independence). */
+/** Mesh → Mesh Status (5.2.1, transitive since ADR 0017):
+ *  nodes = every peer in the mesh (transitively merged
+ *  GET /peer/mesh), edges = merged FERRIAGE_PEER pull
+ *  relationships (directed single, mutual double), colour =
+ *  reachability/freshness. Force-directed physics (d3-force,
+ *  settled off-screen), node click → details panel. A dead
+ *  peer is a greyed offline node — never an error for the
+ *  page (mesh independence). */
 export function MeshStatus() {
   const [mesh, setMesh] = useState<PeerMesh | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -206,8 +228,13 @@ export function MeshStatus() {
         id: e.id,
         source: e.source,
         target: e.target,
-        style: edgeStyle(e.freshness),
-        animated: e.freshness === "fresh",
+        style: edgeStyle(e),
+        animated: false,
+        // Directed pull lines point *into* the pulled peer
+        // (source pulls from target); mutual lines are
+        // dashed and need no arrow.
+        markerEnd: edgeMarker(e),
+        data: { directed: e.directed, count: e.count },
       })),
     [graph],
   );
@@ -257,8 +284,8 @@ export function MeshStatus() {
         <Legend />
       </div>
       <CardDescription>
-        {graphNodes.length} peer{graphNodes.length === 1 ? "" : "s"} in the mesh · edges are sync relationships ·
-        click a peer for details.
+        {graphNodes.length} peer{graphNodes.length === 1 ? "" : "s"} in the mesh · edges are merged pull
+        relationships (transitively queried) · click a peer for details.
       </CardDescription>
 
       <div className="relative h-[480px] overflow-hidden rounded-lg border border-border bg-card">
@@ -321,10 +348,13 @@ function Legend() {
         <span className="inline-block size-2.5 rounded-full bg-primary" /> self
       </li>
       <li className="flex items-center gap-1.5">
-        <span className="inline-block h-0.5 w-5 bg-primary" /> fresh manifest
+        <span className="inline-block h-0.5 w-5 bg-primary" /> pull relationship (directed)
       </li>
       <li className="flex items-center gap-1.5">
-        <span className="inline-block h-0.5 w-5 border-t border-dashed border-muted-foreground" /> stale / offline
+        <span className="inline-block h-0.5 w-5 border-t-2 border-dashed border-muted-foreground" /> mutual pull
+      </li>
+      <li className="flex items-center gap-1.5">
+        <span className="inline-block size-2.5 rounded-full bg-muted" /> offline peer
       </li>
     </ul>
   );
