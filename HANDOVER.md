@@ -5,7 +5,7 @@
 > `.openhands/memory/`. Read order: this file → memory index →
 > `AGENTS.md`.
 
-**Updated:** 2026-11-22, session 033
+**Updated:** 2026-11-22, session 034
 **Where the work is:** Phases 0–2 done. Phase 1 (milestone, 1.1–1.6):
 peer+`/healthz`, state dir + adopt by labels, ADR 0001 manifest
 file-sync + identity, ADR 0002 snapshot export/import, health-gated
@@ -152,6 +152,25 @@ Layer 1 **6/0**; mesh tests 9/9; new light+dark baselines
 CDP). Dev stack rebuilt + redeployed at `fa6e734` (healthz
 ok, `/api/peer/mesh` live, screenshot verified on `:8435`).
 Next: **WP 5.2 #2 Mesh → Peer List (UI)** — session 034: Nodes section deleted, Peer Performance placeholder under Mesh, Peer List table + Remove dialog (optional backup checkbox). Backend shipped session 033 (ADR 0016).
+**Session 034 — WP 5.2.2 UI done:** `PeerList.tsx` — self
++ sync-peer rows from `GET /peer/mesh` (self badge,
+offline row, single-peer empty, live `stacks` topic);
+"Add / remove a peer" toggle reveals `OnboardHost`
+(add), `RemovePeer` (address/key + optional backup →
+`POST /hosts/remove`, honest steps), `MeshConfig`
+(textarea → `PUT /peer/config`, source + saved/error).
+Nav: Nodes deleted, Peer Performance placeholder under
+Mesh, mesh-peers → Peer List wired. jsdom quirks:
+`File.text()` hangs (FileReader instead) + button-click
+submit blocked by required file input (`fireEvent.submit`).
+Layer 1 **6/0**, web **70 tests**, `gen:check` green;
+light+dark baselines `ui-2026-11-22-peer-list{,-dark}.png`
+(CDP on `:8435`, sign-off pending). Dev stack rebuilt +
+redeployed at `dc155ea` (peer + UI healthz ok, mesh +
+config live).
+Next: **WP 5.2 #3 Peer Performance page** (session 035) —
+`GET /peer/stats` snapshot + sparkline history, peer
+picker, live `peerstats` topic.
 **Sessions 026–027 — roadmap rewritten twice (no code):**
 026 made ROADMAP.md Phase 5 menu-point-first (5.0
 prerequisites → 5.1 cross-cutting → 5.2 pages → 5.3 gate);
@@ -191,6 +210,7 @@ smoke-probe container and the host `:18082` peer are gone.
 
 ## Session log
 
+- [034 — peer list UI](handover/2026-11-22-034-peer-list-ui.md) — WP 5.2.2: Peer List page (self/offline/single-peer/live), add via OnboardHost, RemovePeer dialog (backup checkbox), MeshConfig; Nodes deleted, Peer Performance→Mesh placeholder; jsdom File.text() hang + submit quirks; web 70/70, layer 1 6/0; light+dark baselines; dev stack redeployed
 - [033 — mutable config + remove](handover/2026-11-22-033-mutable-config-remove.md) — ADR 0016 accepted: .ferriage/peer.json + GET/PUT /peer/config (env=bootstrap, file wins, live swap) + POST /hosts/remove (SSH teardown, volume kept, optional backup); CLI + MCP 19→22; layer 1 6/0; live SSH round-trip; dev stack redeployed
 - [032 — WP 5.2.1 Mesh Status](handover/2026-11-22-032-mesh-status.md) — React Flow 13 + d3-force settled off-screen (force-directed physics); edges=sync relationships (fresh/stale/offline); node click→details; light+dark baselines; Layer 1 6/0, mesh tests 9/9; dev stack redeployed
 - [031 — WP 5.1 live+theme](handover/2026-11-22-031-wp51-live-theme.md) — useLiveTopic + SSE singleton + LiveIndicator (5s stale grace), zero Refresh buttons, Light/Dark/System theme; layer-3 CDP screenshots + light/dark baselines; Layer 1 6/0, web 51, layer 3 8/8

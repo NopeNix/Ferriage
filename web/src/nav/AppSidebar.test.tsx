@@ -16,7 +16,7 @@ describe("AppSidebar", () => {
     // Stacks is open by default (it holds the active leaf).
     expect(screen.getByTestId("nav-leaf-stacks-list")).toBeInTheDocument();
     // Folded sections keep their leaves out of the DOM until unfolded.
-    expect(screen.queryByTestId("nav-leaf-nodes-list")).toBeNull();
+    expect(screen.queryByTestId("nav-leaf-mesh-peers")).toBeNull();
     expect(screen.queryByTestId("nav-leaf-settings-audit")).toBeNull();
     expect(screen.getByTestId("app-shell")).toBeInTheDocument();
     expect(screen.getByTestId("app-nav")).toBeInTheDocument();
@@ -69,11 +69,11 @@ describe("AppSidebar", () => {
         <p>child</p>
       </AppSidebar>,
     );
-    // Nodes starts closed (active leaf is stacks-list).
-    expect(screen.queryByTestId("nav-leaf-nodes-list")).toBeNull();
-    fireEvent.click(screen.getByTestId("nav-toggle-nodes"));
-    expect(screen.getByTestId("nav-leaf-nodes-list")).toBeInTheDocument();
-    fireEvent.click(screen.getByTestId("nav-toggle-nodes"));
-    expect(screen.queryByTestId("nav-leaf-nodes-list")).toBeNull();
+    // Mesh starts closed (active leaf is stacks-list).
+    expect(screen.queryByTestId("nav-leaf-mesh-peers")).toBeNull();
+    fireEvent.click(screen.getByTestId("nav-toggle-mesh"));
+    expect(screen.getByTestId("nav-leaf-mesh-peers")).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("nav-toggle-mesh"));
+    expect(screen.queryByTestId("nav-leaf-mesh-peers")).toBeNull();
   });
 });

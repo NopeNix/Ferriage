@@ -310,6 +310,20 @@ new synchronous fan-out that hangs on a dead peer.
   job/poll?
 - **Done when:** single-peer and two-peer+one-dead cases
   screenshot-verified; web tests for empty/offline rows.
+- **Status ✓ 2026-11-22 (session 034, WP 5.2.2 UI):**
+  shipped. `Nodes` deleted; `Peer Performance`
+  placeholder moved under Mesh; `PeerList.tsx` —
+  self + sync-peer rows from `GET /peer/mesh`,
+  single-peer empty state, offline row (never a page
+  error), live `stacks` topic. OnboardHost is the
+  "add a peer" action; Remove dialog (backup
+  checkbox → `POST /hosts/remove`, volume kept) and
+  mesh-config editor (`GET/PUT /peer/config`) live
+  behind the "Add / remove a peer" toggle. Remove
+  semantics per ADR 0016: SSH teardown + unlink, not
+  config-only. Web 70 tests, layer 1 6/0, light+dark
+  baselines committed. Open decisions still pending
+  for later: peer naming, TOFU known-hosts reader.
 
 #### 3. Mesh → Peer Performance
 

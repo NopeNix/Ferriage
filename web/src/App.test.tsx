@@ -106,14 +106,15 @@ describe("App", () => {
     unmount();
   });
 
-  it("navigates to the nodes page via the sidebar", async () => {
-    mockFetch((url) => (url.includes("/stacks") ? STACKS : PEER));
+  it("navigates to the peer list page via the sidebar", async () => {
+    mockFetch((url) => (url.includes("/peer/mesh") ? MESH : url.includes("/stacks") ? STACKS : PEER));
     const { unmount } = render(<App />);
     await waitFor(() => expect(screen.getByTestId("stack-card")).toBeInTheDocument());
-    // Nodes section starts folded; unfold it first.
-    fireEvent.click(screen.getByTestId("nav-toggle-nodes"));
-    fireEvent.click(screen.getByTestId("nav-leaf-nodes-list"));
-    await waitFor(() => expect(screen.getByTestId("onboard-host")).toBeInTheDocument());
+    // Mesh section starts folded; unfold it first.
+    fireEvent.click(screen.getByTestId("nav-toggle-mesh"));
+    fireEvent.click(screen.getByTestId("nav-leaf-mesh-peers"));
+    await waitFor(() => expect(screen.getByTestId("peer-list")).toBeInTheDocument());
+    expect(screen.getByTestId("peer-single")).toBeInTheDocument();
     expect(screen.queryByTestId("stack-card")).toBeNull();
     unmount();
   });
@@ -161,9 +162,9 @@ describe("App", () => {
     const { unmount } = render(<App />);
     await waitFor(() => expect(screen.getByTestId("stack-card")).toBeInTheDocument());
     fireEvent.click(screen.getByTestId("nav-toggle-mesh"));
-    fireEvent.click(screen.getByTestId("nav-leaf-mesh-peers"));
+    fireEvent.click(screen.getByTestId("nav-leaf-mesh-performance"));
     await waitFor(() => expect(screen.getByTestId("placeholder-page")).toBeInTheDocument());
-    expect(screen.getByTestId("placeholder-hint")).toHaveTextContent("Peer identities");
+    expect(screen.getByTestId("placeholder-hint")).toHaveTextContent("Per-peer CPU");
     expect(screen.queryByTestId("stack-card")).toBeNull();
     unmount();
   });

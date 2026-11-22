@@ -4,11 +4,11 @@ import { api } from "./api/client";
 import type { Peer, Stack } from "./api/types";
 import { StackCard } from "./components/StackCard";
 import { StackDetail } from "./components/StackDetail";
-import { OnboardHost } from "./components/OnboardHost";
 import { AuditLog } from "./components/AuditLog";
 import { AboutPage } from "./nav/AboutPage";
 import { DefaultsPage } from "./nav/DefaultsPage";
 import { MeshStatus } from "./nav/MeshStatus";
+import { PeerList } from "./nav/PeerList";
 import { Button } from "./components/ui/button";
 import { ShellHeader } from "./nav/Shell";
 import { Placeholder } from "./nav/Placeholder";
@@ -127,8 +127,8 @@ export default function App() {
                 )}
               </>
             )
-          ) : activeLeaf === "nodes-list" ? (
-            <OnboardHost />
+          ) : activeLeaf === "mesh-peers" ? (
+            <PeerList />
           ) : activeLeaf === "mesh-status" ? (
             <MeshStatus />
           ) : activeLeaf === "settings-audit" ? (

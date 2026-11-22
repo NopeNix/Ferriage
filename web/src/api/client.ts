@@ -1,4 +1,4 @@
-import type { Audit, BackupList, BackupResult, ComposeFile, DeployResult, Error as ApiError, ExecResult, Logs, NotifyStatus, NotifyTest, OnboardResponse, Peer, PeerMesh, SnapshotManifest, Stacks, Stats, UpdateList, UpdatePolicyResponse, UpdateRun, UpdateStatus } from "./types";
+import type { Audit, BackupList, BackupResult, ComposeFile, DeployResult, Error as ApiError, ExecResult, Logs, NotifyStatus, NotifyTest, OnboardResponse, Peer, PeerConfig, PeerMesh, RemoveResponse, SnapshotManifest, Stacks, Stats, UpdateList, UpdatePolicyResponse, UpdateRun, UpdateStatus } from "./types";
 
 // The UI talks to the BFF at /api/*, which proxies to the peer.
 // The peer API is typed by the OpenAPI contract served at
@@ -61,6 +61,57 @@ export const api = {
   // Mesh aggregation (ADR 0015): self + one row per configured
   // sync peer; a dead peer is a reachable:false row, not an error.
   peerMesh: () => request<PeerMesh>("GET", "/peer/mesh"),
+  // Mutable peer config (ADR 0016): live sync-peer list,
+  // file-backed; PUT is validated then swapped live.
+  peerConfig: () => request<PeerConfig>("GET", "/peer/config"),
+  setPeerConfig: async (syncPeers: string[]): Promise<PeerConfig> => {
+    const session = await getSession();
+    if (!session) throw new Error(`/peer/config: 401 Unauthorized`);
+    const res = await fetch(`/api/peer/config`, {
+      method: "PUT",
+      headers: { "x-csrf-token": session.csrf, "content-type": "application/json" },
+      body: JSON.stringify({ sync_peers: syncPeers }),
+    });
+    if (!res.ok) {
+      const body = (await res.json().catch(() => null)) as ApiError | null;
+      throw new Error(`/peer/config: ${res.status} ${body?.error ?? res.statusText}`);
+    }
+    return (await res.json()) as PeerConfig;
+  },
+  // Host removal (ADR 0016): SSH teardown, optional node
+  // backup first, volume kept, mesh config unlink.
+  removeHost: async (req: {
+    address: string;
+    user?: string;
+    privateKey: string;
+    peerUrl?: string;
+    backup?: boolean;
+  }): Promise<RemoveResponse> => {
+    const session = await getSession();
+    if (!session) throw new Error(`/hosts/remove: 401 Unauthorized`);
+    const res = await fetch(`/api/hosts/remove`, {
+      method: "POST",
+      headers: { "x-csrf-token": session.csrf, "content-type": "application/json" },
+      body: JSON.stringify({
+        address: req.address,
+        user: req.user || undefined,
+        private_key: req.privateKey,
+        peer_url: req.peerUrl || undefined,
+        backup: req.backup || undefined,
+      }),
+    });
+    if (!res.ok) {
+      const body = (await res.json().catch(() => null)) as (ApiError & Partial<RemoveResponse>) | null;
+      // On partial failure the peer returns 502 with the steps.
+      if (body && Array.isArray((body as RemoveResponse).steps)) {
+        const partial = body as RemoveResponse;
+        partial.error = partial.error || body.error || `HTTP ${res.status}`;
+        return partial;
+      }
+      throw new Error(`/hosts/remove: ${res.status} ${body?.error ?? res.statusText}`);
+    }
+    return (await res.json()) as RemoveResponse;
+  },
   session: getSession,
   deploy: (name: string) => request<DeployResult>("POST", `/stacks/${enc(name)}/deploy`),
   logs: (name: string, svc: string, tail = 200) =>

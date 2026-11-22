@@ -7,7 +7,6 @@ import {
   Layers,
   ListTree,
   Network,
-  Server,
   Settings,
   Workflow,
   type LucideIcon,
@@ -38,15 +37,6 @@ export type NavSection = {
  */
 export const NAV: NavSection[] = [
   {
-    id: "nodes",
-    label: "Nodes",
-    icon: Server,
-    children: [
-      { id: "nodes-list", label: "Nodes", icon: Server, hint: "Peer list: add (OnboardHost), change, remove, per-node status.", wired: true },
-      { id: "nodes-performance", label: "Node Performance", icon: Gauge, hint: "Per-node CPU / mem / disk / container stats." },
-    ],
-  },
-  {
     id: "stacks",
     label: "Stacks",
     icon: Layers,
@@ -60,7 +50,8 @@ export const NAV: NavSection[] = [
     icon: Network,
     children: [
       { id: "mesh-status", label: "Mesh Status", icon: Workflow, hint: "Visual peer graph: nodes, links, sync freshness, per-peer tolerance (ADR 0012).", wired: true },
-      { id: "mesh-peers", label: "Peers", icon: Boxes, hint: "Peer identities, mesh sync manifest (GET /sync), last-seen." },
+      { id: "mesh-peers", label: "Peer List", icon: Boxes, hint: "All peers (UI and normal): add via SSH onboarding, inspect, remove. Backed by GET /peer/mesh + GET/PUT /peer/config (ADR 0016).", wired: true },
+      { id: "mesh-performance", label: "Peer Performance", icon: Gauge, hint: "Per-peer CPU / mem / disk / IO / container stats, sampled on the peer (GET /peer/stats)." },
     ],
   },
   {
