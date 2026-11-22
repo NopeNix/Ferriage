@@ -168,7 +168,8 @@ function PeerDetails({ node, onClose }: { node: MeshGraphNode | null; onClose: (
   // last-seen delta, not TCP path quality.
   const connRows: Array<[string, string]> = (() => {
     const out: Array<[string, string]> = [];
-    if (d.hostname) out.push(["hostname", d.hostname]);
+    // No second hostname row — the peer row above already
+    // shows it.
     // manifest freshness (staleness window = 5 min)
     if (d.generatedAt && node.kind === "peer") {
       const age = Date.now() - new Date(d.generatedAt).getTime();

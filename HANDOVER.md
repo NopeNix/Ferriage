@@ -5,7 +5,7 @@
 > `.openhands/memory/`. Read order: this file → memory index →
 > `AGENTS.md`.
 
-**Updated:** 2026-11-22, session 037
+**Updated:** 2026-11-22, session 038
 **Where the work is:** Phases 0–2 done. Phase 1 (milestone, 1.1–1.6):
 peer+`/healthz`, state dir + adopt by labels, ADR 0001 manifest
 file-sync + identity, ADR 0002 snapshot export/import, health-gated
@@ -224,6 +224,28 @@ screenshot verified on `:8435` (banner "4 of 4 peers
 delivered · complete" with the graph intact).
 Next: **WP 5.2 #3 Peer Performance page** (session 038) —
 `GET /peer/stats` snapshot + sparkline history, peer
+picker, live `peerstats` topic (hostname/uptime wiring
+already consumed there).
+**Session 038 — Hostname, busy-bar, layout (5 asks):**
+sampler exposes Docker daemon hostname (same Info RPC);
+`/peer/mesh` rows carry `hostname`+`uptime_sec`; graph
+labels by hostname (offline = URL). Phases run
+*sequentially* so the busy bar visibly moves ("Loading
+direct…" → "Expanding mesh… N delivered · M pending");
+Refresh disables mid-flight; the old concurrency batched
+both phases into one tick — the frozen-tally cause.
+Diagram full-height (`calc(100vh-240px)`); explainer
+collapsible, collapsed by default; details panel gains
+hostname/manifest-age/last-aggregate/uptime/role/depth/
+quarantine rows. Skipped honestly: public-IP+flag (no
+geo-IP in tree — needs an ADR/dependency decision; say
+the word). Layer 1 **6/0**, web **77**. Dev stack
+rebuilt + redeployed at `d4059c7` (peer + UI healthz
+ok; `/peer/mesh` carries `hostname: ai` — duplicate
+labels are a test artifact: 4 test peers share one
+Docker host).
+Next: **WP 5.2 #3 Peer Performance page** (session 039) —
+`GET /peer/stats` snapshot + sparkline history, peer
 picker, live `peerstats` topic.
 **Sessions 026–027 — roadmap rewritten twice (no code):**
 026 made ROADMAP.md Phase 5 menu-point-first (5.0
@@ -264,6 +286,7 @@ smoke-probe container and the host `:18082` peer are gone.
 
 ## Session log
 
+- [038 — hostname, busy bar, layout](handover/2026-11-22-038-mesh-hostname-quality-layout.md) — sampler exposes Docker daemon hostname; mesh rows carry hostname/uptime; node labels by hostname; sequential phases so the busy bar visibly moves ("Expanding mesh… N delivered · M pending"); full-height diagram; collapsible explainer collapsed by default; layer 1 6/0, web 77; dev stack redeployed (peer+UI at d4059c7)
 - [037 — mesh incremental paint](handover/2026-11-22-037-mesh-incremental-paint.md) — Mesh Status no longer gate-blocks on mesh===null; two-phase depth load (?depth=0 paints direct immediately, full expands) + tallies persist across refetches; web 76, layer 1 6/0; dev stack redeployed
 - [036 — mesh status refinements](handover/2026-11-22-036-mesh-status-refinements.md) — incremental load-status banner (load_status hints), localStorage node-position persistence, green online rings, "How the mesh works" explainer replaces Peers-at-a-glance, richer details panel; additive PeerLoadStatus wire; web 76, layer 1 6/0; dev stack redeployed (UI build at :8435)
 - [035 — transitive mesh discovery](handover/2026-11-22-035-transitive-mesh-discovery.md) — ADR 0017: star was a wire limit; additive sync_peers on /peer + mesh rows; backend BFS merge (depth 3, cap 64) + UI canonical directed/mutual graph; UI-peer is still a BFF in v0.1.0; layer 1 6/0, web 74/74; dev stack + test peers on new binary, cross-connected live
