@@ -60,8 +60,15 @@ position, now none". Two regressions, both now fixed:
    reading, never writing.
 - Regression tests: `meshGraph.test.ts` stable-ID +
   order-invariance; `MeshStatus.test.tsx` transitive
-  peer renders at saved coords and the entry survives
-  the direct→full paints. Web 101/101, layer 1 6/0.
+  peer renders at saved coords, survives the direct→full
+  paints, AND a legacy `peer-i` map migrates onto stable
+  IDs. Web 102/102, layer 1 6/0.
+- **Wrap:** operator confirmed the fix works on the live
+  instance ("that works wrapitup"). Dev stack redeployed
+  at `3cbd8ef` (built 21:39, healthy). Uncommitted Go
+  diff (below) still untouched — operator did not say to
+  commit it in this session, so it stays open as a next
+  decision. Nothing pushed.
 
 **Expensive-to-learn bits**
 
