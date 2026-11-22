@@ -25,6 +25,7 @@ import (
 	"github.com/NopeNix/Ferriage/internal/identity"
 	"github.com/NopeNix/Ferriage/internal/logs"
 	"github.com/NopeNix/Ferriage/internal/mcp"
+	"github.com/NopeNix/Ferriage/internal/meshread"
 	"github.com/NopeNix/Ferriage/internal/notify"
 	"github.com/NopeNix/Ferriage/internal/onboard"
 	"github.com/NopeNix/Ferriage/internal/peerstats"
@@ -164,6 +165,12 @@ func main() {
 	// publishes peerstats per tick. Route registers even
 	// when disabled (zero snapshot); the loop just never
 	// starts. FERRIAGE_PEER_STATS_DISABLE=1.
+	// Multi-peer read layer (ADR 0015): GET /peer/mesh
+	// aggregates this peer's configured sync peers
+	// (FERRIAGE_PEER) on the request path, per-peer
+	// tolerant. No loop, no cache — derived live.
+	meshread.RegisterWith(mux, meshread.New(idn.ID(), peers))
+
 	sampler := peerstats.New(bus)
 	peerstats.RegisterWith(mux, sampler)
 	if os.Getenv("FERRIAGE_PEER_STATS_DISABLE") == "1" {

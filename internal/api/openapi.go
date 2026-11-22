@@ -11,6 +11,7 @@
 //
 //	GET  /healthz                    liveness (internal/health)
 //	GET  /peer                       peer identity (internal/sync)
+//	GET  /peer/mesh                  mesh aggregation: self + configured peers (internal/meshread, ADR 0015)
 //	GET  /peer/stats                 peer host performance snapshot (internal/peerstats, ADR 0014)
 //	GET  /stacks                     adopted stacks (internal/stacks)
 //	POST /stacks/{name}/deploy       deploy + health gate (internal/deploy)
@@ -79,6 +80,22 @@ const Document = `{
             "content": {
               "application/json": {
                 "schema": { "$ref": "#/components/schemas/Peer" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/peer/mesh": {
+      "get": {
+        "operationId": "getPeerMesh",
+        "summary": "Mesh view: reporting peer + one row per configured sync peer, per-peer tolerant (ADR 0015)",
+        "responses": {
+          "200": {
+            "description": "Self identity plus configured peers; a dead peer is a reachable:false row, never a 500",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/PeerMesh" }
               }
             }
           }
@@ -1182,6 +1199,41 @@ const Document = `{
           "topic": { "type": "string", "enum": ["stacks", "audit", "backup", "update", "notify", "peerstats"] },
           "rev": { "type": "integer" },
           "ts": { "type": "string", "format": "date-time" }
+        }
+      },
+      "PeerMesh": {
+        "type": "object",
+        "required": ["self", "peers"],
+        "properties": {
+          "self": { "$ref": "#/components/schemas/PeerMeshSelf" },
+          "peers": { "type": "array", "items": { "$ref": "#/components/schemas/PeerMeshPeer" } }
+        }
+      },
+      "PeerMeshSelf": {
+        "type": "object",
+        "required": ["peer_id", "version", "commit", "sync_peers"],
+        "properties": {
+          "peer_id": { "type": "string" },
+          "version": { "type": "string" },
+          "commit": { "type": "string" },
+          "sync_peers": { "type": "array", "items": { "type": "string" } }
+        }
+      },
+      "PeerMeshPeer": {
+        "type": "object",
+        "required": ["url", "reachable"],
+        "properties": {
+          "url": { "type": "string" },
+          "reachable": { "type": "boolean" },
+          "peer_id": { "type": "string" },
+          "version": { "type": "string" },
+          "commit": { "type": "string" },
+          "entries": { "type": "integer" },
+          "entries_total_bytes": { "type": "integer", "format": "int64" },
+          "generated_at": { "type": "string", "format": "date-time" },
+          "last_seen": { "type": "string", "format": "date-time" },
+          "error": { "type": "string" },
+          "is_ui": { "type": "boolean" }
         }
       },
       "PeerStats": {

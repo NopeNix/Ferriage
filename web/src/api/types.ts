@@ -255,6 +255,32 @@ export interface OnboardRequest {
   port?: number;
 }
 
+export interface PeerMeshSelf {
+  peer_id: string;
+  version: string;
+  commit: string;
+  sync_peers: string[];
+}
+
+export interface PeerMeshPeer {
+  url: string;
+  reachable: boolean;
+  peer_id?: string;
+  version?: string;
+  commit?: string;
+  entries?: number;
+  entries_total_bytes?: number;
+  generated_at?: string;
+  last_seen?: string;
+  error?: string;
+  is_ui?: boolean;
+}
+
+export interface PeerMesh {
+  self: PeerMeshSelf;
+  peers: PeerMeshPeer[];
+}
+
 export interface PeerStatsSample {
   ts: string;
   cpu_percent: number;

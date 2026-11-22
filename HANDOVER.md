@@ -105,8 +105,22 @@ rebuilt + redeployed to :18080/:8435 (end-of-session push,
 operator rule, session 029)**: BFF `/api/peer/stats` live,
 `GET /api/events`, all green — the results are on
 `ferriage-nbg.sec.nopenix.de` now. `gen:check` green (45
-interfaces). Layer 1 **6/0**. Next: **WP 5.0.3 multi-peer
-read layer** (fan-out decision, rec: peer-side).
+interfaces). Layer 1 **6/0**.
+**Session 030 — WP 5.0.3 multi-peer read layer done
+(ADR 0015):** operator picked **(a) peer-side
+aggregation** — `internal/meshread`, `GET /peer/mesh`
+serves `{self, peers}` where each `FERRIAGE_PEER` peer
+is probed for `/peer` + `/sync/manifest` under a 3s
+per-peer timeout, concurrently; a dead peer is a
+`reachable:false` row (never a 500), single-peer mesh
+answers `peers: []`; `is_ui` false in v0.1.0 (field
+reserved for 5.2 pages). Live proof on ephemeral
+A/B/C + dead port; dev stack rebuilt + redeployed to
+`:18080/:8435` (end-of-session push, session 030) —
+`/api/peer/mesh` live on `ferriage-nbg.sec.nopenix.de`.
+`gen:check` green (48 interfaces). Layer 1 **6/0**.
+Next: **WP 5.1 live layer + theme** (`useLiveTopic`,
+zero Refresh buttons, Light/Dark/System).
 **Sessions 026–027 — roadmap rewritten twice (no code):**
 026 made ROADMAP.md Phase 5 menu-point-first (5.0
 prerequisites → 5.1 cross-cutting → 5.2 pages → 5.3 gate);
@@ -146,6 +160,7 @@ smoke-probe container and the host `:18082` peer are gone.
 
 ## Session log
 
+- [030 — WP 5.0.3 meshread](handover/2026-11-22-030-wp503-meshread.md) — ADR 0015 GET /peer/mesh peer-side aggregation (peer-side decided); per-peer 3s timeout, dead peer = offline row; Layer 1 6/0, gen:check green (48)
 - [029 — WP 5.0.2 peerstats](handover/2026-11-22-029-wp502-peerstats.md) — ADR 0014 on-peer 5s sampler (Docker Info + /proc) into 60-ring; cached GET /peer/stats, zero/empty never 500; Layer 1 6/0, gen:check green
 - [028 — WP 5.0.1 events](handover/2026-11-22-028-wp501-events.md) — ADR 0013 SSE bus: GET /events signals-only, per-topic revs, debounce/drop rules; Layer 1 6/0, live proof via BFF
 - [027 — operator input](handover/2026-11-22-027-v010-operator-input.md) — operator raw menu input → LLM work packages (Mesh-first IA, React Flow rec, per-peer defaults + UI notifications, WP 5.0.3 multi-peer layer, mesh-independence principle)

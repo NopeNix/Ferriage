@@ -398,3 +398,49 @@ type PeerStatsResponse struct {
 	Latest  PeerStatsSample   `json:"latest"`
 	History []PeerStatsSample `json:"history"`
 }
+
+// PeerMeshSelf is the reporting peer's own identity plus the
+// configured sync-peer list (ADR 0015). SyncPeers is the
+// verbatim FERRIAGE_PEER config — the only mesh topology
+// this peer actually knows.
+type PeerMeshSelf struct {
+	PeerID    string   `json:"peer_id"`
+	Version   string   `json:"version"`
+	Commit    string   `json:"commit"`
+	SyncPeers []string `json:"sync_peers"`
+}
+
+// PeerMeshPeer is one configured peer's aggregation row
+// (ADR 0015). Reachable=false means the peer did not
+// answer /peer or /sync/manifest within the per-peer
+// timeout; Error carries the human-readable cause and
+// every other field is zero. Entries is the manifest
+// entry count; EntriesTotalBytes the summed entry sizes.
+// LastSeen is when the aggregation observed this peer
+// (RFC 3339); GeneratedAt is the remote manifest's
+// generation time. IsUI marks a UI participant (a mesh
+// peer holding no stack state) — false on every peer in
+// v0.1.0; the field exists so Peers/Topology pages can
+// branch on it without a wire change.
+type PeerMeshPeer struct {
+	URL               string `json:"url"`
+	Reachable         bool   `json:"reachable"`
+	PeerID            string `json:"peer_id,omitempty"`
+	Version           string `json:"version,omitempty"`
+	Commit            string `json:"commit,omitempty"`
+	Entries           int    `json:"entries,omitempty"`
+	EntriesTotalBytes int64  `json:"entries_total_bytes,omitempty"`
+	GeneratedAt       string `json:"generated_at,omitempty"`
+	LastSeen          string `json:"last_seen,omitempty"`
+	Error             string `json:"error,omitempty"`
+	IsUI              bool   `json:"is_ui,omitempty"`
+}
+
+// PeerMeshResponse is the body of GET /peer/mesh (ADR
+// 0015): the reporting peer plus one row per configured
+// sync peer. A single-peer mesh answers Peers: [] —
+// the UI renders the empty state, not an error.
+type PeerMeshResponse struct {
+	Self  PeerMeshSelf   `json:"self"`
+	Peers []PeerMeshPeer `json:"peers"`
+}

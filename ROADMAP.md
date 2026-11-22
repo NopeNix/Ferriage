@@ -164,7 +164,7 @@ Two new peer endpoints. Wire formats need an ADR
   interfaces); live proof on ephemeral :18099 (dev
   compose stack still v0.1.0 — rebuild operator-gated).
 
-#### WP 5.0.3 — Multi-peer read layer (blocks Peers + Topology)
+#### WP 5.0.3 — Multi-peer read layer (blocks Peers + Topology) **✓ 2026-11-22 (session 030, ADR 0015)**
 
 - **Goal:** let one UI instance see *all* mesh peers —
   including UI peers — honestly. *Only* aggregate what the
