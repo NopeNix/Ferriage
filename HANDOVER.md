@@ -134,10 +134,12 @@ CDP screenshots (`scripts/cdp-shot.mjs` waits for real content
 — virtual-time-budget stalls on the always-live page); light +
 dark baselines regenerated. Layer 1 **6/0**, web **51 tests**,
 layer 3 **8/8** (`--skip-container`; container layers not run,
-UI-only session). Dev stack redeploy pending §10.5 (see Next).
-Next: **§10.5 redeploy dev stack** (`:18080/:8435`, verify
-healthz + `/api/peer/mesh` + live header in browser), then
-**WP 5.2.1 Mesh Status** (React Flow — confirm in-session).
+UI-only session). Dev stack rebuilt + redeployed to
+`:18080/:8435` at `1e5ae29` (end-of-session push; peer + UI
+healthz ok, `/api/peer/mesh` live, SSE flowing; light/dark
+screenshots verified on `:8435`). Commit `1e5ae29` on main.
+Next: **WP 5.2.1 Mesh Status** (React Flow — confirm the
+library pick in-session).
 **Sessions 026–027 — roadmap rewritten twice (no code):**
 026 made ROADMAP.md Phase 5 menu-point-first (5.0
 prerequisites → 5.1 cross-cutting → 5.2 pages → 5.3 gate);
