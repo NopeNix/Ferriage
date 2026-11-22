@@ -5,7 +5,7 @@
 > `.openhands/memory/`. Read order: this file → memory index →
 > `AGENTS.md`.
 
-**Updated:** 2026-11-22, session 040 (nav persistence)
+**Updated:** 2026-11-22, session 041 (mesh sync-health + stats)
 **Where the work is:** Phases 0–2 done. Phase 1 (milestone, 1.1–1.6):
 peer+`/healthz`, state dir + adopt by labels, ADR 0001 manifest
 file-sync + identity, ADR 0002 snapshot export/import, health-gated
@@ -306,9 +306,14 @@ UI `:8435` (reverse-proxy target for
 `restart: unless-stopped`; stop: `deploy/dev/dev-up.sh --stop` /
 `docker compose down`). The leftover `mystifying_swirles`
 smoke-probe container and the host `:18082` peer are gone.
+Test peers `ferriage-test-p{1..4}` (deploy_default, state in
+`/tmp/ferriage-peers/pN`, docker.sock mounted) all on
+`nopenix/ferriage:skeleton` at `b9d8e74` (same identities —
+recreate with same volumes/env to update).
 
 ## Session log
 
+- [041 — mesh sync-health + stats](handover/2026-11-22-041-mesh-sync-health.md) — ADR 0018: sync_status tracker (per-peer last ok/fails + round totals), mesh rows gain forwarded stats/probe_ms/error_kind, UI summary strip + skew dots + rich details; layer 1 6/0, web 99, gen:check green; dev stack + test peers at b9d8e74 (5/5 reachable, 0 skew); baselines not regenerated (sign-off pending); not pushed
 - [040 — nav persistence](handover/2026-11-22-040-nav-persistence.md) — refresh restores page + sidebar folds (localStorage + hash + controlled provider); web 94, layer 1 6/0, layer 3 8/8; CDP refresh proof; dev stack at 81f6751, operator-confirmed; not pushed to origin
 - [039 — session wrap](handover/2026-11-22-039-session-wrap.md) — operator closed the Mesh Status/refinement run (034–038); live stack at d39fea1 behind ferriage-nbg.sec.nopenix.de; deferred: public-IP+flag (needs ADR); operator will bring more mesh changes before roadmap resumes
 - [038 — hostname, busy bar, layout](handover/2026-11-22-038-mesh-hostname-quality-layout.md) — sampler exposes Docker daemon hostname; mesh rows carry hostname/uptime; node labels by hostname; sequential phases so the busy bar visibly moves ("Expanding mesh… N delivered · M pending"); full-height diagram; collapsible explainer collapsed by default; layer 1 6/0, web 77; dev stack redeployed (peer+UI at d4059c7)
