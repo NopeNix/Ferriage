@@ -59,7 +59,7 @@ export const NAV: NavSection[] = [
     label: "Mesh",
     icon: Network,
     children: [
-      { id: "mesh-status", label: "Mesh Status", icon: Workflow, hint: "Visual peer graph: nodes, links, sync freshness, per-peer tolerance (ADR 0012)." },
+      { id: "mesh-status", label: "Mesh Status", icon: Workflow, hint: "Visual peer graph: nodes, links, sync freshness, per-peer tolerance (ADR 0012).", wired: true },
       { id: "mesh-peers", label: "Peers", icon: Boxes, hint: "Peer identities, mesh sync manifest (GET /sync), last-seen." },
     ],
   },

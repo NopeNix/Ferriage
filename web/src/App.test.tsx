@@ -19,6 +19,11 @@ const STACKS = {
 
 const PEER = { peer_id: "abcdef1234567890", version: "dev", commit: "unknown" };
 
+const MESH = {
+  self: { peer_id: "abcdef1234567890", version: "dev", commit: "unknown", sync_peers: [] },
+  peers: [] as unknown[],
+};
+
 function mockFetch(impl: (url: string) => unknown) {
   vi.stubGlobal(
     "fetch",
@@ -156,9 +161,22 @@ describe("App", () => {
     const { unmount } = render(<App />);
     await waitFor(() => expect(screen.getByTestId("stack-card")).toBeInTheDocument());
     fireEvent.click(screen.getByTestId("nav-toggle-mesh"));
-    fireEvent.click(screen.getByTestId("nav-leaf-mesh-status"));
+    fireEvent.click(screen.getByTestId("nav-leaf-mesh-peers"));
     await waitFor(() => expect(screen.getByTestId("placeholder-page")).toBeInTheDocument());
-    expect(screen.getByTestId("placeholder-hint")).toHaveTextContent("peer graph");
+    expect(screen.getByTestId("placeholder-hint")).toHaveTextContent("Peer identities");
+    expect(screen.queryByTestId("stack-card")).toBeNull();
+    unmount();
+  });
+
+  it("shows the real Mesh Status page for the wired mesh-status leaf", async () => {
+    mockFetch((url) => (url.includes("/peer/mesh") ? MESH : url.includes("/stacks") ? STACKS : PEER));
+    const { unmount } = render(<App />);
+    await waitFor(() => expect(screen.getByTestId("stack-card")).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId("nav-toggle-mesh"));
+    fireEvent.click(screen.getByTestId("nav-leaf-mesh-status"));
+    await waitFor(() => expect(screen.getByTestId("mesh-status")).toBeInTheDocument());
+    expect(screen.getByTestId("mesh-status")).toHaveTextContent("Mesh Status");
+    expect(screen.queryByTestId("placeholder-page")).toBeNull();
     expect(screen.queryByTestId("stack-card")).toBeNull();
     unmount();
   });

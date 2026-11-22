@@ -8,6 +8,7 @@ import { OnboardHost } from "./components/OnboardHost";
 import { AuditLog } from "./components/AuditLog";
 import { AboutPage } from "./nav/AboutPage";
 import { DefaultsPage } from "./nav/DefaultsPage";
+import { MeshStatus } from "./nav/MeshStatus";
 import { Button } from "./components/ui/button";
 import { ShellHeader } from "./nav/Shell";
 import { Placeholder } from "./nav/Placeholder";
@@ -128,6 +129,8 @@ export default function App() {
             )
           ) : activeLeaf === "nodes-list" ? (
             <OnboardHost />
+          ) : activeLeaf === "mesh-status" ? (
+            <MeshStatus />
           ) : activeLeaf === "settings-audit" ? (
             <AuditLog />
           ) : activeLeaf === "settings-defaults" ? (

@@ -1,4 +1,4 @@
-import type { Audit, BackupList, BackupResult, ComposeFile, DeployResult, Error as ApiError, ExecResult, Logs, NotifyStatus, NotifyTest, OnboardResponse, Peer, SnapshotManifest, Stacks, Stats, UpdateList, UpdatePolicyResponse, UpdateRun, UpdateStatus } from "./types";
+import type { Audit, BackupList, BackupResult, ComposeFile, DeployResult, Error as ApiError, ExecResult, Logs, NotifyStatus, NotifyTest, OnboardResponse, Peer, PeerMesh, SnapshotManifest, Stacks, Stats, UpdateList, UpdatePolicyResponse, UpdateRun, UpdateStatus } from "./types";
 
 // The UI talks to the BFF at /api/*, which proxies to the peer.
 // The peer API is typed by the OpenAPI contract served at
@@ -58,6 +58,9 @@ const enc = (name: string) => encodeURIComponent(name);
 export const api = {
   stacks: () => request<Stacks>("GET", "/stacks"),
   peer: () => request<Peer>("GET", "/peer"),
+  // Mesh aggregation (ADR 0015): self + one row per configured
+  // sync peer; a dead peer is a reachable:false row, not an error.
+  peerMesh: () => request<PeerMesh>("GET", "/peer/mesh"),
   session: getSession,
   deploy: (name: string) => request<DeployResult>("POST", `/stacks/${enc(name)}/deploy`),
   logs: (name: string, svc: string, tail = 200) =>

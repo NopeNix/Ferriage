@@ -71,3 +71,20 @@ if (typeof Element !== "undefined") {
     origProto.scrollIntoView = () => {};
   }
 }
+
+// React Flow (Mesh Status) observes its container with
+// ResizeObserver, which jsdom does not implement. The
+// observation is a no-op in tests — layout is settled
+// off-screen by d3-force, so no size is ever read.
+if (typeof window.ResizeObserver === "undefined") {
+  class StubResizeObserver {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  }
+  Object.defineProperty(window, "ResizeObserver", {
+    value: StubResizeObserver,
+    writable: true,
+    configurable: true,
+  });
+}
