@@ -179,6 +179,12 @@ export interface ContainerStats {
   net_tx_bytes: number;
 }
 
+export interface EventEnvelope {
+  topic: string;
+  rev: number;
+  ts: string;
+}
+
 export interface ExecRequest {
   cmd: string[];
   tty?: boolean;

@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/NopeNix/Ferriage/internal/api"
+	"github.com/NopeNix/Ferriage/internal/events"
 	"github.com/NopeNix/Ferriage/internal/identity"
 )
 
@@ -261,6 +262,10 @@ type Manager struct {
 	Updater  DeployAndSnapshot
 	Notifier Notifier
 	Audit    AuditSink
+	// Bus receives an update-topic invalidation on report
+	// changes and runs (ADR 0013). Set via SetBus; nil
+	// means no publishing.
+	Bus interface{ Publish(events.Topic) }
 
 	mu      sync.Mutex
 	reports map[string]*report
@@ -494,6 +499,7 @@ func (m *Manager) run(ctx context.Context, stack, reason string) *api.UpdateRun 
 		r.mu.Unlock()
 	}
 	m.mu.Unlock()
+	m.publishLocked()
 	return run
 }
 
@@ -534,6 +540,13 @@ func (m *Manager) storeReport(r *report) {
 		old.mu.Unlock()
 	}
 	m.reports[r.stack] = r
+	m.publishLocked()
+}
+
+func (m *Manager) publishLocked() {
+	if m.Bus != nil {
+		m.Bus.Publish(events.TopicUpdate)
+	}
 }
 
 func (m *Manager) markChecked(stack string, at time.Time) {

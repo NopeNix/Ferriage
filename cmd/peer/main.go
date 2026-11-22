@@ -19,6 +19,7 @@ import (
 	"github.com/NopeNix/Ferriage/internal/compose"
 	"github.com/NopeNix/Ferriage/internal/console"
 	"github.com/NopeNix/Ferriage/internal/deploy"
+	"github.com/NopeNix/Ferriage/internal/events"
 	"github.com/NopeNix/Ferriage/internal/exec"
 	"github.com/NopeNix/Ferriage/internal/health"
 	"github.com/NopeNix/Ferriage/internal/identity"
@@ -81,32 +82,39 @@ func main() {
 		log.Printf("ferriage sync: pulling from %v every %s", peers, syncInterval)
 	}
 
+	// Event bus (ADR 0013): GET /events pushes invalidation
+	// signals to the UI. FERRIAGE_EVENTS_DISABLE=1 keeps the
+	// endpoint alive but stops publishing.
+	bus := events.NewWith(16, os.Getenv("FERRIAGE_EVENTS_DISABLE") == "1")
+
 	mux := http.NewServeMux()
 	mux.Handle("/healthz", health.NewHandler())
 	mux.Handle("/openapi.json", api.Handler())
 	mux.Handle("/openapi.yaml", api.Handler())
+	mux.Handle("/events", bus.Handler())
 	mux.Handle("/stacks", stacks.NewHandlerFor(stateDir))
 	mux.Handle("/", sync.NewHandler(store, idn.ID()))
-	snapshot.Register(mux, stateDir, idn.ID())
+	snapshot.RegisterWith(mux, stateDir, idn.ID(), bus)
 	// Notifications (ADR 0007, option A): Shoutrrr URLs from
 	// FERRIAGE_NOTIFY_URLS only; a nil/disabled notifier is a
 	// no-op, so handlers stay unconditional.
 	notifier, _ := notify.New(notify.URLsFromEnv(), idn.ID)
+	notifier.SetBus(bus)
 	if notifier.Enabled() {
 		log.Printf("ferriage notify: %d channel(s) enabled (FERRIAGE_NOTIFY_URLS)", notifier.Channels())
 	}
-	deploy.Register(mux, stateDir, notifier)
+	deploy.RegisterWith(mux, stateDir, notifier, bus)
 	logs.Register(mux)
 	stats.Register(mux)
 	exec.Register(mux)
-	compose.Register(mux, stateDir)
+	compose.RegisterWith(mux, stateDir, bus)
 	console.Register(mux)
-	onboard.Register(mux, stateDir, selfURL, notifier)
+	onboard.RegisterWith(mux, stateDir, selfURL, notifier, bus)
 	notify.Register(mux, notifier)
 	// Restic backups (ADR 0011): repo in .ferriage/restic-repo,
 	// password env/file-only. Repo creation happens on first run;
 	// status works without a restic binary (initialized=false).
-	backup.Register(mux, stateDir, notifier)
+	backup.RegisterWith(mux, stateDir, notifier, bus)
 	if os.Getenv("FERRIAGE_RESTIC_PASSWORD") != "" || os.Getenv("FERRIAGE_RESTIC_PASSWORD_FILE") != "" {
 		log.Printf("ferriage backup: restic repo at .ferriage/restic-repo (password configured)")
 	} else {
@@ -117,6 +125,7 @@ func main() {
 	// mux so actor/status are captured uniformly. Reads and
 	// mesh machinery are never recorded.
 	auditStore := audit.New(stateDir, auditMaxLines(), os.Getenv("FERRIAGE_AUDIT_DISABLE") == "1")
+	auditStore.SetBus(bus)
 	audit.Register(mux, auditStore)
 	if !auditStore.Disabled() {
 		log.Printf("ferriage audit: logging to .ferriage/audit.jsonl (max %d lines)", auditMaxLines())
@@ -146,6 +155,7 @@ func main() {
 	}
 	updateMgr.SetNotifier(notifierAdapter{notifier})
 	updateMgr.SetAudit(auditAdapter{auditStore})
+	updateMgr.Bus = bus
 	update.Register(mux, updateMgr)
 
 	// MCP server (ADR 0010): Streamable HTTP at POST /mcp.
@@ -167,7 +177,7 @@ func main() {
 
 	if len(peers) > 0 {
 		fetch := &sync.HTTPFetcher{Client: &http.Client{Timeout: 30 * time.Second}}
-		go sync.Loop(ctx, store, ledger, fetch, peers, syncInterval)
+		go sync.LoopWith(ctx, store, ledger, fetch, peers, syncInterval, bus)
 	}
 
 	go updateMgr.Loop(ctx)

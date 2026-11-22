@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/NopeNix/Ferriage/internal/events"
 	"io"
 	"net/http"
 	"net/url"
@@ -292,10 +293,23 @@ func SyncOnce(ctx context.Context, store *Store, ledger *Ledger, fetch Fetcher, 
 // every tick, until ctx ends. A single goroutine owns the ledger, so
 // no locking is needed.
 func Loop(ctx context.Context, store *Store, ledger *Ledger, fetch Fetcher, peers []string, interval time.Duration) {
+	LoopWith(ctx, store, ledger, fetch, peers, interval, nil)
+}
+
+// LoopWith is Loop with an optional invalidation bus: after every
+// sync round a stacks-topic event fires (the bus debounces, so a
+// burst of file writes becomes one event). The bus is nil-safe.
+func LoopWith(ctx context.Context, store *Store, ledger *Ledger, fetch Fetcher, peers []string, interval time.Duration, bus interface{ Publish(events.Topic) }) {
 	if interval <= 0 {
 		interval = 30 * time.Second
 	}
-	_ = SyncOnce(ctx, store, ledger, fetch, peers)
+	syncAndPublish := func() {
+		_ = SyncOnce(ctx, store, ledger, fetch, peers)
+		if bus != nil {
+			bus.Publish(events.TopicStacks)
+		}
+	}
+	syncAndPublish()
 	t := time.NewTicker(interval)
 	defer t.Stop()
 	for {
@@ -303,12 +317,7 @@ func Loop(ctx context.Context, store *Store, ledger *Ledger, fetch Fetcher, peer
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			if err := SyncOnce(ctx, store, ledger, fetch, peers); err != nil {
-				// Log-and-continue: a peer being down is normal.
-				// Caller passes a logger via ctx is overkill; keep
-				// the loop silent and let /healthz+UI surface it.
-				_ = err
-			}
+			syncAndPublish()
 		}
 	}
 }

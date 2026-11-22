@@ -108,10 +108,10 @@ naming, or IA.
 Two new peer endpoints. Wire formats need an ADR
 (docs/decisions/) *before* implementation, per AGENTS.md §7.
 
-#### WP 5.0.1 — Peer event bus (SSE)
+#### WP 5.0.1 — Peer event bus (SSE) ✓ 2026-11-22 (session 028, ADR 0013)
 
 - **Goal:** `GET /events` on the peer pushes invalidation
-  signals to the UI. Events are *signals* (`topic` + `rev`),
+  signals to the UI. Events are *signals* (`{topic, rev, ts}`),
   not payloads — the UI refetches the affected resource.
   Correctness never depends on delivery: SSE reconnect
   (`Last-Event-ID`/revision) → full resync; 60s full-refetch
@@ -119,24 +119,16 @@ Two new peer endpoints. Wire formats need an ADR
 - **Topics:** `stacks` (state-dir writes, adopt/deploy/
   import), `audit` (mutation middleware), `backup`,
   `update`, `notify`, `peerstats`.
-- **Current state:** no endpoint exists. The UI talks to
-  the BFF (`web/bff/index.mjs`), which proxies `/api/*` to
-  the peer. SSE rides the streaming `proxyApi` fetch path
-  (no upgrade/pipe needed — unlike the WS console, which
-  uses `proxyWsUpgrade`); OIDC gate is free via same-origin
-  EventSource + cookies.
-- **Tasks:** pub/sub bus in the peer (subscribe/publish,
-  non-blocking publish, per-subscriber backpressure rule);
-  `GET /events` SSE handler; publish points listed above;
-  BFF passthrough if needed; Go tests (publish → subscriber
-  receives; reconnect/resync; slow-subscriber behaviour);
-  OpenAPI drift test green.
-- **Open decisions:** ADR for the envelope shape (topic,
-  rev source: per-topic monotonic counter vs wall-clock?);
-  per-topic rate limiting/debounce (e.g. disk writes during
-  sync → how often does `stacks` fire?).
-- **Done when:** CLI-driven stack change appears in the
-  browser with no click; reconnect test passes.
+- **Shipped:** `internal/events` bus (per-topic monotonic revs,
+  non-blocking publish, slow-subscriber drop at 16, stacks
+  debounced 250ms), SSE handler with 15s heartbeats, publish
+  points (audit Append, notify deliver/test, update store/
+  run/policy, backup run/restore/forget, sync LoopWith,
+  compose PUT, deploy, import, onboard), `RegisterWith`
+  twins for handlers that build their own `Handler`, audit
+  `statusRecorder.Flush` for streaming, OpenAPI
+  `EventEnvelope` + `gen:check` green, Layer 1 6/0, live
+  proof over the BFF (`/api/events`).
 
 #### WP 5.0.2 — Peer performance sampler
 

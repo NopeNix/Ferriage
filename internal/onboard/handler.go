@@ -5,13 +5,19 @@ import (
 	"net/http"
 
 	"github.com/NopeNix/Ferriage/internal/api"
+	"github.com/NopeNix/Ferriage/internal/events"
 	"github.com/NopeNix/Ferriage/internal/notify"
 )
 
 // Register serves POST /hosts/onboard on the peer mux.
 // n may be nil (notifications disabled).
 func Register(mux *http.ServeMux, stateDir string, selfURL string, n *notify.Notifier) {
-	h := &Handler{StateDir: stateDir, SelfURL: selfURL, Notifier: n}
+	RegisterWith(mux, stateDir, selfURL, n, nil)
+}
+
+// RegisterWith wires onboard with an event bus.
+func RegisterWith(mux *http.ServeMux, stateDir string, selfURL string, n *notify.Notifier, bus interface{ Publish(events.Topic) }) {
+	h := &Handler{StateDir: stateDir, SelfURL: selfURL, Notifier: n, Bus: bus}
 	mux.HandleFunc("POST /hosts/onboard", h.onboard)
 }
 
@@ -22,6 +28,10 @@ type Handler struct {
 	// (this peer's own address as reachable from the new host).
 	SelfURL  string
 	Notifier *notify.Notifier
+	// Bus receives a stacks-topic invalidation after a
+	// successful onboard (the new peer's stacks arrive via
+	// sync) (ADR 0013). Set via SetBus; nil = off.
+	Bus interface{ Publish(events.Topic) }
 }
 
 func (h *Handler) onboard(w http.ResponseWriter, r *http.Request) {
@@ -42,6 +52,9 @@ func (h *Handler) onboard(w http.ResponseWriter, r *http.Request) {
 		h.Notifier.Notify(r.Context(), notify.EventOnboardFailed, subject, err.Error())
 	} else if res != nil && res.Healthy {
 		h.Notifier.Notify(r.Context(), notify.EventOnboardOK, subject, "healthy")
+		if h.Bus != nil {
+			h.Bus.Publish(events.TopicStacks)
+		}
 	} else if res != nil {
 		h.Notifier.Notify(r.Context(), notify.EventOnboardFailed, subject, "not healthy")
 	}

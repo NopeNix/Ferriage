@@ -61,10 +61,21 @@ func Record(s *Store, r *http.Request, status int) {
 }
 
 // statusRecorder captures the first WriteHeader status.
+// It forwards http.Flusher so streaming handlers (GET
+// /events SSE, ADR 0013) keep working behind the
+// middleware; Hijack is deliberately not forwarded — the
+// WS console is only reachable via the BFF's raw pipe,
+// never through the audit wrapper.
 type statusRecorder struct {
 	http.ResponseWriter
 	status  int
 	written bool
+}
+
+func (s *statusRecorder) Flush() {
+	if fl, ok := s.ResponseWriter.(http.Flusher); ok {
+		fl.Flush()
+	}
 }
 
 func (s *statusRecorder) WriteHeader(code int) {

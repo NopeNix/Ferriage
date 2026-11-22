@@ -10,6 +10,7 @@ import (
 
 	"github.com/NopeNix/Ferriage/internal/adopt"
 	"github.com/NopeNix/Ferriage/internal/api"
+	"github.com/NopeNix/Ferriage/internal/events"
 )
 
 // clientFor returns a Backend for the request's daemon; created
@@ -21,7 +22,12 @@ func clientFor(r *http.Request) (Backend, func(), error) {
 // Register serves /stacks/{name}/export and /stacks/{name}/import,
 // rooted at the state directory, on the peer's mux.
 func Register(mux *http.ServeMux, stateDir, peerID string) {
-	h := &Handler{StateDir: stateDir, PeerID: peerID}
+	RegisterWith(mux, stateDir, peerID, nil)
+}
+
+// RegisterWith wires snapshot with an event bus.
+func RegisterWith(mux *http.ServeMux, stateDir, peerID string, bus interface{ Publish(events.Topic) }) {
+	h := &Handler{StateDir: stateDir, PeerID: peerID, Bus: bus}
 	mux.HandleFunc("POST /stacks/{name}/export", h.export)
 	mux.HandleFunc("POST /stacks/{name}/import", h.importSnapshot)
 }
@@ -31,6 +37,9 @@ type Handler struct {
 	PeerID   string
 	// Lister overrides the adoption check (tests); nil = daemon.
 	Lister func(context.Context) ([]adopt.Stack, error)
+	// Bus receives a stacks-topic invalidation after a
+	// successful import (ADR 0013). Set via SetBus.
+	Bus interface{ Publish(events.Topic) }
 }
 
 // isAdopted reports whether name is a label-adopted stack.
@@ -120,6 +129,9 @@ func (h *Handler) importSnapshot(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeErr(w, statusFor(err), err.Error())
 		return
+	}
+	if h.Bus != nil {
+		h.Bus.Publish(events.TopicStacks)
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(toManifest(m))

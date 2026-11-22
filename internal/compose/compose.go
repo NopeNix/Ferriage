@@ -16,6 +16,7 @@ import (
 
 	"github.com/NopeNix/Ferriage/internal/adopt"
 	"github.com/NopeNix/Ferriage/internal/api"
+	"github.com/NopeNix/Ferriage/internal/events"
 	"github.com/NopeNix/Ferriage/internal/state"
 )
 
@@ -27,6 +28,9 @@ type Handler struct {
 	StateDir string
 	// Lister overrides the adoption check (tests); nil = daemon.
 	Lister func(context.Context) ([]adopt.Stack, error)
+	// Bus receives a stacks-topic invalidation after a
+	// successful PUT (ADR 0013). Set via SetBus; nil = off.
+	Bus interface{ Publish(events.Topic) }
 }
 
 // isAdopted reports whether name is a label-adopted stack.
@@ -62,7 +66,12 @@ func (h *Handler) isAdopted(ctx context.Context, name string) bool {
 
 // Register wires the compose routes onto the peer mux.
 func Register(mux *http.ServeMux, stateDir string) {
-	h := &Handler{StateDir: stateDir}
+	RegisterWith(mux, stateDir, nil)
+}
+
+// RegisterWith wires the compose routes with an event bus.
+func RegisterWith(mux *http.ServeMux, stateDir string, bus interface{ Publish(events.Topic) }) {
+	h := &Handler{StateDir: stateDir, Bus: bus}
 	mux.HandleFunc("GET /stacks/{name}/compose", h.serveGet)
 	mux.HandleFunc("PUT /stacks/{name}/compose", h.servePut)
 }
@@ -135,6 +144,9 @@ func (h *Handler) servePut(w http.ResponseWriter, r *http.Request) {
 		_ = os.Remove(tmp)
 		writeErr(w, http.StatusInternalServerError, "replace compose file failed")
 		return
+	}
+	if h.Bus != nil {
+		h.Bus.Publish(events.TopicStacks)
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(api.ComposeResponse{

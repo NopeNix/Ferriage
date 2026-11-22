@@ -9,6 +9,7 @@ import (
 
 	"github.com/NopeNix/Ferriage/internal/api"
 	"github.com/NopeNix/Ferriage/internal/deploy"
+	"github.com/NopeNix/Ferriage/internal/events"
 	"github.com/NopeNix/Ferriage/internal/notify"
 	"github.com/NopeNix/Ferriage/internal/snapshot"
 )
@@ -23,7 +24,12 @@ import (
 // All mutating routes are audited by middleware as backup.run,
 // backup.restore, backup.forget. Password never crosses the API.
 func Register(mux *http.ServeMux, stateDir string, n *notify.Notifier) {
-	h := &Handler{StateDir: stateDir, Notifier: n, NewMgr: func() *Manager { return NewManager(stateDir) }}
+	RegisterWith(mux, stateDir, n, nil)
+}
+
+// RegisterWith wires backup with an event bus.
+func RegisterWith(mux *http.ServeMux, stateDir string, n *notify.Notifier, bus interface{ Publish(events.Topic) }) {
+	h := &Handler{StateDir: stateDir, Notifier: n, NewMgr: func() *Manager { return NewManager(stateDir) }, Bus: bus}
 	mux.HandleFunc("GET /backup", h.list)
 	mux.HandleFunc("POST /backup/run", h.runBackup)
 	mux.HandleFunc("POST /backup/restore", h.restore)
@@ -38,6 +44,15 @@ type Handler struct {
 	NewMgr func() *Manager
 	// BackendFor builds the volume backend (snapshot.BackendFor in prod).
 	BackendFor func() (volumeBackend, func(), error)
+	// Bus receives a backup-topic invalidation after every
+	// run/restore/forget outcome (ADR 0013). Set via SetBus.
+	Bus interface{ Publish(events.Topic) }
+}
+
+func (h *Handler) publish() {
+	if h.Bus != nil {
+		h.Bus.Publish(events.TopicBackup)
+	}
 }
 
 func (h *Handler) backend() (volumeBackend, func(), error) {
@@ -84,10 +99,12 @@ func (h *Handler) runBackup(w http.ResponseWriter, r *http.Request) {
 	res, err := h.NewMgr().Run(r.Context(), stack, vols)
 	if err != nil {
 		h.Notifier.Notify(r.Context(), notify.EventBackupFailed, stackName(stack), err.Error())
+		h.publish()
 		writeErr(w, statusFor(err), err.Error())
 		return
 	}
 	h.Notifier.Notify(r.Context(), notify.EventBackupOK, stackName(stack), "snapshot "+res.Snapshot)
+	h.publish()
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(toResult(res))
 }
@@ -126,10 +143,12 @@ func (h *Handler) restore(w http.ResponseWriter, r *http.Request) {
 	res, err := h.NewMgr().Restore(r.Context(), stack, stringsTrim(req.Snapshot), vols, deployFn)
 	if err != nil {
 		h.Notifier.Notify(r.Context(), notify.EventBackupFailed, stackName(stack), err.Error())
+		h.publish()
 		writeErr(w, statusFor(err), err.Error())
 		return
 	}
 	h.Notifier.Notify(r.Context(), notify.EventBackupOK, stackName(stack), "restored "+res.Snapshot+" healthy="+fmtBool(res.Healthy))
+	h.publish()
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(toResult(res))
 }
@@ -144,6 +163,7 @@ func (h *Handler) forget(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, statusFor(err), err.Error())
 		return
 	}
+	h.publish()
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(toResult(res))
 }

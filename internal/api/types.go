@@ -353,3 +353,14 @@ type McpDescription struct {
 	Tools     []string `json:"tools"`
 	Doc       string   `json:"doc"`
 }
+
+// EventEnvelope is one invalidation signal on GET /events
+// (ADR 0013): {topic, rev, ts} only — the UI refetches the
+// affected resource on receipt. Rev is a per-topic
+// monotonic counter; Ts is informational, never used for
+// freshness decisions.
+type EventEnvelope struct {
+	Topic string `json:"topic"`
+	Rev   uint64 `json:"rev"`
+	Ts    string `json:"ts"`
+}

@@ -5,7 +5,7 @@
 > `.openhands/memory/`. Read order: this file → memory index →
 > `AGENTS.md`.
 
-**Updated:** 2026-11-22, session 027
+**Updated:** 2026-11-22, session 028
 **Where the work is:** Phases 0–2 done. Phase 1 (milestone, 1.1–1.6):
 peer+`/healthz`, state dir + adopt by labels, ADR 0001 manifest
 file-sync + identity, ADR 0002 snapshot export/import, health-gated
@@ -87,6 +87,14 @@ without a restic password, and surfaces update-policy
 errors. Layer 1 6/6; live-proved on a host peer + rebuilt
 dist. Dev compose stack still runs v0.1.0 images (rebuild
 operator-gated); baselines not regenerated (sign-off).
+**Session 028 — WP 5.0.1 event bus done (ADR 0013):** `GET
+/events` SSE, signals-only `{topic, rev, ts}`, per-topic revs,
+non-blocking publish (slow subs dropped), 250ms stacks debounce,
+15s heartbeats, reconnect = full resync; publish points wired
+(audit/notify/update/backup/sync/compose/deploy/import/onboard);
+BFF proxies via streaming fetch (no change); Layer 1 6/0 +
+live proof (compose PUT → stacks+audit over `/api/events`).
+Next: **WP 5.0.2 peer performance sampler** (topic `peerstats`).
 **Sessions 026–027 — roadmap rewritten twice (no code):**
 026 made ROADMAP.md Phase 5 menu-point-first (5.0
 prerequisites → 5.1 cross-cutting → 5.2 pages → 5.3 gate);
@@ -126,6 +134,7 @@ smoke-probe container and the host `:18082` peer are gone.
 
 ## Session log
 
+- [028 — WP 5.0.1 events](handover/2026-11-22-028-wp501-events.md) — ADR 0013 SSE bus: GET /events signals-only, per-topic revs, debounce/drop rules; Layer 1 6/0, live proof via BFF
 - [027 — operator input](handover/2026-11-22-027-v010-operator-input.md) — operator raw menu input → LLM work packages (Mesh-first IA, React Flow rec, per-peer defaults + UI notifications, WP 5.0.3 multi-peer layer, mesh-independence principle)
 - [026 — menu roadmap](handover/2026-11-22-026-v010-menu-roadmap.md) — Phase 5 reworked menu-point by menu-point (5.0 prerequisites → 5.1 cross-cutting → 5.2 pages 1–7 → 5.3 gate)
 - [025 — v0.1.0 roadmap](handover/2026-11-22-025-v010-roadmap.md) — Phase 5: SSE push + zero refresh buttons + on-peer perf sampler; Nodes→Peers; theme System-default; foundation→theme→menus→ship gate order

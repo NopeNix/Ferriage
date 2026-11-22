@@ -152,6 +152,7 @@ func (h *handler) setPolicy(w http.ResponseWriter, r *http.Request) {
 		rep.mu.Unlock()
 	}
 	h.m.mu.Unlock()
+	h.m.publishLocked()
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(api.UpdatePolicyResponse{
 		Stack:    name,

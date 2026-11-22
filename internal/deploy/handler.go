@@ -10,6 +10,7 @@ import (
 
 	"github.com/NopeNix/Ferriage/internal/adopt"
 	"github.com/NopeNix/Ferriage/internal/api"
+	"github.com/NopeNix/Ferriage/internal/events"
 	"github.com/NopeNix/Ferriage/internal/notify"
 	"github.com/NopeNix/Ferriage/internal/state"
 )
@@ -17,7 +18,12 @@ import (
 // Register serves POST /stacks/{name}/deploy on the peer mux.
 // n may be nil (notifications disabled); Notify is a no-op then.
 func Register(mux *http.ServeMux, stateDir string, n *notify.Notifier) {
-	h := &Handler{StateDir: stateDir, Cfg: DefaultConfig(), Notifier: n}
+	RegisterWith(mux, stateDir, n, nil)
+}
+
+// RegisterWith wires deploy with an event bus.
+func RegisterWith(mux *http.ServeMux, stateDir string, n *notify.Notifier, bus interface{ Publish(events.Topic) }) {
+	h := &Handler{StateDir: stateDir, Cfg: DefaultConfig(), Notifier: n, Bus: bus}
 	mux.HandleFunc("POST /stacks/{name}/deploy", h.deploy)
 }
 
@@ -28,6 +34,9 @@ type Handler struct {
 	Notifier *notify.Notifier
 	// Lister overrides the adoption check (tests); nil = daemon.
 	Lister func(context.Context) ([]adopt.Stack, error)
+	// Bus receives a stacks-topic invalidation after the
+	// deploy settles (success or failure) (ADR 0013).
+	Bus interface{ Publish(events.Topic) }
 }
 
 // isAdopted reports whether name is a label-adopted stack (running
@@ -88,6 +97,9 @@ func (h *Handler) deploy(w http.ResponseWriter, r *http.Request) {
 		cfg.Timeout = 120 * time.Second
 	}
 	res, err := Deploy(r.Context(), stackDir, cfg)
+	if h.Bus != nil {
+		h.Bus.Publish(events.TopicStacks)
+	}
 	// Best-effort notification (ADR 0007): never blocks or
 	// fails the deploy; a nil Notifier is a no-op.
 	if err != nil {

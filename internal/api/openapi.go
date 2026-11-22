@@ -35,6 +35,7 @@
 //	POST /backup/run                 backup now (one stack or node)
 //	POST /backup/restore             restore + health-gated deploy
 //	POST /backup/forget              retention pruning
+//	GET  /events                     SSE invalidation signals (internal/events, ADR 0013)
 package api
 
 import (
@@ -662,6 +663,22 @@ const Document = `{
           "502": { "$ref": "#/components/responses/UpstreamError" }
         }
       }
+    },
+    "/events": {
+      "get": {
+        "operationId": "getEvents",
+        "summary": "Server-Sent Events invalidation signals {topic, rev, ts} (ADR 0013); content-type text/event-stream, heartbeats ~15s; reconnect means full resync",
+        "responses": {
+          "200": {
+            "description": "SSE stream of EventEnvelope signals",
+            "content": {
+              "text/event-stream": {
+                "schema": { "$ref": "#/components/schemas/EventEnvelope" }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -1139,6 +1156,15 @@ const Document = `{
           "peer_id": { "type": "string" },
           "generated_at": { "type": "string", "format": "date-time" },
           "entries": { "type": "array", "items": { "$ref": "#/components/schemas/SyncEntry" } }
+        }
+      },
+      "EventEnvelope": {
+        "type": "object",
+        "required": ["topic", "rev", "ts"],
+        "properties": {
+          "topic": { "type": "string", "enum": ["stacks", "audit", "backup", "update", "notify", "peerstats"] },
+          "rev": { "type": "integer" },
+          "ts": { "type": "string", "format": "date-time" }
         }
       }
     }

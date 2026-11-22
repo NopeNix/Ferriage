@@ -21,6 +21,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/NopeNix/Ferriage/internal/events"
 	"github.com/containrrr/shoutrrr"
 	"github.com/containrrr/shoutrrr/pkg/types"
 )
@@ -116,6 +117,20 @@ type Notifier struct {
 	mu    sync.Mutex
 	last  Status
 	valid bool
+	// bus receives a notify-topic invalidation after each
+	// send attempt settles (ADR 0013). Set by cmd/peer via
+	// SetBus; nil means no publishing.
+	bus interface{ Publish(events.Topic) }
+}
+
+// SetBus wires the invalidation bus (ADR 0013): a
+// notify-topic event fires after each delivery settles
+// (success or failure) and after each synchronous test.
+func (n *Notifier) SetBus(b interface{ Publish(events.Topic) }) {
+	if n == nil {
+		return
+	}
+	n.bus = b
 }
 
 // New builds a Notifier from raw Shoutrrr URLs. Construction
@@ -202,6 +217,12 @@ func (n *Notifier) Notify(_ context.Context, ev Event, subject, detail string) {
 
 func (n *Notifier) deliver(m message) {
 	err := n.sendSync(context.Background(), m)
+	// Fires after the attempt settles (ADR 0013): a failed
+	// delivery changes GET /notify status exactly like a
+	// successful one, so both publish.
+	if n.bus != nil {
+		defer n.bus.Publish(events.TopicNotify)
+	}
 	n.mu.Lock()
 	n.last.LastEvent = string(m.Event)
 	n.last.LastAt = time.Now().UTC().Format(time.RFC3339)
@@ -248,6 +269,9 @@ func (n *Notifier) Test(ctx context.Context) error {
 	}
 	m := n.prefixed(message{Event: EventTest, Subject: "ping", Detail: "Ferriage notifications are wired"})
 	err := n.sendSync(ctx, m)
+	if n.bus != nil {
+		defer n.bus.Publish(events.TopicNotify)
+	}
 	n.mu.Lock()
 	n.last.LastEvent = string(EventTest)
 	n.last.LastAt = time.Now().UTC().Format(time.RFC3339)

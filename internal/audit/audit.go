@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"github.com/NopeNix/Ferriage/internal/api"
+	"github.com/NopeNix/Ferriage/internal/events"
 	"github.com/NopeNix/Ferriage/internal/identity"
 )
 
@@ -95,11 +96,25 @@ type Store struct {
 	maxLines int
 	disabled bool
 	mu       sync.Mutex
+	// bus receives an audit-topic invalidation after each
+	// successful append (ADR 0013). Set by cmd/peer via
+	// SetBus; nil means no publishing.
+	bus interface{ Publish(events.Topic) }
 }
 
 // Disabled reports whether recording is turned off
 // (FERRIAGE_AUDIT_DISABLE=1).
 func (s *Store) Disabled() bool { return s != nil && s.disabled }
+
+// SetBus wires the invalidation bus: after every successful
+// append an audit-topic event fires (ADR 0013). A nil bus
+// publishes nothing.
+func (s *Store) SetBus(b interface{ Publish(events.Topic) }) {
+	if s == nil {
+		return
+	}
+	s.bus = b
+}
 
 // New opens the audit store for a state dir. The file is
 // created lazily on first append.
@@ -135,6 +150,12 @@ func (s *Store) Append(e Entry) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// SetBus wires the event bus (ADR 0013). Publish happens
+	// inside Append after the write lands — even a bounded
+	// prune rewrite counts as an audit change.
+	if s.bus != nil {
+		defer s.bus.Publish(events.TopicAudit)
+	}
 	if err := os.MkdirAll(filepath.Dir(s.path), 0o755); err != nil {
 		return err
 	}
