@@ -5,7 +5,7 @@
 > `.openhands/memory/`. Read order: this file → memory index →
 > `AGENTS.md`.
 
-**Updated:** 2026-11-22, session 038
+**Updated:** 2026-11-22, session 039 (wrap)
 **Where the work is:** Phases 0–2 done. Phase 1 (milestone, 1.1–1.6):
 peer+`/healthz`, state dir + adopt by labels, ADR 0001 manifest
 file-sync + identity, ADR 0002 snapshot export/import, health-gated
@@ -247,6 +247,14 @@ Docker host).
 Next: **WP 5.2 #3 Peer Performance page** (session 039) —
 `GET /peer/stats` snapshot + sparkline history, peer
 picker, live `peerstats` topic.
+**Session 039 — Wrap.** Operator closed the Mesh Status
+/refinement run (034–038) and will bring more ad-hoc
+changes next session before resuming the roadmap.
+Handover + memory written; nothing pushed. Live stack
+still at `d39fea1` behind `ferriage-nbg.sec.nopenix.de`
+(curl returns the expected NetBird 302). Deferred item
+standing: public-IP+flag (needs an ADR/dependency
+decision — no geo-IP in tree).
 **Sessions 026–027 — roadmap rewritten twice (no code):**
 026 made ROADMAP.md Phase 5 menu-point-first (5.0
 prerequisites → 5.1 cross-cutting → 5.2 pages → 5.3 gate);
@@ -286,6 +294,7 @@ smoke-probe container and the host `:18082` peer are gone.
 
 ## Session log
 
+- [039 — session wrap](handover/2026-11-22-039-session-wrap.md) — operator closed the Mesh Status/refinement run (034–038); live stack at d39fea1 behind ferriage-nbg.sec.nopenix.de; deferred: public-IP+flag (needs ADR); operator will bring more mesh changes before roadmap resumes
 - [038 — hostname, busy bar, layout](handover/2026-11-22-038-mesh-hostname-quality-layout.md) — sampler exposes Docker daemon hostname; mesh rows carry hostname/uptime; node labels by hostname; sequential phases so the busy bar visibly moves ("Expanding mesh… N delivered · M pending"); full-height diagram; collapsible explainer collapsed by default; layer 1 6/0, web 77; dev stack redeployed (peer+UI at d4059c7)
 - [037 — mesh incremental paint](handover/2026-11-22-037-mesh-incremental-paint.md) — Mesh Status no longer gate-blocks on mesh===null; two-phase depth load (?depth=0 paints direct immediately, full expands) + tallies persist across refetches; web 76, layer 1 6/0; dev stack redeployed
 - [036 — mesh status refinements](handover/2026-11-22-036-mesh-status-refinements.md) — incremental load-status banner (load_status hints), localStorage node-position persistence, green online rings, "How the mesh works" explainer replaces Peers-at-a-glance, richer details panel; additive PeerLoadStatus wire; web 76, layer 1 6/0; dev stack redeployed (UI build at :8435)
