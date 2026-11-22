@@ -133,8 +133,13 @@ export function buildMeshGraph(mesh: PeerMesh, _now: Date): MeshGraph {
   urlToNodeId.set(mesh.self.peer_id, "self");
   // Reachable peer_ids resolve their URLs (a peer may be
   // reachable via a local alias — map both).
-  mesh.peers.forEach((peer, i) => {
-    const id = `peer-${i}`;
+  // Node ID is the peer's identity (peer_id when reachable,
+  // URL when offline), never the array index: positional IDs
+  // (peer-i) shift with discovery order, so a saved layout in
+  // localStorage keyed on them lands on the wrong peer after
+  // the mesh reorders (operator report, session 042).
+  mesh.peers.forEach((peer) => {
+    const id = peer.peer_id ?? peer.url;
     const data: MeshNodeData = peer.reachable
       ? {
           // Label: hostname (a peer IS a Docker host —

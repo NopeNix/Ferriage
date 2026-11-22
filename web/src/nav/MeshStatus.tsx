@@ -468,7 +468,12 @@ export function MeshStatus() {
 
   const persistPositions = useCallback((ns: PeerNode[]) => {
     try {
-      const obj: Record<string, { x: number; y: number }> = {};
+      // Merge, never replace: the mesh paints incrementally
+      // (depth=0 direct first, then full transitive), and a
+      // subset paint must not erase positions for peers whose
+      // rows have not landed yet — transitive-only peers lost
+      // their spot on every refresh for exactly this reason.
+      const obj = loadPositions();
       for (const n of ns) obj[n.id] = { x: Math.round(n.position.x), y: Math.round(n.position.y) };
       localStorage.setItem(POS_KEY, JSON.stringify(obj));
     } catch {
@@ -516,11 +521,18 @@ export function MeshStatus() {
 
   // Persist user-arranged positions on drag end so a page
   // refresh keeps the diagram as arranged (was: full
-  // redraw from the force layout every refresh).
+  // redraw from the force layout every refresh — and the
+  // old handler persisted on *every* change at / next tick,
+  // so programmatic re-seeds during incremental paint
+  // (depth 0 → full) overwrote the map with a subset).
   const handleNodesChange = useCallback(
     (changes: Parameters<typeof onNodesChange>[0]) => {
       onNodesChange(changes);
-      // Only drag-end commits (position with dragging=false)
+      // Only drag-end commits (position with dragging=false).
+      // `changes` is always an array per the xyflow contract,
+      // but selection emits can pass it unarrayed in tests.
+      const list = Array.isArray(changes) ? changes : [changes];
+      if (!list.some((c) => c?.type === "position" && !c.dragging)) return;
       setTimeout(() => {
         try {
           setNodes((cur) => {

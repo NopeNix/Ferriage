@@ -84,6 +84,7 @@ const RICH = {
 describe("MeshStatus", () => {
   beforeEach(() => {
     peerMeshMock.mockReset();
+    window.localStorage.clear();
   });
 
   it("renders self + peer + offline rows and fresh/offline edges", async () => {
@@ -168,7 +169,7 @@ describe("MeshStatus", () => {
     expect(screen.getByTestId("mesh-summary-sync-ok")).toHaveTextContent("7 (7 ok)");
     expect(screen.getByTestId("mesh-summary-skew")).toHaveTextContent("version-skewed");
     await waitFor(() => expect(container.querySelector('[data-testid="mesh-skew-dot"]')).not.toBeNull());
-    // Click the peer node (peer-0 is the second mesh-node).
+    // Click the peer node (the peer node is the second mesh-node).
     const nodes = container.querySelectorAll('[data-testid="mesh-node"]');
     expect(nodes).toHaveLength(2);
     fireEvent.click(nodes[1]);
@@ -178,5 +179,42 @@ describe("MeshStatus", () => {
     expect(details).toHaveTextContent("probe");
     expect(details).toHaveTextContent("cpu");
     expect(details).toHaveTextContent("warning");
+  });
+
+  it("keeps a transitive-only peer's saved position across incremental paints (session 042)", async () => {
+    // A transitive-only peer (peer-c, discovered in the full
+    // phase, not the direct depth=0 paint) has a saved
+    // position. The node must be rendered at that position
+    // under its stable identity, and the direct-phase paint
+    // must not erase the saved entry.
+    window.localStorage.setItem("ferriage:mesh:layout:v1", JSON.stringify({
+      self: { x: 10, y: 20 },
+      peerb1234567890abcdef: { x: 30, y: 40 },
+      peerc1234567890abcdef: { x: 777, y: 555 },
+    }));
+    const DIRECT = {
+      self: { peer_id: "selfpeer1234567890abcdef", version: "v0.1.0", commit: "abc", sync_peers: ["http://peer-b:8080"] },
+      peers: [
+        { url: "http://peer-b:8080", reachable: true, peer_id: "peerb1234567890abcdef", version: "v0.1.0", commit: "def", sync_peers: ["http://peer-c:8080"], generated_at: new Date().toISOString(), last_seen: new Date().toISOString() },
+      ],
+    };
+    const FULL = {
+      self: { peer_id: "selfpeer1234567890abcdef", version: "v0.1.0", commit: "abc", sync_peers: ["http://peer-b:8080", "http://peer-c:8080"] },
+      peers: [
+        { url: "http://peer-b:8080", reachable: true, peer_id: "peerb1234567890abcdef", version: "v0.1.0", commit: "def", sync_peers: ["http://peer-c:8080"], generated_at: new Date().toISOString(), last_seen: new Date().toISOString() },
+        { url: "http://peer-c:8080", reachable: true, peer_id: "peerc1234567890abcdef", version: "v0.1.0", commit: "ghi", sync_peers: [], generated_at: new Date().toISOString(), last_seen: new Date().toISOString() },
+      ],
+    };
+    // First call = direct phase, second = full phase.
+    peerMeshMock.mockResolvedValueOnce(DIRECT).mockResolvedValueOnce(FULL);
+    const { container } = render(<MeshStatus />);
+    await waitFor(() => expect(screen.getAllByTestId("mesh-node")).toHaveLength(3));
+    const saved = JSON.parse(window.localStorage.getItem("ferriage:mesh:layout:v1") ?? "{}");
+    expect(saved.peerc1234567890abcdef).toEqual({ x: 777, y: 555 });
+    // The transitive node renders at its saved coordinates
+    // under its stable identity, not a force-layout seed.
+    const flowNode = container.querySelector('[data-id="peerc1234567890abcdef"]');
+    expect(flowNode).not.toBeNull();
+    expect(flowNode?.getAttribute("style")).toContain("translate(777px,555px)");
   });
 });

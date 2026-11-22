@@ -24,7 +24,11 @@ describe("meshGraph", () => {
     expect(g.nodes[1].kind).toBe("peer");
     expect(g.edges).toHaveLength(1);
     expect(g.edges[0].source).toBe("self");
-    expect(g.edges[0].target).toBe("peer-0");
+    // Stable identity, not positional peer-i: the ID is the
+    // peer_id, so saved localStorage positions survive
+    // discovery-order changes (session 042).
+    expect(g.nodes[1].id).toBe("peerb1234567890abcdef");
+    expect(g.edges[0].target).toBe("peerb1234567890abcdef");
     expect(g.edges[0].freshness).toBe("fresh");
     // No hostname in the fixture → label falls back to short peer_id.
     expect(g.nodes[1].data.label).toBe("peerb1234567…");
@@ -72,9 +76,9 @@ describe("meshGraph", () => {
     // includes them), so: self→B, self→C, and the cross B→C.
     expect(g.edges).toHaveLength(3);
     const pairs = g.edges.map((e) => `${e.source}->${e.target}`).sort();
-    expect(pairs).toContain("peer-0->peer-1");
-    expect(pairs).toContain("self->peer-0");
-    expect(pairs).toContain("self->peer-1");
+    expect(pairs).toContain("peerb1234567890abcdef->peerc1234567890abcdef");
+    expect(pairs).toContain("self->peerb1234567890abcdef");
+    expect(pairs).toContain("self->peerc1234567890abcdef");
   });
 
   it("a pure transitive edge (peer lists a peer self does not) shows without a self line", () => {
@@ -89,7 +93,7 @@ describe("meshGraph", () => {
     expect(g.nodes).toHaveLength(3);
     expect(g.edges).toHaveLength(2);
     const pairs = g.edges.map((e) => `${e.source}->${e.target}`).sort();
-    expect(pairs).toEqual(["peer-0->peer-1", "self->peer-0"]);
+    expect(pairs).toEqual(["peerb1234567890abcdef->peerc1234567890abcdef", "self->peerb1234567890abcdef"]);
   });
 
   it("mutual pull relationships collapse into one undirected line", () => {
@@ -98,7 +102,7 @@ describe("meshGraph", () => {
       { url: "http://c:8080", reachable: true, peer_id: "peerc1234567890abcdef", sync_peers: ["http://b:8080"], generated_at: NOW.toISOString() },
     ];
     const g = buildMeshGraph(mesh(peers), NOW);
-    const bc = g.edges.find((e) => (e.source === "peer-0" && e.target === "peer-1") || (e.source === "peer-1" && e.target === "peer-0"));
+    const bc = g.edges.find((e) => (e.source === "peerb1234567890abcdef" && e.target === "peerc1234567890abcdef") || (e.source === "peerc1234567890abcdef" && e.target === "peerb1234567890abcdef"));
     expect(bc).toBeDefined();
     expect(bc!.directed).toBe(false);
     expect(bc!.count).toBe(2);
@@ -184,6 +188,19 @@ describe("meshGraph", () => {
     );
     expect(g.unresolved).toEqual(["http://unknown:8080"]);
     expect(g.edges).toHaveLength(1);
+  });
+
+  it("node IDs are stable across discovery order (session 042: saved positions must follow the peer, not the slot)", () => {
+    const b = { url: "http://b:8080", reachable: true, peer_id: "peerb1234567890abcdef", version: "v0.1.0", commit: "def", sync_peers: ["http://c:8080"], generated_at: NOW.toISOString(), last_seen: NOW.toISOString() };
+    const c = { url: "http://c:8080", reachable: true, peer_id: "peerc1234567890abcdef", version: "v0.1.0", commit: "ghi", sync_peers: [], generated_at: NOW.toISOString(), last_seen: NOW.toISOString() };
+    const g1 = buildMeshGraph(mesh([b, c]), NOW);
+    const g2 = buildMeshGraph(mesh([c, b]), NOW);
+    const ids1 = g1.nodes.map((n) => n.id).sort();
+    const ids2 = g2.nodes.map((n) => n.id).sort();
+    expect(ids1).toEqual(ids2);
+    // The offline node's identity is its URL in both orders.
+    const g3 = buildMeshGraph(mesh([b, { url: "http://dead:8080", reachable: false, error: "dial refused" }]), NOW);
+    expect(g3.nodes.map((n) => n.id)).toEqual(["self", "peerb1234567890abcdef", "http://dead:8080"]);
   });
 
   it("carries the self sync health through", () => {
