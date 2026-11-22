@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { ChevronRight } from "lucide-react";
 import {
   Sidebar,
@@ -9,6 +9,8 @@ import {
 } from "../components/ui/sidebar";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "../components/ui/collapsible";
 import { NAV } from "../nav/model";
+import { getStoredSections, persistSections } from "../nav/persistence";
+import { getStoredSidebarOpen, persistSidebarOpen } from "../lib/sidebarState";
 
 /**
  * App sidebar — collapsible tree (explorer / File Tree pattern).
@@ -28,11 +30,46 @@ export function AppSidebar({
   children: React.ReactNode;
   header: React.ReactNode;
 }) {
-  const [open, setOpen] = useState<Record<string, boolean>>(() =>
-    Object.fromEntries(NAV.map((s) => [s.id, s.children.some((c) => c.id === active) || s.id === "stacks"])),
-  );
+  // Section folds persist (localStorage): the fold the operator
+  // left survives a refresh. The section holding the active page
+  // is always restored open (getStoredSections forces it) so the
+  // active leaf is visible/clickable after a refresh.
+  const [open, setOpen] = useState<Record<string, boolean>>(() => getStoredSections(active));
+  const [sidebarOpen, setSidebarOpen] = useState<boolean>(() => getStoredSidebarOpen());
+
+  // Late page changes (hashchange / back-forward) must open the
+  // section that holds the new page, even if the operator had
+  // folded it in a previous session.
+  useEffect(() => {
+    setOpen((prev) => {
+      const section = NAV.find((s) => s.children.some((c) => c.id === active));
+      if (!section || prev[section.id]) return prev;
+      const next = { ...prev, [section.id]: true };
+      persistSections(next);
+      return next;
+    });
+  }, [active]);
+
+  const toggleSection = (id: string, v: boolean) => {
+    setOpen((prev) => {
+      const next = { ...prev, [id]: v };
+      persistSections(next);
+      return next;
+    });
+  };
+
+  // `open`/`onOpenChange` make the provider controlled, so
+  // SidebarTrigger (and Cmd/Ctrl+B, SidebarRail) flow through
+  // `sidebarOpen`. `defaultOpen` is intentionally NOT used —
+  // passing it alongside `open` would silently prefer `open`
+  // and make the restored value a no-op in the shadcn impl.
+  const onSidebarChange = (v: boolean) => {
+    setSidebarOpen(v);
+    persistSidebarOpen(v);
+  };
+
   return (
-    <SidebarProvider>
+    <SidebarProvider open={sidebarOpen} onOpenChange={onSidebarChange}>
       <div className="flex w-full" data-testid="app-shell">
         <Sidebar collapsible="offcanvas">
           <SidebarContent>
@@ -45,7 +82,7 @@ export function AppSidebar({
                     <Collapsible
                       key={s.id}
                       open={isOpen}
-                      onOpenChange={(v) => setOpen((o) => ({ ...o, [s.id]: v }))}
+                      onOpenChange={(v) => toggleSection(s.id, v)}
                     >
                       <CollapsibleTrigger
                         data-testid={`nav-toggle-${s.id}`}

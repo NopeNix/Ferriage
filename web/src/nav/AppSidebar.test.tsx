@@ -1,9 +1,14 @@
 import { render, screen, fireEvent } from "@testing-library/react";
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect, vi, beforeEach } from "vitest";
 import { AppSidebar } from "./AppSidebar";
 import { ALL_LEAVES, NAV } from "./model";
+import { SECTION_KEY } from "./persistence";
 
 describe("AppSidebar", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    document.cookie = "sidebar_state=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/";
+  });
   it("renders every section toggle and the default-open leaf", () => {
     render(
       <AppSidebar active="stacks-list" onSelect={() => {}} header={<p>header</p>}>
@@ -61,6 +66,65 @@ describe("AppSidebar", () => {
     );
     expect(screen.getByTestId("nav-leaf-settings-defaults")).toHaveClass("font-medium");
     expect(screen.getByTestId("nav-leaf-stacks-list")).not.toHaveClass("font-medium");
+  });
+
+  it("persists section folds across remounts", () => {
+    const { unmount } = render(
+      <AppSidebar active="stacks-list" onSelect={() => {}} header={<p>header</p>}>
+        <p>child</p>
+      </AppSidebar>,
+    );
+    fireEvent.click(screen.getByTestId("nav-toggle-mesh"));
+    expect(screen.getByTestId("nav-leaf-mesh-peers")).toBeInTheDocument();
+    expect(JSON.parse(window.localStorage.getItem(SECTION_KEY) ?? "{}")).toMatchObject({ mesh: true });
+    unmount();
+
+    render(
+      <AppSidebar active="stacks-list" onSelect={() => {}} header={<p>header</p>}>
+        <p>child</p>
+      </AppSidebar>,
+    );
+    // The fold survived the "refresh" (remount with same storage).
+    expect(screen.getByTestId("nav-leaf-mesh-peers")).toBeInTheDocument();
+  });
+
+  it("restores the outer sidebar fold from the stored preference", () => {
+    const { unmount } = render(
+      <AppSidebar active="stacks-list" onSelect={() => {}} header={<p>header</p>}>
+        <p>child</p>
+      </AppSidebar>,
+    );
+    // Collapse via the sidebar trigger (outer offcanvas, not sections).
+    fireEvent.click(screen.getByRole("button", { name: /toggle sidebar/i }));
+    expect(window.localStorage.getItem("ferriage:sidebar:open")).toBe("false");
+    unmount();
+
+    render(
+      <AppSidebar active="stacks-list" onSelect={() => {}} header={<p>header</p>}>
+        <p>child</p>
+      </AppSidebar>,
+    );
+    expect(screen.getByTestId("app-shell")).toBeInTheDocument();
+    // Controlled provider kept it closed; reopening persists "true".
+    fireEvent.click(screen.getByRole("button", { name: /toggle sidebar/i }));
+    expect(window.localStorage.getItem("ferriage:sidebar:open")).toBe("true");
+  });
+
+  it("opens the section that holds a late active change (hashchange path)", () => {
+    const props = { active: "stacks-list", onSelect: () => {}, header: <p>header</p> };
+    const { rerender } = render(
+      <AppSidebar {...props}>
+        <p>child</p>
+      </AppSidebar>,
+    );
+    expect(screen.queryByTestId("nav-leaf-mesh-peers")).toBeNull();
+    rerender(
+      <AppSidebar {...props} active="mesh-peers">
+        <p>child</p>
+      </AppSidebar>,
+    );
+    expect(screen.getByTestId("nav-leaf-mesh-peers")).toBeInTheDocument();
+    expect(screen.getByTestId("nav-leaf-mesh-peers")).toHaveClass("font-medium");
   });
 
   it("folds and unfolds a section via its toggle", () => {

@@ -56,7 +56,12 @@ function mockFetch(impl: (url: string) => unknown) {
 // in production. In tests, per-test stubbing keeps each App's fetch
 // isolated, so no cross-test DOM bleed occurs.
 describe("App", () => {
-  beforeEach(() => vi.unstubAllGlobals());
+  beforeEach(() => {
+    vi.unstubAllGlobals();
+    window.localStorage.clear();
+    document.cookie = "sidebar_state=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/";
+    window.history.replaceState(null, "", "/");
+  });
 
   it("lists adopted stacks from the peer API", async () => {
     mockFetch((url) => (url.includes("/stacks") ? STACKS : PEER));
@@ -166,6 +171,43 @@ describe("App", () => {
     await waitFor(() => expect(screen.getByTestId("placeholder-page")).toBeInTheDocument());
     expect(screen.getByTestId("placeholder-hint")).toHaveTextContent("Per-peer CPU");
     expect(screen.queryByTestId("stack-card")).toBeNull();
+    unmount();
+  });
+
+  it("persists the active page across a refresh (remount)", async () => {
+    mockFetch((url) => (url.includes("/stacks") ? STACKS : PEER));
+    const { unmount } = render(<App />);
+    await waitFor(() => expect(screen.getByTestId("stack-card")).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId("nav-toggle-settings"));
+    fireEvent.click(screen.getByTestId("nav-leaf-settings-audit"));
+    await waitFor(() => expect(screen.getByTestId("audit-log")).toBeInTheDocument());
+    expect(window.localStorage.getItem("ferriage:nav:leaf")).toBe("settings-audit");
+    expect(window.location.hash).toBe("#/settings-audit");
+    unmount();
+
+    // Refresh: a fresh mount with the same storage lands on the
+    // page the operator left, without re-clicking the sidebar.
+    const { unmount: unmount2 } = render(<App />);
+    await waitFor(() => expect(screen.getByTestId("audit-log")).toBeInTheDocument());
+    expect(screen.queryByTestId("stack-card")).toBeNull();
+    unmount2();
+  });
+
+  it("hash deep-link lands on the hashed page", async () => {
+    window.history.replaceState(null, "", "#/settings-about");
+    mockFetch((url) => (url.includes("/stacks") ? STACKS : PEER));
+    const { unmount } = render(<App />);
+    await waitFor(() => expect(screen.getByTestId("about-page")).toBeInTheDocument());
+    unmount();
+  });
+
+  it("back/forward (hashchange) re-selects the page", async () => {
+    mockFetch((url) => (url.includes("/stacks") ? STACKS : PEER));
+    const { unmount } = render(<App />);
+    await waitFor(() => expect(screen.getByTestId("stack-card")).toBeInTheDocument());
+    window.history.replaceState(null, "", "#/settings-audit");
+    window.dispatchEvent(new HashChangeEvent("hashchange"));
+    await waitFor(() => expect(screen.getByTestId("audit-log")).toBeInTheDocument());
     unmount();
   });
 

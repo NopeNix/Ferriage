@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { AlertTriangle } from "lucide-react";
 import { api } from "./api/client";
 import type { Peer, Stack } from "./api/types";
@@ -15,13 +15,12 @@ import { Placeholder } from "./nav/Placeholder";
 import { NAV, findLeaf } from "./nav/model";
 import { AppSidebar } from "./nav/AppSidebar";
 import { useLiveTopic } from "./hooks/useLiveTopic";
+import { getStoredLeaf, persistLeaf, readHashLeafId } from "./nav/persistence";
 
 type State =
   | { status: "loading" }
   | { status: "error"; message: string }
   | { status: "ok"; stacks: Stack[]; peer: Peer; sub: string | null };
-
-const DEFAULT_LEAF = "stacks-list";
 
 type UiIdentity = { version: string; commit: string };
 
@@ -35,8 +34,29 @@ async function fetchUiIdentity(): Promise<UiIdentity> {
 export default function App() {
   const [state, setState] = useState<State>({ status: "loading" });
   const [selected, setSelected] = useState<Stack | null>(null);
-  const [activeLeaf, setActiveLeaf] = useState<string>(DEFAULT_LEAF);
+  const [activeLeaf, setActiveLeaf] = useState<string>(() => getStoredLeaf());
   const [uiIdentity, setUiIdentity] = useState<UiIdentity | null>(null);
+
+  // On mount, re-assert the restored page into the URL hash so
+  // a refresh/deep-link keeps showing `#/leaf` (back/forward
+  // re-selects the page the operator left).
+  useEffect(() => {
+    persistLeaf(activeLeaf);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    const onHashChange = () => {
+      const id = readHashLeafId();
+      if (id) {
+        setActiveLeaf(id);
+        // Back/forward is a real navigation: keep localStorage in step.
+        persistLeaf(id);
+      }
+    };
+    window.addEventListener("hashchange", onHashChange);
+    return () => window.removeEventListener("hashchange", onHashChange);
+  }, []);
 
   const load = useCallback(async () => {
     // Only the first load shows the loading state; live
@@ -70,6 +90,10 @@ export default function App() {
 
   const select = useCallback((id: string) => {
     setActiveLeaf(id);
+    // Page + hash persist (localStorage + `#/leaf`); a refresh
+    // lands back here. The selected stack detail deliberately
+    // does NOT persist — it is in-session context, not a page.
+    persistLeaf(id);
     if (id !== "stacks-list") setSelected(null);
   }, []);
 

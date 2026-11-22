@@ -5,7 +5,7 @@
 > `.openhands/memory/`. Read order: this file → memory index →
 > `AGENTS.md`.
 
-**Updated:** 2026-11-22, session 039 (wrap)
+**Updated:** 2026-11-22, session 040 (nav persistence)
 **Where the work is:** Phases 0–2 done. Phase 1 (milestone, 1.1–1.6):
 peer+`/healthz`, state dir + adopt by labels, ADR 0001 manifest
 file-sync + identity, ADR 0002 snapshot export/import, health-gated
@@ -255,6 +255,21 @@ still at `d39fea1` behind `ferriage-nbg.sec.nopenix.de`
 (curl returns the expected NetBird 302). Deferred item
 standing: public-IP+flag (needs an ADR/dependency
 decision — no geo-IP in tree).
+**Session 040 — Nav persistence (sidequests).**
+Refresh restores the page left last time (localStorage
+`ferriage:nav:leaf` + `#/leaf` hash mirror, back/forward
+works, hash deep-links); sidebar collapse/expand
+remembers both layers — section folds (`ferriage:nav:sections`)
+and the outer offcanvas (controlled `SidebarProvider`,
+reads back the previously write-only `sidebar_state`
+cookie). Active leaf's section is always restored open;
+selected stack detail stays in-session only. Layer 1 **6/0**,
+web **94** (was 77), layer 3 **8/8** (no baseline regen —
+fresh profile = default leaf). CDP proof: Audit Log +
+collapsed sidebar survived two real page reloads. Dev
+stack restarted on the pre-change build (`d4059c7`) for
+layer 3; new UI not yet redeployed — rebuild + push to
+`:8435` next.
 **Sessions 026–027 — roadmap rewritten twice (no code):**
 026 made ROADMAP.md Phase 5 menu-point-first (5.0
 prerequisites → 5.1 cross-cutting → 5.2 pages → 5.3 gate);
@@ -294,6 +309,7 @@ smoke-probe container and the host `:18082` peer are gone.
 
 ## Session log
 
+- [040 — nav persistence](handover/2026-11-22-040-nav-persistence.md) — refresh restores page + sidebar folds (localStorage + hash + controlled provider); web 94, layer 1 6/0, layer 3 8/8; CDP refresh proof; new UI not yet redeployed
 - [039 — session wrap](handover/2026-11-22-039-session-wrap.md) — operator closed the Mesh Status/refinement run (034–038); live stack at d39fea1 behind ferriage-nbg.sec.nopenix.de; deferred: public-IP+flag (needs ADR); operator will bring more mesh changes before roadmap resumes
 - [038 — hostname, busy bar, layout](handover/2026-11-22-038-mesh-hostname-quality-layout.md) — sampler exposes Docker daemon hostname; mesh rows carry hostname/uptime; node labels by hostname; sequential phases so the busy bar visibly moves ("Expanding mesh… N delivered · M pending"); full-height diagram; collapsible explainer collapsed by default; layer 1 6/0, web 77; dev stack redeployed (peer+UI at d4059c7)
 - [037 — mesh incremental paint](handover/2026-11-22-037-mesh-incremental-paint.md) — Mesh Status no longer gate-blocks on mesh===null; two-phase depth load (?depth=0 paints direct immediately, full expands) + tallies persist across refetches; web 76, layer 1 6/0; dev stack redeployed
