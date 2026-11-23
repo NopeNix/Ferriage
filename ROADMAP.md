@@ -340,16 +340,16 @@ new synchronous fan-out that hangs on a dead peer.
   bounded `stats_history`. Stats are **never synced**
   (per-peer, gone = gone); UI reads through its peer over
   the mesh, so future UI peers light up with no peer work.
-- **Remaining (session B, UI only, no wire change):**
-  Peers rename (nav + hash alias migration like session
-  043), hand-rolled SVG sparklines in rows (Recharts is
-  too heavy for rows), tabbed detail with Recharts detail
-  charts, live `peerstats` + `stacks` topics.
-  Open calls carried: Recharts dep sign-off, thresholds
-  (70/90 proposed), remove/config placement.
-- **Done when:** list shows every peer's CPU/mem/disk/net
-  with sparklines live; detail tabs show stored history;
-  baseline signed off.
+- **Session B (UI only, no wire change) — DONE
+  2026-11-23 (session 052):** Peers rename (nav + hash
+  alias `#/mesh-performance` → `#/mesh-peers`), hand-rolled
+  SVG sparklines in rows (Recharts only in detail — per-cell
+  ResponsiveContainer is layout thrash), tabbed detail with
+  Recharts 3 charts (CPU/mem/disk/net/load), traffic-light
+  70/90, flat counters render "—". Live `peerstats` +
+  `stacks` topics. Web 123, layer 1 6/0, dev stack
+  redeployed. **Remaining:** fresh Peers baselines
+  (light+dark) pending operator sign-off.
 
 #### 4. Stacks (list)
 
