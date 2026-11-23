@@ -124,6 +124,34 @@ const Document = `{
         }
       }
     },
+    "/peer/mesh/stacks/{name}/compose": {
+      "get": {
+        "operationId": "getMeshStackCompose",
+        "summary": "Mesh stack proxy (ADR 0022): the reporting peer proxies one stack endpoint to one configured mesh peer's own route. ?peer= must be a configured mesh peer URL (else 404 — never an arbitrary host); the owner's status/body pass through verbatim; dead peer = 502 with error_kind, never 500. The UI never calls a remote peer directly.",
+        "parameters": [
+          { "name": "name", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "name": "peer", "in": "query", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": { "description": "Proxied ComposeFile from the owning peer" },
+          "404": { "description": "peer not in this peer's mesh config" },
+          "502": { "description": "remote peer unreachable (error_kind classified, never 500)" }
+        }
+      },
+      "put": {
+        "operationId": "putMeshStackCompose",
+        "summary": "Mesh stack proxy (ADR 0022): writes are proxied the same way; the owning peer's audit records the action under the forwarded actor.",
+        "parameters": [
+          { "name": "name", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "name": "peer", "in": "query", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": { "description": "Proxied result from the owning peer" },
+          "404": { "description": "peer not in this peer's mesh config" },
+          "502": { "description": "remote peer unreachable (error_kind classified, never 500)" }
+        }
+      }
+    },
     "/peer/stats": {
       "get": {
         "operationId": "getPeerStats",
@@ -1211,7 +1239,8 @@ const Document = `{
           "name": { "type": "string" },
           "file": { "type": "string" },
           "content": { "type": "string" },
-          "compose_file_used": { "type": "string" }
+          "compose_file_used": { "type": "string" },
+          "source": { "type": "string" }
         }
       },
       "ComposeSave": {

@@ -10,12 +10,16 @@ type Tool = "logs" | "exec" | "console" | null;
 interface Props {
   stack: string;
   service: string;
+  // Owning peer's configured URL for remote stacks (ADR
+  // 0022): every call routes through the mesh proxy.
+  // Undefined = the local peer.
+  peer?: string;
 }
 
 const splitCmd = (raw: string): string[] =>
   raw.trim().split(/\s+/).filter(Boolean);
 
-export function ServiceTools({ stack, service }: Props) {
+export function ServiceTools({ stack, service, peer }: Props) {
   const [tool, setTool] = useState<Tool>(null);
   const [lines, setLines] = useState<LogLine[]>([]);
   const [logsErr, setLogsErr] = useState<string | null>(null);
@@ -31,12 +35,12 @@ export function ServiceTools({ stack, service }: Props) {
   const loadLogs = useCallback(async () => {
     setLogsErr(null);
     try {
-      const res = await api.logs(stack, service, 200);
-      setLines(res.lines);
+      const res = await api.logs(stack, service, 200, peer);
+      setLines(Array.isArray(res.lines) ? res.lines : []);
     } catch (err) {
       setLogsErr(err instanceof Error ? err.message : String(err));
     }
-  }, [stack, service]);
+  }, [stack, service, peer]);
 
   useEffect(() => {
     if (tool === "logs") void loadLogs();
@@ -50,7 +54,7 @@ export function ServiceTools({ stack, service }: Props) {
 
   useEffect(() => {
     if (tool !== "console") return;
-    const url = consoleUrl(stack, service);
+    const url = consoleUrl(stack, service, peer);
     const ws = new WebSocket(url);
     wsRef.current = ws;
     let closed = false;
@@ -84,7 +88,7 @@ export function ServiceTools({ stack, service }: Props) {
       ws.close();
       wsRef.current = null;
     };
-  }, [tool, stack, service]);
+  }, [tool, stack, service, peer]);
 
   useEffect(() => {
     const el = termRef.current;
@@ -96,7 +100,7 @@ export function ServiceTools({ stack, service }: Props) {
     setExecErr(null);
     setExecOut(null);
     try {
-      setExecOut(await api.exec(stack, service, splitCmd(cmd)));
+      setExecOut(await api.exec(stack, service, splitCmd(cmd), peer));
     } catch (err) {
       setExecErr(err instanceof Error ? err.message : String(err));
     } finally {

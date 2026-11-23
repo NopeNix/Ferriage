@@ -50,7 +50,10 @@ Bring-up (the script does all of it):
    p2, `cache` (redis + one exited) on p3, `tools`
    (alpine sleeper) on p4. Idempotent — already-running
    containers are left alone; retries while the daemon
-   warms up. Images pull once per daemon.
+   warms up. Images pull once per daemon. Each stack also gets a real `compose.yaml` at `/stacks/<project>/` inside the
+   daemon with config_files/working_dir labels pointing at it (adopted compose reads,
+   ADR 0022, need a file to show) — the rows resolve as `state` origin on their
+   peer; the local `deploy`/`scripts` rows cover the adopted (read-only) path.
 5. `PUT /peer/config` on the dev peer (`:18080`) listing
    the 4 test peers — live, no restart (ADR 0016).
 

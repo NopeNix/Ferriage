@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { ArrowLeft, Download, Rocket, Upload, X } from "lucide-react";
 import { api } from "../api/client";
 import type { DeployResult, Stack } from "../api/types";
@@ -8,6 +8,7 @@ import { ServiceTools } from "./ServiceTools";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "./ui/card";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "./ui/tabs";
 
 type Action = "deploy" | "export" | "import" | null;
 
@@ -16,15 +17,35 @@ function shortImage(image: string): string {
   return name.split(":")[0];
 }
 
-export function StackDetail({ stack, onBack, onChanged }: { stack: Stack; onBack: () => void; onChanged: () => void }) {
+export interface StackDetailProps {
+  stack: Stack;
+  onBack: () => void;
+  onChanged: () => void;
+  // Owning peer for mesh rows (ADR 0022): set when the
+  // stack lives on a non-local peer. `host` is the
+  // display label (hostname or URL); `peerUrl` is what
+  // the mesh proxy keys on. `self` rows carry neither —
+  // they talk to the local peer directly.
+  host?: string;
+  peerUrl?: string;
+}
+
+export function StackDetail({ stack, onBack, onChanged, host, peerUrl }: StackDetailProps) {
   const [action, setAction] = useState<Action>(null);
   const [result, setResult] = useState<DeployResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [file, setFile] = useState<File | null>(null);
   // Label-adopted stacks have no Ferriage state dir: the peer
-  // answers file-backed actions with 409. Gate them up front so
-  // the operator sees why instead of a raw error.
+  // answers file-backed actions with 409. Compose now reads
+  // the labelled file (ADR 0022, read-only); Deploy/Export
+  // still gate until an import gives the stack a state dir.
   const adopted = stack.origin === "adopted";
+  const remote = Boolean(peerUrl);
+  const activeService = useMemo(
+    () => stack.services[0]?.name ?? "",
+    [stack.services],
+  );
+  const [selectedSvc, setSelectedSvc] = useState<string>("");
 
   const run = async (what: Action, fn: () => Promise<DeployResult | Blob | unknown>) => {
     setAction(what);
@@ -51,6 +72,8 @@ export function StackDetail({ stack, onBack, onChanged }: { stack: Stack; onBack
     }
   };
 
+  const svcName = selectedSvc || activeService;
+
   return (
     <div>
       <Button variant="ghost" size="sm" onClick={onBack} data-testid="detail-back">
@@ -64,12 +87,18 @@ export function StackDetail({ stack, onBack, onChanged }: { stack: Stack; onBack
               {stack.running_count}/{stack.container_count} running
             </Badge>
           </div>
+          {host && (
+            <CardDescription data-testid="detail-host">
+              host: {host}
+              {peerUrl ? ` · ${peerUrl}` : " · this peer"}
+            </CardDescription>
+          )}
           {stack.compose_file && <CardDescription className="truncate">{stack.compose_file}</CardDescription>}
           {stack.working_dir && <CardDescription className="truncate">working dir: {stack.working_dir}</CardDescription>}
           {adopted && (
             <CardDescription data-testid="adopted-note">
-              Adopted only — running under Docker labels, no Ferriage state dir. Deploy, export, and the compose editor need an
-              import first (Import snapshot below). Logs, stats, and exec still work.
+              Adopted only — running under Docker labels, no Ferriage state dir. Deploy/export need an import first
+              (Import snapshot below). Compose is read-only from its label; logs, stats, and exec still work.
             </CardDescription>
           )}
         </CardHeader>
@@ -87,17 +116,33 @@ export function StackDetail({ stack, onBack, onChanged }: { stack: Stack; onBack
               </li>
             ))}
           </ul>
-          {stack.services.map((s) => (
-            <ServiceTools key={`${s.name}-${s.container}`} stack={stack.name} service={s.name} />
-          ))}
-          <StatsPanel stack={stack.name} />
-          {!adopted && <ComposeEditor stack={stack.name} onSaved={onChanged} />}
+          {stack.services.length > 0 ? (
+            <Tabs value={svcName} onValueChange={setSelectedSvc} data-testid="service-tabs">
+              <TabsList className="self-start">
+                {stack.services.map((s) => (
+                  <TabsTrigger key={`${s.name}-${s.container}`} value={s.name} data-testid={`service-tab-${s.name}`}>
+                    <span className={`mr-1.5 inline-block size-2 rounded-full ${s.running ? "bg-emerald-500" : "bg-destructive"}`} />
+                    {s.name}
+                  </TabsTrigger>
+                ))}
+              </TabsList>
+              {stack.services.map((s) => (
+                <TabsContent key={`${s.name}-${s.container}`} value={s.name} data-testid={`service-content-${s.name}`}>
+                  <ServiceTools stack={stack.name} service={s.name} peer={peerUrl} />
+                </TabsContent>
+              ))}
+            </Tabs>
+          ) : (
+            <p className="text-sm text-muted-foreground">No services in this stack.</p>
+          )}
+          <StatsPanel stack={stack.name} peer={peerUrl} />
+          <ComposeEditor stack={stack.name} peer={peerUrl} onSaved={onChanged} />
 
           <div className="flex flex-wrap items-center gap-2">
-            <Button size="sm" onClick={() => void run("deploy", () => api.deploy(stack.name))} disabled={action !== null || adopted} data-testid="deploy-btn">
+            <Button size="sm" onClick={() => void run("deploy", () => api.deploy(stack.name, peerUrl))} disabled={action !== null || adopted} data-testid="deploy-btn">
               <Rocket className="size-4" /> Deploy
             </Button>
-            <Button size="sm" variant="outline" onClick={() => void run("export", () => api.exportStack(stack.name))} disabled={action !== null || adopted} data-testid="export-btn">
+            <Button size="sm" variant="outline" onClick={() => void run("export", () => api.exportStack(stack.name, peerUrl))} disabled={action !== null || adopted} data-testid="export-btn">
               <Download className="size-4" /> Export snapshot
             </Button>
             <span className="inline-flex items-center gap-2">
@@ -122,10 +167,15 @@ export function StackDetail({ stack, onBack, onChanged }: { stack: Stack; onBack
               variant="outline"
               disabled={action !== null || !file}
               data-testid="import-btn"
-              onClick={() => file && void run("import", () => api.importStack(stack.name, file))}
+              onClick={() => file && void run("import", () => api.importStack(stack.name, file, peerUrl))}
             >
               Import
             </Button>
+            {remote && (
+              <span className="text-xs text-muted-foreground">
+                Actions run on {host ?? peerUrl} via the mesh proxy.
+              </span>
+            )}
             {action && <span className="text-sm text-muted-foreground">{action}ing…</span>}
           </div>
 

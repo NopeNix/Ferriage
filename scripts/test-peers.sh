@@ -154,6 +154,30 @@ done
 # carry --restart unless-stopped so a DinD bounce does not
 # leave stacks in the wrong state. Container names get a
 # per-peer prefix so they are unique inside each daemon.
+#
+# The compose label is real too: seed_compose drops a
+# compose.yaml at /stacks/<project>/ inside each DinD
+# daemon with the config_files/working_dir labels pointing
+# at it. Without them, adopted stacks have no compose to
+# show (session 057: the StackDetail workbench needs it).
+seed_compose() { # $1=peer $2=project $3=shell-fragment...; writes /stacks/<project>/compose.yaml
+  local peer="$1" project="$2"; shift 2
+  docker exec "$peer" mkdir -p "/stacks/$project"
+  {
+    echo "services:"
+    "$@"
+  } > /tmp/.fc.yaml
+  docker exec -i "$peer" sh -c "cat > /stacks/$project/compose.yaml" < /tmp/.fc.yaml
+  rm -f /tmp/.fc.yaml
+  # Existing containers lack the label (seeded before
+  # session 057): label them in place so the compose
+  # fallback resolves without a wipe.
+  for c in $(docker exec "$peer" docker ps -aq --filter "label=com.docker.compose.project=$project"); do
+    docker exec "$peer" docker label "$c" \
+      "com.docker.compose.project.config_files=/stacks/$project/compose.yaml" \
+      "com.docker.compose.project.working_dir=/stacks/$project" >/dev/null 2>&1 || true
+  done
+}
 seed_stack() { # $1=peer $2=project $3=service $4=image $5=cmd...; idempotent
   local peer="$1" project="$2" svc="$3" image="$4"; shift 4
   local cname="$project-$svc"
@@ -163,6 +187,8 @@ seed_stack() { # $1=peer $2=project $3=service $4=image $5=cmd...; idempotent
       --restart unless-stopped \
       --label "com.docker.compose.project=$project" \
       --label "com.docker.compose.service=$svc" \
+      --label "com.docker.compose.project.config_files=/stacks/$project/compose.yaml" \
+      --label "com.docker.compose.project.working_dir=/stacks/$project" \
       "$image" "$@" >/dev/null 2>&1 && return 0
     sleep 3
   done
@@ -171,26 +197,34 @@ seed_stack() { # $1=peer $2=project $3=service $4=image $5=cmd...; idempotent
 
 echo "seeding realistic test stacks..."
 # p1: web — nginx (port 8080 inside its own net) + redis
+seed_compose ferriage-test-p1 web sh -c 'printf "  app:\n    image: nginx:alpine\n    command: [\"nginx\", \"-g\", \"daemon off;\"]\n  cache:\n    image: redis:alpine\n    command: [\"redis-server\"]\n"'
 seed_stack ferriage-test-p1 web app nginx:alpine nginx -g "daemon off;"
 seed_stack ferriage-test-p1 web cache redis:alpine redis-server
 # p2: data — mariadb + a busy worker (mariadb needs a
 # password env or it exits immediately — that crash loop is
 # the degraded row, but let it at least try to run)
+seed_compose ferriage-test-p2 data sh -c 'printf "  db:\n    image: mariadb:11\n    environment:\n      MARIADB_ROOT_PASSWORD: test\n  worker:\n    image: alpine:3.20\n"'
 docker exec ferriage-test-p2 docker run -d --name data-db \
   --restart unless-stopped \
   --label com.docker.compose.project=data \
   --label com.docker.compose.service=db \
+  --label com.docker.compose.project.config_files=/stacks/data/compose.yaml \
+  --label com.docker.compose.project.working_dir=/stacks/data \
   -e MARIADB_ROOT_PASSWORD=test \
   mariadb:11 --datadir=/tmp/mysql >/dev/null 2>&1 || true
 seed_stack ferriage-test-p2 data worker alpine:3.20 sh -c "while true; do sleep 30; done"
 # p3: cache — redis running, one exited (no restart policy:
 # it stops after one tick, like a crashed service)
+seed_compose ferriage-test-p3 cache sh -c 'printf "  primary:\n    image: redis:alpine\n  replica:\n    image: alpine:3.20\n"'
 seed_stack ferriage-test-p3 cache primary redis:alpine redis-server
 docker exec ferriage-test-p3 docker run -d --name cache-replica \
   --label com.docker.compose.project=cache \
   --label com.docker.compose.service=replica \
+  --label com.docker.compose.project.config_files=/stacks/cache/compose.yaml \
+  --label com.docker.compose.project.working_dir=/stacks/cache \
   alpine:3.20 sleep 2 >/dev/null 2>&1 || true
 # p4: tools — single alpine sleeper
+seed_compose ferriage-test-p4 tools sh -c 'printf "  runner:\n    image: alpine:3.20\n"'
 seed_stack ferriage-test-p4 tools runner alpine:3.20 sleep infinity
 echo "test stacks seeded"
 

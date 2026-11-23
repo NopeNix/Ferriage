@@ -161,6 +161,11 @@ type ComposeResponse struct {
 	File            string `json:"file"`
 	Content         string `json:"content"`
 	ComposeFileUsed string `json:"compose_file_used,omitempty"`
+	// Source is "state" for a Ferriage-managed state-dir
+	// file and "adopted" for a label-only stack read
+	// through its Docker compose label (ADR 0022,
+	// read-only). Empty means "state" (old peers).
+	Source string `json:"source,omitempty"`
 }
 
 // ComposeSaveRequest is the body of PUT /stacks/{name}/compose.

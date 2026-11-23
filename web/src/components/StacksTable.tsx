@@ -13,6 +13,9 @@ export interface MeshStackRow {
   key: string;
   stack: Stack;
   host: string;
+  // Owning peer's configured URL for remote rows
+  // (ADR 0022); undefined for the local peer.
+  peerUrl?: string;
   self: boolean;
 }
 
@@ -49,13 +52,13 @@ export function flattenMeshStacks(mesh: PeerMeshStacks): MeshStackRow[] {
     // operators route and SSH by URL anyway.
     const host = peer.hostname && peer.hostname.length > 2 ? peer.hostname : peer.url;
     for (const stack of peer.stacks ?? []) {
-      rows.push({ key: `${peer.url}:${stack.name}`, stack, host, self: false });
+      rows.push({ key: `${peer.url}:${stack.name}`, stack, host, peerUrl: peer.url, self: false });
     }
   }
   return rows;
 }
 
-export function StacksTable({ onOpen }: { onOpen: (stack: Stack) => void }) {
+export function StacksTable({ onOpen }: { onOpen: (row: MeshStackRow) => void }) {
   const [mesh, setMesh] = useState<PeerMeshStacks | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [query, setQuery] = useState("");
@@ -262,7 +265,7 @@ export function StacksTable({ onOpen }: { onOpen: (stack: Stack) => void }) {
               </TableHeader>
               <TableBody>
                 {visible.map((row) => (
-                  <TableRow key={row.key} className="cursor-pointer" onClick={() => onOpen(row.stack)}>
+                  <TableRow key={row.key} className="cursor-pointer" onClick={() => onOpen(row)}>
                     <TableCell className="font-medium" data-testid="stack-name">
                       {row.stack.name}
                     </TableCell>

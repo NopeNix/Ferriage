@@ -15,6 +15,7 @@
 package meshread
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -896,4 +897,235 @@ func New(peerID string, peers any, selfURL ...string) *Aggregator {
 		agg.SelfURL = selfURL[0]
 	}
 	return agg
+}
+
+// StackProxyHandler serves the mesh stack proxy (ADR 0022):
+// one peer-routed surface for the stack endpoint family so
+// the UI can drive any stack in the mesh through the
+// reporting peer — the UI never calls a remote peer
+// directly (ADR 0015/0020). The peer comes from
+// ?peer=<configured-url>; anything not in the live peer
+// list is 404 (SSRF guard). Bodies stream and the owning
+// peer's status/body pass through verbatim, so an honest
+// 409 from the owner stays a 409. Dead peer = 502 with
+// the ADR 0018 error_kind — never 500.
+type StackProxyHandler struct {
+	Aggregator *Aggregator
+}
+
+// RegisterStackProxy wires the mesh stack proxy routes
+// (cmd/peer, after the stacks handlers).
+func RegisterStackProxy(mux *http.ServeMux, agg *Aggregator) {
+	h := &StackProxyHandler{Aggregator: agg}
+	mux.HandleFunc("GET /peer/mesh/stacks/{name}/compose", h.serve)
+	mux.HandleFunc("PUT /peer/mesh/stacks/{name}/compose", h.serve)
+	mux.HandleFunc("POST /peer/mesh/stacks/{name}/deploy", h.serve)
+	mux.HandleFunc("POST /peer/mesh/stacks/{name}/export", h.serve)
+	mux.HandleFunc("POST /peer/mesh/stacks/{name}/import", h.serve)
+	mux.HandleFunc("GET /peer/mesh/stacks/{name}/stats", h.serve)
+	mux.HandleFunc("GET /peer/mesh/stacks/{name}/services/{svc}/logs", h.serve)
+	mux.HandleFunc("POST /peer/mesh/stacks/{name}/services/{svc}/exec", h.serve)
+	mux.HandleFunc("GET /peer/mesh/stacks/{name}/services/{svc}/console", h.serve)
+}
+
+// allow prefixes the proxy will route to a configured peer.
+// Paths arrive as /peer/mesh/stacks/<name>... and are
+// rewritten to /stacks/<name>... upstream.
+func (h *StackProxyHandler) serve(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Get("peer") == "" {
+		http.Error(w, `{"error":"peer query param required"}`, http.StatusBadRequest)
+		return
+	}
+	peer, ok := h.resolvePeer(r)
+	if !ok {
+		http.Error(w, `{"error":"peer not in this peer's mesh config"}`, http.StatusNotFound)
+		return
+	}
+	target := strings.TrimSuffix(peer, "/") + rewritePath(r.URL.Path)
+	if qs := r.URL.RawQuery; qs != "" {
+		target += "?" + qs
+	}
+	timeout := h.Aggregator.Timeout
+	if timeout <= 0 {
+		timeout = Timeout
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), timeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, r.Method, target, r.Body)
+	if err != nil {
+		writeRangeErr(w, "http", err.Error())
+		return
+	}
+	// Forward the audit actor (BFF-set, ADR 0008) so the
+	// owning peer records the real operator identity, and
+	// hop-by-hop headers are not forwarded.
+	for k, vs := range r.Header {
+		lk := strings.ToLower(k)
+		if lk == "connection" || lk == "keep-alive" || lk == "transfer-encoding" || lk == "content-length" {
+			continue
+		}
+		for _, v := range vs {
+			req.Header.Add(k, v)
+		}
+	}
+	req.ContentLength = r.ContentLength
+	// The console is a WebSocket upgrade: the BFF raw pipe
+	// (ADR 0005) delivers the upgrade head here, and the
+	// proxy hijacks and pipes bytes both ways to the owning
+	// peer — a second raw pipe. Plain HTTP proxy only for
+	// the rest of the family.
+	if r.Header.Get("Upgrade") != "" {
+		h.serveWS(w, r, peer, target)
+		return
+	}
+	client := NewHTTPClient(timeout)
+	resp, err := client.Do(req)
+	if err != nil {
+		writeRangeErr(w, errorKind(err), fmt.Sprintf("stack proxy %s: %v", peer, err))
+		return
+	}
+	defer func() { _ = resp.Body.Close() }()
+	for k, vs := range resp.Header {
+		lk := strings.ToLower(k)
+		if lk == "transfer-encoding" || lk == "connection" || lk == "keep-alive" {
+			continue
+		}
+		for _, v := range vs {
+			w.Header().Add(k, v)
+		}
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(resp.StatusCode)
+	_, _ = io.Copy(w, resp.Body)
+}
+
+// serveWS pipes a WebSocket upgrade to the owning peer.
+// The BFF raw pipe delivers the client upgrade head here;
+// we dial the owning peer directly and pipe bytes both
+// ways. The owning peer's own handshake (101) is relayed
+// verbatim by the pipe — we never terminate WS here.
+// A dead peer gets an HTTP 502 (error_kind classified)
+// before any hijack, so the browser sees a clean error.
+func (h *StackProxyHandler) serveWS(w http.ResponseWriter, r *http.Request, peer, target string) {
+	u, err := url.Parse(target)
+	if err != nil {
+		writeRangeErr(w, "http", err.Error())
+		return
+	}
+	host := u.Host
+	if u.Port() == "" {
+		if u.Scheme == "https" {
+			host += ":443"
+		} else {
+			host += ":80"
+		}
+	}
+	timeout := h.Aggregator.Timeout
+	if timeout <= 0 {
+		timeout = Timeout
+	}
+	up, err := net.DialTimeout("tcp", host, timeout)
+	if err != nil {
+		writeRangeErr(w, errorKind(err), fmt.Sprintf("stack proxy %s: %v", peer, err))
+		return
+	}
+	// Rewrite the request line to the owner's path and
+	// send the head verbatim (headers included — the
+	// owning peer needs Sec-WebSocket-Key and the audit
+	// actor).
+	if err := up.SetDeadline(time.Now().Add(timeout)); err != nil {
+		_ = up.Close()
+		writeRangeErr(w, "http", err.Error())
+		return
+	}
+	head := fmt.Sprintf("%s %s HTTP/1.1\r\nHost: %s\r\n", r.Method, u.RequestURI(), host)
+	for k, vs := range r.Header {
+		for _, v := range vs {
+			head += k + ": " + v + "\r\n"
+		}
+	}
+	head += "\r\n"
+	if _, err := up.Write([]byte(head)); err != nil {
+		_ = up.Close()
+		writeRangeErr(w, "http", err.Error())
+		return
+	}
+	// Read the owner's response head: it must be a 101;
+	// anything else is relayed as this hop's response
+	// (the owning peer's honest error, verbatim).
+	br := bufio.NewReader(up)
+	resp, err := http.ReadResponse(br, r)
+	if err != nil {
+		_ = up.Close()
+		writeRangeErr(w, errorKind(err), fmt.Sprintf("stack proxy %s: %v", peer, err))
+		return
+	}
+	if resp.StatusCode != http.StatusSwitchingProtocols {
+		defer func() { _ = resp.Body.Close() }()
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		_ = up.Close()
+		w.Header().Set("Content-Type", resp.Header.Get("Content-Type"))
+		w.WriteHeader(resp.StatusCode)
+		_, _ = w.Write(body)
+		return
+	}
+	hj, ok := w.(http.Hijacker)
+	if !ok {
+		_ = up.Close()
+		writeRangeErr(w, "http", "hijack unavailable")
+		return
+	}
+	conn, brw, err := hj.Hijack()
+	if err != nil {
+		_ = up.Close()
+		return
+	}
+	// Relay the owner's 101 head, then pipe both ways.
+	_, _ = brw.WriteString(resp.Proto + " 101 Switching Protocols\r\n")
+	for k, vs := range resp.Header {
+		for _, v := range vs {
+			_, _ = brw.WriteString(k + ": " + v + "\r\n")
+		}
+	}
+	_, _ = brw.WriteString("\r\n")
+	_ = brw.Flush()
+	if err := up.SetDeadline(time.Time{}); err != nil {
+		_ = up.Close()
+		_ = conn.Close()
+		return
+	}
+	done := make(chan struct{})
+	go func() {
+		_, _ = io.Copy(conn, br)
+		_ = conn.Close()
+		_ = up.Close()
+		close(done)
+	}()
+	go func() {
+		_, _ = io.Copy(up, brw.Reader)
+		_ = up.Close()
+		close(done)
+	}()
+	<-done
+	_ = conn.Close()
+	_ = up.Close()
+}
+
+func (h *StackProxyHandler) resolvePeer(r *http.Request) (string, bool) {
+	peer := strings.TrimSpace(r.URL.Query().Get("peer"))
+	if peer == "" {
+		return "", false
+	}
+	for _, u := range h.Aggregator.PeerListURLs() {
+		if u == peer {
+			return u, true
+		}
+	}
+	return "", false
+}
+
+// rewritePath maps /peer/mesh/stacks/<name>... to the
+// owner's /stacks/<name>... route.
+func rewritePath(p string) string {
+	return strings.Replace(p, "/peer/mesh/stacks", "/stacks", 1)
 }

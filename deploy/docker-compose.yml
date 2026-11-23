@@ -50,6 +50,14 @@ services:
       - ferriage_state:/stacks
       # The daemon socket: how the peer adopts, deploys, and moves volumes.
       - /var/run/docker.sock:/var/run/docker.sock
+      # The repo checkout, read-only: the adopted-compose
+      # label read (ADR 0022) serves compose files for
+      # label-only stacks. The Docker label path is on the
+      # daemon's host filesystem — a peer container cannot
+      # see /home/... otherwise, so the checkouts it adopts
+      # must be bind-mounted. The parent of the checkout is
+      # mounted so any stack under it resolves.
+      - ${FERRIAGE_HOST_ROOT:-/home/user}:/host-root:ro
     ports:
       - "${FERRIAGE_PORT:-8080}:8080"
     healthcheck:

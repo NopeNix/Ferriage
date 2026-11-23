@@ -185,6 +185,7 @@ export interface ComposeFile {
   file: string;
   content: string;
   compose_file_used?: string;
+  source?: string;
 }
 
 export interface ComposeSave {

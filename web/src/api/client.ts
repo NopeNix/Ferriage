@@ -10,9 +10,13 @@ export interface Session {
   csrf: string;
 }
 
-export function consoleUrl(stack: string, svc: string): string {
+export function consoleUrl(stack: string, svc: string, peer?: string): string {
   const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-  return `${proto}//${window.location.host}/api/stacks/${encodeURIComponent(stack)}/services/${encodeURIComponent(svc)}/console`;
+  // Remote-peer stacks go through the mesh stack proxy
+  // (ADR 0022) — the browser never talks to a peer directly.
+  const base = peer ? `/peer/mesh/stacks` : `/stacks`;
+  const qs = peer ? `?peer=${encodeURIComponent(peer)}` : "";
+  return `${proto}//${window.location.host}/api${base}/${encodeURIComponent(stack)}/services/${encodeURIComponent(svc)}/console${qs}`;
 }
 
 let sessionPromise: Promise<Session | null> | null = null;
@@ -54,6 +58,16 @@ async function request<T>(method: string, path: string): Promise<T> {
 }
 
 const enc = (name: string) => encodeURIComponent(name);
+
+// stackPath builds the peer-relative path for one stack
+// endpoint (ADR 0022): direct for the local peer,
+// proxied through /peer/mesh/stacks for a remote owner.
+function stackPath(name: string, peer: string | undefined, leaf: string): string {
+  const qs = peer ? `?peer=${encodeURIComponent(peer)}` : "";
+  return peer
+    ? `/peer/mesh/stacks/${enc(name)}${leaf}${qs}`
+    : `/stacks/${enc(name)}${leaf}`;
+}
 
 export const api = {
   stacks: () => request<Stacks>("GET", "/stacks"),
@@ -148,14 +162,20 @@ export const api = {
     return (await res.json()) as RemoveResponse;
   },
   session: getSession,
-  deploy: (name: string) => request<DeployResult>("POST", `/stacks/${enc(name)}/deploy`),
-  logs: (name: string, svc: string, tail = 200) =>
-    request<Logs>("GET", `/stacks/${enc(name)}/services/${enc(svc)}/logs?tail=${tail}`),
-  stats: (name: string) => request<Stats>("GET", `/stacks/${enc(name)}/stats`),
-  exec: async (name: string, svc: string, cmd: string[]): Promise<ExecResult> => {
+  // Mesh stack proxy (ADR 0022): when `peer` is set, stack
+  // calls go through the reporting peer's
+  // /peer/mesh/stacks/{name}/... proxy (peer is the owning
+  // peer's configured URL). The browser never talks to a
+  // remote peer directly.
+  deploy: (name: string, peer?: string) =>
+    request<DeployResult>("POST", stackPath(name, peer, "/deploy")),
+  logs: (name: string, svc: string, tail = 200, peer?: string) =>
+    request<Logs>("GET", `${stackPath(name, peer, `/services/${enc(svc)}/logs`)}?tail=${tail}`),
+  stats: (name: string, peer?: string) => request<Stats>("GET", stackPath(name, peer, "/stats")),
+  exec: async (name: string, svc: string, cmd: string[], peer?: string): Promise<ExecResult> => {
     const session = await getSession();
     if (!session) throw new Error("401 Unauthorized");
-    const res = await fetch(`/api/stacks/${enc(name)}/services/${enc(svc)}/exec`, {
+    const res = await fetch(`/api${stackPath(name, peer, `/services/${enc(svc)}/exec`)}`, {
       method: "POST",
       headers: { "x-csrf-token": session.csrf, "content-type": "application/json" },
       body: JSON.stringify({ cmd }),
@@ -166,11 +186,11 @@ export const api = {
     }
     return (await res.json()) as ExecResult;
   },
-  compose: (name: string) => request<ComposeFile>("GET", `/stacks/${enc(name)}/compose`),
-  saveCompose: async (name: string, content: string): Promise<ComposeFile> => {
+  compose: (name: string, peer?: string) => request<ComposeFile>("GET", stackPath(name, peer, "/compose")),
+  saveCompose: async (name: string, content: string, peer?: string): Promise<ComposeFile> => {
     const session = await getSession();
     if (!session) throw new Error("401 Unauthorized");
-    const res = await fetch(`/api/stacks/${enc(name)}/compose`, {
+    const res = await fetch(`/api${stackPath(name, peer, "/compose")}`, {
       method: "PUT",
       headers: { "x-csrf-token": session.csrf, "content-type": "application/json" },
       body: JSON.stringify({ content }),
@@ -181,10 +201,10 @@ export const api = {
     }
     return (await res.json()) as ComposeFile;
   },
-  exportStack: async (name: string): Promise<Blob> => {
+  exportStack: async (name: string, peer?: string): Promise<Blob> => {
     const session = await getSession();
     if (!session) throw new Error(`/stacks/${name}/export: 401 Unauthorized`);
-    const res = await fetch(`/api/stacks/${enc(name)}/export`, {
+    const res = await fetch(`/api${stackPath(name, peer, "/export")}`, {
       method: "POST",
       headers: { "x-csrf-token": session.csrf },
     });
@@ -194,10 +214,10 @@ export const api = {
     }
     return await res.blob();
   },
-  importStack: async (name: string, archive: Blob): Promise<SnapshotManifest> => {
+  importStack: async (name: string, archive: Blob, peer?: string): Promise<SnapshotManifest> => {
     const session = await getSession();
     if (!session) throw new Error(`/stacks/${name}/import: 401 Unauthorized`);
-    const res = await fetch(`/api/stacks/${enc(name)}/import`, {
+    const res = await fetch(`/api${stackPath(name, peer, "/import")}`, {
       method: "POST",
       headers: { "x-csrf-token": session.csrf, "content-type": "application/gzip" },
       body: archive,

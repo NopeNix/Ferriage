@@ -86,3 +86,58 @@ func TestAdoptedComposeIs409Not404(t *testing.T) {
 		t.Fatalf("ghost get: status %d", rec.Code)
 	}
 }
+
+// TestAdoptedComposeFileServed: an adopted stack whose
+// Docker label points at a readable file serves its
+// content read-only with source "adopted" (ADR 0022);
+// PUT still 409s.
+func TestAdoptedComposeFileServed(t *testing.T) {
+	dir := t.TempDir()
+	labelFile := filepath.Join(dir, "docker-compose.yml")
+	if err := os.WriteFile(labelFile, []byte("services:\n  app:\n    image: alpine\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h := &Handler{StateDir: t.TempDir(), Lister: func(context.Context) ([]adopt.Stack, error) {
+		return []adopt.Stack{{Name: "labelonly", ComposeFile: labelFile}}, nil
+	}}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /stacks/{name}/compose", h.serveGet)
+	mux.HandleFunc("PUT /stacks/{name}/compose", h.servePut)
+
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/stacks/labelonly/compose", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("get: status %d (%s)", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "\"source\":\"adopted\"") || !strings.Contains(rec.Body.String(), "image: alpine") {
+		t.Fatalf("get body = %q", rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "docker-compose.yml") {
+		t.Fatalf("get body missing filename = %q", rec.Body.String())
+	}
+
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("PUT", "/stacks/labelonly/compose", strings.NewReader(`{"content":"services: {}"}`)))
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("put: status %d (%s)", rec.Code, rec.Body.String())
+	}
+
+	// Unknown stacks still 404 (no label match).
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/stacks/ghost/compose", nil))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("ghost get: status %d", rec.Code)
+	}
+
+	// Adopted stack with an unreadable label path stays 404.
+	h2 := &Handler{StateDir: t.TempDir(), Lister: func(context.Context) ([]adopt.Stack, error) {
+		return []adopt.Stack{{Name: "gone", ComposeFile: filepath.Join(dir, "missing.yml")}}, nil
+	}}
+	mux2 := http.NewServeMux()
+	mux2.HandleFunc("GET /stacks/{name}/compose", h2.serveGet)
+	rec = httptest.NewRecorder()
+	mux2.ServeHTTP(rec, httptest.NewRequest("GET", "/stacks/gone/compose", nil))
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("unreadable label: status %d (%s)", rec.Code, rec.Body.String())
+	}
+}

@@ -224,6 +224,11 @@ func main() {
 	// from the same local lister as GET /stacks (never
 	// probed over HTTP); peers are fanned out concurrently.
 	meshread.RegisterStacks(mux, meshAgg, stacks.LocalStacks(stateDir))
+	// Mesh stack proxy (ADR 0022): remote control of
+	// any stack in the mesh through the reporting
+	// peer (compose/deploy/export/import/logs/stats/
+	// exec), configured-peers-only, no recursion.
+	meshread.RegisterStackProxy(mux, meshAgg)
 	if os.Getenv("FERRIAGE_PEER_STATS_DISABLE") == "1" {
 		log.Printf("ferriage peerstats: disabled (FERRIAGE_PEER_STATS_DISABLE=1)")
 	} else {

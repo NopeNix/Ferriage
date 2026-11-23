@@ -136,7 +136,8 @@ describe("StacksTable", () => {
     await waitFor(() => expect(screen.getByTestId("stacks-rows")).toBeInTheDocument());
     fireEvent.click(screen.getAllByTestId("stack-name")[0]);
     expect(onOpen).toHaveBeenCalledTimes(1);
-    expect(onOpen.mock.calls[0][0].name).toBe("db");
+    expect(onOpen.mock.calls[0][0].stack.name).toBe("db");
+    expect(onOpen.mock.calls[0][0].stack).toBeDefined();
   });
 
   it("renders the empty state for a single empty peer", async () => {

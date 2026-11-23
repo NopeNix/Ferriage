@@ -20,6 +20,11 @@ const COMPOSE_SCHEMA_URL = "https://raw.githubusercontent.com/compose-spec/compo
 
 interface Props {
   stack: string;
+  // Owning peer's configured URL for remote stacks (ADR
+  // 0022). Undefined = the local peer. The Monaco model
+  // path embeds the peer so two same-named stacks on
+  // different peers never share an editor model.
+  peer?: string;
   onSaved?: () => void;
 }
 
@@ -44,8 +49,13 @@ function beforeMount(monaco: Monaco) {
   });
 }
 
-export function ComposeEditor({ stack, onSaved }: Props) {
+export function ComposeEditor({ stack, peer, onSaved }: Props) {
   const [content, setContent] = useState<string | null>(null);
+  // Adopted compose files (ADR 0022) are read-only: the
+  // peer serves the labelled file, the UI cannot save it
+  // (PUT stays 409 on the peer; the save button is hidden
+  // here instead of failing loudly).
+  const [readOnly, setReadOnly] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [savedAt, setSavedAt] = useState<string | null>(null);
@@ -59,10 +69,14 @@ export function ComposeEditor({ stack, onSaved }: Props) {
     setContent(null);
     setDirty(false);
     setSavedAt(null);
+    setReadOnly(false);
     api
-      .compose(stack)
+      .compose(stack, peer)
       .then((res) => {
-        if (!cancelled) setContent(res.content);
+        if (!cancelled) {
+          setContent(res.content);
+          setReadOnly(res.source === "adopted");
+        }
       })
       .catch((err) => {
         if (!cancelled) setError(err instanceof Error ? err.message : String(err));
@@ -70,14 +84,14 @@ export function ComposeEditor({ stack, onSaved }: Props) {
     return () => {
       cancelled = true;
     };
-  }, [stack]);
+  }, [stack, peer]);
 
   const save = async () => {
     if (content === null) return;
     setSaving(true);
     setError(null);
     try {
-      await api.saveCompose(stack, content);
+      await api.saveCompose(stack, content, peer);
       setDirty(false);
       setSavedAt(new Date().toISOString());
       onSaved?.();
@@ -94,12 +108,26 @@ export function ComposeEditor({ stack, onSaved }: Props) {
         <span className="flex items-center gap-1.5 text-sm font-medium">
           <FileCode2 className="size-4" /> compose.yaml
         </span>
-        {dirty && <Badge variant="secondary">unsaved</Badge>}
-        {savedAt && !dirty && <Badge variant="default">saved</Badge>}
+        {readOnly ? (
+          <Badge variant="secondary" data-testid="compose-readonly">
+            adopted — read-only, import to edit
+          </Badge>
+        ) : (
+          <>
+            {dirty && <Badge variant="secondary">unsaved</Badge>}
+            {savedAt && !dirty && <Badge variant="default">saved</Badge>}
+          </>
+        )}
         <span className="ml-auto flex gap-2">
-          <Button size="sm" onClick={() => void save()} disabled={saving || content === null || !dirty} data-testid="compose-save">
-            <Save className="size-4" /> {saving ? "Saving…" : "Save"}
-          </Button>
+          {readOnly ? (
+            <Button size="sm" onClick={() => void save()} disabled data-testid="compose-save">
+              <Save className="size-4" /> Save
+            </Button>
+          ) : (
+            <Button size="sm" onClick={() => void save()} disabled={saving || content === null || !dirty} data-testid="compose-save">
+              <Save className="size-4" /> {saving ? "Saving…" : "Save"}
+            </Button>
+          )}
         </span>
       </div>
       {error && (
@@ -113,7 +141,7 @@ export function ComposeEditor({ stack, onSaved }: Props) {
           <Editor
             height="420px"
             language="yaml"
-            path={`compose-${stack}.yaml`}
+            path={`compose-${peer ?? "local"}-${stack}.yaml`}
             theme={theme === "dark" ? "vs-dark" : "light"}
             value={content}
             onMount={(editor) => {
@@ -121,7 +149,7 @@ export function ComposeEditor({ stack, onSaved }: Props) {
             }}
             onChange={(v) => {
               setContent(v ?? "");
-              setDirty(true);
+              if (!readOnly) setDirty(true);
             }}
             beforeMount={beforeMount}
             options={{
@@ -131,7 +159,7 @@ export function ComposeEditor({ stack, onSaved }: Props) {
               tabSize: 2,
               insertSpaces: true,
               detectIndentation: false,
-
+              readOnly,
             }}
           />
         </div>

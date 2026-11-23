@@ -5,7 +5,7 @@
 > `.openhands/memory/`. Read order: this file → memory index →
 > `AGENTS.md`.
 
-**Updated:** 2026-11-23, session 056 (DinD test peers + realistic test stacks)
+**Updated:** 2026-11-23, session 057 (StackDetail + mesh stack proxy, ADR 0022)
 **Where the work is:** Phases 0–2 done. Phase 1 (milestone, 1.1–1.6):
 peer+`/healthz`, state dir + adopt by labels, ADR 0001 manifest
 file-sync + identity, ADR 0002 snapshot export/import, health-gated
@@ -314,13 +314,23 @@ peer binary, so reporting is per-peer and honest (no more
 `scripts/test-peers.sh` (doc: `scripts/test-peers-README.md`);
 each peer's stack is realistic (`web`/`data`/`cache`/`tools`,
 mixed healthy/degraded). Old same-daemon peers removed.
-**Next session: StackDetail deep-dive** — the stack detail
-page (click a row) is still the old layout and partly
-non-functional; ROADMAP #5.
+**Session 057 — StackDetail fixed, remote control live (ROADMAP #5):**
+the page was local-only and compose-less for two stacked reasons
+(adopted → 409 + UI hid the editor; remote rows 404'd on every
+action). ADR 0022: mesh stack proxy (`/peer/mesh/stacks/{name}/...`,
+`?peer=` configured-only, console WS second raw pipe) + adopted
+compose read (same-fs → `/host-root` mount → daemon copy, additive
+`source` field, PUT stays 409). UI: peer-aware detail with host
+line, service tabs, read-only Monaco for adopted, peer-keyed
+model paths; `StacksTable.onOpen` passes the whole row. DinD
+test stacks now carry real compose labels+files. Layer 1 **6/0**,
+web **131**, `gen:check` green; live proof local + remote
+(compose/logs/exec/console through test-p1); dev stack +
+test peers on the new binary. ROADMAP #5 remainder: service
+lifecycle (restart/stop/start) endpoint; logs follow/tail.
 
-## Session log
-
-- [056 — DinD test peers](handover/2026-11-23-056-dind-test-peers.md) — each test peer now runs its own Docker daemon (DinD, isolated); distinct stacks/hostnames; realistic stacks (web/data/cache/tools, mixed health); `scripts/test-peers.sh` + README; uncommitted
+- [057 — StackDetail + mesh proxy](handover/2026-11-23-057-stackdetail-mesh-proxy.md) — ADR 0022 full remote control (compose/deploy/export/import/logs/stats/exec/console) via `/peer/mesh/stacks` proxy + adopted compose read-only (`source` field, `/host-root` mount); peer-aware detail with service tabs; DinD stacks carry real compose labels; layer 1 6/0, web 131; dev stack + test peers redeployed
+- [056 — DinD test peers](handover/2026-11-23-056-dind-test-peers.md) — each test peer runs its own Docker daemon (DinD, isolated); distinct stacks/hostnames; realistic stacks; `scripts/test-peers.sh` + README; committed in 057
 - [055 — mesh stacks](handover/2026-11-23-055-mesh-stacks.md) — ADR 0021 GET /peer/mesh/stacks + StacksTable (filters/sort, mesh aggregation); Peers baselines signed off; layer 1 6/0, web 130; dev stack redeployed; Stacks baselines pending sign-off
 - [054 — presets + connectivity](handover/2026-11-23-054-presets-connectivity.md) — ADR 0020 mesh range proxy + Performance presets 15m–1y + full connectivity; State tab removed; layer 1 6/0, web 124; dev stack redeployed
 - [053 — Sheet + Dialog](handover/2026-11-23-053-sheet-dialog.md) — peer detail → Sheet side panel, add/remove → Dialog modal; layer 1 6/0; screenshots verified; dev stack redeployed

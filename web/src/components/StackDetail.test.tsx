@@ -86,15 +86,63 @@ describe("StackDetail", () => {
     unmount();
   });
 
-  it("gates adopted stacks: no deploy/export/compose, with an explanation", async () => {
-    mockFetch(() => ({ ok: true, status: 200, statusText: "OK", json: async () => ({}) }));
+  it("gates adopted stacks: no deploy/export, compose is read-only, with an explanation", async () => {
+    mockFetch((url) => {
+      if (url.includes("/compose")) {
+        return { ok: true, status: 200, statusText: "OK", json: async () => ({ name: "labelonly", file: "docker-compose.yml", content: "services: {}\n", source: "adopted" }) };
+      }
+      return { ok: true, status: 200, statusText: "OK", json: async () => ({}) };
+    });
     const adopted: Stack = { ...STACK, name: "labelonly", origin: "adopted" };
     const { unmount } = render(<StackDetail stack={adopted} onBack={() => {}} onChanged={() => {}} />);
     await waitFor(() => expect(screen.getByTestId("detail-name")).toHaveTextContent("labelonly"));
     expect(screen.getByTestId("adopted-note")).toBeInTheDocument();
     expect(screen.getByTestId("deploy-btn")).toBeDisabled();
     expect(screen.getByTestId("export-btn")).toBeDisabled();
-    expect(screen.queryByTestId("compose-editor")).not.toBeInTheDocument();
+    // ADR 0022: adopted compose is served read-only — the
+    // editor renders with the read-only badge and the
+    // native read-only lock on instead of being hidden.
+    await waitFor(() => expect(screen.getByTestId("compose-editor")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByTestId("compose-readonly")).toBeInTheDocument());
+    expect(screen.getByTestId("compose-save")).toBeDisabled();
+    unmount();
+  });
+
+  it("routes remote stacks through the mesh proxy and tabs services", async () => {
+    const urls: string[] = [];
+    mockFetch((url) => {
+      urls.push(url);
+      if (url.includes("/compose")) {
+        return { ok: true, status: 200, statusText: "OK", json: async () => ({ name: "web", file: "docker-compose.yml", content: "services: {}\n", source: "adopted" }) };
+      }
+      if (url.includes("/stats")) {
+        return { ok: true, status: 200, statusText: "OK", json: async () => ({ stats: [] }) };
+      }
+      return { ok: true, status: 200, statusText: "OK", json: async () => ({}) };
+    });
+    const multi: Stack = {
+      name: "web",
+      origin: "adopted",
+      services: [
+        { name: "app", container: "web-app", image: "nginx:alpine", state: "running", running: true },
+        { name: "cache", container: "web-cache", image: "redis:alpine", state: "running", running: true },
+      ],
+      running_count: 2,
+      container_count: 2,
+    };
+    const { unmount } = render(
+      <StackDetail stack={multi} host="test-p1" peerUrl="http://ferriage-test-p1:8080" onBack={() => {}} onChanged={() => {}} />,
+    );
+    await waitFor(() => expect(screen.getByTestId("detail-name")).toHaveTextContent("web"));
+    expect(screen.getByTestId("detail-host")).toHaveTextContent("test-p1");
+    expect(screen.getByTestId("service-tab-app")).toBeInTheDocument();
+    expect(screen.getByTestId("service-tab-cache")).toBeInTheDocument();
+    expect(screen.getAllByTestId("service-tools")).toHaveLength(1);
+    await waitFor(() => expect(urls.some((u) => u.includes("/peer/mesh/stacks/web/compose?peer="))).toBe(true));
+    await waitFor(() => expect(urls.some((u) => u.includes("/peer/mesh/stacks/web/stats?peer="))).toBe(true));
+    await waitFor(() => expect(screen.getByTestId("compose-editor")).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId("tool-logs-btn"));
+    await waitFor(() => expect(urls.some((u) => u.includes("/peer/mesh/stacks/web/services/app/logs"))).toBe(true));
     unmount();
   });
 });

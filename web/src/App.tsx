@@ -3,7 +3,7 @@ import { AlertTriangle } from "lucide-react";
 import { api } from "./api/client";
 import type { Peer, Stack } from "./api/types";
 import { StackDetail } from "./components/StackDetail";
-import { StacksTable } from "./components/StacksTable";
+import { StacksTable, type MeshStackRow } from "./components/StacksTable";
 import { AuditLog } from "./components/AuditLog";
 import { AboutPage } from "./nav/AboutPage";
 import { DefaultsPage } from "./nav/DefaultsPage";
@@ -33,7 +33,7 @@ async function fetchUiIdentity(): Promise<UiIdentity> {
 
 export default function App() {
   const [state, setState] = useState<State>({ status: "loading" });
-  const [selected, setSelected] = useState<Stack | null>(null);
+  const [selected, setSelected] = useState<MeshStackRow | null>(null);
   const [activeLeaf, setActiveLeaf] = useState<string>(() => getStoredLeaf());
   const [uiIdentity, setUiIdentity] = useState<UiIdentity | null>(null);
 
@@ -72,7 +72,19 @@ export default function App() {
       ]);
       setState({ status: "ok", stacks: stacksResp.stacks, peer, sub: session?.sub ?? null });
       setUiIdentity(ui);
-      setSelected((cur) => (cur ? stacksResp.stacks.find((s) => s.name === cur.name) ?? cur : null));
+      // The detail view refreshes from the LOCAL /stacks
+      // refetch: re-match the selected mesh row by
+      // (name, host) — a remote row's services can drift
+      // while this peer is open (ADR 0022: actions run on
+      // the owning peer, so the row is refreshed there).
+      setSelected((cur) => {
+        if (!cur) return null;
+        if (cur.self) {
+          const fresh = stacksResp.stacks.find((s) => s.name === cur.stack.name);
+          return fresh ? { ...cur, stack: fresh } : cur;
+        }
+        return cur;
+      });
     } catch (err) {
       setState({ status: "error", message: err instanceof Error ? err.message : String(err) });
     }
@@ -134,9 +146,15 @@ export default function App() {
         <>
           {activeLeaf === "stacks-list" ? (
             selected ? (
-              <StackDetail stack={selected} onBack={() => setSelected(null)} onChanged={() => void load()} />
+              <StackDetail
+                stack={selected.stack}
+                host={selected.self ? "this peer" : selected.host}
+                peerUrl={selected.self ? undefined : selected.peerUrl}
+                onBack={() => setSelected(null)}
+                onChanged={() => void load()}
+              />
             ) : (
-              <StacksTable onOpen={(s) => setSelected(s)} />
+              <StacksTable onOpen={(row) => setSelected(row)} />
             )
           ) : activeLeaf === "mesh-peers" ? (
             <PeerList />

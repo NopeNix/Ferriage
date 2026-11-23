@@ -8,16 +8,20 @@
 package compose
 
 import (
+	"archive/tar"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/NopeNix/Ferriage/internal/adopt"
 	"github.com/NopeNix/Ferriage/internal/api"
 	"github.com/NopeNix/Ferriage/internal/events"
 	"github.com/NopeNix/Ferriage/internal/state"
+	"github.com/docker/docker/api/types/container"
 )
 
 // MaxBytes caps a single compose file write (4MB).
@@ -28,6 +32,10 @@ type Handler struct {
 	StateDir string
 	// Lister overrides the adoption check (tests); nil = daemon.
 	Lister func(context.Context) ([]adopt.Stack, error)
+	// CopyFrom overrides the daemon client for the adopted
+	// label read (tests); nil = dockerCopyClient from adopt.
+	// When non-nil it replaces newClient entirely.
+	CopyFrom func() (dockerCopyClient, error)
 	// Bus receives a stacks-topic invalidation after a
 	// successful PUT (ADR 0013). Set via SetBus; nil = off.
 	Bus interface{ Publish(events.Topic) }
@@ -90,6 +98,171 @@ func (h *Handler) noStateErr(w http.ResponseWriter, r *http.Request, name string
 	writeErr(w, http.StatusNotFound, "compose file not found")
 }
 
+// adoptedCompose reads an adopted stack's compose file
+// through its Docker label (com.docker.compose.project.
+// config_files, ADR 0022). Read-only: the file lives in an
+// operator checkout the peer does not own — PUT/deploy stay
+// 409 for adopted stacks.
+//
+// Resolution order for the label path:
+//  1. Same filesystem (host peer, or a mounted checkout —
+//     deploy/docker-compose.yml bind-mounts the host root
+//     at /host-root, so /home/user/Ferriage/... resolves
+//     there via the host-root prefix).
+//  2. Daemon-mediated CopyFromContainer against each of
+//     the stack's own service containers (the label path
+//     may live inside one container's filesystem).
+//
+// Returns false when the stack is unknown, has no label,
+// or the file is unreadable — the caller answers 409 (the
+// stack exists, its file simply is not reachable).
+func (h *Handler) adoptedCompose(ctx context.Context, name string) (path, content string, ok bool) {
+	var stacks []adopt.Stack
+	if h.Lister != nil {
+		var err error
+		stacks, err = h.Lister(ctx)
+		if err != nil {
+			return "", "", false
+		}
+	} else {
+		c, err := adopt.NewClient()
+		if err != nil {
+			return "", "", false
+		}
+		defer func() { _ = c.Close() }()
+		stacks, err = adopt.List(ctx, c)
+		if err != nil {
+			return "", "", false
+		}
+	}
+	var stack *adopt.Stack
+	for i := range stacks {
+		if stacks[i].Name == name {
+			stack = &stacks[i]
+			break
+		}
+	}
+	if stack == nil || stack.ComposeFile == "" {
+		return "", "", false
+	}
+	path = stack.ComposeFile
+	// Same-filesystem path first (host peers, tests).
+	if data, err := os.ReadFile(path); err == nil && len(data) <= MaxBytes {
+		return path, string(data), true
+	}
+	// Host-root mount (deploy/docker-compose.yml): the
+	// label path is a host path; the peer container sees
+	// the host tree under /host-root minus the mount root.
+	if data, ok := readHostRoot(path); ok {
+		return path, string(data), true
+	}
+	// Daemon-mediated: try each service container, then
+	// fall through to the daemon's own copy via the peer's
+	// client (the label path may be inside the stack's own
+	// container filesystem).
+	if data, ok := h.daemonRead(ctx, stack, path); ok {
+		return path, string(data), true
+	}
+	return "", "", false
+}
+
+// hostRoot is the peer container's view of the daemon
+// host's filesystem root for adopted label reads
+// (deploy/docker-compose.yml mounts ${FERRIAGE_HOST_ROOT}
+// at /host-root). The label path is a host path; inside
+// the peer container the same file resolves under this
+// prefix minus the mount root.
+//
+// The mount root is operator-chosen (default /home/user)
+// and only known inside the container as /host-root —
+// the peer cannot know which host prefix the mount
+// covers. The resolution: try joining /host-root with
+// the label path and with every parent-stripped suffix
+// of it, deepest first, and serve the first that reads.
+// A label that is not under the mount root simply 404s
+// (409) as before.
+const hostRoot = "/host-root"
+
+func readHostRoot(path string) ([]byte, bool) {
+	// Try the label path under /host-root, then strip
+	// ancestors of it (the mount root may be any ancestor
+	// of the label path: /home/user/Ferriage/deploy/x.yml
+	// mounted at /home/user → /host-root/Ferriage/deploy/x.yml).
+	for suffix := path; suffix != "/" && suffix != "." && suffix != ""; {
+		joined := filepath.Join(hostRoot, suffix)
+		if data, err := os.ReadFile(joined); err == nil && len(data) <= MaxBytes {
+			return data, true
+		}
+		suffix = strings.TrimPrefix(suffix, "/")
+		if i := strings.Index(suffix, "/"); i >= 0 {
+			suffix = suffix[i+1:]
+		} else {
+			break
+		}
+	}
+	return nil, false
+}
+
+// daemonRead copies the labelled file out through the
+// Docker daemon's copy API: for each container of the
+// stack, try CopyFromContainer; the tar stream's single
+// file entry is the compose content. Bounded by MaxBytes.
+func (h *Handler) daemonRead(ctx context.Context, stack *adopt.Stack, path string) ([]byte, bool) {
+	c, err := h.newClient()
+	if err != nil {
+		return nil, false
+	}
+	defer func() { _ = c.Close() }()
+	for _, svc := range stack.Services {
+		data, ok := copyFromContainer(ctx, c, svc.Container, path)
+		if ok {
+			return data, true
+		}
+	}
+	return nil, false
+}
+
+// newClient builds the daemon client for the copy fallback;
+// overridable in tests.
+func (h *Handler) newClient() (dockerCopyClient, error) {
+	if h.CopyFrom != nil {
+		return h.CopyFrom()
+	}
+	return adopt.NewClient()
+}
+
+type dockerCopyClient interface {
+	CopyFromContainer(ctx context.Context, containerID, srcPath string) (io.ReadCloser, container.PathStat, error)
+	Close() error
+}
+
+// copyFromContainer reads one file from one container via
+// the daemon copy API and returns its bytes (bounded).
+func copyFromContainer(ctx context.Context, c interface {
+	CopyFromContainer(ctx context.Context, containerID, srcPath string) (io.ReadCloser, container.PathStat, error)
+}, containerID, srcPath string) ([]byte, bool) {
+	rc, _, err := c.CopyFromContainer(ctx, containerID, srcPath)
+	if err != nil {
+		return nil, false
+	}
+	defer func() { _ = rc.Close() }()
+	tr := tar.NewReader(io.LimitReader(rc, MaxBytes+1<<20))
+	for {
+		hdr, err := tr.Next()
+		if err != nil {
+			return nil, false
+		}
+		if hdr.FileInfo().IsDir() {
+			continue
+		}
+		data, err := io.ReadAll(io.LimitReader(tr, MaxBytes+1))
+		if err != nil || len(data) > MaxBytes {
+			return nil, false
+		}
+		return data, true
+	}
+}
+
 func (h *Handler) serveGet(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	if !validName(name) {
@@ -98,6 +271,22 @@ func (h *Handler) serveGet(w http.ResponseWriter, r *http.Request) {
 	}
 	data, err := os.ReadFile(h.file(name))
 	if err != nil {
+		// Adopted stacks have no state dir (ADR 0022):
+		// serve the labelled file read-only so the
+		// workbench can show and copy it; writes stay
+		// 409 (noStateErr).
+		if path, content, ok := h.adoptedCompose(r.Context(), name); ok {
+			base := filepath.Base(path)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(api.ComposeResponse{
+				Name:            name,
+				File:            base,
+				Content:         content,
+				ComposeFileUsed: base,
+				Source:          "adopted",
+			})
+			return
+		}
 		h.noStateErr(w, r, name)
 		return
 	}
@@ -107,6 +296,7 @@ func (h *Handler) serveGet(w http.ResponseWriter, r *http.Request) {
 		File:            "compose.yaml",
 		Content:         string(data),
 		ComposeFileUsed: "compose.yaml",
+		Source:          "state",
 	})
 }
 

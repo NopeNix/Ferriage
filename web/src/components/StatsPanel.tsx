@@ -9,7 +9,7 @@ const fmtBytes = (n: number): string => {
   return `${(n / (1024 * 1024)).toFixed(1)} MiB`;
 };
 
-export function StatsPanel({ stack }: { stack: string }) {
+export function StatsPanel({ stack, peer }: { stack: string; peer?: string }) {
   const [stats, setStats] = useState<ContainerStats[]>([]);
   const [error, setError] = useState<string | null>(null);
 
@@ -17,7 +17,7 @@ export function StatsPanel({ stack }: { stack: string }) {
     let cancelled = false;
     const load = async () => {
       try {
-        const res = await api.stats(stack);
+        const res = await api.stats(stack, peer);
         if (!cancelled) {
           setStats(Array.isArray(res.stats) ? res.stats : []);
           setError(null);
@@ -32,7 +32,7 @@ export function StatsPanel({ stack }: { stack: string }) {
       cancelled = true;
       clearInterval(id);
     };
-  }, [stack]);
+  }, [stack, peer]);
 
   if (error && stats.length === 0) {
     return (
