@@ -52,3 +52,4 @@
 | 2026-11-23 | [044-remove-perspective](log/2026-11-23-044-remove-perspective.md) | ui | perspective feature removed at operator call (dropdown, details btn, violet ring, BFS, tests); rename + height fix remain; web 103, layer 1 6/0 |
 | 2026-11-23 | [045-wrap](log/2026-11-23-045-wrap.md) | handover | 043/044 closed: Mesh Map rename + height fix live (41924e8, 3ad50e0), perspective removed; baselines pending sign-off, pre-existing Go diff untouched |
 | 2026-11-23 | [046-mesh-map-update-controls](log/2026-11-23-046-mesh-map-update-controls.md) | ui | Mesh Map: Auto/Pause toggle + interval dropdown (shadcn RadioGroup, ThemeSwitcher pattern) + Refresh now; useLiveTopic gains enabled/safetyNetMs; header 4 rows→2; web 109, layer 1 6/0 |
+| 2026-11-23 | [047-wrap](log/2026-11-23-047-wrap.md) | handover | 046 approved and closed at f1b614e; baselines pending sign-off, pre-existing Go diff untouched, nothing pushed |

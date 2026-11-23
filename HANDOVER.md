@@ -5,7 +5,7 @@
 > `.openhands/memory/`. Read order: this file → memory index →
 > `AGENTS.md`.
 
-**Updated:** 2026-11-23, session 045 (wrap)
+**Updated:** 2026-11-23, session 047 (wrap)
 **Where the work is:** Phases 0–2 done. Phase 1 (milestone, 1.1–1.6):
 peer+`/healthz`, state dir + adopt by labels, ADR 0001 manifest
 file-sync + identity, ADR 0002 snapshot export/import, health-gated
@@ -313,6 +313,8 @@ recreate with same volumes/env to update).
 
 ## Session log
 
+- [047 — wrap](handover/2026-11-23-047-wrap.md) — operator approved session 046 and requested closure; no code changed in wrap; baselines pending sign-off, pre-existing Go diff untouched, nothing pushed
+- [046 — Mesh Map update controls](handover/2026-11-23-046-mesh-map-update-controls.md) — Auto/Pause toggle, configurable interval, Refresh now, persisted prefs, and compact two-line header; web 109, layer 1 6/0; dev stack verified and commit `f1b614e`; not pushed
 - [045 — wrap](handover/2026-11-23-045-wrap.md) — 043/044 closed: Mesh Map rename + height fix live, perspective removed; nothing pushed
 - [044 — remove perspective](handover/2026-11-23-044-remove-perspective.md) — operator killed the 043 "Show in perspective of" work (dropdown, details btn, violet ring, BFS, tests all gone); rename + height fix remain; web 103, layer 1 6/0; not pushed
 - [043 — Mesh Map rename + perspective + height](handover/2026-11-23-043-mesh-map-perspective.md) — Mesh Status → Mesh Map everywhere (MeshMap.tsx, leaf mesh-map + LEAF_ALIASES migration, ROADMAP+ADRs); "Show in perspective of" via header dropdown + details-panel button (violet-ring viewpoint + BFS hop-depth annotation; BFF proxies one peer so no true re-rooting wire exists); map height = remaining viewport below its top edge (was 797>757 overfill); web 110, layer 1 6/0; dev stack at 977e71d; baselines not regenerated (sign-off); pre-existing Go diff still untouched; not pushed
