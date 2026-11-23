@@ -34,6 +34,7 @@ import (
 	"github.com/NopeNix/Ferriage/internal/stacks"
 	"github.com/NopeNix/Ferriage/internal/state"
 	"github.com/NopeNix/Ferriage/internal/stats"
+	"github.com/NopeNix/Ferriage/internal/statsdb"
 	"github.com/NopeNix/Ferriage/internal/sync"
 	"github.com/NopeNix/Ferriage/internal/update"
 )
@@ -199,7 +200,19 @@ func main() {
 	meshAgg.SyncStatus = syncTracker.Snapshot
 	meshread.RegisterWith(mux, meshAgg)
 
+	// Peer-local stats store (ADR 0019): every sampler
+	// tick is appended to <stateDir>/.ferriage/stats.db
+	// (2y retention, tiered thinning). Open failure =
+	// run without a store; the ring still serves.
 	sampler := peerstats.New(bus)
+	var statsStore *statsdb.Store
+	if st, err := statsdb.Open(stateDir); err != nil {
+		log.Printf("ferriage statsdb: disabled (%v)", err)
+	} else {
+		statsStore = st
+		defer func() { _ = statsStore.Close() }()
+		sampler.Store = statsStore
+	}
 	peerstats.RegisterWith(mux, sampler)
 	if os.Getenv("FERRIAGE_PEER_STATS_DISABLE") == "1" {
 		log.Printf("ferriage peerstats: disabled (FERRIAGE_PEER_STATS_DISABLE=1)")
@@ -226,6 +239,9 @@ func main() {
 
 	if sampler != nil && os.Getenv("FERRIAGE_PEER_STATS_DISABLE") != "1" {
 		go sampler.Loop(ctx)
+	}
+	if statsStore != nil {
+		go statsStore.Loop(ctx)
 	}
 
 	// The sync loop reads the live peer list per tick

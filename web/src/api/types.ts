@@ -335,6 +335,7 @@ export interface PeerMeshPeer {
   error_kind?: string;
   probe_ms?: number;
   stats?: PeerStatsSample;
+  stats_history?: PeerStatsSample[];
   is_ui?: boolean;
   hostname?: string;
   uptime_sec?: number;

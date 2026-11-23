@@ -9,12 +9,15 @@
 // handler never touches the daemon. This is the "fast, not
 // slow" answer: sample once, serve many.
 //
-// Samples are presentation state, like event-bus revs
-// (ADR 0013): not durable, reset on restart. The UI must
-// render a warming-up history for the first minutes rather
-// than treating an empty buffer as an error. Zero fields
-// mean "unknown" (no daemon, non-Linux host); a sample is
-// never an error.
+// The in-memory ring is presentation state (ADR 0013
+// spirit): reset on restart. Durable history lives in
+// internal/statsdb (ADR 0019) — every tick is also
+// appended there, and range queries read from it. The
+// ring remains the fast cache the default view serves.
+// The UI must render a warming-up history for the first
+// minutes rather than treating an empty buffer as an
+// error. Zero fields mean "unknown" (no daemon,
+// non-Linux host); a sample is never an error.
 package peerstats
 
 import (
@@ -38,8 +41,10 @@ import (
 // for v0.1.0).
 const TickInterval = 5 * time.Second
 
-// RingSize is the history window in samples (≈5 minutes at
-// TickInterval).
+// RingSize is the in-memory history window in samples
+// (≈5 minutes at TickInterval). Durable history lives in
+// internal/statsdb (ADR 0019); the ring stays as the
+// sampler's fast cache for the default GET /peer/stats.
 const RingSize = 60
 
 // Host describes the /proc paths read each tick. Vars so
@@ -93,6 +98,15 @@ type hostReading struct {
 	uptime     float64
 }
 
+// Store is the sampler's persistence seam (ADR 0019):
+// every tick is appended; range queries read from it.
+// A nil Store disables persistence; *statsdb.Store
+// methods are nil-safe so the sampler works unchanged.
+type Store interface {
+	Insert(api.PeerStatsSample) error
+	Query(since, until, stepSec, limit int64) ([]api.PeerStatsSample, error)
+}
+
 // Sampler holds the ring buffer and the background loop.
 type Sampler struct {
 	mu      sync.RWMutex
@@ -101,6 +115,7 @@ type Sampler struct {
 	prev    *cpuTimes
 	bus     events.Publisher
 	newDock func() (dockerClient, error)
+	Store   Store
 
 	now func() time.Time
 }
@@ -148,9 +163,48 @@ func (s *Sampler) push(sample api.PeerStatsSample) {
 	s.ring[s.next] = sample
 	s.next = (s.next + 1) % RingSize
 	s.mu.Unlock()
+	// Persistence is best-effort (ADR 0019): a broken
+	// store logs nothing and breaks nothing — the ring
+	// above still serves the default view.
+	if s.Store != nil {
+		_ = s.Store.Insert(sample)
+	}
 	if s.bus != nil {
 		s.bus.Publish(events.TopicPeerStats)
 	}
+}
+
+// Range returns stored history in [since, until] (unix
+// seconds, 0 = open), optionally thinned to stepSec.
+// No store → the in-memory ring filtered to the window
+// (range queries on a storeless peer degrade, never
+// error). Errors are returned for the handler to log;
+// callers must not 500 on them.
+func (s *Sampler) Range(since, until, stepSec, limit int64) ([]api.PeerStatsSample, error) {
+	if s.Store != nil {
+		return s.Store.Query(since, until, stepSec, limit)
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var out []api.PeerStatsSample
+	for i := 0; i < RingSize; i++ {
+		smp := s.ring[(s.next+i)%RingSize]
+		if smp.Ts == "" {
+			continue
+		}
+		u, err := time.Parse(time.RFC3339, smp.Ts)
+		if err != nil {
+			continue
+		}
+		if since > 0 && u.Unix() < since {
+			continue
+		}
+		if until > 0 && u.Unix() > until {
+			continue
+		}
+		out = append(out, smp)
+	}
+	return out, nil
 }
 
 // tick reads one host snapshot and appends it. A missing
@@ -418,8 +472,29 @@ func Register(mux *http.ServeMux) {
 	RegisterWith(mux, New(nil))
 }
 
-func (h *Handler) serve(w http.ResponseWriter, _ *http.Request) {
+func (h *Handler) serve(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
+	// Range query (ADR 0019): ?since=&until= (RFC 3339)
+	// and ?step= (seconds, minimum resolution). Unset =
+	// the default latest+ring view (ADR 0014, unchanged).
+	q := r.URL.Query()
+	if h.Sampler != nil && (q.Get("since") != "" || q.Get("until") != "" || q.Get("step") != "") {
+		since := parseUnix(q.Get("since"))
+		until := parseUnix(q.Get("until"))
+		step, _ := strconv.ParseInt(q.Get("step"), 10, 64)
+		rows, err := h.Sampler.Range(since, until, step, 0)
+		if err != nil {
+			// Store errors degrade to the ring view,
+			// never a 500 (ADR 0019).
+			rows, _ = h.Sampler.Range(0, 0, 0, 0)
+		}
+		resp := api.PeerStatsResponse{History: rows}
+		if len(rows) > 0 {
+			resp.Latest = rows[len(rows)-1]
+		}
+		_ = json.NewEncoder(w).Encode(resp)
+		return
+	}
 	var snap api.PeerStatsResponse
 	if h.Sampler != nil {
 		snap = h.Sampler.Snapshot()
@@ -428,4 +503,18 @@ func (h *Handler) serve(w http.ResponseWriter, _ *http.Request) {
 		snap.History = []api.PeerStatsSample{}
 	}
 	_ = json.NewEncoder(w).Encode(snap)
+}
+
+func parseUnix(v string) int64 {
+	if v == "" {
+		return 0
+	}
+	if u, err := strconv.ParseInt(v, 10, 64); err == nil {
+		return u // unix seconds (lenient reader)
+	}
+	t, err := time.Parse(time.RFC3339, v)
+	if err != nil {
+		return 0
+	}
+	return t.Unix()
 }

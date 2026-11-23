@@ -325,27 +325,31 @@ new synchronous fan-out that hangs on a dead peer.
   baselines committed. Open decisions still pending
   for later: peer naming, TOFU known-hosts reader.
 
-#### 3. Mesh → Peer Performance
+#### 3. Mesh → Peer Performance → **merged into #2 (Peers)**
 
-- **Goal:** peer performance data — IO, CPU, memory, disk,
-  container count, load — captured *on the peer itself* and
-  read "via the mesh", displayed fast (WP 5.0.2).
-- **Current state:** only per-stack `StatsPanel` exists
-  (polls per stack). No peer-level endpoint (WP 5.0.2 is
-  the prerequisite).
-- **Tasks:** page renders `GET /peer/stats` current snapshot
-  + sparkline history from the sampler ring buffer; peer
-  picker (current peer vs all peers — needs WP 5.0.3
-  read-through, live topic `peerstats`); gauges/cards for
-  CPU, mem, disk, IO; web tests.
-- **Open decisions:** per-peer or current-peer-first? (only
-  current-peer data is cheap and honest in v0.1.0); history
-  retention display (5 min ring vs longer?); alert thresholds
-  (colour only, or Shoutrrr event on sustained high CPU —
-  probably v0.2.0, ask).
-- **Done when:** numbers update live without reload (SSE
-  topic), first-load-before-sampler is an honest "collecting
- …" state, baseline signed off.
+- **Operator decision 2026-11-23 (session 051):** Peer
+  Performance merges into Peer List, renamed **Peers** —
+  one list page (all peers, per-peer sparklines, traffic-light
+  colours) + click → tabbed detail (connectivity /
+  stacks / performance). The `mesh-performance` placeholder
+  leaf goes away.
+- **Backend (ADR 0019, session A, done):** per-peer SQLite
+  stats store (`internal/statsdb`, modernc CGO-free) —
+  2y retention, tiered thinning 5s→60min; `GET /peer/stats?
+  since=&until=&step=` range queries; mesh rows forward
+  bounded `stats_history`. Stats are **never synced**
+  (per-peer, gone = gone); UI reads through its peer over
+  the mesh, so future UI peers light up with no peer work.
+- **Remaining (session B, UI only, no wire change):**
+  Peers rename (nav + hash alias migration like session
+  043), hand-rolled SVG sparklines in rows (Recharts is
+  too heavy for rows), tabbed detail with Recharts detail
+  charts, live `peerstats` + `stacks` topics.
+  Open calls carried: Recharts dep sign-off, thresholds
+  (70/90 proposed), remove/config placement.
+- **Done when:** list shows every peer's CPU/mem/disk/net
+  with sparklines live; detail tabs show stored history;
+  baseline signed off.
 
 #### 4. Stacks (list)
 

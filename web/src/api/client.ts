@@ -1,4 +1,4 @@
-import type { Audit, BackupList, BackupResult, ComposeFile, DeployResult, Error as ApiError, ExecResult, Logs, NotifyStatus, NotifyTest, OnboardResponse, Peer, PeerConfig, PeerMesh, RemoveResponse, SnapshotManifest, Stacks, Stats, UpdateList, UpdatePolicyResponse, UpdateRun, UpdateStatus } from "./types";
+import type { Audit, BackupList, BackupResult, ComposeFile, DeployResult, Error as ApiError, ExecResult, Logs, NotifyStatus, NotifyTest, OnboardResponse, Peer, PeerConfig, PeerMesh, PeerStats, RemoveResponse, SnapshotManifest, Stacks, Stats, UpdateList, UpdatePolicyResponse, UpdateRun, UpdateStatus } from "./types";
 
 // The UI talks to the BFF at /api/*, which proxies to the peer.
 // The peer API is typed by the OpenAPI contract served at
@@ -66,6 +66,18 @@ export const api = {
   // merged view. The UI fetches depth=0 first, then full.
   peerMesh: (depth?: number) =>
     request<PeerMesh>("GET", depth === undefined ? "/peer/mesh" : `/peer/mesh?depth=${Math.max(0, Math.min(10, depth))}`),
+  // Peer-local stats history range (ADR 0019): the
+  // reporting peer's own stored samples. Mesh rows carry
+  // a bounded `stats_history` already; this is for the
+  // detail view's longer windows.
+  peerStatsRange: (since?: string, until?: string, step?: number) => {
+    const q = new URLSearchParams();
+    if (since) q.set("since", since);
+    if (until) q.set("until", until);
+    if (step !== undefined) q.set("step", String(step));
+    const qs = q.toString();
+    return request<PeerStats>("GET", `/peer/stats${qs ? `?${qs}` : ""}`);
+  },
   // Mutable peer config (ADR 0016): live sync-peer list,
   // file-backed; PUT is validated then swapped live.
   peerConfig: () => request<PeerConfig>("GET", "/peer/config"),

@@ -36,6 +36,11 @@ import (
 // peer costs at most this much — never the whole response.
 const Timeout = 3 * time.Second
 
+// HistoryCap bounds the stored-history window forwarded
+// on each mesh row (ADR 0019). 60 ≈ the sampler's ring
+// (~5 min at 5s ticks); sparklines need trend, not weeks.
+const HistoryCap = 60
+
 // Self is the reporting peer's local identity.
 type Self struct {
 	PeerID  string
@@ -463,6 +468,17 @@ func probe(ctx context.Context, fetch Fetcher, base string, timeout time.Duratio
 	if s, serr := fetch.GetStats(pctx, base); serr == nil && s != nil {
 		latest := s.Latest
 		row.Stats = &latest
+		// Bounded stored history (ADR 0019): the last
+		// HistoryCap samples feed Peers-page sparklines.
+		// Missing on old peers; the UI renders
+		// latest-only rows.
+		if len(s.History) > 0 {
+			hist := s.History
+			if len(hist) > HistoryCap {
+				hist = hist[len(hist)-HistoryCap:]
+			}
+			row.StatsHistory = append([]api.PeerStatsSample{}, hist...)
+		}
 		if latest.Hostname != "" {
 			row.Hostname = latest.Hostname
 		}

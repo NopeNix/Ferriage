@@ -480,7 +480,12 @@ type PeerMeshPeer struct {
 	// Stats is the remote peer's latest sampler snapshot
 	// (ADR 0018) — a single sample, not the history ring.
 	Stats *PeerStatsSample `json:"stats,omitempty"`
-	IsUI  bool             `json:"is_ui,omitempty"`
+	// StatsHistory is a bounded window of the remote
+	// peer's stored sampler history (ADR 0019), oldest
+	// first — for Peers-page sparklines. Capped
+	// server-side; old peers omit it (latest-only rows).
+	StatsHistory []PeerStatsSample `json:"stats_history,omitempty"`
+	IsUI         bool              `json:"is_ui,omitempty"`
 	// Hostname is the peer host's Docker daemon name
 	// (a peer IS a Docker host — ADR 0016 spirit of
 	// adopt, don't rewrite). Operators read labels,

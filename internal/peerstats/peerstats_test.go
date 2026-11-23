@@ -180,3 +180,48 @@ func TestHandlerServesSnapshot(t *testing.T) {
 		t.Fatalf("body: %+v", body)
 	}
 }
+
+func TestHandlerRangeQuery(t *testing.T) {
+	s := New(nil)
+	base := time.Now().Truncate(time.Second)
+	for i := 0; i < 10; i++ {
+		s.push(api.PeerStatsSample{
+			Ts:         base.Add(time.Duration(i*5) * time.Second).UTC().Format(time.RFC3339),
+			CPUPercent: float64(i * 10),
+		})
+	}
+	mux := http.NewServeMux()
+	RegisterWith(mux, s)
+
+	// No store: range degrades to the ring, filtered.
+	url := "/peer/stats?since=" + base.Add(10*time.Second).UTC().Format(time.RFC3339) +
+		"&until=" + base.Add(30*time.Second).UTC().Format(time.RFC3339)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("GET", url, nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("code: %d", rec.Code)
+	}
+	var body api.PeerStatsResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body.History) != 5 {
+		t.Fatalf("range: got %d samples, want 5 (10s..30s in 5s steps)", len(body.History))
+	}
+	if body.Latest.CPUPercent != 60 {
+		t.Fatalf("latest must be the newest in-window sample: %v", body.Latest.CPUPercent)
+	}
+
+	// Unknown/garbage params degrade, never 500.
+	for _, bad := range []string{
+		"/peer/stats?since=garbage&until=garbage&step=garbage",
+		"/peer/stats?step=0",
+		"/peer/stats?step=-5",
+	} {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest("GET", bad, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s: code %d, want 200", bad, rec.Code)
+		}
+	}
+}

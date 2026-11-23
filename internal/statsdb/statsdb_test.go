@@ -1,0 +1,204 @@
+package statsdb
+
+import (
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/NopeNix/Ferriage/internal/api"
+)
+
+func mustOpen(t *testing.T) *Store {
+	t.Helper()
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	return s
+}
+
+func mkSample(ts time.Time, cpu float64) api.PeerStatsSample {
+	return api.PeerStatsSample{
+		Ts:             ts.UTC().Format(time.RFC3339),
+		CPUPercent:     cpu,
+		MemUsedBytes:   100,
+		MemTotalBytes:  1000,
+		DiskUsedBytes:  200,
+		DiskTotalBytes: 2000,
+		NetRxBytes:     uint64(ts.Unix() * 10),
+		NetTxBytes:     uint64(ts.Unix() * 20),
+		DiskReadBytes:  uint64(ts.Unix() * 30),
+		DiskWriteBytes: uint64(ts.Unix() * 40),
+		Containers:     3,
+		Load1:          1.5,
+		UptimeSec:      3600,
+		DockerOK:       true,
+		Hostname:       "testhost",
+	}
+}
+
+func TestInsertAndQuery(t *testing.T) {
+	s := mustOpen(t)
+	base := time.Now().Truncate(time.Second)
+	for i := 0; i < 5; i++ {
+		if err := s.Insert(mkSample(base.Add(time.Duration(i)*time.Second), float64(i))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Duplicate ts is ignored, not an error.
+	if err := s.Insert(mkSample(base, 99)); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := s.Query(0, 0, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 5 {
+		t.Fatalf("got %d rows, want 5", len(rows))
+	}
+	if rows[0].CPUPercent != 0 || rows[4].CPUPercent != 4 {
+		t.Fatalf("wrong order/values: %+v", rows)
+	}
+	if rows[0].Hostname != "testhost" || !rows[0].DockerOK {
+		t.Fatalf("field round-trip failed: %+v", rows[0])
+	}
+}
+
+func TestQueryWindowAndStep(t *testing.T) {
+	s := mustOpen(t)
+	base := time.Now().Truncate(time.Second)
+	for i := 0; i < 10; i++ {
+		_ = s.Insert(mkSample(base.Add(time.Duration(i*5)*time.Second), 10))
+	}
+	rows, err := s.Query(base.Add(10*time.Second).Unix(), base.Add(30*time.Second).Unix(), 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 5 {
+		t.Fatalf("window: got %d rows, want 5", len(rows))
+	}
+	// step=20s over 50s of data → 3 buckets (0-19, 20-39, 40-49);
+	// counters re-stamp to the bucket's last row, not sum.
+	thinned, err := s.Query(0, 0, 20, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(thinned) != 3 {
+		t.Fatalf("step: got %d rows, want 3", len(thinned))
+	}
+	last := thinned[2]
+	wantRx := uint64(base.Add(45*time.Second).Unix() * 10)
+	if last.NetRxBytes != wantRx {
+		t.Fatalf("counter re-stamp: got %d want %d", last.NetRxBytes, wantRx)
+	}
+}
+
+func TestThinAveraging(t *testing.T) {
+	rows := []Sample{
+		mkSample(time.Unix(100, 0), 10),
+		mkSample(time.Unix(105, 0), 20),
+		mkSample(time.Unix(110, 0), 30),
+		mkSample(time.Unix(120, 0), 40),
+	}
+	out := thin(rows, 20)
+	// Buckets: [100,105,110] → 100; [120] → 120.
+	if len(out) != 2 {
+		t.Fatalf("got %d, want 2", len(out))
+	}
+	if out[0].CPUPercent != 20 {
+		t.Fatalf("mean: got %v want 20", out[0].CPUPercent)
+	}
+	if out[1].CPUPercent != 40 {
+		t.Fatalf("singleton: got %v want 40", out[1].CPUPercent)
+	}
+}
+
+func TestStepForAge(t *testing.T) {
+	cases := []struct {
+		age  time.Duration
+		want time.Duration
+	}{
+		{time.Hour, RawStep},
+		{25 * time.Hour, 10 * time.Second},
+		{3 * 24 * time.Hour, 20 * time.Second},
+		{8 * 24 * time.Hour, time.Minute},
+		{15 * 24 * time.Hour, 5 * time.Minute},
+		{31 * 24 * time.Hour, 30 * time.Minute},
+		{7 * 30 * 24 * time.Hour, time.Hour},
+		{3 * 365 * 24 * time.Hour, 0},
+	}
+	for _, c := range cases {
+		if got := StepForAge(c.age); got != c.want {
+			t.Errorf("StepForAge(%v) = %v, want %v", c.age, got, c.want)
+		}
+	}
+}
+
+func TestCompactThinsAndPrunes(t *testing.T) {
+	s := mustOpen(t)
+	now := time.Now().Truncate(time.Second)
+	s.now = func() time.Time { return now }
+	// 100 raw rows from 48h ago (2-day-old should be at 20s,
+	// but first tier boundary is 24h→10s; compaction only
+	// moves one tier per pass, so run it twice).
+	for i := 0; i < 100; i++ {
+		_ = s.Insert(mkSample(now.Add(-48*time.Hour).Add(time.Duration(i*5)*time.Second), 10))
+	}
+	// One ancient row: pruned by retention.
+	_ = s.Insert(mkSample(now.Add(-3*365*24*time.Hour), 10))
+	if err := s.Compact(); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := s.Query(0, 0, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) == 0 {
+		t.Fatal("compaction deleted everything")
+	}
+	for _, r := range rows {
+		ts, _ := time.Parse(time.RFC3339, r.Ts)
+		if ts.Before(now.Add(-2 * 365 * 24 * time.Hour)) {
+			t.Fatalf("retention prune failed: %v", ts)
+		}
+	}
+	// Second pass: idempotent row count.
+	n1 := len(rows)
+	if err := s.Compact(); err != nil {
+		t.Fatal(err)
+	}
+	rows2, _ := s.Query(0, 0, 0, 0)
+	if len(rows2) != n1 {
+		t.Fatalf("compaction not idempotent: %d -> %d", n1, len(rows2))
+	}
+}
+
+func TestNilStore(t *testing.T) {
+	var s *Store
+	if err := s.Insert(mkSample(time.Now(), 1)); err != nil {
+		t.Fatal(err)
+	}
+	if rows, err := s.Query(0, 0, 0, 0); err != nil || rows != nil {
+		t.Fatalf("nil query: %v %v", rows, err)
+	}
+	lat, err := s.Latest()
+	if err != nil || lat.Ts != "" {
+		t.Fatalf("nil latest: %v %v", lat, err)
+	}
+	if err := s.Compact(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestOpenCreatesDir(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "sub")
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	if _, err := s.Latest(); err != nil {
+		t.Fatal(err)
+	}
+}

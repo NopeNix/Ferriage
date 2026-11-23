@@ -110,7 +110,12 @@ const Document = `{
     "/peer/stats": {
       "get": {
         "operationId": "getPeerStats",
-        "summary": "Peer host performance snapshot, latest + 60-sample history (cached, sampled on the peer; ADR 0014)",
+        "summary": "Peer host performance snapshot, latest + 60-sample history (cached, sampled on the peer; ADR 0014). Range query over the peer-local stats store (ADR 0019): ?since=&until= (RFC 3339 or unix seconds) and ?step= (seconds, minimum resolution). Unset = default latest+ring view.",
+        "parameters": [
+          { "name": "since", "in": "query", "schema": { "type": "string" } },
+          { "name": "until", "in": "query", "schema": { "type": "string" } },
+          { "name": "step", "in": "query", "schema": { "type": "integer" } }
+        ],
         "responses": {
           "200": {
             "description": "Latest sample plus ring-buffer history, oldest first",
@@ -1375,6 +1380,7 @@ const Document = `{
           "error_kind": { "type": "string" },
           "probe_ms": { "type": "integer", "format": "int64" },
           "stats": { "$ref": "#/components/schemas/PeerStatsSample" },
+          "stats_history": { "type": "array", "items": { "$ref": "#/components/schemas/PeerStatsSample" } },
           "is_ui": { "type": "boolean" },
           "hostname": { "type": "string" },
           "uptime_sec": { "type": "number" },

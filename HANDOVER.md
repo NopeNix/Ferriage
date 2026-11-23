@@ -5,7 +5,7 @@
 > `.openhands/memory/`. Read order: this file → memory index →
 > `AGENTS.md`.
 
-**Updated:** 2026-11-23, session 050 (Go diff commit)
+**Updated:** 2026-11-23, session 051 (stats store session A)
 **Where the work is:** Phases 0–2 done. Phase 1 (milestone, 1.1–1.6):
 peer+`/healthz`, state dir + adopt by labels, ADR 0001 manifest
 file-sync + identity, ADR 0002 snapshot export/import, health-gated
@@ -313,6 +313,7 @@ recreate with same volumes/env to update).
 
 ## Session log
 
+- [051 — stats store session A](handover/2026-11-23-051-stats-store-session-a.md) — ADR 0019: per-peer SQLite stats (2y, tiered thinning, never synced) + range queries + mesh stats_history; layer 1 6/0; session B = Peers UI
 - [050 — Go diff commit](handover/2026-11-23-050-go-diff-commit.md) — pre-existing Go diff committed at `9b6c9a3`: shared keep-alive HTTP client, self-skip, remaining-depth transitive walk; layer 1 6/0; not pushed
 - [049 — wrap](handover/2026-11-23-049-wrap.md) — session 048 closed at `c514703`; signed-off baselines current, pre-existing Go diff untouched, nothing pushed
 - [048 — baselines](handover/2026-11-23-048-baselines.md) — operator approved fresh light/dark Mesh Map + Peer List baselines; stale mesh-status/peer-list references retired; sign-off item closed
