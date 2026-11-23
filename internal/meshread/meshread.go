@@ -49,7 +49,13 @@ type Self struct {
 type Fetcher interface {
 	GetPeer(ctx context.Context, base string) (*api.PeerResponse, error)
 	GetManifest(ctx context.Context, base string) (*manifest, error)
-	GetMesh(ctx context.Context, base string) (*api.PeerMeshResponse, error)
+	// GetMesh fetches one peer's /peer/mesh view. depth
+	// bounds the transitive walk the REMOTE peer performs
+	// (?depth=N): callers pass the remaining budget so a
+	// chain A→B→C→D never costs the full depth at every
+	// hop. depth < 0 means "no limit expressed" (legacy
+	// peers); the remote's own default applies.
+	GetMesh(ctx context.Context, base string, depth int) (*api.PeerMeshResponse, error)
 	// GetStats reads the peer's own performance sample
 	// (hostname, uptime — the sampler's cheapest data).
 	GetStats(ctx context.Context, base string) (*api.PeerStatsResponse, error)
@@ -68,8 +74,28 @@ type manifest struct {
 }
 
 // HTTPFetcher is the plain-HTTP carrier (same as ADR 0001).
+// Callers SHOULD share one Client/Transport across fetchers:
+// the default transport opens a fresh TCP connection per
+// request, which piles up TIME_WAITs and CPU under mesh
+// fan-out (one mesh aggregate = O(peers) connections even
+// for a tiny mesh). NewHTTPClient returns a client tuned
+// for that fan-out: keep-alives on, a bounded idle pool.
 type HTTPFetcher struct {
 	Client *http.Client
+}
+
+// NewHTTPClient returns a client with a transport tuned
+// for peer fan-out: keep-alives reuse connections across
+// the sequential /peer + /manifest + /stats probes and
+// across BFS hops, instead of a fresh TCP handshake per
+// probe.
+func NewHTTPClient(timeout time.Duration) *http.Client {
+	tr := &http.Transport{
+		MaxIdleConns:        64,
+		MaxIdleConnsPerHost: 8,
+		IdleConnTimeout:     90 * time.Second,
+	}
+	return &http.Client{Timeout: timeout, Transport: tr}
 }
 
 // GetPeer fetches GET {base}/peer.
@@ -93,11 +119,18 @@ func (f *HTTPFetcher) GetPeer(ctx context.Context, base string) (*api.PeerRespon
 	return &p, nil
 }
 
-// GetMesh fetches GET {base}/peer/mesh for transitive
-// discovery (ADR 0017). Returns the peer's full mesh
-// view; callers ignore errors (fallback to direct row).
-func (f *HTTPFetcher) GetMesh(ctx context.Context, base string) (*api.PeerMeshResponse, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(base, "/")+"/peer/mesh", nil)
+// GetMesh fetches GET {base}/peer/mesh?depth=N for
+// transitive discovery (ADR 0017). depth is the remaining
+// transitive budget for the REMOTE peer: 0 = direct only,
+// negative = omit the parameter (legacy peers apply their
+// own default). Callers ignore errors (fallback to direct
+// row).
+func (f *HTTPFetcher) GetMesh(ctx context.Context, base string, depth int) (*api.PeerMeshResponse, error) {
+	u := strings.TrimSuffix(base, "/") + "/peer/mesh"
+	if depth >= 0 {
+		u += "?depth=" + strconv.Itoa(depth)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -178,9 +211,18 @@ type Aggregator struct {
 	SyncStatus func() *api.SyncStatus
 	Timeout    time.Duration // per-peer probe budget; Timeout when zero
 	Now        func() time.Time
+	// SelfURL is this peer's own base URL as it appears in
+	// peers' peer lists (e.g. http://peer:8080). When set,
+	// a peer list containing it (a stale FERRIAGE_PEER
+	// seed, or a mesh that loops back) is skipped instead
+	// of probed: querying yourself re-enters this same
+	// handler and recurses. Empty = no self-skip.
+	SelfURL string
 	// Transitive controls (ADR 0017): MaxDepth bounds how
 	// many hops /peer/mesh follows; MaxPeers caps total
-	// discovered peers (including self). Zero = default.
+	// discovered peers (including self). MaxDepth: 0 =
+	// default (3); negative = direct-only (no transitive
+	// fan-out).
 	MaxDepth int
 	MaxPeers int
 }
@@ -198,7 +240,7 @@ func (a *Aggregator) Aggregate(ctx context.Context) api.PeerMeshResponse {
 	}
 	fetch := a.Fetch
 	if fetch == nil {
-		fetch = &HTTPFetcher{Client: &http.Client{Timeout: timeout}}
+		fetch = &HTTPFetcher{Client: NewHTTPClient(timeout)}
 	}
 
 	var syncPeers []string
@@ -231,6 +273,23 @@ func (a *Aggregator) Aggregate(ctx context.Context) api.PeerMeshResponse {
 	if a.SyncStatus != nil {
 		out.Self.SyncStatus = a.SyncStatus()
 	}
+	// Drop self from the peer list: a configured URL that
+	// resolves to this peer (stale seed, e.g.
+	// FERRIAGE_PEER=http://peer:8080 on a peer named
+	// "peer") would otherwise be probed — and its
+	// /peer/mesh re-enters this handler, recursing until
+	// every hop times out.
+	if a.SelfURL != "" {
+		filtered := syncPeers[:0]
+		for _, u := range syncPeers {
+			if u != a.SelfURL {
+				filtered = append(filtered, u)
+			}
+		}
+		syncPeers = filtered
+		out.Self.SyncPeers = append([]string{}, syncPeers...)
+		out.Peers = make([]api.PeerMeshPeer, len(syncPeers))
+	}
 	if len(syncPeers) == 0 {
 		return out
 	}
@@ -252,8 +311,14 @@ func (a *Aggregator) Aggregate(ctx context.Context) api.PeerMeshResponse {
 	// expands the full picture (nodes + connections).
 	// Unreachable peers degrade to offline rows; a failed
 	// transitive response never fails the request.
+	// MaxDepth semantics: 0 = default (3, legacy), >0 =
+	// explicit budget, <0 = direct-only (the handler maps
+	// ?depth=0 here; the UI's first paint is direct-only
+	// and must not fan out at all). Treating 0 as
+	// "default" made ?depth=0 run the full transitive
+	// walk anyway — one of the two CPU sources.
 	maxDepth := a.MaxDepth
-	if maxDepth <= 0 {
+	if maxDepth == 0 {
 		maxDepth = 3
 	}
 	maxPeers := a.MaxPeers
@@ -268,6 +333,9 @@ func (a *Aggregator) Aggregate(ctx context.Context) api.PeerMeshResponse {
 	// BFS: frontier = peer URLs whose mesh view we haven't
 	// queried yet.
 	discovered := map[string]bool{}
+	if a.SelfURL != "" {
+		discovered[a.SelfURL] = true
+	}
 	for _, p := range out.Peers {
 		discovered[p.URL] = true
 	}
@@ -282,13 +350,21 @@ func (a *Aggregator) Aggregate(ctx context.Context) api.PeerMeshResponse {
 	deliveredCount := len(out.Peers) // peers delivered so far
 	_ = pendingTotal
 	_ = deliveredCount
+	// Depth budget: negative maxDepth is direct-only (the
+	// UI's first paint). Otherwise each frontier level
+	// queries /peer/mesh?depth=maxDepth-level-1, so the
+	// REMOTE peer's own transitive walk is bounded by
+	// what remains — without this, every peer fans out to
+	// a full depth-3 mesh of its own, and a mesh of N
+	// peers costs O(N^depth) requests (mesh
+	// amplification).
 	for depth := 0; depth < maxDepth && len(frontier) > 0; depth++ {
 		var nextFrontier []string
 		for _, url := range frontier {
 			if totalPeers >= maxPeers {
 				break
 			}
-			remoteMesh := fetchMesh(ctx, fetch, url, timeout)
+			remoteMesh := fetchMesh(ctx, fetch, url, timeout, maxDepth-depth-1)
 			if remoteMesh == nil {
 				continue // peer may not support transitive yet; keep row as-is
 			}
@@ -441,10 +517,12 @@ func errorKind(err error) string {
 // fetchMesh probes one peer's /peer/mesh under a bounded
 // timeout; nil on any error (peer may predate transitive
 // support, or be unreachable — the caller keeps the row).
-func fetchMesh(ctx context.Context, fetch Fetcher, base string, timeout time.Duration) *api.PeerMeshResponse {
+// depth is the remaining transitive budget for the remote
+// peer (see GetMesh).
+func fetchMesh(ctx context.Context, fetch Fetcher, base string, timeout time.Duration, depth int) *api.PeerMeshResponse {
 	mctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	m, err := fetch.GetMesh(mctx, base)
+	m, err := fetch.GetMesh(mctx, base, depth)
 	if err != nil {
 		return nil
 	}
@@ -477,11 +555,18 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request) {
 		if d := r.URL.Query().Get("depth"); d != "" {
 			if n, err := strconv.Atoi(strings.TrimSpace(d)); err == nil && n >= 0 && n <= 10 {
 				cp := *agg
-				cp.MaxDepth = n
+				if n == 0 {
+					// Direct-only: negative sentinel
+					// (0 means "default" in Aggregate,
+					// which would run the full walk).
+					cp.MaxDepth = -1
+				} else {
+					cp.MaxDepth = n
+				}
 				agg = &cp
 			} else {
 				cp := *agg
-				cp.MaxDepth = 0
+				cp.MaxDepth = -1
 				agg = &cp
 			}
 		}
@@ -498,11 +583,17 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request) {
 
 // New returns an Aggregator for cmd/peer: the reporting
 // peer's identity and the configured sync-peer list
-// ([]string or PeerList, ADR 0016 live config).
-func New(peerID string, peers any) *Aggregator {
-	return &Aggregator{
+// ([]string or PeerList, ADR 0016 live config). selfURL
+// is this peer's own base URL (for the self-skip); pass
+// "" when unknown.
+func New(peerID string, peers any, selfURL ...string) *Aggregator {
+	agg := &Aggregator{
 		Self:    Self{PeerID: peerID, Version: version.Version, Commit: version.Commit},
 		Peers:   peers,
 		Timeout: Timeout,
 	}
+	if len(selfURL) > 0 {
+		agg.SelfURL = selfURL[0]
+	}
+	return agg
 }

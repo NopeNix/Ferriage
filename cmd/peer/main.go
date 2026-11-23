@@ -186,7 +186,16 @@ func main() {
 	// on the request path, per-peer tolerant. No loop,
 	// no cache — derived live. ADR 0016: the peer list
 	// is the live provider, not a frozen slice.
-	meshAgg := meshread.New(idn.ID(), peerCfg)
+	// One shared HTTP client for sync pulls and mesh
+	// probes: keep-alives reuse connections instead of a
+	// fresh TCP handshake per request (which piled up
+	// TIME_WAITs and CPU under mesh fan-out). SelfURL
+	// lets the aggregator skip a stale self entry in the
+	// peer list (e.g. FERRIAGE_PEER=http://peer:8080 on a
+	// peer named "peer") instead of recursing into itself.
+	meshClient := meshread.NewHTTPClient(30 * time.Second)
+	meshAgg := meshread.New(idn.ID(), peerCfg, selfURL)
+	meshAgg.Fetch = &meshread.HTTPFetcher{Client: meshClient}
 	meshAgg.SyncStatus = syncTracker.Snapshot
 	meshread.RegisterWith(mux, meshAgg)
 
@@ -223,7 +232,7 @@ func main() {
 	// (ADR 0016): a peer added via PUT /peer/config
 	// joins the mesh with no restart, one removed
 	// stops being probed on the next tick.
-	fetch := &sync.HTTPFetcher{Client: &http.Client{Timeout: 30 * time.Second}}
+	fetch := &sync.HTTPFetcher{Client: meshClient}
 	go sync.LoopWithTracker(ctx, store, ledger, fetch, peerCfg, syncInterval, bus, syncTracker)
 
 	go updateMgr.Loop(ctx)

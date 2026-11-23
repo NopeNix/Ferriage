@@ -82,8 +82,8 @@ func (f *fakeFetcher) GetStats(ctx context.Context, base string) (*api.PeerStats
 }
 
 // GetMesh mimics a peer's /peer/mesh: self + its direct mesh peers.
-func (f *fakeFetcher) GetMesh(ctx context.Context, base string) (*api.PeerMeshResponse, error) {
-	f.record(base + "/mesh")
+func (f *fakeFetcher) GetMesh(ctx context.Context, base string, depth int) (*api.PeerMeshResponse, error) {
+	f.record(fmt.Sprintf("%s/mesh?depth=%d", base, depth))
 	p := f.peers[base]
 	if p == nil || p.peerErr != nil {
 		// Dead peer or /peer failure → mesh view unavailable.
@@ -407,5 +407,70 @@ func TestTransitiveStopsAtDepthCap(t *testing.T) {
 	}
 	if urls["http://d:8080"] {
 		t.Fatalf("depth=1 must NOT discover D (2 hops): %v", resp.Peers)
+	}
+}
+
+func TestTransitivePassesRemainingDepthToRemote(t *testing.T) {
+	// A (self, MaxDepth=3) -> B. The BFS must ask B for
+	// /peer/mesh?depth=2 (remaining budget), not a full
+	// depth-3 fan-out: without the budget, every peer fans
+	// out to a full mesh of its own (mesh amplification).
+	f := &fakeFetcher{peers: map[string]*fakePeer{
+		"http://b:8080": {peerID: "peer-b", sizes: []int64{1}, syncPeers: []string{"http://c:8080"}, meshPeers: []string{"http://c:8080"}},
+		"http://c:8080": {peerID: "peer-c", sizes: []int64{1}, syncPeers: []string{}, meshPeers: []string{}},
+	}}
+	agg := &Aggregator{Self: Self{PeerID: "peer-a"}, Peers: []string{"http://b:8080"}, Fetch: f, MaxDepth: 3, MaxPeers: 64}
+	_ = agg.Aggregate(context.Background())
+	for _, probed := range f.probed {
+		if strings.HasPrefix(probed, "http://b:8080/mesh") && probed != "http://b:8080/mesh?depth=2" {
+			t.Fatalf("B mesh probed as %q, want depth=2 (remaining budget)", probed)
+		}
+	}
+}
+
+func TestDirectOnlyDepthZeroSkipsTransitive(t *testing.T) {
+	// ?depth=0 (the UI's first paint) must not call
+	// /peer/mesh on any peer at all.
+	f := &fakeFetcher{peers: map[string]*fakePeer{
+		"http://b:8080": {peerID: "peer-b", sizes: []int64{1}, syncPeers: []string{"http://c:8080"}, meshPeers: []string{"http://c:8080"}},
+		"http://c:8080": {peerID: "peer-c", sizes: []int64{1}},
+	}}
+	agg := &Aggregator{Self: Self{PeerID: "peer-a"}, Peers: []string{"http://b:8080"}, Fetch: f, MaxDepth: -1, MaxPeers: 64}
+	resp := agg.Aggregate(context.Background())
+	for _, probed := range f.probed {
+		if strings.Contains(probed, "/mesh") {
+			t.Fatalf("depth=0 must not probe /peer/mesh, got %q", probed)
+		}
+	}
+	if len(resp.Peers) != 1 || resp.Peers[0].URL != "http://b:8080" {
+		t.Fatalf("depth=0 peers = %v, want only B", resp.Peers)
+	}
+}
+
+func TestSelfURLSkippedNotProbed(t *testing.T) {
+	// A stale self entry in the peer list (FERRIAGE_PEER
+	// seed resolving to self) must be dropped, not probed:
+	// probing yourself re-enters the handler and recurses.
+	f := &fakeFetcher{peers: map[string]*fakePeer{
+		"http://peer:8080": {peerID: "peer-a", sizes: []int64{1}},
+		"http://b:8080":    {peerID: "peer-b", sizes: []int64{1}},
+	}}
+	agg := &Aggregator{
+		Self:    Self{PeerID: "peer-a"},
+		Peers:   []string{"http://peer:8080", "http://b:8080"},
+		Fetch:   f,
+		SelfURL: "http://peer:8080",
+	}
+	resp := agg.Aggregate(context.Background())
+	for _, probed := range f.probed {
+		if strings.HasPrefix(probed, "http://peer:8080/") {
+			t.Fatalf("self must not be probed, got %q", probed)
+		}
+	}
+	if len(resp.Peers) != 1 || resp.Peers[0].URL != "http://b:8080" {
+		t.Fatalf("peers = %v, want only B", resp.Peers)
+	}
+	if len(resp.Self.SyncPeers) != 1 || resp.Self.SyncPeers[0] != "http://b:8080" {
+		t.Fatalf("self sync_peers = %v, want [B] (self removed)", resp.Self.SyncPeers)
 	}
 }

@@ -23,6 +23,11 @@ type Fetcher interface {
 }
 
 // HTTPFetcher is the plain-HTTP carrier of ADR 0001 (Phase 1).
+// Share one Client across the sync loop and the mesh
+// aggregator (see meshread.NewHTTPClient): a fresh
+// transport per round opens a new TCP connection per
+// request, which piles up TIME_WAITs (1000+ sockets) and
+// CPU under mesh fan-out.
 type HTTPFetcher struct {
 	Client *http.Client
 }
