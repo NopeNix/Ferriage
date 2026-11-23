@@ -69,11 +69,11 @@ export function StackDetail({ stack, onBack, onChanged, host, peerUrl, fill }: S
   };
 
   return (
-    <div className={fill ? "flex h-full min-h-0 flex-1 flex-col" : undefined}>
-      <Button variant="ghost" size="sm" onClick={onBack} data-testid="detail-back" className="self-start">
+    <div data-testid="stack-detail-root" className={fill ? "flex min-h-0 flex-1 flex-col" : undefined}>
+      <Button variant="ghost" size="sm" onClick={onBack} data-testid="detail-back" className="self-start shrink-0">
         <ArrowLeft className="size-4" /> All stacks
       </Button>
-      <Card className={fill ? "mt-2 flex h-full min-h-0 flex-1 flex-col" : "mt-2"}>
+      <Card className={fill ? "mt-2 flex min-h-0 flex-1 flex-col" : "mt-2"}>
         <CardHeader>
           <div className="flex items-center justify-between gap-2">
             <CardTitle data-testid="detail-name">{stack.name}</CardTitle>
@@ -101,7 +101,7 @@ export function StackDetail({ stack, onBack, onChanged, host, peerUrl, fill }: S
             </CardDescription>
           )}
         </CardHeader>
-        <CardContent className={fill ? "flex h-full min-h-0 flex-1 flex-col space-y-4" : "space-y-4"}>
+        <CardContent className={fill ? "flex min-h-0 flex-1 flex-col gap-4 overflow-hidden" : "space-y-4"}>
           <div className="flex flex-wrap items-center gap-2">
             <Button size="sm" onClick={() => void run("start", () => api.stackAction(stack.name, "start", peerUrl))} disabled={action !== null || adopted} data-testid="stack-start-btn" title="Start the stack (compose up, health-gated)">
               <Play className="size-4" /> Start
@@ -149,8 +149,8 @@ export function StackDetail({ stack, onBack, onChanged, host, peerUrl, fill }: S
             {action && <span className="text-sm text-muted-foreground">{action}ing…</span>}
           </div>
 
-          <Tabs defaultValue="services" data-testid="detail-tabs" className={fill ? "flex h-full min-h-0 flex-1 flex-col" : undefined}>
-            <TabsList className="self-start">
+          <Tabs defaultValue="services" data-testid="detail-tabs" className={fill ? "flex min-h-0 flex-1 flex-col overflow-hidden" : undefined}>
+            <TabsList className="self-start shrink-0">
               <TabsTrigger value="services" data-testid="tab-services">
                 Services
               </TabsTrigger>
@@ -158,7 +158,7 @@ export function StackDetail({ stack, onBack, onChanged, host, peerUrl, fill }: S
                 Compose
               </TabsTrigger>
             </TabsList>
-            <TabsContent value="services" data-testid="tab-content-services" className={fill ? "h-full min-h-0 flex-1 overflow-auto" : undefined}>
+            <TabsContent value="services" data-testid="tab-content-services" className={fill ? "mt-0 min-h-0 flex-1 overflow-auto" : undefined}>
               <ServicesTable
                 stack={stack.name}
                 peer={peerUrl}
@@ -167,8 +167,8 @@ export function StackDetail({ stack, onBack, onChanged, host, peerUrl, fill }: S
               />
               <StatsPanel stack={stack.name} peer={peerUrl} />
             </TabsContent>
-            <TabsContent value="compose" data-testid="tab-content-compose" className={fill ? "h-full min-h-0 flex-1 overflow-auto" : undefined}>
-              <ComposeEditor stack={stack.name} peer={peerUrl} onSaved={onChanged} />
+            <TabsContent value="compose" data-testid="tab-content-compose" className={fill ? "mt-0 flex min-h-0 flex-1 flex-col overflow-hidden" : undefined}>
+              <ComposeEditor stack={stack.name} peer={peerUrl} onSaved={onChanged} fill={fill} />
             </TabsContent>
           </Tabs>
 

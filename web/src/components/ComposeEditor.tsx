@@ -26,6 +26,9 @@ interface Props {
   // different peers never share an editor model.
   peer?: string;
   onSaved?: () => void;
+  // fill: the editor takes the tab's full height
+  // (session 059 full-height detail).
+  fill?: boolean;
 }
 
 let yamlConfigured = false;
@@ -49,7 +52,7 @@ function beforeMount(monaco: Monaco) {
   });
 }
 
-export function ComposeEditor({ stack, peer, onSaved }: Props) {
+export function ComposeEditor({ stack, peer, onSaved, fill }: Props) {
   const [content, setContent] = useState<string | null>(null);
   // Adopted compose files (ADR 0022) are read-only: the
   // peer serves the labelled file, the UI cannot save it
@@ -103,7 +106,7 @@ export function ComposeEditor({ stack, peer, onSaved }: Props) {
   };
 
   return (
-    <div className="mt-4 border-t pt-4" data-testid="compose-editor">
+    <div className={fill ? "flex min-h-0 flex-1 flex-col" : "mt-4 border-t pt-4"} data-testid="compose-editor">
       <div className="flex flex-wrap items-center gap-2">
         <span className="flex items-center gap-1.5 text-sm font-medium">
           <FileCode2 className="size-4" /> compose.yaml
@@ -137,9 +140,9 @@ export function ComposeEditor({ stack, peer, onSaved }: Props) {
       )}
       {content === null && !error && <p className="mt-3 text-sm text-muted-foreground">Loading compose file…</p>}
       {content !== null && (
-        <div className="mt-3 overflow-hidden rounded-md border" data-testid="compose-monaco">
+        <div className={fill ? "mt-3 min-h-0 flex-1 overflow-hidden rounded-md border" : "mt-3 overflow-hidden rounded-md border"} data-testid="compose-monaco">
           <Editor
-            height="420px"
+            height={fill ? "100%" : "420px"}
             language="yaml"
             path={`compose-${peer ?? "local"}-${stack}.yaml`}
             theme={theme === "dark" ? "vs-dark" : "light"}
