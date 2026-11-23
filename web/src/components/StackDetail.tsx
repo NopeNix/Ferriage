@@ -1,21 +1,16 @@
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import { ArrowLeft, Download, Rocket, Upload, X } from "lucide-react";
 import { api } from "../api/client";
 import type { DeployResult, Stack } from "../api/types";
 import { ComposeEditor } from "./ComposeEditor";
+import { ServicesTable } from "./ServicesTable";
 import { StatsPanel } from "./StatsPanel";
-import { ServiceTools } from "./ServiceTools";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "./ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "./ui/tabs";
 
 type Action = "deploy" | "export" | "import" | null;
-
-function shortImage(image: string): string {
-  const name = image.split("/").pop() ?? image;
-  return name.split(":")[0];
-}
 
 export interface StackDetailProps {
   stack: Stack;
@@ -41,11 +36,6 @@ export function StackDetail({ stack, onBack, onChanged, host, peerUrl }: StackDe
   // still gate until an import gives the stack a state dir.
   const adopted = stack.origin === "adopted";
   const remote = Boolean(peerUrl);
-  const activeService = useMemo(
-    () => stack.services[0]?.name ?? "",
-    [stack.services],
-  );
-  const [selectedSvc, setSelectedSvc] = useState<string>("");
 
   const run = async (what: Action, fn: () => Promise<DeployResult | Blob | unknown>) => {
     setAction(what);
@@ -71,8 +61,6 @@ export function StackDetail({ stack, onBack, onChanged, host, peerUrl }: StackDe
       setAction(null);
     }
   };
-
-  const svcName = selectedSvc || activeService;
 
   return (
     <div>
@@ -103,44 +91,9 @@ export function StackDetail({ stack, onBack, onChanged, host, peerUrl }: StackDe
           )}
         </CardHeader>
         <CardContent className="space-y-4">
-          <ul className="space-y-2">
-            {stack.services.map((s) => (
-              <li key={`${s.name}-${s.container}`} className="flex items-center justify-between gap-2 text-sm">
-                <span className="flex items-center gap-2">
-                  <span className={`inline-block size-2 rounded-full ${s.running ? "bg-emerald-500" : "bg-destructive"}`} />
-                  <span className="font-medium">{s.name}</span>
-                  <span className="text-muted-foreground">{s.container}</span>
-                  <span className="text-muted-foreground">{s.state}</span>
-                </span>
-                <span className="text-muted-foreground">{shortImage(s.image)}</span>
-              </li>
-            ))}
-          </ul>
-          {stack.services.length > 0 ? (
-            <Tabs value={svcName} onValueChange={setSelectedSvc} data-testid="service-tabs">
-              <TabsList className="self-start">
-                {stack.services.map((s) => (
-                  <TabsTrigger key={`${s.name}-${s.container}`} value={s.name} data-testid={`service-tab-${s.name}`}>
-                    <span className={`mr-1.5 inline-block size-2 rounded-full ${s.running ? "bg-emerald-500" : "bg-destructive"}`} />
-                    {s.name}
-                  </TabsTrigger>
-                ))}
-              </TabsList>
-              {stack.services.map((s) => (
-                <TabsContent key={`${s.name}-${s.container}`} value={s.name} data-testid={`service-content-${s.name}`}>
-                  <ServiceTools stack={stack.name} service={s.name} peer={peerUrl} />
-                </TabsContent>
-              ))}
-            </Tabs>
-          ) : (
-            <p className="text-sm text-muted-foreground">No services in this stack.</p>
-          )}
-          <StatsPanel stack={stack.name} peer={peerUrl} />
-          <ComposeEditor stack={stack.name} peer={peerUrl} onSaved={onChanged} />
-
           <div className="flex flex-wrap items-center gap-2">
             <Button size="sm" onClick={() => void run("deploy", () => api.deploy(stack.name, peerUrl))} disabled={action !== null || adopted} data-testid="deploy-btn">
-              <Rocket className="size-4" /> Deploy
+              <Rocket className="size-4" /> Deploy / update
             </Button>
             <Button size="sm" variant="outline" onClick={() => void run("export", () => api.exportStack(stack.name, peerUrl))} disabled={action !== null || adopted} data-testid="export-btn">
               <Download className="size-4" /> Export snapshot
@@ -178,6 +131,24 @@ export function StackDetail({ stack, onBack, onChanged, host, peerUrl }: StackDe
             )}
             {action && <span className="text-sm text-muted-foreground">{action}ing…</span>}
           </div>
+
+          <Tabs defaultValue="services" data-testid="detail-tabs">
+            <TabsList className="self-start">
+              <TabsTrigger value="services" data-testid="tab-services">
+                Services
+              </TabsTrigger>
+              <TabsTrigger value="compose" data-testid="tab-compose">
+                Compose
+              </TabsTrigger>
+            </TabsList>
+            <TabsContent value="services" data-testid="tab-content-services">
+              <ServicesTable stack={stack.name} peer={peerUrl} onChanged={onChanged} />
+              <StatsPanel stack={stack.name} peer={peerUrl} />
+            </TabsContent>
+            <TabsContent value="compose" data-testid="tab-content-compose">
+              <ComposeEditor stack={stack.name} peer={peerUrl} onSaved={onChanged} />
+            </TabsContent>
+          </Tabs>
 
           {result && (
             <div data-testid="deploy-result" className="rounded-md border p-3 text-sm">

@@ -923,6 +923,11 @@ func RegisterStackProxy(mux *http.ServeMux, agg *Aggregator) {
 	mux.HandleFunc("POST /peer/mesh/stacks/{name}/export", h.serve)
 	mux.HandleFunc("POST /peer/mesh/stacks/{name}/import", h.serve)
 	mux.HandleFunc("GET /peer/mesh/stacks/{name}/stats", h.serve)
+	mux.HandleFunc("GET /peer/mesh/stacks/{name}/services", h.serve)
+	mux.HandleFunc("GET /peer/mesh/stacks/{name}/services/{svc}/inspect", h.serve)
+	mux.HandleFunc("POST /peer/mesh/stacks/{name}/services/{svc}/start", h.serve)
+	mux.HandleFunc("POST /peer/mesh/stacks/{name}/services/{svc}/stop", h.serve)
+	mux.HandleFunc("POST /peer/mesh/stacks/{name}/services/{svc}/restart", h.serve)
 	mux.HandleFunc("GET /peer/mesh/stacks/{name}/services/{svc}/logs", h.serve)
 	mux.HandleFunc("POST /peer/mesh/stacks/{name}/services/{svc}/exec", h.serve)
 	mux.HandleFunc("GET /peer/mesh/stacks/{name}/services/{svc}/console", h.serve)
@@ -945,9 +950,18 @@ func (h *StackProxyHandler) serve(w http.ResponseWriter, r *http.Request) {
 	if qs := r.URL.RawQuery; qs != "" {
 		target += "?" + qs
 	}
+	// Mutations (start/stop/restart) get a longer budget:
+	// a daemon stop can wait out the container's stop
+	// grace (10s default) before answering, which blows
+	// the 3s aggregate probe budget (session 058).
 	timeout := h.Aggregator.Timeout
 	if timeout <= 0 {
 		timeout = Timeout
+	}
+	if r.Method != http.MethodGet {
+		if timeout < 65*time.Second {
+			timeout = 65 * time.Second
+		}
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
@@ -1094,17 +1108,22 @@ func (h *StackProxyHandler) serveWS(w http.ResponseWriter, r *http.Request, peer
 		_ = conn.Close()
 		return
 	}
+	// sync.Once guards close(done): both directions close
+	// the sockets when they end, and the second close would
+	// otherwise panic (close of closed channel) — which
+	// is what crashed the peer on console disconnect.
+	var once sync.Once
 	done := make(chan struct{})
 	go func() {
 		_, _ = io.Copy(conn, br)
 		_ = conn.Close()
 		_ = up.Close()
-		close(done)
+		once.Do(func() { close(done) })
 	}()
 	go func() {
 		_, _ = io.Copy(up, brw.Reader)
 		_ = up.Close()
-		close(done)
+		once.Do(func() { close(done) })
 	}()
 	<-done
 	_ = conn.Close()

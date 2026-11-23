@@ -5,7 +5,7 @@
 > `.openhands/memory/`. Read order: this file → memory index →
 > `AGENTS.md`.
 
-**Updated:** 2026-11-23, session 057 (StackDetail + mesh stack proxy, ADR 0022)
+**Updated:** 2026-11-23, session 058 (services lifecycle + tabs, ADR 0023; error hunt)
 **Where the work is:** Phases 0–2 done. Phase 1 (milestone, 1.1–1.6):
 peer+`/healthz`, state dir + adopt by labels, ADR 0001 manifest
 file-sync + identity, ADR 0002 snapshot export/import, health-gated
@@ -328,7 +328,23 @@ web **131**, `gen:check` green; live proof local + remote
 (compose/logs/exec/console through test-p1); dev stack +
 test peers on the new binary. ROADMAP #5 remainder: service
 lifecycle (restart/stop/start) endpoint; logs follow/tail.
+**Session 058 — errors fixed + services tab + compose tab:**
+error hunt found two real crashes (serveWS `close of
+closed channel` panic → `sync.Once`; BFF
+`ERR_HTTP_HEADERS_SENT` double-write → headersSent
+guards) and a lifecycle timeout (daemon stop grace 10s
+broke the 3s proxy budget → 65s POST budget + 5s stop
+grace). New ADR 0023: `GET /stacks/{name}/services` (+
+inspect) and `POST …/start|stop|restart` (daemon
+direct, audited), proxied through ADR 0022. UI is now
+**Services** tab (Docker columns table + lifecycle +
+logs/exec/console) and **Compose** tab; "Deploy /
+update" kept. Layer 1 **6/0**, web **134**, `gen:check`
+green; live proof (services + stop/start/restart via
+proxy, console survives disconnect); dev stack + DinD
+peers on the new binary.
 
+- [058 — services lifecycle + tabs](handover/2026-11-23-058-stackdetail-services-tabs.md) — ADR 0023 service inspect + start/stop/restart (proxied); Services/Compose tabs; serveWS panic + BFF headers-sent fixes; layer 1 6/0, web 134; dev stack + test peers redeployed
 - [057 — StackDetail + mesh proxy](handover/2026-11-23-057-stackdetail-mesh-proxy.md) — ADR 0022 full remote control (compose/deploy/export/import/logs/stats/exec/console) via `/peer/mesh/stacks` proxy + adopted compose read-only (`source` field, `/host-root` mount); peer-aware detail with service tabs; DinD stacks carry real compose labels; layer 1 6/0, web 131; dev stack + test peers redeployed
 - [056 — DinD test peers](handover/2026-11-23-056-dind-test-peers.md) — each test peer runs its own Docker daemon (DinD, isolated); distinct stacks/hostnames; realistic stacks; `scripts/test-peers.sh` + README; committed in 057
 - [055 — mesh stacks](handover/2026-11-23-055-mesh-stacks.md) — ADR 0021 GET /peer/mesh/stacks + StacksTable (filters/sort, mesh aggregation); Peers baselines signed off; layer 1 6/0, web 130; dev stack redeployed; Stacks baselines pending sign-off

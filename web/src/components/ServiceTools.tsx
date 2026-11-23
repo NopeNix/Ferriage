@@ -14,12 +14,16 @@ interface Props {
   // 0022): every call routes through the mesh proxy.
   // Undefined = the local peer.
   peer?: string;
+  // Lifecycle callbacks (ADR 0023), wired by
+  // ServicesTable for the row's Start/Stop/Restart.
+  onAction?: (action: "start" | "stop" | "restart") => Promise<void> | void;
+  actionBusy?: boolean;
 }
 
 const splitCmd = (raw: string): string[] =>
   raw.trim().split(/\s+/).filter(Boolean);
 
-export function ServiceTools({ stack, service, peer }: Props) {
+export function ServiceTools({ stack, service, peer, onAction, actionBusy }: Props) {
   const [tool, setTool] = useState<Tool>(null);
   const [lines, setLines] = useState<LogLine[]>([]);
   const [logsErr, setLogsErr] = useState<string | null>(null);
@@ -29,6 +33,7 @@ export function ServiceTools({ stack, service, peer }: Props) {
   const [busy, setBusy] = useState(false);
   const [term, setTerm] = useState("");
   const [termErr, setTermErr] = useState<string | null>(null);
+  const [actBusy, setActBusy] = useState(false);
   const wsRef = useRef<WebSocket | null>(null);
   const termRef = useRef<HTMLPreElement | null>(null);
 
@@ -113,10 +118,33 @@ export function ServiceTools({ stack, service, peer }: Props) {
     if (ws && ws.readyState === WebSocket.OPEN) ws.send(text);
   };
 
+  const runAction = async (action: "start" | "stop" | "restart") => {
+    if (!onAction) return;
+    setActBusy(true);
+    try {
+      await onAction(action);
+    } finally {
+      setActBusy(false);
+    }
+  };
+
   return (
     <div className="mt-4 border-t pt-4" data-testid="service-tools">
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-sm font-medium">{service}</span>
+        {onAction &&
+          (["start", "stop", "restart"] as const).map((a) => (
+            <Button
+              key={a}
+              size="sm"
+              variant="outline"
+              disabled={actBusy || actionBusy}
+              onClick={() => void runAction(a)}
+              data-testid={`action-${a}-btn`}
+            >
+              {a[0].toUpperCase() + a.slice(1)}
+            </Button>
+          ))}
         {(["logs", "exec", "console"] as Tool[]).map((t) =>
           t ? (
             <Button
@@ -149,8 +177,10 @@ export function ServiceTools({ stack, service, peer }: Props) {
             data-testid="logs-view"
             className="max-h-64 overflow-auto rounded-md border bg-muted/40 p-3 font-mono text-xs leading-relaxed"
           >
-            {lines.length === 0 && !logsErr && <span className="text-muted-foreground">No log lines yet.</span>}
-            {lines.map((l, i) => (
+            {(Array.isArray(lines) ? lines : []).length === 0 && !logsErr && (
+              <span className="text-muted-foreground">No log lines yet.</span>
+            )}
+            {(Array.isArray(lines) ? lines : []).map((l, i) => (
               <div key={i} className="whitespace-pre-wrap break-all">
                 {l.ts && <span className="text-muted-foreground">{l.ts} </span>}
                 <span className={l.stream === "stderr" ? "text-destructive" : undefined}>{l.message}</span>

@@ -73,6 +73,54 @@ type PeerResponse struct {
 	SyncStatus *SyncStatus `json:"sync_status,omitempty"`
 }
 
+// ServicePort is one published container port.
+type ServicePort struct {
+	Container int    `json:"container"`
+	Host      string `json:"host,omitempty"`
+	Proto     string `json:"proto,omitempty"`
+}
+
+// ServiceMount is one container mount.
+type ServiceMount struct {
+	Type        string `json:"type"`
+	Source      string `json:"source"`
+	Destination string `json:"destination"`
+}
+
+// ServiceDetail is one service's Docker-level facts
+// (ADR 0023): what `docker inspect` knows about the
+// service's container beyond the adopt list.
+type ServiceDetail struct {
+	Name          string         `json:"name"`
+	Container     string         `json:"container"`
+	Image         string         `json:"image"`
+	ImageID       string         `json:"image_id,omitempty"`
+	State         string         `json:"state"`
+	Health        string         `json:"health,omitempty"`
+	HasHealth     bool           `json:"has_healthcheck"`
+	StartedAt     string         `json:"started_at,omitempty"`
+	ExitCode      int            `json:"exit_code,omitempty"`
+	RestartPolicy string         `json:"restart_policy,omitempty"`
+	NetworkMode   string         `json:"network_mode,omitempty"`
+	Ports         []ServicePort  `json:"ports,omitempty"`
+	Mounts        []ServiceMount `json:"mounts,omitempty"`
+}
+
+// ServiceDetailsResponse is the body of
+// GET /stacks/{name}/services.
+type ServiceDetailsResponse struct {
+	Services []ServiceDetail `json:"services"`
+}
+
+// ServiceActionResponse is the body of the lifecycle
+// POSTs (start/stop/restart, ADR 0023).
+type ServiceActionResponse struct {
+	Service string `json:"service"`
+	Action  string `json:"action"`
+	OK      bool   `json:"ok"`
+	Detail  string `json:"detail,omitempty"`
+}
+
 // DeploySvc is one service's gated state after a deploy.
 type DeploySvc struct {
 	Name      string `json:"name"`

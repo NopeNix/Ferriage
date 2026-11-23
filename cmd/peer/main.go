@@ -30,6 +30,7 @@ import (
 	"github.com/NopeNix/Ferriage/internal/onboard"
 	"github.com/NopeNix/Ferriage/internal/peerconfig"
 	"github.com/NopeNix/Ferriage/internal/peerstats"
+	"github.com/NopeNix/Ferriage/internal/services"
 	"github.com/NopeNix/Ferriage/internal/snapshot"
 	"github.com/NopeNix/Ferriage/internal/stacks"
 	"github.com/NopeNix/Ferriage/internal/state"
@@ -124,6 +125,7 @@ func main() {
 	logs.Register(mux)
 	stats.Register(mux)
 	exec.Register(mux)
+	services.RegisterWith(mux, bus)
 	compose.RegisterWith(mux, stateDir, bus)
 	console.Register(mux)
 	onboardHandler := &onboard.Handler{StateDir: stateDir, SelfURL: selfURL, Notifier: notifier, Bus: bus, Config: peerCfg}

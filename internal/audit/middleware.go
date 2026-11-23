@@ -183,6 +183,16 @@ func classify(r *http.Request) (Action, string, bool) {
 				svc := strings.TrimSuffix(parts[2], "/exec")
 				return ActionExec, name + "/" + svc, true
 			}
+			// Service lifecycle (ADR 0023):
+			// start/stop/restart audited per service.
+			if len(parts) == 3 {
+				for _, verb := range []string{"/start", "/stop", "/restart"} {
+					if strings.HasSuffix(parts[2], verb) {
+						svc := strings.TrimSuffix(parts[2], verb)
+						return ActionExec, name + "/" + svc, true
+					}
+				}
+			}
 			return "", "", false
 		}
 	}

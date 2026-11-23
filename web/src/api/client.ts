@@ -1,4 +1,4 @@
-import type { Audit, BackupList, BackupResult, ComposeFile, DeployResult, Error as ApiError, ExecResult, Logs, NotifyStatus, NotifyTest, OnboardResponse, Peer, PeerConfig, PeerMesh, PeerMeshStacks, PeerStats, RemoveResponse, SnapshotManifest, Stacks, Stats, UpdateList, UpdatePolicyResponse, UpdateRun, UpdateStatus } from "./types";
+import type { Audit, BackupList, BackupResult, ComposeFile, DeployResult, Error as ApiError, ExecResult, Logs, NotifyStatus, NotifyTest, OnboardResponse, Peer, PeerConfig, PeerMesh, PeerMeshStacks, PeerStats, RemoveResponse, ServiceAction, ServiceDetails, SnapshotManifest, Stacks, Stats, UpdateList, UpdatePolicyResponse, UpdateRun, UpdateStatus } from "./types";
 
 // The UI talks to the BFF at /api/*, which proxies to the peer.
 // The peer API is typed by the OpenAPI contract served at
@@ -172,6 +172,21 @@ export const api = {
   logs: (name: string, svc: string, tail = 200, peer?: string) =>
     request<Logs>("GET", `${stackPath(name, peer, `/services/${enc(svc)}/logs`)}?tail=${tail}`),
   stats: (name: string, peer?: string) => request<Stats>("GET", stackPath(name, peer, "/stats")),
+  services: (name: string, peer?: string) =>
+    request<ServiceDetails>("GET", stackPath(name, peer, "/services")),
+  serviceAction: async (name: string, svc: string, action: "start" | "stop" | "restart", peer?: string): Promise<ServiceAction> => {
+    const session = await getSession();
+    if (!session) throw new Error("401 Unauthorized");
+    const res = await fetch(`/api${stackPath(name, peer, `/services/${enc(svc)}/${action}`)}`, {
+      method: "POST",
+      headers: { "x-csrf-token": session.csrf },
+    });
+    if (!res.ok) {
+      const body = (await res.json().catch(() => null)) as ApiError | null;
+      throw new Error(`${res.status} ${body?.error ?? res.statusText}`);
+    }
+    return (await res.json()) as ServiceAction;
+  },
   exec: async (name: string, svc: string, cmd: string[], peer?: string): Promise<ExecResult> => {
     const session = await getSession();
     if (!session) throw new Error("401 Unauthorized");

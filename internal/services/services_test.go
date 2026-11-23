@@ -1,0 +1,155 @@
+package services
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/NopeNix/Ferriage/internal/adopt"
+	"github.com/docker/docker/api/types/container"
+	"github.com/docker/go-connections/nat"
+)
+
+type fakeClient struct {
+	inspect                     container.InspectResponse
+	started, stopped, restarted []string
+	err                         error
+}
+
+func (f *fakeClient) ContainerInspect(ctx context.Context, id string) (container.InspectResponse, error) {
+	if f.err != nil {
+		return container.InspectResponse{}, f.err
+	}
+	return f.inspect, nil
+}
+func (f *fakeClient) ContainerStart(ctx context.Context, id string, o container.StartOptions) error {
+	f.started = append(f.started, id)
+	return nil
+}
+func (f *fakeClient) ContainerStop(ctx context.Context, id string, o container.StopOptions) error {
+	f.stopped = append(f.stopped, id)
+	return nil
+}
+func (f *fakeClient) ContainerRestart(ctx context.Context, id string, o container.StopOptions) error {
+	f.restarted = append(f.restarted, id)
+	return nil
+}
+func (f *fakeClient) Close() error { return nil }
+
+func fakeHandler(t *testing.T) (*Handler, *fakeClient) {
+	t.Helper()
+	fc := &fakeClient{
+		inspect: container.InspectResponse{
+			ContainerJSONBase: &container.ContainerJSONBase{
+				ID:    "cid1",
+				Image: "sha256:abc",
+				State: &container.State{
+					Status:    "running",
+					StartedAt: "2026-11-23T17:00:00.000000000Z",
+				},
+				HostConfig: &container.HostConfig{
+					NetworkMode:   "bridge",
+					RestartPolicy: container.RestartPolicy{Name: "unless-stopped"},
+				},
+			},
+			//nolint:staticcheck // Ports lives on the deprecated base in SDK v28
+			NetworkSettings: &container.NetworkSettings{
+				NetworkSettingsBase: container.NetworkSettingsBase{
+					Ports: nat.PortMap{
+						"80/tcp": {{HostPort: "8080"}},
+					},
+				},
+			},
+		},
+	}
+	h := &Handler{
+		Lister: func(context.Context) ([]adopt.Stack, error) {
+			return []adopt.Stack{{
+				Name: "demo",
+				Services: []adopt.Service{
+					{Name: "app", Container: "cid1", Image: "alpine:3.20", State: "running", Running: true},
+					{Name: "db", Container: "cid2", Image: "redis:alpine", State: "running", Running: true},
+				},
+			}}, nil
+		},
+		NewClient: func() (Client, error) { return fc, nil },
+	}
+	return h, fc
+}
+
+func TestListAndInspect(t *testing.T) {
+	h, _ := fakeHandler(t)
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /stacks/{name}/services", h.serveList)
+	mux.HandleFunc("GET /stacks/{name}/services/{svc}/inspect", h.serveInspect)
+
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/stacks/demo/services", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list: %d %s", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, "\"image_id\":\"sha256:abc\"") || !strings.Contains(body, "\"restart_policy\":\"unless-stopped\"") || !strings.Contains(body, "\"host\":\"8080\"") || !strings.Contains(body, "\"container\":80") {
+		t.Fatalf("list missing docker facts: %s", body)
+	}
+
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/stacks/demo/services/app/inspect", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "\"name\":\"app\"") {
+		t.Fatalf("inspect: %d %s", rec.Code, rec.Body.String())
+	}
+
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/stacks/demo/services/nope/inspect", nil))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("ghost service: %d", rec.Code)
+	}
+
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/stacks/ghost/services", nil))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("ghost stack: %d", rec.Code)
+	}
+}
+
+func TestLifecycleActions(t *testing.T) {
+	h, fc := fakeHandler(t)
+	mux2 := http.NewServeMux()
+	mux2.HandleFunc("POST /stacks/{name}/services/{svc}/start", h.serveAction("start"))
+	mux2.HandleFunc("POST /stacks/{name}/services/{svc}/stop", h.serveAction("stop"))
+	mux2.HandleFunc("POST /stacks/{name}/services/{svc}/restart", h.serveAction("restart"))
+
+	for _, action := range []string{"start", "stop", "restart"} {
+		rec := httptest.NewRecorder()
+		mux2.ServeHTTP(rec, httptest.NewRequest("POST", "/stacks/demo/services/app/"+action, nil))
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"ok":true`) {
+			t.Fatalf("%s: %d %s", action, rec.Code, rec.Body.String())
+		}
+	}
+	if len(fc.started) != 1 || len(fc.stopped) != 1 || len(fc.restarted) != 1 {
+		t.Fatalf("actions not recorded: %+v", fc)
+	}
+
+	rec := httptest.NewRecorder()
+	mux2.ServeHTTP(rec, httptest.NewRequest("POST", "/stacks/demo/services/ghost/start", nil))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("ghost service start: %d", rec.Code)
+	}
+}
+
+func TestListerErrorIs502(t *testing.T) {
+	h := &Handler{
+		Lister:    func(context.Context) ([]adopt.Stack, error) { return nil, errors.New("daemon down") },
+		NewClient: func() (Client, error) { return &fakeClient{}, nil },
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /stacks/{name}/services", h.serveList)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/stacks/demo/services", nil))
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("lister error: %d", rec.Code)
+	}
+}

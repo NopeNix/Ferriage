@@ -39,6 +39,9 @@ const TYPES = {
 };
 
 function send(res, status, body) {
+  // Already answered (e.g. an earlier .catch) — never throw
+  // a headers-sent crash inside the server callback.
+  if (res.headersSent || res.writableEnded) return;
   res.writeHead(status, { "Content-Type": "application/json" });
   res.end(JSON.stringify(body));
 }
@@ -191,7 +194,9 @@ const server = createServer((req, res) => {
     handleAuth(req, res).catch(() => send(res, 500, { error: "internal error" }));
   } else if (url.pathname.startsWith("/api/")) {
     if (auth && !auth.checkApi(req)) return send(res, 401, { error: "unauthorized" });
-    proxyApi(req, res).catch(() => send(res, 502, { error: "peer unreachable" }));
+    proxyApi(req, res).catch(() => {
+      if (!res.headersSent && !res.writableEnded) send(res, 502, { error: "peer unreachable" });
+    });
   } else if (url.pathname === "/mcp") {
     // MCP server surface (ADR 0010): same OIDC gate as
     // /api/* — AI clients authenticate through the BFF
@@ -200,9 +205,13 @@ const server = createServer((req, res) => {
     // (/api/mcp) is the SPA-style alias for tooling that
     // expects API-rooted paths.
     if (auth && !auth.checkApi(req)) return send(res, 401, { error: "unauthorized" });
-    proxyApi(req, res).catch(() => send(res, 502, { error: "peer unreachable" }));
+    proxyApi(req, res).catch(() => {
+      if (!res.headersSent && !res.writableEnded) send(res, 502, { error: "peer unreachable" });
+    });
   } else {
-    serveStatic(req, res).catch(() => send(res, 404, { error: "not found" }));
+    serveStatic(req, res).catch(() => {
+      if (!res.headersSent && !res.writableEnded) send(res, 404, { error: "not found" });
+    });
   }
 });
 

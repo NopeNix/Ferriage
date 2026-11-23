@@ -392,6 +392,45 @@ export interface RemoveResponse {
   error?: string;
 }
 
+export interface ServiceAction {
+  service: string;
+  action: string;
+  ok: boolean;
+  detail?: string;
+}
+
+export interface ServicePort {
+  container: number;
+  host?: string;
+  proto?: string;
+}
+
+export interface ServiceMount {
+  type: string;
+  source: string;
+  destination: string;
+}
+
+export interface ServiceDetail {
+  name: string;
+  container: string;
+  image: string;
+  image_id?: string;
+  state: string;
+  health?: string;
+  has_healthcheck: boolean;
+  started_at?: string;
+  exit_code?: number;
+  restart_policy?: string;
+  network_mode?: string;
+  ports?: ServicePort[];
+  mounts?: ServiceMount[];
+}
+
+export interface ServiceDetails {
+  services: ServiceDetail[];
+}
+
 export interface Stats {
   stats: ContainerStats[];
 }

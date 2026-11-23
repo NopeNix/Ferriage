@@ -3,6 +3,14 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { StackDetail } from "./StackDetail";
 import type { Stack } from "../api/types";
 
+
+function activateTab(name: string) {
+  const tabs = document.querySelectorAll('[role="tab"]');
+  const target = [...tabs].find((t) => t.getAttribute("value") === name) ?? tabs[0];
+  fireEvent.keyDown(target, { key: "ArrowRight", code: "ArrowRight" });
+  fireEvent.click(target);
+}
+
 const STACK: Stack = {
   name: "demo",
   compose_file: "/stacks/demo/compose.yaml",
@@ -91,6 +99,9 @@ describe("StackDetail", () => {
       if (url.includes("/compose")) {
         return { ok: true, status: 200, statusText: "OK", json: async () => ({ name: "labelonly", file: "docker-compose.yml", content: "services: {}\n", source: "adopted" }) };
       }
+      if (url.includes("/services") && !url.includes("/services/")) {
+        return { ok: true, status: 200, statusText: "OK", json: async () => ({ services: [] }) };
+      }
       return { ok: true, status: 200, statusText: "OK", json: async () => ({}) };
     });
     const adopted: Stack = { ...STACK, name: "labelonly", origin: "adopted" };
@@ -99,9 +110,11 @@ describe("StackDetail", () => {
     expect(screen.getByTestId("adopted-note")).toBeInTheDocument();
     expect(screen.getByTestId("deploy-btn")).toBeDisabled();
     expect(screen.getByTestId("export-btn")).toBeDisabled();
-    // ADR 0022: adopted compose is served read-only — the
-    // editor renders with the read-only badge and the
-    // native read-only lock on instead of being hidden.
+    // ADR 0022: adopted compose is served read-only — in
+    // the Compose tab, the editor renders with the
+    // read-only badge and the native read-only lock on
+    // instead of being hidden.
+    activateTab("compose");
     await waitFor(() => expect(screen.getByTestId("compose-editor")).toBeInTheDocument());
     await waitFor(() => expect(screen.getByTestId("compose-readonly")).toBeInTheDocument());
     expect(screen.getByTestId("compose-save")).toBeDisabled();
@@ -114,6 +127,9 @@ describe("StackDetail", () => {
       urls.push(url);
       if (url.includes("/compose")) {
         return { ok: true, status: 200, statusText: "OK", json: async () => ({ name: "web", file: "docker-compose.yml", content: "services: {}\n", source: "adopted" }) };
+      }
+      if (url.includes("/services") && !url.includes("/services/")) {
+        return { ok: true, status: 200, statusText: "OK", json: async () => ({ services: [] }) };
       }
       if (url.includes("/stats")) {
         return { ok: true, status: 200, statusText: "OK", json: async () => ({ stats: [] }) };
@@ -135,14 +151,20 @@ describe("StackDetail", () => {
     );
     await waitFor(() => expect(screen.getByTestId("detail-name")).toHaveTextContent("web"));
     expect(screen.getByTestId("detail-host")).toHaveTextContent("test-p1");
-    expect(screen.getByTestId("service-tab-app")).toBeInTheDocument();
-    expect(screen.getByTestId("service-tab-cache")).toBeInTheDocument();
-    expect(screen.getAllByTestId("service-tools")).toHaveLength(1);
+    // Services tab (default): the services table + tools
+    // for the selected service.
+    expect(screen.getByTestId("tab-services")).toBeInTheDocument();
+    expect(screen.getByTestId("tab-compose")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByTestId("services-empty")).toBeInTheDocument());
+    // Compose tab: the editor.
+    activateTab("compose");
+    await waitFor(() => expect(screen.getByTestId("compose-editor")).toBeInTheDocument());
+    activateTab("services");
+    // Remote calls go through the mesh proxy (compose +
+    // stats on both tabs).
     await waitFor(() => expect(urls.some((u) => u.includes("/peer/mesh/stacks/web/compose?peer="))).toBe(true));
     await waitFor(() => expect(urls.some((u) => u.includes("/peer/mesh/stacks/web/stats?peer="))).toBe(true));
-    await waitFor(() => expect(screen.getByTestId("compose-editor")).toBeInTheDocument());
-    fireEvent.click(screen.getByTestId("tool-logs-btn"));
-    await waitFor(() => expect(urls.some((u) => u.includes("/peer/mesh/stacks/web/services/app/logs"))).toBe(true));
+    await waitFor(() => expect(urls.some((u) => u.includes("/peer/mesh/stacks/web/services?peer="))).toBe(true));
     unmount();
   });
 });

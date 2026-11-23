@@ -322,6 +322,78 @@ const Document = `{
         }
       }
     },
+    "/stacks/{name}/services": {
+      "get": {
+        "operationId": "getStackServices",
+        "summary": "All services of a stack with Docker-level facts (ADR 0023)",
+        "parameters": [{ "$ref": "#/components/parameters/StackName" }],
+        "responses": {
+          "200": { "description": "Service details", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ServiceDetails" } } } },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "502": { "$ref": "#/components/responses/UpstreamError" }
+        }
+      }
+    },
+    "/stacks/{name}/services/{svc}/inspect": {
+      "get": {
+        "operationId": "getServiceInspect",
+        "summary": "One service's Docker-level facts (ADR 0023)",
+        "parameters": [
+          { "$ref": "#/components/parameters/StackName" },
+          { "$ref": "#/components/parameters/ServiceName" }
+        ],
+        "responses": {
+          "200": { "description": "Service detail", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ServiceDetail" } } } },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "502": { "$ref": "#/components/responses/UpstreamError" }
+        }
+      }
+    },
+    "/stacks/{name}/services/{svc}/start": {
+      "post": {
+        "operationId": "startService",
+        "summary": "Start a service's container (ADR 0023)",
+        "parameters": [
+          { "$ref": "#/components/parameters/StackName" },
+          { "$ref": "#/components/parameters/ServiceName" }
+        ],
+        "responses": {
+          "200": { "description": "Action result", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ServiceAction" } } } },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "502": { "$ref": "#/components/responses/UpstreamError" }
+        }
+      }
+    },
+    "/stacks/{name}/services/{svc}/stop": {
+      "post": {
+        "operationId": "stopService",
+        "summary": "Stop a service's container (ADR 0023)",
+        "parameters": [
+          { "$ref": "#/components/parameters/StackName" },
+          { "$ref": "#/components/parameters/ServiceName" }
+        ],
+        "responses": {
+          "200": { "description": "Action result", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ServiceAction" } } } },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "502": { "$ref": "#/components/responses/UpstreamError" }
+        }
+      }
+    },
+    "/stacks/{name}/services/{svc}/restart": {
+      "post": {
+        "operationId": "restartService",
+        "summary": "Restart a service's container (ADR 0023)",
+        "parameters": [
+          { "$ref": "#/components/parameters/StackName" },
+          { "$ref": "#/components/parameters/ServiceName" }
+        ],
+        "responses": {
+          "200": { "description": "Action result", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ServiceAction" } } } },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "502": { "$ref": "#/components/responses/UpstreamError" }
+        }
+      }
+    },
     "/stacks/{name}/services/{svc}/logs": {
       "get": {
         "operationId": "getServiceLogs",
@@ -1095,6 +1167,60 @@ const Document = `{
           "exit_code": { "type": "integer" },
           "output": { "type": "string" },
           "truncated": { "type": "boolean" }
+        }
+      },
+      "ServicePort": {
+        "type": "object",
+        "required": ["container"],
+        "properties": {
+          "container": { "type": "integer" },
+          "host": { "type": "string" },
+          "proto": { "type": "string" }
+        }
+      },
+      "ServiceMount": {
+        "type": "object",
+        "required": ["type", "source", "destination"],
+        "properties": {
+          "type": { "type": "string" },
+          "source": { "type": "string" },
+          "destination": { "type": "string" }
+        }
+      },
+      "ServiceDetail": {
+        "type": "object",
+        "required": ["name", "container", "image", "state", "has_healthcheck"],
+        "properties": {
+          "name": { "type": "string" },
+          "container": { "type": "string" },
+          "image": { "type": "string" },
+          "image_id": { "type": "string" },
+          "state": { "type": "string" },
+          "health": { "type": "string" },
+          "has_healthcheck": { "type": "boolean" },
+          "started_at": { "type": "string" },
+          "exit_code": { "type": "integer" },
+          "restart_policy": { "type": "string" },
+          "network_mode": { "type": "string" },
+          "ports": { "type": "array", "items": { "$ref": "#/components/schemas/ServicePort" } },
+          "mounts": { "type": "array", "items": { "$ref": "#/components/schemas/ServiceMount" } }
+        }
+      },
+      "ServiceDetails": {
+        "type": "object",
+        "required": ["services"],
+        "properties": {
+          "services": { "type": "array", "items": { "$ref": "#/components/schemas/ServiceDetail" } }
+        }
+      },
+      "ServiceAction": {
+        "type": "object",
+        "required": ["service", "action", "ok"],
+        "properties": {
+          "service": { "type": "string" },
+          "action": { "type": "string" },
+          "ok": { "type": "boolean" },
+          "detail": { "type": "string" }
         }
       },
       "OnboardRequest": {
