@@ -1,12 +1,16 @@
-import { useCallback, useState } from "react";
-import { AlertTriangle, Check, Loader2, Boxes, Trash2, X } from "lucide-react";
+import { useCallback, useMemo, useState } from "react";
+import { AlertTriangle, Check, Loader2, Boxes, ChevronRight, Trash2, X } from "lucide-react";
 import { api } from "../api/client";
-import type { PeerMesh, PeerMeshPeer, RemoveResponse } from "../api/types";
+import type { PeerMesh, PeerMeshPeer, PeerMeshSelf, PeerStatsSample, RemoveResponse } from "../api/types";
 import { useLiveTopic } from "../hooks/useLiveTopic";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../components/ui/card";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "../components/ui/tabs";
 import { OnboardHost } from "../components/OnboardHost";
+import { Sparkline } from "./Sparkline";
+import { CpuChart, DiskChart, LoadChart, MemChart, NetChart } from "./statsCharts";
+import { fmtBytes, fmtPct, fmtUptime, healthOf, pctClass, rates } from "./statsfmt";
 
 function fmtTs(ts?: string): string {
   if (!ts) return "—";
@@ -14,24 +18,140 @@ function fmtTs(ts?: string): string {
   return Number.isNaN(d.getTime()) ? ts : d.toLocaleString();
 }
 
-function PeerRow({ peer }: { peer: PeerMeshPeer }) {
+/** One traffic-light stat cell: label, value, sparkline. */
+function StatCell({
+  label,
+  value,
+  values,
+  max,
+  testId,
+}: {
+  label: string;
+  value: string;
+  values: number[];
+  max?: number;
+  testId: string;
+}) {
+  return (
+    <div className="flex min-w-28 flex-1 flex-col gap-0.5 rounded-md border border-border/60 px-2 py-1.5" data-testid={testId}>
+      <span className="text-[11px] uppercase tracking-wide text-muted-foreground">{label}</span>
+      <span className="flex items-center justify-between gap-2">
+        <span className="text-sm font-medium tabular-nums" data-testid={`${testId}-value`}>
+          {value}
+        </span>
+        <Sparkline values={values} max={max} />
+      </span>
+    </div>
+  );
+}
+
+/** Rows for the Peers list. Self gets its stats from the
+ *  reporting peer's own /peer/stats (passed as `selfStats`);
+ *  remote peers carry `stats` + `stats_history` on the wire
+ *  (ADR 0018/0019). Click → detail (parent state). */
+type RowModel = {
+  key: string;
+  kind: "self" | "peer" | "offline";
+  title: string;
+  subtitle: string;
+  badge?: string;
+  latest?: PeerStatsSample;
+  history: PeerStatsSample[];
+  reachable: boolean;
+  error?: string;
+  raw: PeerMeshPeer | PeerMeshSelf;
+};
+
+function buildRows(mesh: PeerMesh, selfStats: PeerStatsSample | null, selfHist: PeerStatsSample[]): RowModel[] {
+  const rows: RowModel[] = [
+    {
+      key: "self",
+      kind: "self",
+      title: mesh.self.peer_id.slice(0, 12) + "…",
+      subtitle: "this peer",
+      badge: "this peer",
+      latest: selfStats ?? undefined,
+      history: selfHist,
+      reachable: true,
+      raw: mesh.self,
+    },
+  ];
+  for (const p of mesh.peers) {
+    rows.push({
+      key: p.url,
+      kind: p.reachable ? "peer" : "offline",
+      title: p.peer_id ? p.peer_id.slice(0, 12) + "…" : p.url,
+      subtitle: p.url,
+      latest: p.stats,
+      history: p.stats_history ?? [],
+      reachable: p.reachable,
+      error: p.error,
+      raw: p,
+    });
+  }
+  return rows;
+}
+
+function StatCells({ row }: { row: RowModel }) {
+  const h = row.history;
+  const latest = row.latest;
+  const r = rates(h);
+  const cpu = latest?.cpu_percent ?? null;
+  const memPct = latest ? fmtPct(latest.mem_used_bytes, latest.mem_total_bytes) : null;
+  const diskPct = latest ? fmtPct(latest.disk_used_bytes, latest.disk_total_bytes) : null;
+  const fmt = (n: number | null, suffix = "%") => (n === null ? "—" : `${n.toFixed(0)}${suffix}`);
+  return (
+    <div className="grid w-full gap-2 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-6" data-testid="peer-stats">
+      <StatCell label="CPU" value={fmt(cpu)} values={h.map((s) => s.cpu_percent)} max={100} testId="stat-cpu" />
+      <StatCell label="Mem" value={latest ? `${fmt(memPct)} · ${fmtBytes(latest.mem_used_bytes)}` : "—"} values={h.map((s) => fmtPct(s.mem_used_bytes, s.mem_total_bytes) ?? 0)} max={100} testId="stat-mem" />
+      <StatCell label="Disk" value={latest ? `${fmt(diskPct)} · ${fmtBytes(latest.disk_used_bytes)}` : "—"} values={h.map((s) => fmtPct(s.disk_used_bytes, s.disk_total_bytes) ?? 0)} max={100} testId="stat-disk" />
+      <StatCell label="Net ↓" value={r.rx} values={h.map((s) => s.net_rx_bytes)} testId="stat-rx" />
+      <StatCell label="Net ↑" value={r.tx} values={h.map((s) => s.net_tx_bytes)} testId="stat-tx" />
+      <StatCell label="Load" value={latest ? latest.load1.toFixed(2) : "—"} values={h.map((s) => s.load1)} testId="stat-load" />
+    </div>
+  );
+// (net sparklines plot cumulative counters; a flat line is
+// honest — bytes/s is the rate shown beside them.)
+}
+
+function PeerRow({ row, selected, onSelect }: { row: RowModel; selected: boolean; onSelect: () => void }) {
+  const latest = row.latest;
+  const h = healthOf(latest?.cpu_percent);
   return (
     <li
       data-testid="peer-row"
-      data-kind={peer.reachable ? "peer" : "offline"}
-      className={`flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md border border-border p-3 ${peer.reachable ? "" : "opacity-70"}`}
+      data-kind={row.kind}
+      className={`rounded-md border p-3 ${row.kind === "self" ? "border-primary/30 bg-primary/5" : "border-border"} ${!row.reachable ? "opacity-70" : ""}`}
     >
-      <span className="font-mono text-sm">{peer.peer_id ? `${peer.peer_id.slice(0, 12)}…` : peer.url}</span>
-      <span className="text-sm text-muted-foreground">{peer.url}</span>
-      {peer.is_ui !== undefined && (
-        <Badge variant="secondary">{peer.is_ui ? "ui peer" : "peer"}</Badge>
-      )}
-      {peer.reachable ? (
-        <span className="text-sm text-muted-foreground">
-          reachable · {peer.version ?? "—"} · {peer.entries ?? 0} entries · last seen {fmtTs(peer.last_seen)}
-        </span>
-      ) : (
-        <span className="text-sm text-destructive">offline — {peer.error ?? "unreachable"}</span>
+      <button
+        type="button"
+        onClick={onSelect}
+        aria-expanded={selected}
+        data-testid="peer-row-open"
+        className="flex w-full flex-wrap items-center gap-x-3 gap-y-1 text-left"
+      >
+        <ChevronRight className={`size-4 shrink-0 text-muted-foreground transition-transform ${selected ? "rotate-90" : ""}`} />
+        <span
+          className="size-2 shrink-0 rounded-full"
+          style={{ background: row.reachable ? (h === "bad" ? "var(--destructive)" : h === "warn" ? "#f59e0b" : "#10b981") : "var(--muted-foreground)" }}
+          aria-hidden="true"
+        />
+        <span className="font-mono text-sm">{row.title}</span>
+        {row.badge && <Badge>this peer</Badge>}
+        <span className="text-sm text-muted-foreground">{row.subtitle}</span>
+        {row.reachable ? (
+          <span className="text-sm text-muted-foreground">
+            {latest?.hostname ? `${latest.hostname} · ` : ""}
+            {latest ? `${latest.containers} containers · up ${fmtUptime(latest.uptime_sec)}` : "no stats yet"}
+          </span>
+        ) : (
+          <span className="text-sm text-destructive">offline — {row.error ?? "unreachable"}</span>
+        )}
+      </button>
+      {row.reachable && (
+        <div className="mt-2 pl-7">
+          <StatCells row={row} />
+        </div>
       )}
     </li>
   );
@@ -287,15 +407,136 @@ export function MeshConfig() {
   );
 }
 
-/** Mesh → Peer List (5.2.2): the peer list is the mesh
- *  itself — self + one row per configured sync peer from
- *  `GET /peer/mesh` (ADR 0015). A dead peer is an offline
- *  row, never a page error (mesh independence). Onboarding
- *  is the "add a peer" action; removal + mesh config
- *  share the same page. Live topic: `stacks`. */
+/** Tabbed detail for one peer: connectivity, state, and
+ *  performance in one place. Tabs keep it uncrowded; the
+ *  framework's Tabs primitive owns the active state. */
+function PeerDetail({ row }: { row: RowModel }) {
+  const latest = row.latest;
+  const h = row.history;
+  const r = rates(h);
+  const raw = row.raw as PeerMeshPeer & Partial<PeerMeshSelf>;
+  const isSelf = row.kind === "self";
+
+  const facts: Array<[string, string]> = isSelf
+    ? [
+        ["Peer ID", (raw as PeerMeshSelf).peer_id],
+        ["Version", (raw as PeerMeshSelf).version],
+        ["Commit", (raw as PeerMeshSelf).commit],
+        ["Sync peers", String((raw as PeerMeshSelf).sync_peers?.length ?? 0)],
+      ]
+    : [
+        ["Peer ID", raw.peer_id ?? "—"],
+        ["URL", raw.url ?? "—"],
+        ["Version", raw.version ?? "—"],
+        ["Commit", raw.commit ?? "—"],
+        ["Probe", raw.probe_ms !== undefined ? `${raw.probe_ms} ms` : "—"],
+        ["Last seen", fmtTs(raw.last_seen)],
+        ["Manifest at", fmtTs(raw.generated_at)],
+        ["Error kind", raw.error_kind ?? "—"],
+      ];
+
+  return (
+    <div data-testid="peer-detail" className="mt-3 rounded-md border border-border bg-muted/20 p-3">
+      <Tabs defaultValue="performance">
+        <TabsList>
+          <TabsTrigger value="performance">Performance</TabsTrigger>
+          <TabsTrigger value="connectivity">Connectivity</TabsTrigger>
+          <TabsTrigger value="state">State</TabsTrigger>
+        </TabsList>
+
+        <TabsContent value="performance">
+          <div className="grid gap-3 lg:grid-cols-2">
+            <CpuChart history={h} />
+            <MemChart history={h} />
+            <DiskChart history={h} />
+            <NetChart history={h} />
+            <LoadChart history={h} />
+            <div className="rounded-md border p-3 text-sm" data-testid="detail-numbers">
+              <p className="mb-2 text-xs font-medium text-muted-foreground">Now</p>
+              <dl className="grid grid-cols-2 gap-x-4 gap-y-1 tabular-nums">
+                <dt className="text-muted-foreground">CPU</dt>
+                <dd className={pctClass(latest?.cpu_percent)}>{latest ? `${latest.cpu_percent.toFixed(1)}%` : "—"}</dd>
+                <dt className="text-muted-foreground">Mem</dt>
+                <dd>{latest ? `${fmtBytes(latest.mem_used_bytes)} / ${fmtBytes(latest.mem_total_bytes)}` : "—"}</dd>
+                <dt className="text-muted-foreground">Disk</dt>
+                <dd>{latest ? `${fmtBytes(latest.disk_used_bytes)} / ${fmtBytes(latest.disk_total_bytes)}` : "—"}</dd>
+                <dt className="text-muted-foreground">Net ↓ / ↑</dt>
+                <dd>{r.rx} / {r.tx}</dd>
+                <dt className="text-muted-foreground">Disk R / W</dt>
+                <dd>{r.rd} / {r.wr}</dd>
+                <dt className="text-muted-foreground">Containers</dt>
+                <dd>{latest?.containers ?? "—"}</dd>
+                <dt className="text-muted-foreground">Uptime</dt>
+                <dd>{fmtUptime(latest?.uptime_sec)}</dd>
+                <dt className="text-muted-foreground">Docker</dt>
+                <dd className={latest?.docker_ok === false ? "text-destructive" : ""}>{latest ? (latest.docker_ok ? "ok" : "unreachable") : "—"}</dd>
+              </dl>
+            </div>
+          </div>
+        </TabsContent>
+
+        <TabsContent value="connectivity">
+          <dl className="grid gap-x-6 gap-y-1 text-sm sm:grid-cols-2" data-testid="detail-facts">
+            {facts.map(([k, v]) => (
+              <div key={k} className="flex justify-between gap-4 border-b border-border/50 py-1">
+                <dt className="text-muted-foreground">{k}</dt>
+                <dd className="font-mono text-xs">{v}</dd>
+              </div>
+            ))}
+          </dl>
+          <p className="mt-3 text-xs text-muted-foreground">
+            {isSelf
+              ? "This peer serves its own stored history; no probe needed."
+              : "Stats and identity are read from the mesh — this peer's own stored data, forwarded by the reporting peer (ADR 0019). A dead peer degrades to its offline row, never the page."}
+          </p>
+        </TabsContent>
+
+        <TabsContent value="state">
+          {isSelf ? (
+            <p className="text-sm text-muted-foreground" data-testid="detail-state-self">
+              State stacks live on this peer — open <strong>Stacks</strong> in the sidebar for the adopted list.
+            </p>
+          ) : (
+            <dl className="grid gap-x-6 gap-y-1 text-sm sm:grid-cols-2" data-testid="detail-state">
+              <div className="flex justify-between gap-4 border-b border-border/50 py-1">
+                <dt className="text-muted-foreground">Manifest entries</dt>
+                <dd className="tabular-nums">{(raw as PeerMeshPeer).entries ?? 0}</dd>
+              </div>
+              <div className="flex justify-between gap-4 border-b border-border/50 py-1">
+                <dt className="text-muted-foreground">State bytes</dt>
+                <dd className="tabular-nums">{fmtBytes((raw as PeerMeshPeer).entries_total_bytes ?? 0)}</dd>
+              </div>
+              <div className="flex justify-between gap-4 border-b border-border/50 py-1">
+                <dt className="text-muted-foreground">Sync peers known</dt>
+                <dd className="tabular-nums">{(raw as PeerMeshPeer).sync_peers?.length ?? 0}</dd>
+              </div>
+              <div className="flex justify-between gap-4 border-b border-border/50 py-1">
+                <dt className="text-muted-foreground">Role</dt>
+                <dd>{(raw as PeerMeshPeer).is_ui ? "ui peer" : "peer"}</dd>
+              </div>
+            </dl>
+          )}
+        </TabsContent>
+      </Tabs>
+    </div>
+  );
+}
+
+/** Mesh → Peers (5.2.2, merged performance, session 051):
+ *  self + one row per configured sync peer from
+ *  `GET /peer/mesh` (ADR 0015), each with live traffic-light
+ *  stat cells + sparklines from stored history (ADR 0019).
+ *  Click a row → tabbed detail. A dead peer is an offline
+ *  row, never a page error (mesh independence). Live topics:
+ *  `stacks` (mesh freshness) + `peerstats` (self ticks). */
 export function PeerList() {
   const [mesh, setMesh] = useState<PeerMesh | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [selfStats, setSelfStats] = useState<{ latest: PeerStatsSample | null; history: PeerStatsSample[] }>({
+    latest: null,
+    history: [],
+  });
+  const [selected, setSelected] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -307,8 +548,24 @@ export function PeerList() {
     }
   }, []);
 
+  const loadSelfStats = useCallback(async () => {
+    try {
+      const res = await api.peerStatsRange();
+      setSelfStats({ latest: res.latest ?? null, history: res.history ?? [] });
+    } catch {
+      // Self stats failure must not break the mesh list —
+      // rows render latest-only / "no stats yet".
+    }
+  }, []);
+
   useLiveTopic("stacks", load);
+  useLiveTopic("peerstats", loadSelfStats, { safetyNetMs: 15_000 });
   const [showActions, setShowActions] = useState(false);
+
+  const rows = useMemo(
+    () => (mesh ? buildRows(mesh, selfStats.latest, selfStats.history) : []),
+    [mesh, selfStats],
+  );
 
   if (mesh === null && error === null) {
     return (
@@ -338,7 +595,7 @@ export function PeerList() {
     <div data-testid="peer-list" className="space-y-4">
       <div className="flex flex-wrap items-center gap-3">
         <h2 className="flex items-center gap-2 text-lg font-semibold">
-          <Boxes className="size-5" /> Peer List
+          <Boxes className="size-5" /> Peers
         </h2>
         <Badge variant="secondary" data-testid="peer-count">
           {1 + mesh.peers.length} peer{mesh.peers.length === 0 ? "" : "s"}
@@ -348,31 +605,31 @@ export function PeerList() {
         </Button>
       </div>
       <CardDescription>
-        Every peer in the mesh — UI peers and normal peers. Data flows peer→UI through the mesh itself; a peer that
-        is down degrades its own row to “offline”, never the page.
+        Every peer in the mesh with live CPU / mem / disk / IO — sampled and stored on each peer, read through the mesh.
+        Click a peer for connectivity, state, and full history charts. A down peer degrades its own row to “offline”,
+        never the page.
       </CardDescription>
 
       <Card>
         <CardHeader>
           <CardTitle>Peers</CardTitle>
           <CardDescription>
-            This peer (self) plus one row per configured sync peer, live from <code className="font-mono">GET /peer/mesh</code>.
+            This peer (self) plus one row per configured sync peer, live from <code className="font-mono">GET /peer/mesh</code> with stored history from
+            each peer (ADR 0019).
           </CardDescription>
         </CardHeader>
         <CardContent>
           <ul className="grid gap-2">
-            <li data-testid="peer-row" data-kind="self" className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md border border-primary/30 bg-primary/5 p-3">
-              <span className="font-mono text-sm">{mesh.self.peer_id.slice(0, 12)}…</span>
-              <Badge>this peer</Badge>
-              <span className="text-sm text-muted-foreground">
-                {mesh.self.version} · {mesh.self.commit} · syncs from {mesh.self.sync_peers.length} configured peer
-                {mesh.self.sync_peers.length === 1 ? "" : "s"}
-              </span>
-            </li>
-            {mesh.peers.map((p) => (
-              <PeerRow key={p.url} peer={p} />
+            {rows.map((row) => (
+              <PeerRow
+                key={row.key}
+                row={row}
+                selected={selected === row.key}
+                onSelect={() => setSelected((cur) => (cur === row.key ? null : row.key))}
+              />
             ))}
           </ul>
+          {selected && rows.find((r) => r.key === selected) && <PeerDetail row={rows.find((r) => r.key === selected)!} />}
           {singlePeer && (
             <p data-testid="peer-single" className="mt-3 text-sm text-muted-foreground">
               Only this peer — add a peer to form a mesh. Peers join via SSH onboarding below or by setting{" "}

@@ -1,6 +1,8 @@
 import { render, screen, waitFor, fireEvent } from "@testing-library/react";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import App from "./App";
+import { Placeholder } from "./nav/Placeholder";
+import { Boxes } from "lucide-react";
 
 const STACKS = {
   stacks: [
@@ -163,14 +165,11 @@ describe("App", () => {
   });
 
   it("shows a skeleton placeholder for unwired leaves", async () => {
-    mockFetch((url) => (url.includes("/stacks") ? STACKS : PEER));
-    const { unmount } = render(<App />);
-    await waitFor(() => expect(screen.getByTestId("stack-card")).toBeInTheDocument());
-    fireEvent.click(screen.getByTestId("nav-toggle-mesh"));
-    fireEvent.click(screen.getByTestId("nav-leaf-mesh-performance"));
+    // Every leaf is wired in v0.1.0; render a leaf component
+    // directly to cover the Placeholder fallback itself.
+    const { unmount } = render(<Placeholder leaf={{ id: "future-leaf", label: "Future", icon: Boxes, hint: "Per-peer CPU (future)" }} />);
     await waitFor(() => expect(screen.getByTestId("placeholder-page")).toBeInTheDocument());
     expect(screen.getByTestId("placeholder-hint")).toHaveTextContent("Per-peer CPU");
-    expect(screen.queryByTestId("stack-card")).toBeNull();
     unmount();
   });
 

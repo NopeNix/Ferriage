@@ -798,7 +798,7 @@ export function MeshMap() {
       {singlePeer && (
         <Card data-testid="mesh-single">
           <CardContent className="pt-6 text-sm text-muted-foreground">
-            Only this peer — add a peer to form a mesh. Peers join via SSH onboarding (Peer List) or by setting{" "}
+            Only this peer — add a peer to form a mesh. Peers join via SSH onboarding (Peers) or by setting{" "}
             <code className="font-mono">FERRIAGE_PEER</code> on the peer.
           </CardContent>
         </Card>

@@ -5,6 +5,7 @@ const peerMeshMock = vi.fn();
 const peerConfigMock = vi.fn();
 const setPeerConfigMock = vi.fn();
 const removeHostMock = vi.fn();
+const peerStatsRangeMock = vi.fn();
 
 vi.mock("../api/client", () => ({
   api: {
@@ -12,11 +13,35 @@ vi.mock("../api/client", () => ({
     peerConfig: () => peerConfigMock(),
     setPeerConfig: (peers: string[]) => setPeerConfigMock(peers),
     removeHost: (req: unknown) => removeHostMock(req),
+    peerStatsRange: () => peerStatsRangeMock(),
     onboardHost: () => Promise.resolve({ steps: [] }),
   },
 }));
 
 import { PeerList } from "./PeerList";
+
+/** Realistic stats sample + history for sparklines. */
+function mkStats(i: number, cpu: number) {
+  return {
+    ts: new Date(Date.now() - (10 - i) * 5000).toISOString(),
+    cpu_percent: cpu,
+    mem_used_bytes: 2_000_000_000,
+    mem_total_bytes: 8_000_000_000,
+    disk_used_bytes: 50_000_000_000,
+    disk_total_bytes: 100_000_000_000,
+    net_rx_bytes: 1_000_000 + i * 100_000,
+    net_tx_bytes: 500_000 + i * 50_000,
+    disk_read_bytes: 2_000_000 + i * 10_000,
+    disk_write_bytes: 1_000_000 + i * 10_000,
+    containers: 4,
+    load1: 0.5,
+    uptime_sec: 3600,
+    docker_ok: true,
+    hostname: "nbg-edge-01",
+  };
+}
+
+const HIST = Array.from({ length: 10 }, (_, i) => mkStats(i, 20 + i * 4));
 
 const SELF = {
   self: { peer_id: "selfpeer1234567890abcdef", version: "v0.1.0", commit: "abc123", sync_peers: ["http://peer-b:8080", "http://peer-c:8080"] },
@@ -32,6 +57,9 @@ const SELF = {
       generated_at: new Date().toISOString(),
       last_seen: new Date().toISOString(),
       is_ui: false,
+      probe_ms: 12,
+      stats: HIST[HIST.length - 1],
+      stats_history: HIST,
     },
     { url: "http://peer-c:8080", reachable: false, error: "dial tcp: connection refused" },
   ],
@@ -48,8 +76,10 @@ describe("PeerList", () => {
     peerConfigMock.mockReset();
     setPeerConfigMock.mockReset();
     removeHostMock.mockReset();
+    peerStatsRangeMock.mockReset();
     peerConfigMock.mockResolvedValue({ sync_peers: [], source: "env" });
     setPeerConfigMock.mockResolvedValue({ sync_peers: [], source: "file" });
+    peerStatsRangeMock.mockResolvedValue({ latest: HIST[HIST.length - 1], history: HIST });
   });
 
   it("renders self + reachable + offline rows", async () => {
@@ -61,10 +91,61 @@ describe("PeerList", () => {
     expect(rows[0]).toHaveAttribute("data-kind", "self");
     expect(rows[0]).toHaveTextContent("this peer");
     expect(rows[1]).toHaveAttribute("data-kind", "peer");
-    expect(rows[1]).toHaveTextContent("reachable");
+    expect(rows[1]).toHaveTextContent("nbg-edge-01");
     expect(rows[2]).toHaveAttribute("data-kind", "offline");
     expect(rows[2]).toHaveTextContent("offline");
     expect(screen.getByTestId("peer-count")).toHaveTextContent("3 peers");
+  });
+
+  it("renders live stat cells + sparklines from stored history", async () => {
+    peerMeshMock.mockResolvedValue(SELF);
+    render(<PeerList />);
+    await waitFor(() => expect(screen.getByTestId("peer-list")).toBeInTheDocument());
+    // Reachable peer row: 6 stat cells, each with a value + sparkline.
+    const stats = screen.getAllByTestId("peer-stats");
+    expect(stats.length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByTestId("stat-cpu").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByTestId("sparkline").length).toBeGreaterThanOrEqual(6);
+    // CPU at last sample = 20 + 9*4 = 56% (green, under 70).
+    const cpuValues = screen.getAllByTestId("stat-cpu-value");
+    expect(cpuValues[0]).toHaveTextContent("56%");
+    // Offline row has no stat cells.
+    const offlineRow = screen.getAllByTestId("peer-row")[2];
+    expect(offlineRow.querySelector('[data-testid="peer-stats"]')).toBeNull();
+  });
+
+  it("opens a tabbed detail on row click", async () => {
+    peerMeshMock.mockResolvedValue(SELF);
+    render(<PeerList />);
+    await waitFor(() => expect(screen.getByTestId("peer-list")).toBeInTheDocument());
+    expect(screen.queryByTestId("peer-detail")).toBeNull();
+    const openButtons = screen.getAllByTestId("peer-row-open");
+    fireEvent.click(openButtons[1]); // peer-b
+    await waitFor(() => expect(screen.getByTestId("peer-detail")).toBeInTheDocument());
+    // Performance tab is default: charts + now-numbers.
+    expect(screen.getByTestId("chart-cpu")).toBeInTheDocument();
+    expect(screen.getByTestId("detail-numbers")).toHaveTextContent("56.0%");
+    // Switch tabs (Radix Tabs in jsdom need a keyboard event —
+    // fireEvent.click alone doesn't activate, session 031).
+    fireEvent.keyDown(screen.getByRole("tab", { name: "Performance" }), { key: "ArrowRight", code: "ArrowRight" });
+    fireEvent.click(screen.getByRole("tab", { name: "Connectivity" }));
+    await waitFor(() => expect(screen.getByTestId("detail-facts")).toBeInTheDocument());
+    expect(screen.getByTestId("detail-facts")).toHaveTextContent("12 ms");
+    fireEvent.keyDown(screen.getByRole("tab", { name: "Connectivity" }), { key: "ArrowRight", code: "ArrowRight" });
+    fireEvent.click(screen.getByRole("tab", { name: "State" }));
+    await waitFor(() => expect(screen.getByTestId("detail-state")).toBeInTheDocument());
+    expect(screen.getByTestId("detail-state")).toHaveTextContent("4");
+  });
+
+  it("renders honest empty states without history", async () => {
+    peerMeshMock.mockResolvedValue(SINGLE);
+    peerStatsRangeMock.mockResolvedValue({ latest: null, history: [] });
+    render(<PeerList />);
+    await waitFor(() => expect(screen.getByTestId("peer-list")).toBeInTheDocument());
+    expect(screen.getByTestId("stat-cpu-value")).toHaveTextContent("—");
+    fireEvent.click(screen.getByTestId("peer-row-open"));
+    await waitFor(() => expect(screen.getByTestId("peer-detail")).toBeInTheDocument());
+    expect(screen.getByTestId("chart-cpu")).toHaveTextContent("collecting");
   });
 
   it("shows the single-peer empty state", async () => {

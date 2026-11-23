@@ -23,6 +23,9 @@ export const DEFAULT_LEAF = "stacks-list";
  *  default page. */
 export const LEAF_ALIASES: Record<string, string> = {
   "mesh-status": "mesh-map",
+  // Session 051: Peer List → Peers (same leaf id, renamed
+  // label); the old placeholder leaf that was removed.
+  "mesh-performance": "mesh-peers",
 };
 
 function resolveLeaf(id: string): string | null {

@@ -2,7 +2,6 @@ import {
   Boxes,
   CircleDot,
   Container,
-  Gauge,
   History,
   Layers,
   ListTree,
@@ -50,8 +49,7 @@ export const NAV: NavSection[] = [
     icon: Network,
     children: [
       { id: "mesh-map", label: "Mesh Map", icon: Workflow, hint: "Visual peer graph: nodes, links, sync freshness, per-peer tolerance (ADR 0012).", wired: true },
-      { id: "mesh-peers", label: "Peer List", icon: Boxes, hint: "All peers (UI and normal): add via SSH onboarding, inspect, remove. Backed by GET /peer/mesh + GET/PUT /peer/config (ADR 0016).", wired: true },
-      { id: "mesh-performance", label: "Peer Performance", icon: Gauge, hint: "Per-peer CPU / mem / disk / IO / container stats, sampled on the peer (GET /peer/stats)." },
+      { id: "mesh-peers", label: "Peers", icon: Boxes, hint: "All peers (UI and normal) with live CPU / mem / disk / IO sparklines, sampled on the peer (GET /peer/mesh + GET /peer/stats, ADR 0019). Click a peer for connectivity, stacks, and history.", wired: true },
     ],
   },
   {
