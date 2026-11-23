@@ -47,6 +47,16 @@ var tools = []tool{
 		},
 	},
 	{
+		Name:        "list_mesh_stacks",
+		Description: "List adopted Compose stacks across the whole mesh (ADR 0021): the reporting peer's own stacks plus one row per configured sync peer. A dead peer degrades to a reachable:false row, never an error.",
+		ReadOnly:    true,
+		Properties:  map[string]any{},
+		Required:    nil,
+		build: func(args map[string]any) (string, string, []byte, error) {
+			return "GET", "/peer/mesh/stacks", nil, nil
+		},
+	},
+	{
 		Name:        "get_peer",
 		Description: "Peer identity: id, version, commit. Confirms which node an agent is driving (peers are not clients).",
 		ReadOnly:    true,

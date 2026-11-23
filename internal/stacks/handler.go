@@ -79,6 +79,37 @@ func NewHandlerWithLister(l Lister, stateDir string) http.Handler {
 	})
 }
 
+// LocalStacks lists this peer's adopted stacks through
+// the default Docker-label lister, with origin computed
+// against stateDir (same mapping as GET /stacks). The
+// mesh stacks aggregate (ADR 0021) serves its self row
+// through this so self never needs an HTTP round-trip.
+func LocalStacks(stateDir string) func() []api.Stack {
+	return func() []api.Stack {
+		stacks, err := defaultLister{}.List(context.Background())
+		if err != nil {
+			return []api.Stack{}
+		}
+		origins := map[string]string{}
+		if stateDir != "" {
+			if d, err := state.New(stateDir); err == nil {
+				for _, s := range stacks {
+					origins[s.Name] = d.Origin(s.Name)
+				}
+			}
+		}
+		out := make([]api.Stack, 0, len(stacks))
+		for _, s := range stacks {
+			origin := origins[s.Name]
+			if origin == "" {
+				origin = state.OriginAdopted
+			}
+			out = append(out, toAPIStack(s, origin))
+		}
+		return out
+	}
+}
+
 func writeError(w http.ResponseWriter, err error) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusBadGateway)

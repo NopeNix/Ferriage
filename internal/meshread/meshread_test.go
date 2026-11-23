@@ -37,6 +37,8 @@ type fakePeer struct {
 	hostname  string   // reported via /peer/stats (mesh graph labels)
 	uptime    float64
 	statsErr  error
+	stacks    []api.Stack // reported via /stacks (ADR 0021)
+	stacksErr error
 }
 
 func (f *fakeFetcher) record(base string) {
@@ -114,6 +116,19 @@ func (f *fakeFetcher) GetMesh(ctx context.Context, base string, depth int) (*api
 		peers = []api.PeerMeshPeer{}
 	}
 	return &api.PeerMeshResponse{Self: self, Peers: peers}, nil
+}
+
+// GetStacks mimics a peer's /stacks (ADR 0021).
+func (f *fakeFetcher) GetStacks(ctx context.Context, base string) (*api.StacksResponse, error) {
+	f.record(base + "/stacks")
+	p := f.peers[base]
+	if p == nil {
+		return nil, fmt.Errorf("stacks %s: connection refused", base)
+	}
+	if p.stacksErr != nil {
+		return nil, p.stacksErr
+	}
+	return &api.StacksResponse{Stacks: p.stacks}, nil
 }
 
 func (f *fakeFetcher) GetManifest(ctx context.Context, base string) (*manifest, error) {
@@ -558,5 +573,100 @@ func TestRangeHandlerDeadPeerIs502(t *testing.T) {
 	}
 	if !strings.Contains(rec.Body.String(), "error_kind") {
 		t.Fatalf("502 must carry error_kind: %s", rec.Body.String())
+	}
+}
+
+func TestStacksHandlerAggregatesSelfAndPeers(t *testing.T) {
+	f := &fakeFetcher{peers: map[string]*fakePeer{
+		"http://b:8080": {peerID: "peer-b", hostname: "host-b", stacks: []api.Stack{
+			{Name: "web", Origin: "state", RunningCount: 2, ContainerCount: 2, Services: []api.Service{}},
+		}},
+	}}
+	agg := &Aggregator{Self: Self{PeerID: "peer-a"}, Peers: []string{"http://b:8080"}, Fetch: f, SelfURL: "http://a:8080"}
+	h := &StacksHandler{Aggregator: agg, Self: func() []api.Stack {
+		return []api.Stack{{Name: "db", Origin: "adopted", RunningCount: 1, ContainerCount: 1, Services: []api.Service{}}}
+	}}
+	mux := http.NewServeMux()
+	RegisterStacks(mux, agg, h.Self)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/peer/mesh/stacks", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("stacks: got %d want 200 (%s)", rec.Code, rec.Body.String())
+	}
+	var out api.PeerMeshStacksResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if out.Self.PeerID != "peer-a" || len(out.Self.Stacks) != 1 || out.Self.Stacks[0].Name != "db" {
+		t.Fatalf("self wrong: %+v", out.Self)
+	}
+	if len(out.Peers) != 1 || !out.Peers[0].Reachable || out.Peers[0].PeerID != "peer-b" || out.Peers[0].Hostname != "host-b" {
+		t.Fatalf("peer row wrong: %+v", out.Peers)
+	}
+	if len(out.Peers[0].Stacks) != 1 || out.Peers[0].Stacks[0].Name != "web" {
+		t.Fatalf("peer stacks wrong: %+v", out.Peers[0].Stacks)
+	}
+}
+
+func TestStacksHandlerDeadPeerDegradesRow(t *testing.T) {
+	f := &fakeFetcher{peers: map[string]*fakePeer{}}
+	agg := &Aggregator{Self: Self{PeerID: "peer-a"}, Peers: []string{"http://dead:8080"}, Fetch: f, SelfURL: "http://a:8080"}
+	h := &StacksHandler{Aggregator: agg}
+	mux := http.NewServeMux()
+	RegisterStacks(mux, agg, h.Self)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/peer/mesh/stacks", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("stacks: got %d want 200 (never 500)", rec.Code)
+	}
+	var out api.PeerMeshStacksResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(out.Peers) != 1 || out.Peers[0].Reachable {
+		t.Fatalf("dead peer should be an unreachable row: %+v", out.Peers)
+	}
+	if out.Peers[0].Error == "" {
+		t.Fatalf("dead peer row needs error: %+v", out.Peers[0])
+	}
+	if len(out.Self.Stacks) != 0 {
+		t.Fatalf("self stacks should be [] not null: %+v", out.Self.Stacks)
+	}
+}
+
+func TestStacksHandlerSinglePeerMesh(t *testing.T) {
+	agg := &Aggregator{Self: Self{PeerID: "peer-a"}, Peers: []string{}, Fetch: &fakeFetcher{peers: map[string]*fakePeer{}}, SelfURL: "http://a:8080"}
+	h := &StacksHandler{Aggregator: agg}
+	mux := http.NewServeMux()
+	RegisterStacks(mux, agg, h.Self)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/peer/mesh/stacks", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("stacks: got %d want 200", rec.Code)
+	}
+	var out api.PeerMeshStacksResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if out.Peers == nil || len(out.Peers) != 0 {
+		t.Fatalf("single-peer mesh should answer peers: []: %+v", out.Peers)
+	}
+}
+
+func TestStacksHandlerSelfSkippedNotProbed(t *testing.T) {
+	f := &fakeFetcher{peers: map[string]*fakePeer{}}
+	agg := &Aggregator{Self: Self{PeerID: "peer-a"}, Peers: []string{"http://a:8080"}, Fetch: f, SelfURL: "http://a:8080"}
+	h := &StacksHandler{Aggregator: agg}
+	mux := http.NewServeMux()
+	RegisterStacks(mux, agg, h.Self)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/peer/mesh/stacks", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("stacks: got %d want 200", rec.Code)
+	}
+	for _, p := range f.probed {
+		if strings.HasPrefix(p, "http://a:8080") {
+			t.Fatalf("self URL was probed: %v", f.probed)
+		}
 	}
 }

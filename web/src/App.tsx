@@ -2,8 +2,8 @@ import { useCallback, useEffect, useState } from "react";
 import { AlertTriangle } from "lucide-react";
 import { api } from "./api/client";
 import type { Peer, Stack } from "./api/types";
-import { StackCard } from "./components/StackCard";
 import { StackDetail } from "./components/StackDetail";
+import { StacksTable } from "./components/StacksTable";
 import { AuditLog } from "./components/AuditLog";
 import { AboutPage } from "./nav/AboutPage";
 import { DefaultsPage } from "./nav/DefaultsPage";
@@ -136,20 +136,7 @@ export default function App() {
             selected ? (
               <StackDetail stack={selected} onBack={() => setSelected(null)} onChanged={() => void load()} />
             ) : (
-              <>
-                <p className="mb-4 text-sm text-muted-foreground" data-testid="stack-count">
-                  {state.stacks.length} stack{state.stacks.length === 1 ? "" : "s"} adopted
-                </p>
-                {state.stacks.length === 0 ? (
-                  <p data-testid="empty">No stacks yet. Deploy one with the peer API or `docker compose up`.</p>
-                ) : (
-                  <div className="grid gap-4 md:grid-cols-2">
-                    {state.stacks.map((s) => (
-                      <StackCard key={s.name} stack={s} onOpen={() => setSelected(s)} />
-                    ))}
-                  </div>
-                )}
-              </>
+              <StacksTable onOpen={(s) => setSelected(s)} />
             )
           ) : activeLeaf === "mesh-peers" ? (
             <PeerList />

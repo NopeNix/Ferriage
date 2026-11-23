@@ -40,7 +40,7 @@ export const NAV: NavSection[] = [
     label: "Stacks",
     icon: Layers,
     children: [
-      { id: "stacks-list", label: "Stacks", icon: Container, hint: "StackCard grid — adopted vs state stacks. Status, logs, console, and settings are per stack: open a stack (StackDetail) for ServiceTools logs/console, StatsPanel, and ComposeEditor.", wired: true },
+      { id: "stacks-list", label: "Stacks", icon: Container, hint: "Mesh stacks table — every peer's adopted stacks with filters/sort (ADR 0021). Status, logs, console, and settings are per stack: open a stack (StackDetail) for ServiceTools logs/console, StatsPanel, and ComposeEditor.", wired: true },
     ],
   },
   {

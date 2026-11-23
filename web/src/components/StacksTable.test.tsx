@@ -1,0 +1,154 @@
+import { render, screen, waitFor, fireEvent } from "@testing-library/react";
+import { describe, it, expect, vi, beforeEach } from "vitest";
+
+const peerMeshStacksMock = vi.fn();
+
+vi.mock("../api/client", () => ({
+  api: {
+    peerMeshStacks: () => peerMeshStacksMock(),
+  },
+}));
+
+import { StacksTable, flattenMeshStacks } from "./StacksTable";
+
+const svc = (name: string, running: boolean, image = `${name}:1`) => ({
+  name,
+  container: `c-${name}`,
+  image,
+  state: running ? "running" : "exited",
+  running,
+});
+
+const MESH = {
+  self: {
+    peer_id: "self",
+    stacks: [
+      {
+        name: "db",
+        origin: "adopted",
+        services: [svc("pg", true), svc("cache", false)],
+        running_count: 1,
+        container_count: 2,
+      },
+    ],
+  },
+  peers: [
+    {
+      url: "http://peer-b:8080",
+      reachable: true,
+      peer_id: "peer-b",
+      hostname: "edge-01",
+      stacks: [
+        {
+          name: "web",
+          origin: "state",
+          services: [svc("app", true)],
+          running_count: 1,
+          container_count: 1,
+        },
+      ],
+    },
+    { url: "http://peer-c:8080", reachable: false, error: "dial tcp: connection refused" },
+  ],
+};
+
+describe("flattenMeshStacks", () => {
+  it("flattens self + one row per peer stack, skipping offline peers", () => {
+    const rows = flattenMeshStacks(MESH);
+    expect(rows.map((r) => `${r.key}:${r.host}`)).toEqual(["self:db:this peer", "http://peer-b:8080:web:edge-01"]);
+  });
+
+  it("keeps same-named stacks on different peers as separate rows", () => {
+    const mesh = {
+      self: { peer_id: "s", stacks: [{ name: "web", origin: "state", services: [], running_count: 0, container_count: 0 }] },
+      peers: [
+        {
+          url: "http://b:8080",
+          reachable: true,
+          hostname: "b-host",
+          stacks: [{ name: "web", origin: "state", services: [], running_count: 0, container_count: 0 }],
+        },
+      ],
+    };
+    expect(flattenMeshStacks(mesh)).toHaveLength(2);
+  });
+});
+
+describe("StacksTable", () => {
+  beforeEach(() => {
+    peerMeshStacksMock.mockReset();
+    peerMeshStacksMock.mockResolvedValue(MESH);
+  });
+
+  it("renders mesh rows with host labels and offline badge", async () => {
+    render(<StacksTable onOpen={vi.fn()} />);
+    await waitFor(() => expect(screen.getByTestId("stacks-rows")).toBeInTheDocument());
+    expect(screen.getByTestId("stack-count")).toHaveTextContent("2 stacks");
+    expect(screen.getByText("this peer")).toBeInTheDocument();
+    expect(screen.getByText("edge-01")).toBeInTheDocument();
+    expect(screen.getByTestId("stacks-offline")).toHaveTextContent("1 peer offline");
+  });
+
+  it("filters by text, origin and health chips", async () => {
+    render(<StacksTable onOpen={vi.fn()} />);
+    await waitFor(() => expect(screen.getByTestId("stacks-rows")).toBeInTheDocument());
+
+    fireEvent.change(screen.getByTestId("stacks-filter"), { target: { value: "edge-01" } });
+    expect(screen.getByTestId("stack-count")).toHaveTextContent("2 stacks");
+    expect(screen.getAllByTestId("stack-name")).toHaveLength(1);
+    expect(screen.getByTestId("stack-name")).toHaveTextContent("web");
+
+    fireEvent.change(screen.getByTestId("stacks-filter"), { target: { value: "" } });
+    fireEvent.click(screen.getByTestId("origin-adopted"));
+    expect(screen.getAllByTestId("stack-name")).toHaveLength(1);
+    expect(screen.getByTestId("stack-name")).toHaveTextContent("db");
+
+    fireEvent.click(screen.getByTestId("origin-all"));
+    fireEvent.click(screen.getByTestId("health-degraded"));
+    expect(screen.getAllByTestId("stack-name")).toHaveLength(1);
+    expect(screen.getByTestId("stack-name")).toHaveTextContent("db");
+
+    fireEvent.click(screen.getByTestId("health-healthy"));
+    expect(screen.getAllByTestId("stack-name")).toHaveLength(1);
+    expect(screen.getByTestId("stack-name")).toHaveTextContent("web");
+  });
+
+  it("sorts by health and name", async () => {
+    render(<StacksTable onOpen={vi.fn()} />);
+    await waitFor(() => expect(screen.getByTestId("stacks-rows")).toBeInTheDocument());
+
+    fireEvent.click(screen.getByTestId("sort-health"));
+    let names = screen.getAllByTestId("stack-name").map((n) => n.textContent);
+    expect(names).toEqual(["db", "web"]);
+
+    fireEvent.click(screen.getByTestId("sort-name"));
+    names = screen.getAllByTestId("stack-name").map((n) => n.textContent);
+    expect(names).toEqual(["db", "web"]);
+
+    fireEvent.click(screen.getByTestId("sort-name"));
+    names = screen.getAllByTestId("stack-name").map((n) => n.textContent);
+    expect(names).toEqual(["web", "db"]);
+  });
+
+  it("opens the detail on row click", async () => {
+    const onOpen = vi.fn();
+    render(<StacksTable onOpen={onOpen} />);
+    await waitFor(() => expect(screen.getByTestId("stacks-rows")).toBeInTheDocument());
+    fireEvent.click(screen.getAllByTestId("stack-name")[0]);
+    expect(onOpen).toHaveBeenCalledTimes(1);
+    expect(onOpen.mock.calls[0][0].name).toBe("db");
+  });
+
+  it("renders the empty state for a single empty peer", async () => {
+    peerMeshStacksMock.mockResolvedValue({ self: { peer_id: "s", stacks: [] }, peers: [] });
+    render(<StacksTable onOpen={vi.fn()} />);
+    await waitFor(() => expect(screen.getByTestId("empty")).toBeInTheDocument());
+  });
+
+  it("renders an error when the aggregate fails", async () => {
+    peerMeshStacksMock.mockRejectedValue(new Error("boom"));
+    render(<StacksTable onOpen={vi.fn()} />);
+    await waitFor(() => expect(screen.getByTestId("stacks-error")).toBeInTheDocument());
+    expect(screen.getByTestId("stacks-error")).toHaveTextContent("boom");
+  });
+});

@@ -5,7 +5,7 @@
 > `.openhands/memory/`. Read order: this file → memory index →
 > `AGENTS.md`.
 
-**Updated:** 2026-11-23, session 054 (presets + connectivity + ADR 0020)
+**Updated:** 2026-11-23, session 055 (mesh stacks table + ADR 0021)
 **Where the work is:** Phases 0–2 done. Phase 1 (milestone, 1.1–1.6):
 peer+`/healthz`, state dir + adopt by labels, ADR 0001 manifest
 file-sync + identity, ADR 0002 snapshot export/import, health-gated
@@ -313,6 +313,7 @@ recreate with same volumes/env to update).
 
 ## Session log
 
+- [055 — mesh stacks](handover/2026-11-23-055-mesh-stacks.md) — ADR 0021 GET /peer/mesh/stacks + StacksTable (filters/sort, mesh aggregation); Peers baselines signed off; layer 1 6/0, web 130; dev stack redeployed; Stacks baselines pending sign-off
 - [054 — presets + connectivity](handover/2026-11-23-054-presets-connectivity.md) — ADR 0020 mesh range proxy + Performance presets 15m–1y + full connectivity; State tab removed; layer 1 6/0, web 124; dev stack redeployed
 - [053 — Sheet + Dialog](handover/2026-11-23-053-sheet-dialog.md) — peer detail → Sheet side panel, add/remove → Dialog modal; layer 1 6/0; screenshots verified; dev stack redeployed
 - [052 — Peers UI (session B)](handover/2026-11-23-052-peers-ui-session-b.md) — Peer List→Peers, traffic-light sparkline rows, tabbed detail (Recharts); web 123, layer 1 6/0; dev stack redeployed; new baselines pending sign-off

@@ -65,6 +65,9 @@ type Fetcher interface {
 	// GetStats reads the peer's own performance sample
 	// (hostname, uptime — the sampler's cheapest data).
 	GetStats(ctx context.Context, base string) (*api.PeerStatsResponse, error)
+	// GetStacks reads the peer's adopted-stack list
+	// (GET /stacks, ADR 0021 mesh stacks aggregate).
+	GetStacks(ctx context.Context, base string) (*api.StacksResponse, error)
 }
 
 // manifest is the minimal /sync/manifest shape the
@@ -174,6 +177,28 @@ func (f *HTTPFetcher) GetStats(ctx context.Context, base string) (*api.PeerStats
 	var s api.PeerStatsResponse
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(&s); err != nil {
 		return nil, fmt.Errorf("stats %s: decode: %w", base, err)
+	}
+	return &s, nil
+}
+
+// GetStacks fetches GET {base}/stacks (ADR 0021): the
+// peer's own adopted-stack list, verbatim.
+func (f *HTTPFetcher) GetStacks(ctx context.Context, base string) (*api.StacksResponse, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(base, "/")+"/stacks", nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := f.Client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("stacks %s: %s", base, resp.Status)
+	}
+	var s api.StacksResponse
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 32<<20)).Decode(&s); err != nil {
+		return nil, fmt.Errorf("stacks %s: decode: %w", base, err)
 	}
 	return &s, nil
 }
@@ -494,6 +519,114 @@ func probe(ctx context.Context, fetch Fetcher, base string, timeout time.Duratio
 	// reports false. The field exists for the 5.2 pages
 	// to branch on when UI peers join.
 	return row
+}
+
+// StacksHandler serves GET /peer/mesh/stacks (ADR 0021):
+// the reporting peer's own adopted stacks plus a
+// verbatim stack list per configured peer. Self is
+// served locally (never probed); each peer is probed
+// concurrently under the same per-peer budget as
+// /peer/mesh; a dead peer is a reachable:false row,
+// never a 500.
+type StacksHandler struct {
+	Aggregator *Aggregator
+	// Self serves the reporting peer's own stacks.
+	// Nil = empty list.
+	Self func() []api.Stack
+}
+
+// RegisterStacks wires GET /peer/mesh/stacks (cmd/peer,
+// after the stacks + mesh handlers).
+func RegisterStacks(mux *http.ServeMux, agg *Aggregator, self func() []api.Stack) {
+	h := &StacksHandler{Aggregator: agg, Self: self}
+	mux.HandleFunc("GET /peer/mesh/stacks", h.serve)
+}
+
+func (h *StacksHandler) serve(w http.ResponseWriter, r *http.Request) {
+	agg := h.Aggregator
+	if agg == nil {
+		http.Error(w, `{"error":"not wired"}`, http.StatusNotFound)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	var selfStacks []api.Stack
+	if h.Self != nil {
+		selfStacks = h.Self()
+	}
+	if selfStacks == nil {
+		selfStacks = []api.Stack{}
+	}
+	out := api.PeerMeshStacksResponse{
+		Self:  api.MeshStacksSelf{PeerID: agg.Self.PeerID, Stacks: selfStacks},
+		Peers: []api.MeshStacksPeer{},
+	}
+	syncPeers := agg.PeerListURLs()
+	// Drop self (stale seed) — never probe ourselves.
+	if agg.SelfURL != "" {
+		filtered := syncPeers[:0]
+		for _, u := range syncPeers {
+			if u != agg.SelfURL {
+				filtered = append(filtered, u)
+			}
+		}
+		syncPeers = filtered
+	}
+	if len(syncPeers) == 0 {
+		_ = json.NewEncoder(w).Encode(out)
+		return
+	}
+	timeout := agg.Timeout
+	if timeout <= 0 {
+		timeout = Timeout
+	}
+	fetch := agg.Fetch
+	if fetch == nil {
+		fetch = &HTTPFetcher{Client: NewHTTPClient(timeout)}
+	}
+	ctx := r.Context()
+	out.Peers = make([]api.MeshStacksPeer, len(syncPeers))
+	var wg sync.WaitGroup
+	for i, url := range syncPeers {
+		wg.Add(1)
+		go func(i int, url string) {
+			defer wg.Done()
+			row := api.MeshStacksPeer{URL: url}
+			pctx, cancel := context.WithTimeout(ctx, timeout)
+			defer cancel()
+			start := time.Now()
+			s, err := fetch.GetStacks(pctx, url)
+			if err != nil {
+				row.Error = err.Error()
+				row.ErrorKind = errorKind(err)
+				row.ProbeMs = time.Since(start).Milliseconds()
+				out.Peers[i] = row
+				return
+			}
+			row.Reachable = true
+			// PeerID from /peer (cheap, same budget);
+			// failure degrades identity only — the
+			// stacks themselves already arrived.
+			if p, perr := fetch.GetPeer(pctx, url); perr == nil && p != nil {
+				row.PeerID = p.PeerID
+			}
+			// Hostname via the sampler snapshot the
+			// /peer/mesh probe already fetches
+			// (best-effort; missing stats never
+			// degrades the row).
+			if st, serr := fetch.GetStats(pctx, url); serr == nil && st != nil {
+				row.Hostname = st.Latest.Hostname
+			}
+			row.Stacks = s.Stacks
+			if row.Stacks == nil {
+				row.Stacks = []api.Stack{}
+			}
+			row.ProbeMs = time.Since(start).Milliseconds()
+			out.Peers[i] = row
+		}(i, url)
+	}
+	wg.Wait()
+	_ = json.NewEncoder(w).Encode(out)
 }
 
 // errorKind classifies a probe failure for the UI

@@ -12,6 +12,7 @@
 //	GET  /healthz                    liveness (internal/health)
 //	GET  /peer                       peer identity (internal/sync)
 //	GET  /peer/mesh                  mesh aggregation: self + configured peers (internal/meshread, ADR 0015)
+//	GET  /peer/mesh/stacks           mesh stacks: self + per-peer stack lists (internal/meshread, ADR 0021)
 //	GET  /peer/stats                 peer host performance snapshot (internal/peerstats, ADR 0014)
 //	GET|PUT /peer/config             mutable sync-peer list, file-backed (internal/peerconfig, ADR 0016)
 //	GET  /stacks                     adopted stacks (internal/stacks)
@@ -101,6 +102,22 @@ const Document = `{
             "content": {
               "application/json": {
                 "schema": { "$ref": "#/components/schemas/PeerMesh" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/peer/mesh/stacks": {
+      "get": {
+        "operationId": "getPeerMeshStacks",
+        "summary": "Mesh stacks: reporting peer + one row per configured sync peer, per-peer tolerant (ADR 0021)",
+        "responses": {
+          "200": {
+            "description": "Self stacks plus per-peer stack lists; a dead peer is a reachable:false row, never a 500",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/PeerMeshStacks" }
               }
             }
           }
@@ -1334,6 +1351,36 @@ const Document = `{
         "properties": {
           "self": { "$ref": "#/components/schemas/PeerMeshSelf" },
           "peers": { "type": "array", "items": { "$ref": "#/components/schemas/PeerMeshPeer" } }
+        }
+      },
+      "PeerMeshStacks": {
+        "type": "object",
+        "required": ["self", "peers"],
+        "properties": {
+          "self": { "$ref": "#/components/schemas/MeshStacksSelf" },
+          "peers": { "type": "array", "items": { "$ref": "#/components/schemas/MeshStacksPeer" } }
+        }
+      },
+      "MeshStacksSelf": {
+        "type": "object",
+        "required": ["peer_id", "stacks"],
+        "properties": {
+          "peer_id": { "type": "string" },
+          "stacks": { "type": "array", "items": { "$ref": "#/components/schemas/Stack" } }
+        }
+      },
+      "MeshStacksPeer": {
+        "type": "object",
+        "required": ["url", "reachable"],
+        "properties": {
+          "url": { "type": "string" },
+          "reachable": { "type": "boolean" },
+          "peer_id": { "type": "string" },
+          "hostname": { "type": "string" },
+          "stacks": { "type": "array", "items": { "$ref": "#/components/schemas/Stack" } },
+          "error": { "type": "string" },
+          "error_kind": { "type": "string" },
+          "probe_ms": { "type": "integer", "format": "int64" }
         }
       },
       "PeerConfig": {

@@ -1,4 +1,4 @@
-import type { Audit, BackupList, BackupResult, ComposeFile, DeployResult, Error as ApiError, ExecResult, Logs, NotifyStatus, NotifyTest, OnboardResponse, Peer, PeerConfig, PeerMesh, PeerStats, RemoveResponse, SnapshotManifest, Stacks, Stats, UpdateList, UpdatePolicyResponse, UpdateRun, UpdateStatus } from "./types";
+import type { Audit, BackupList, BackupResult, ComposeFile, DeployResult, Error as ApiError, ExecResult, Logs, NotifyStatus, NotifyTest, OnboardResponse, Peer, PeerConfig, PeerMesh, PeerMeshStacks, PeerStats, RemoveResponse, SnapshotManifest, Stacks, Stats, UpdateList, UpdatePolicyResponse, UpdateRun, UpdateStatus } from "./types";
 
 // The UI talks to the BFF at /api/*, which proxies to the peer.
 // The peer API is typed by the OpenAPI contract served at
@@ -66,6 +66,10 @@ export const api = {
   // merged view. The UI fetches depth=0 first, then full.
   peerMesh: (depth?: number) =>
     request<PeerMesh>("GET", depth === undefined ? "/peer/mesh" : `/peer/mesh?depth=${Math.max(0, Math.min(10, depth))}`),
+  // Mesh stacks aggregate (ADR 0021): the reporting peer's
+  // own stacks plus one row per configured sync peer. A
+  // dead peer is a reachable:false row, not an error.
+  peerMeshStacks: () => request<PeerMeshStacks>("GET", "/peer/mesh/stacks"),
   // Peer-local stats history range (ADR 0019): the
   // reporting peer's own stored samples. Mesh rows carry
   // a bounded `stats_history` already; this is for the

@@ -255,6 +255,22 @@ export interface McpResponse {
   error?: Record<string, unknown>;
 }
 
+export interface MeshStacksPeer {
+  url: string;
+  reachable: boolean;
+  peer_id?: string;
+  hostname?: string;
+  stacks?: Stack[];
+  error?: string;
+  error_kind?: string;
+  probe_ms?: number;
+}
+
+export interface MeshStacksSelf {
+  peer_id: string;
+  stacks: Stack[];
+}
+
 export interface NotifyStatus {
   enabled: boolean;
   channels: number;
@@ -345,6 +361,11 @@ export interface PeerMeshPeer {
 export interface PeerMesh {
   self: PeerMeshSelf;
   peers: PeerMeshPeer[];
+}
+
+export interface PeerMeshStacks {
+  self: MeshStacksSelf;
+  peers: MeshStacksPeer[];
 }
 
 export interface PeerStats {

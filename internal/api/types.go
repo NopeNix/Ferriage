@@ -525,6 +525,46 @@ type PeerMeshResponse struct {
 	Peers []PeerMeshPeer `json:"peers"`
 }
 
+// MeshStacksSelf is the reporting peer's own stack list
+// for GET /peer/mesh/stacks (ADR 0021) — always served
+// locally, never probed over HTTP (mirrors the ADR 0020
+// self rule: self queries need no proxy).
+type MeshStacksSelf struct {
+	PeerID string  `json:"peer_id"`
+	Stacks []Stack `json:"stacks"`
+}
+
+// MeshStacksPeer is one configured peer's stack list
+// for GET /peer/mesh/stacks (ADR 0021). Reachable=false
+// means the peer did not answer /stacks within the
+// per-peer timeout; Error carries the human-readable
+// cause and ErrorKind uses the ADR 0018 vocabulary
+// (timeout, refused, http, decode, or "" when unknown).
+// Stacks is the verbatim GET /stacks body of that peer —
+// data stays on the producing peer (no sync). Hostname
+// comes from the same sampler snapshot fetcher the
+// /peer/mesh probe already uses (best-effort).
+type MeshStacksPeer struct {
+	URL       string  `json:"url"`
+	Reachable bool    `json:"reachable"`
+	PeerID    string  `json:"peer_id,omitempty"`
+	Hostname  string  `json:"hostname,omitempty"`
+	Stacks    []Stack `json:"stacks,omitempty"`
+	Error     string  `json:"error,omitempty"`
+	ErrorKind string  `json:"error_kind,omitempty"`
+	ProbeMs   int64   `json:"probe_ms,omitempty"`
+}
+
+// PeerMeshStacksResponse is the body of GET
+// /peer/mesh/stacks (ADR 0021): the reporting peer's own
+// stacks plus one row per configured sync peer. A
+// single-peer mesh answers Peers: [] — the UI renders
+// self only, not an error.
+type PeerMeshStacksResponse struct {
+	Self  MeshStacksSelf   `json:"self"`
+	Peers []MeshStacksPeer `json:"peers"`
+}
+
 // PeerConfig is the body of GET /peer/config and
 // PUT /peer/config (ADR 0016): the peer's live sync-peer
 // list plus which source is authoritative ("file" once

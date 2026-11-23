@@ -21,6 +21,11 @@ const STACKS = {
 
 const PEER = { peer_id: "abcdef1234567890", version: "dev", commit: "unknown" };
 
+const MESH_STACKS = {
+  self: { peer_id: "abcdef1234567890", stacks: STACKS.stacks },
+  peers: [],
+};
+
 const MESH = {
   self: { peer_id: "abcdef1234567890", version: "dev", commit: "unknown", sync_peers: [] },
   peers: [] as unknown[],
@@ -66,37 +71,37 @@ describe("App", () => {
   });
 
   it("lists adopted stacks from the peer API", async () => {
-    mockFetch((url) => (url.includes("/stacks") ? STACKS : PEER));
+    mockFetch((url) => (url.includes("/peer/mesh/stacks") ? MESH_STACKS : url.includes("/stacks") ? STACKS : PEER));
     const { unmount } = render(<App />);
-    await waitFor(() => expect(screen.getByTestId("stack-card")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByTestId("stacks-rows")).toBeInTheDocument());
     expect(screen.getByTestId("stack-name")).toHaveTextContent("demo");
-    expect(screen.getByTestId("stack-count")).toHaveTextContent("1 stack adopted");
+    expect(screen.getByTestId("stack-count")).toHaveTextContent("1 stack");
     expect(screen.getByTestId("peer-badge")).toHaveTextContent("abcdef123456");
     expect(screen.getByTestId("user-badge")).toHaveTextContent("dev@example.com");
     unmount();
   });
 
   it("opens the stack detail when a card is clicked", async () => {
-    mockFetch((url) => (url.includes("/stacks") ? STACKS : PEER));
+    mockFetch((url) => (url.includes("/peer/mesh/stacks") ? MESH_STACKS : url.includes("/stacks") ? STACKS : PEER));
     const { unmount } = render(<App />);
-    await waitFor(() => expect(screen.getByTestId("stack-card")).toBeInTheDocument());
-    fireEvent.click(screen.getByTestId("stack-card-wrap"));
+    await waitFor(() => expect(screen.getByTestId("stacks-rows")).toBeInTheDocument());
+    fireEvent.click(screen.getAllByTestId("stack-name")[0]);
     await waitFor(() => expect(screen.getByTestId("detail-name")).toBeInTheDocument());
     expect(screen.getByTestId("detail-name")).toHaveTextContent("demo");
     expect(screen.getByTestId("deploy-btn")).toBeInTheDocument();
     expect(screen.getByTestId("export-btn")).toBeInTheDocument();
     expect(screen.getByTestId("import-btn")).toBeInTheDocument();
     fireEvent.click(screen.getByTestId("detail-back"));
-    await waitFor(() => expect(screen.getByTestId("stack-card")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByTestId("stacks-rows")).toBeInTheDocument());
     expect(screen.getByTestId("stack-name")).toHaveTextContent("demo");
     unmount();
   });
 
   it("shows the empty state when there are no stacks", async () => {
-    mockFetch((url) => (url.includes("/stacks") ? { stacks: [] } : PEER));
+    mockFetch((url) => (url.includes("/peer/mesh/stacks") ? { self: { peer_id: "abcdef1234567890", stacks: [] }, peers: [] } : url.includes("/stacks") ? { stacks: [] } : PEER));
     const { unmount } = render(<App />);
     await waitFor(() => expect(screen.getByTestId("empty")).toBeInTheDocument());
-    expect(screen.getByTestId("stack-count")).toHaveTextContent("0 stacks adopted");
+    expect(screen.getByTestId("stack-count")).toHaveTextContent("0 stacks");
     unmount();
   });
 
@@ -114,46 +119,46 @@ describe("App", () => {
   });
 
   it("navigates to the peer list page via the sidebar", async () => {
-    mockFetch((url) => (url.includes("/peer/mesh") ? MESH : url.includes("/stacks") ? STACKS : PEER));
+    mockFetch((url) => (url.includes("/peer/mesh/stacks") ? MESH_STACKS : url.includes("/peer/mesh") ? MESH : url.includes("/stacks") ? STACKS : PEER));
     const { unmount } = render(<App />);
-    await waitFor(() => expect(screen.getByTestId("stack-card")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByTestId("stacks-rows")).toBeInTheDocument());
     // Mesh section starts folded; unfold it first.
     fireEvent.click(screen.getByTestId("nav-toggle-mesh"));
     fireEvent.click(screen.getByTestId("nav-leaf-mesh-peers"));
     await waitFor(() => expect(screen.getByTestId("peer-list")).toBeInTheDocument());
     expect(screen.getByTestId("peer-single")).toBeInTheDocument();
-    expect(screen.queryByTestId("stack-card")).toBeNull();
+    expect(screen.queryByTestId("stacks-rows")).toBeNull();
     unmount();
   });
 
   it("navigates to the audit log via the sidebar", async () => {
-    mockFetch((url) => (url.includes("/stacks") ? STACKS : PEER));
+    mockFetch((url) => (url.includes("/peer/mesh/stacks") ? MESH_STACKS : url.includes("/stacks") ? STACKS : PEER));
     const { unmount } = render(<App />);
-    await waitFor(() => expect(screen.getByTestId("stack-card")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByTestId("stacks-rows")).toBeInTheDocument());
     fireEvent.click(screen.getByTestId("nav-toggle-settings"));
     fireEvent.click(screen.getByTestId("nav-leaf-settings-audit"));
     await waitFor(() => expect(screen.getByTestId("audit-log")).toBeInTheDocument());
-    expect(screen.queryByTestId("stack-card")).toBeNull();
+    expect(screen.queryByTestId("stacks-rows")).toBeNull();
     unmount();
   });
 
   it("stacks backup, notify, and update cards on the defaults page", async () => {
-    mockFetch((url) => (url.includes("/stacks") ? STACKS : PEER));
+    mockFetch((url) => (url.includes("/peer/mesh/stacks") ? MESH_STACKS : url.includes("/stacks") ? STACKS : PEER));
     const { unmount } = render(<App />);
-    await waitFor(() => expect(screen.getByTestId("stack-card")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByTestId("stacks-rows")).toBeInTheDocument());
     fireEvent.click(screen.getByTestId("nav-toggle-settings"));
     fireEvent.click(screen.getByTestId("nav-leaf-settings-defaults"));
     await waitFor(() => expect(screen.getByTestId("defaults-page")).toBeInTheDocument());
     expect(screen.getByTestId("backup-status")).toBeInTheDocument();
     expect(screen.getByTestId("notify-status")).toBeInTheDocument();
-    expect(screen.queryByTestId("stack-card")).toBeNull();
+    expect(screen.queryByTestId("stacks-rows")).toBeNull();
     unmount();
   });
 
   it("shows build identity on the about page", async () => {
-    mockFetch((url) => (url.includes("/stacks") ? STACKS : PEER));
+    mockFetch((url) => (url.includes("/peer/mesh/stacks") ? MESH_STACKS : url.includes("/stacks") ? STACKS : PEER));
     const { unmount } = render(<App />);
-    await waitFor(() => expect(screen.getByTestId("stack-card")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByTestId("stacks-rows")).toBeInTheDocument());
     fireEvent.click(screen.getByTestId("nav-toggle-settings"));
     fireEvent.click(screen.getByTestId("nav-leaf-settings-about"));
     await waitFor(() => expect(screen.getByTestId("about-page")).toBeInTheDocument());
@@ -174,9 +179,9 @@ describe("App", () => {
   });
 
   it("persists the active page across a refresh (remount)", async () => {
-    mockFetch((url) => (url.includes("/stacks") ? STACKS : PEER));
+    mockFetch((url) => (url.includes("/peer/mesh/stacks") ? MESH_STACKS : url.includes("/stacks") ? STACKS : PEER));
     const { unmount } = render(<App />);
-    await waitFor(() => expect(screen.getByTestId("stack-card")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByTestId("stacks-rows")).toBeInTheDocument());
     fireEvent.click(screen.getByTestId("nav-toggle-settings"));
     fireEvent.click(screen.getByTestId("nav-leaf-settings-audit"));
     await waitFor(() => expect(screen.getByTestId("audit-log")).toBeInTheDocument());
@@ -188,22 +193,22 @@ describe("App", () => {
     // page the operator left, without re-clicking the sidebar.
     const { unmount: unmount2 } = render(<App />);
     await waitFor(() => expect(screen.getByTestId("audit-log")).toBeInTheDocument());
-    expect(screen.queryByTestId("stack-card")).toBeNull();
+    expect(screen.queryByTestId("stacks-rows")).toBeNull();
     unmount2();
   });
 
   it("hash deep-link lands on the hashed page", async () => {
     window.history.replaceState(null, "", "#/settings-about");
-    mockFetch((url) => (url.includes("/stacks") ? STACKS : PEER));
+    mockFetch((url) => (url.includes("/peer/mesh/stacks") ? MESH_STACKS : url.includes("/stacks") ? STACKS : PEER));
     const { unmount } = render(<App />);
     await waitFor(() => expect(screen.getByTestId("about-page")).toBeInTheDocument());
     unmount();
   });
 
   it("back/forward (hashchange) re-selects the page", async () => {
-    mockFetch((url) => (url.includes("/stacks") ? STACKS : PEER));
+    mockFetch((url) => (url.includes("/peer/mesh/stacks") ? MESH_STACKS : url.includes("/stacks") ? STACKS : PEER));
     const { unmount } = render(<App />);
-    await waitFor(() => expect(screen.getByTestId("stack-card")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByTestId("stacks-rows")).toBeInTheDocument());
     window.history.replaceState(null, "", "#/settings-audit");
     window.dispatchEvent(new HashChangeEvent("hashchange"));
     await waitFor(() => expect(screen.getByTestId("audit-log")).toBeInTheDocument());
@@ -211,15 +216,15 @@ describe("App", () => {
   });
 
   it("shows the real Mesh Map page for the wired mesh-map leaf", async () => {
-    mockFetch((url) => (url.includes("/peer/mesh") ? MESH : url.includes("/stacks") ? STACKS : PEER));
+    mockFetch((url) => (url.includes("/peer/mesh/stacks") ? MESH_STACKS : url.includes("/peer/mesh") ? MESH : url.includes("/stacks") ? STACKS : PEER));
     const { unmount } = render(<App />);
-    await waitFor(() => expect(screen.getByTestId("stack-card")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByTestId("stacks-rows")).toBeInTheDocument());
     fireEvent.click(screen.getByTestId("nav-toggle-mesh"));
     fireEvent.click(screen.getByTestId("nav-leaf-mesh-map"));
     await waitFor(() => expect(screen.getByTestId("mesh-map")).toBeInTheDocument());
     expect(screen.getByTestId("mesh-map")).toHaveTextContent("Mesh Map");
     expect(screen.queryByTestId("placeholder-page")).toBeNull();
-    expect(screen.queryByTestId("stack-card")).toBeNull();
+    expect(screen.queryByTestId("stacks-rows")).toBeNull();
     unmount();
   });
 

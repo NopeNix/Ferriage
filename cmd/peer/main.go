@@ -220,6 +220,10 @@ func main() {
 	// above (no recursion, no stats sync).
 	statsHandler := &peerstats.Handler{Sampler: sampler}
 	meshread.RegisterRange(mux, meshAgg, statsHandler.ServeRange)
+	// Mesh stacks aggregate (ADR 0021): self stacks come
+	// from the same local lister as GET /stacks (never
+	// probed over HTTP); peers are fanned out concurrently.
+	meshread.RegisterStacks(mux, meshAgg, stacks.LocalStacks(stateDir))
 	if os.Getenv("FERRIAGE_PEER_STATS_DISABLE") == "1" {
 		log.Printf("ferriage peerstats: disabled (FERRIAGE_PEER_STATS_DISABLE=1)")
 	} else {
