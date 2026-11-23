@@ -31,7 +31,7 @@ export function UpdateStatus() {
 
   // WP 5.1: no Refresh button — the `update` SSE topic refetches
   // whenever the peer reports, runs, or changes a policy.
-  useLiveTopic("update", load, { safetyNet: false });
+  useLiveTopic("update", load, { safetyNetMs: false });
 
   async function setPolicy(name: string, policy: "poll" | "auto") {
     setPolicyError(null);

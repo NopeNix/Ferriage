@@ -36,7 +36,7 @@ export function AuditLog() {
   // WP 5.1: no Refresh button — the `audit` SSE topic refetches
   // whenever the peer records a mutation. The error state keeps
   // a Retry button (recovery, not a refresh).
-  const { refetch: retry } = useLiveTopic("audit", load, { safetyNet: false });
+  const { refetch: retry } = useLiveTopic("audit", load, { safetyNetMs: false });
 
   return (
     <Card data-testid="audit-log">

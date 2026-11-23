@@ -5,11 +5,23 @@ import { subscribeEvents, subscribeStreamStatus, type Topic } from "../api/event
  *  never depends on SSE delivery. */
 const SAFETY_NET_MS = 60_000;
 
+export interface LiveTopicOptions {
+  /** Safety-net poll interval in ms; false disables it. Default 60s. */
+  safetyNetMs?: number | false;
+  /**
+   * When false, the hook is inert: no mount refetch, no SSE
+   * subscription, no timer. A manual refetch is still possible
+   * via the returned `refetch`. Flipping back to true re-runs
+   * the mount refetch. Default true.
+   */
+  enabled?: boolean;
+}
+
 /**
  * Live-refetch hook (WP 5.1): runs `refetch` on mount, whenever
  * the given SSE topic publishes, on stream reconnect (every
  * topic resyncs — the bus is signals-only, so a reconnect may
- * have missed events), and on the 60s safety net.
+ * have missed events), and on the safety-net interval.
  *
  * `refetch` should be a stable useCallback (it is re-registered
  * when its identity changes). Refetches are serialized and
@@ -18,7 +30,7 @@ const SAFETY_NET_MS = 60_000;
  * Returns the timestamp of the last completed refetch (for
  * "updated Xs ago" displays) via onRefetch if provided.
  */
-export function useLiveTopic(topic: Topic, refetch: () => Promise<unknown> | unknown, opts?: { safetyNet?: boolean }) {
+export function useLiveTopic(topic: Topic, refetch: () => Promise<unknown> | unknown, opts?: LiveTopicOptions) {
   const refetchRef = useRef(refetch);
   refetchRef.current = refetch;
   const [lastAt, setLastAt] = useState<number | null>(null);
@@ -46,7 +58,11 @@ export function useLiveTopic(topic: Topic, refetch: () => Promise<unknown> | unk
     }
   }, []);
 
+  const enabled = opts?.enabled ?? true;
+  const safetyNetMs = opts?.safetyNetMs === false ? null : (opts?.safetyNetMs ?? SAFETY_NET_MS);
+
   useEffect(() => {
+    if (!enabled) return;
     void run();
     const unsub = subscribeEvents(topic, () => void run());
     // Reconnect resync: the singleton replays nothing, so an
@@ -57,13 +73,13 @@ export function useLiveTopic(topic: Topic, refetch: () => Promise<unknown> | unk
       if (wasOnline === false && isOnline) void run();
       wasOnline = isOnline;
     });
-    const id = opts?.safetyNet === false ? null : setInterval(() => void run(), SAFETY_NET_MS);
+    const id = safetyNetMs === null ? null : setInterval(() => void run(), safetyNetMs);
     return () => {
       unsub();
       unsubStatus();
       if (id !== null) clearInterval(id);
     };
-  }, [topic, run, opts?.safetyNet]);
+  }, [topic, run, enabled, safetyNetMs]);
 
   return { lastAt, refetch: run };
 }

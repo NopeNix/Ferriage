@@ -30,7 +30,7 @@ export function BackupStatus() {
 
   // WP 5.1: no Refresh button — the `backup` SSE topic refetches
   // whenever the peer runs/restores/forgets a backup.
-  useLiveTopic("backup", load, { safetyNet: false });
+  useLiveTopic("backup", load, { safetyNetMs: false });
 
   // Without a repo password every run/forget fails with 502 —
   // disable the actions and say why instead of letting the

@@ -4,7 +4,20 @@ import { useLiveTopic } from "./useLiveTopic";
 import { MockEventSource } from "../tests/setup";
 
 function Probe({ refetch }: { refetch: () => Promise<unknown> }) {
-  useLiveTopic("stacks", refetch, { safetyNet: false });
+  useLiveTopic("stacks", refetch, { safetyNetMs: false });
+  return null;
+}
+
+function ControlledProbe({
+  refetch,
+  enabled,
+  safetyNetMs,
+}: {
+  refetch: () => Promise<unknown>;
+  enabled?: boolean;
+  safetyNetMs?: number | false;
+}) {
+  useLiveTopic("stacks", refetch, { enabled, safetyNetMs });
   return null;
 }
 
@@ -80,5 +93,52 @@ describe("useLiveTopic", () => {
       release?.();
     });
     await waitFor(() => expect(refetch).toHaveBeenCalledTimes(2)); // one coalesced re-run
+  });
+
+  it("is inert while disabled: no mount refetch, no SSE subscription, no timer", async () => {
+    vi.useFakeTimers();
+    try {
+      const refetch = vi.fn(async () => undefined);
+      render(<ControlledProbe refetch={refetch} enabled={false} safetyNetMs={1000} />);
+      expect(refetch).not.toHaveBeenCalled();
+      expect(MockEventSource.instances).toHaveLength(0);
+      await act(async () => {
+        vi.advanceTimersByTime(10_000);
+      });
+      expect(refetch).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("re-enabling runs the mount refetch again", async () => {
+    const refetch = vi.fn(async () => undefined);
+    const { rerender } = render(<ControlledProbe refetch={refetch} enabled={false} safetyNetMs={false} />);
+    expect(refetch).not.toHaveBeenCalled();
+    rerender(<ControlledProbe refetch={refetch} enabled safetyNetMs={false} />);
+    await waitFor(() => expect(refetch).toHaveBeenCalledTimes(1));
+    expect(MockEventSource.instances).toHaveLength(1);
+  });
+
+  it("polls on the configured safety-net interval", async () => {
+    vi.useFakeTimers();
+    try {
+      const refetch = vi.fn(async () => undefined);
+      render(<ControlledProbe refetch={refetch} safetyNetMs={5000} />);
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(refetch).toHaveBeenCalledTimes(1); // mount
+      await act(async () => {
+        vi.advanceTimersByTime(5000);
+      });
+      expect(refetch).toHaveBeenCalledTimes(2);
+      await act(async () => {
+        vi.advanceTimersByTime(5000);
+      });
+      expect(refetch).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

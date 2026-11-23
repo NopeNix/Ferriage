@@ -24,13 +24,54 @@ import {
   type SimulationLinkDatum,
   type SimulationNodeDatum,
 } from "d3-force";
-import { AlertTriangle, ChevronDown, Loader2, Network, X } from "lucide-react";
+import { AlertTriangle, ChevronDown, Loader2, Network, Pause, Play, RefreshCw, Timer, X } from "lucide-react";
 import { api } from "../api/client";
 import type { PeerMesh } from "../api/types";
 import { useLiveTopic } from "../hooks/useLiveTopic";
 import { Button } from "../components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../components/ui/card";
+import { Card, CardContent, CardHeader, CardTitle } from "../components/ui/card";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuTrigger,
+} from "../components/ui/dropdown-menu";
 import { buildMeshGraph, type MeshGraphEdge, type MeshGraphNode, type MeshNodeData } from "./meshGraph";
+
+// Update preferences (session 046): auto-refresh and its
+// interval are presentation preferences, not mesh state —
+// localStorage only, like the theme (WP 5.1).
+const UPDATE_KEY = "ferriage:mesh:refresh:v1";
+
+interface UpdatePrefs {
+  auto: boolean;
+  intervalSec: number;
+}
+
+const INTERVAL_OPTIONS: Array<{ value: number; label: string }> = [
+  { value: 15, label: "15s" },
+  { value: 30, label: "30s" },
+  { value: 60, label: "60s" },
+  { value: 120, label: "2 min" },
+  { value: 300, label: "5 min" },
+];
+
+function loadUpdatePrefs(): UpdatePrefs {
+  try {
+    const raw = localStorage.getItem(UPDATE_KEY);
+    if (raw) {
+      const p = JSON.parse(raw) as Partial<UpdatePrefs>;
+      if (typeof p.auto === "boolean" && typeof p.intervalSec === "number" && INTERVAL_OPTIONS.some((o) => o.value === p.intervalSec)) {
+        return { auto: p.auto, intervalSec: p.intervalSec };
+      }
+    }
+  } catch {
+    // corrupted/unavailable storage — fall through to defaults
+  }
+  return { auto: true, intervalSec: 60 };
+}
 
 type PeerNodeData = MeshNodeData & { kind: MeshGraphNode["kind"] } & Record<string, unknown>;
 type PeerNode = Node<PeerNodeData, "peer">;
@@ -452,6 +493,18 @@ export function MeshMap() {
   const [totalKnown, setTotalKnown] = useState(0);
   const [pendingCount, setPendingCount] = useState(0);
   const [showExplainer, setShowExplainer] = useState(false); // collapsed by default
+  // Auto-refresh preference (session 046): on + 60s by
+  // default; the operator can pause it or change the poll
+  // interval. Persisted like the layout/theme.
+  const [updatePrefs, setUpdatePrefs] = useState<UpdatePrefs>(loadUpdatePrefs);
+  const applyUpdatePrefs = useCallback((p: UpdatePrefs) => {
+    setUpdatePrefs(p);
+    try {
+      localStorage.setItem(UPDATE_KEY, JSON.stringify(p));
+    } catch {
+      // storage unavailable — preference holds for this session only
+    }
+  }, []);
   const now = useMemo(() => new Date(), [mesh]);
 
   const applyMesh = useCallback((data: PeerMesh) => {
@@ -502,9 +555,14 @@ export function MeshMap() {
   }, [applyMesh]);
 
   // Manifest freshness changes when sync pulls land (the
-  // `stacks` topic) — refetch on that; the 60s safety net
-  // covers the rest.
-  useLiveTopic("stacks", load);
+  // `stacks` topic) — refetch on that; the interval poll
+  // covers the rest. Both are operator-controlled
+  // (session 046): pausing makes the live layer inert, and
+  // Refresh now stays available as the manual path.
+  const { refetch: refreshNow } = useLiveTopic("stacks", load, {
+    enabled: updatePrefs.auto,
+    safetyNetMs: updatePrefs.auto ? updatePrefs.intervalSec * 1000 : false,
+  });
 
   const graph = useMemo(() => (mesh ? buildMeshGraph(mesh, now) : null), [mesh, now]);
   const layout = useMemo(() => {
@@ -605,6 +663,7 @@ export function MeshMap() {
             <Network className="size-5" /> Mesh Map
           </h2>
           <Legend />
+          <UpdateControls prefs={updatePrefs} onChange={applyUpdatePrefs} onRefresh={() => void refreshNow()} refreshing={phase !== null} />
         </div>
         <div className="flex items-center gap-2 text-sm text-muted-foreground">
           <Loader2 className="size-4 animate-spin" /> Loading mesh… {delivered} delivered · {pendingCount} pending
@@ -646,64 +705,60 @@ export function MeshMap() {
 
   return (
     <div data-testid="mesh-map" className="space-y-4">
+      {/* One-line header (session 046): title + legend +
+          update controls on row 1; the merged status line
+          (load progress · summary tallies) on row 2. The
+          old prose description is gone — the explainer
+          below covers it, and the map itself is the point. */}
       <div className="flex flex-wrap items-center gap-3">
         <h2 className="flex items-center gap-2 text-lg font-semibold">
           <Network className="size-5" /> Mesh Map
         </h2>
         <Legend />
+        <UpdateControls prefs={updatePrefs} onChange={applyUpdatePrefs} onRefresh={() => void refreshNow()} refreshing={phase !== null} />
       </div>
-      <CardDescription>
-        {graphNodes.length} peer{graphNodes.length === 1 ? "" : "s"} in the mesh · edges are merged pull
-        relationships (transitively queried) · click a peer for details.
-      </CardDescription>
-      <div data-testid="mesh-summary" className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
-        <span data-testid="mesh-summary-online">{onlineCount} online</span>
-        <span data-testid="mesh-summary-offline">{offlineCount} offline</span>
-        <span data-testid="mesh-summary-stale">{staleCount} stale</span>
-        <span data-testid="mesh-summary-mutual">{mutualCount} mutual</span>
-        {skewedCount > 0 && <span data-testid="mesh-summary-skew" className="text-amber-600">{skewedCount} version-skewed</span>}
-        {isolatedCount > 0 && <span data-testid="mesh-summary-isolated">{isolatedCount} isolated</span>}
-        {unresolved.length > 0 && (
-          <span data-testid="mesh-summary-unresolved" className="text-amber-600" title={unresolved.join(", ")}>
-            {unresolved.length} unresolved config entr{unresolved.length === 1 ? "y" : "ies"}
-          </span>
-        )}
-        {failingPeers.length > 0 && (
-          <span data-testid="mesh-summary-sync" className="text-amber-600">
-            sync failing: {failingPeers.map((p) => p.url).join(", ")}
-          </span>
-        )}
-        {graph?.syncHealth && (
-          <span data-testid="mesh-summary-sync-ok" className="text-emerald-600">
-            last sync round: {graph.syncHealth.rounds_total} ({graph.syncHealth.ok_rounds_total} ok)
-          </span>
-        )}
-      </div>
-
-      {/* Incremental load status (ADR 0017): the mesh is
-          fetched peer-by-peer; show how much has delivered
-          vs is still pending instead of a blocking spinner. */}
-      <div data-testid="mesh-load-status" className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+      <div data-testid="mesh-load-status" className="flex flex-wrap items-center gap-x-3 gap-y-1 whitespace-nowrap text-xs text-muted-foreground">
         {phase !== null ? (
           <>
-            <Loader2 className="size-3.5 animate-spin" />
-            <span>
+            <span className="inline-flex items-center gap-1.5">
+              <Loader2 className="size-3.5 animate-spin" />
               {phase === "direct"
-                ? `Loading direct connections… (${delivered} of ${totalKnown || "?"})`
-                : `Expanding mesh… ${delivered} delivered · ${pendingCount} pending`}
+                ? `Direct… (${delivered}/${totalKnown || "?"})`
+                : `Expanding… ${delivered} delivered · ${pendingCount} pending`}
             </span>
           </>
         ) : mesh ? (
           <span>
-            {delivered} of {totalKnown} peers delivered
-            {pendingCount > 0 ? ` · ${pendingCount} still pending` : " · complete"}
+            {delivered}/{totalKnown} delivered
+            {pendingCount > 0 ? ` · ${pendingCount} pending` : " · complete"}
+            {!updatePrefs.auto && " · paused"}
           </span>
         ) : (
           <span>Load failed — retry below.</span>
         )}
-        <Button variant="ghost" size="sm" className="h-6 px-2 text-xs" onClick={() => void load()} data-testid="mesh-refresh" disabled={phase !== null}>
-          Refresh now
-        </Button>
+        <span data-testid="mesh-summary" className="inline-flex flex-wrap items-center gap-x-3 gap-y-1">
+          <span data-testid="mesh-summary-online">{onlineCount} online</span>
+          <span data-testid="mesh-summary-offline">{offlineCount} offline</span>
+          <span data-testid="mesh-summary-stale">{staleCount} stale</span>
+          <span data-testid="mesh-summary-mutual">{mutualCount} mutual</span>
+          {skewedCount > 0 && <span data-testid="mesh-summary-skew" className="text-amber-600">{skewedCount} version-skewed</span>}
+          {isolatedCount > 0 && <span data-testid="mesh-summary-isolated">{isolatedCount} isolated</span>}
+          {unresolved.length > 0 && (
+            <span data-testid="mesh-summary-unresolved" className="text-amber-600" title={unresolved.join(", ")}>
+              {unresolved.length} unresolved config entr{unresolved.length === 1 ? "y" : "ies"}
+            </span>
+          )}
+          {failingPeers.length > 0 && (
+            <span data-testid="mesh-summary-sync" className="text-amber-600">
+              sync failing: {failingPeers.map((p) => p.url).join(", ")}
+            </span>
+          )}
+          {graph?.syncHealth && (
+            <span data-testid="mesh-summary-sync-ok" className="text-emerald-600">
+              last sync round: {graph.syncHealth.rounds_total} ({graph.syncHealth.ok_rounds_total} ok)
+            </span>
+          )}
+        </span>
       </div>
 
       <div
@@ -815,20 +870,97 @@ export function MeshMap() {
   );
 }
 
-function Legend() {
+/** Auto-update controls (session 046): an Auto/Pause toggle
+ *  and an interval picker, following the ThemeSwitcher
+ *  DropdownMenu pattern. Manual refresh stays always on. */
+function UpdateControls({
+  prefs,
+  onChange,
+  onRefresh,
+  refreshing,
+}: {
+  prefs: UpdatePrefs;
+  onChange: (p: UpdatePrefs) => void;
+  onRefresh: () => void;
+  refreshing: boolean;
+}) {
+  const ToggleIcon = prefs.auto ? Pause : Play;
   return (
-    <ul data-testid="mesh-legend" className="ml-auto flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
+    <div data-testid="mesh-update-controls" className="ml-auto flex flex-wrap items-center gap-1.5">
+      <Button
+        variant="outline"
+        size="sm"
+        className="h-8"
+        data-testid="mesh-auto-toggle"
+        aria-pressed={prefs.auto}
+        title={prefs.auto ? "Pause auto-refresh (SSE updates and interval polling)" : "Resume auto-refresh"}
+        onClick={() => onChange({ ...prefs, auto: !prefs.auto })}
+      >
+        <ToggleIcon className="size-4" />
+        <span className="hidden sm:inline">{prefs.auto ? "Auto" : "Paused"}</span>
+      </Button>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button
+            variant="outline"
+            size="sm"
+            className="h-8"
+            data-testid="mesh-interval-picker"
+            aria-label="Refresh interval"
+            disabled={!prefs.auto}
+            title="Auto-refresh interval"
+          >
+            <Timer className="size-4" />
+            <span className="hidden sm:inline">{INTERVAL_OPTIONS.find((o) => o.value === prefs.intervalSec)?.label ?? `${prefs.intervalSec}s`}</span>
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" data-testid="mesh-interval-menu">
+          <DropdownMenuLabel>Refresh interval</DropdownMenuLabel>
+          <DropdownMenuRadioGroup
+            value={String(prefs.intervalSec)}
+            onValueChange={(v) => onChange({ ...prefs, intervalSec: Number(v) })}
+          >
+            {INTERVAL_OPTIONS.map((o) => (
+              <DropdownMenuRadioItem key={o.value} value={String(o.value)} data-testid={`mesh-interval-${o.value}`}>
+                {o.label}
+              </DropdownMenuRadioItem>
+            ))}
+          </DropdownMenuRadioGroup>
+        </DropdownMenuContent>
+      </DropdownMenu>
+      <Button
+        variant="ghost"
+        size="sm"
+        className="h-8 px-2 text-xs"
+        onClick={onRefresh}
+        data-testid="mesh-refresh"
+        disabled={refreshing}
+      >
+        <RefreshCw className={`size-3.5 ${refreshing ? "animate-spin" : ""}`} />
+        Refresh now
+      </Button>
+    </div>
+  );
+}
+
+function Legend() {
+  // Short labels + hidden below lg: the one-line header
+  // (title + legend + controls) must fit at the default
+  // 1280px viewport, where the old verbose labels forced
+  // the wrap.
+  return (
+    <ul data-testid="mesh-legend" className="hidden flex-wrap items-center gap-3 text-xs text-muted-foreground xl:flex">
       <li className="flex items-center gap-1.5">
         <span className="inline-block size-2.5 rounded-full bg-primary" /> self
       </li>
       <li className="flex items-center gap-1.5">
-        <span className="inline-block h-0.5 w-5 bg-primary" /> pull relationship (directed)
+        <span className="inline-block h-0.5 w-5 bg-primary" /> directed pull
       </li>
       <li className="flex items-center gap-1.5">
         <span className="inline-block h-0.5 w-5 border-t-2 border-dashed border-muted-foreground" /> mutual pull
       </li>
       <li className="flex items-center gap-1.5">
-        <span className="inline-block size-2.5 rounded-full bg-muted" /> offline peer
+        <span className="inline-block size-2.5 rounded-full bg-muted" /> offline
       </li>
     </ul>
   );

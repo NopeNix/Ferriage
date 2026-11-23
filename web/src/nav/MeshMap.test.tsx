@@ -1,4 +1,4 @@
-import { render, screen, waitFor, fireEvent } from "@testing-library/react";
+import { render, screen, waitFor, fireEvent, act } from "@testing-library/react";
 import { describe, expect, it, vi, beforeEach } from "vitest";
 
 const peerMeshMock = vi.fn();
@@ -10,6 +10,7 @@ vi.mock("../api/client", () => ({
 }));
 
 import { MeshMap } from "./MeshMap";
+import { MockEventSource } from "../tests/setup";
 
 const SELF = {
   self: { peer_id: "selfpeer1234567890abcdef", version: "v0.1.0", commit: "abc123", sync_peers: ["http://peer-b:8080", "http://peer-c:8080"] },
@@ -216,6 +217,72 @@ describe("MeshMap", () => {
     const flowNode = container.querySelector('[data-id="peerc1234567890abcdef"]');
     expect(flowNode).not.toBeNull();
     expect(flowNode?.getAttribute("style")).toContain("translate(777px,555px)");
+  });
+
+  it("pausing auto-refresh stops SSE-driven refetches; Refresh now still works (session 046)", async () => {
+    peerMeshMock.mockResolvedValue(SELF);
+    render(<MeshMap />);
+    await waitFor(() => expect(screen.getByTestId("mesh-load-status")).toBeInTheDocument());
+    const initialCalls = peerMeshMock.mock.calls.length;
+    expect(initialCalls).toBeGreaterThan(0);
+
+    // Default: auto-refresh on.
+    expect(screen.getByTestId("mesh-auto-toggle")).toHaveAttribute("aria-pressed", "true");
+
+    // Pause it.
+    fireEvent.click(screen.getByTestId("mesh-auto-toggle"));
+    expect(screen.getByTestId("mesh-auto-toggle")).toHaveAttribute("aria-pressed", "false");
+    // Persisted + the interval picker disables while paused.
+    expect(JSON.parse(window.localStorage.getItem("ferriage:mesh:refresh:v1") ?? "{}")).toEqual({ auto: false, intervalSec: 60 });
+    expect(screen.getByTestId("mesh-interval-picker")).toBeDisabled();
+    expect(screen.getByTestId("mesh-load-status")).toHaveTextContent("paused");
+
+    // SSE events must no longer trigger a refetch.
+    const src = MockEventSource.instances.at(-1);
+    expect(src).toBeDefined();
+    await act(async () => {
+      src!.emit({ topic: "stacks", rev: 99, ts: "2026-11-23T00:00:00Z" });
+    });
+    expect(peerMeshMock.mock.calls.length).toBe(initialCalls);
+
+    // Manual refresh still works while paused.
+    fireEvent.click(screen.getByTestId("mesh-refresh"));
+    await waitFor(() => expect(peerMeshMock.mock.calls.length).toBeGreaterThan(initialCalls));
+
+    // Resume.
+    fireEvent.click(screen.getByTestId("mesh-auto-toggle"));
+    expect(screen.getByTestId("mesh-auto-toggle")).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByTestId("mesh-interval-picker")).not.toBeDisabled();
+  });
+
+  it("changes the refresh interval from the picker and persists it (session 046)", async () => {
+    peerMeshMock.mockResolvedValue(SELF);
+    render(<MeshMap />);
+    await waitFor(() => expect(screen.getByTestId("mesh-interval-picker")).toBeInTheDocument());
+    expect(screen.getByTestId("mesh-interval-picker")).toHaveTextContent("60s");
+
+    // Radix DropdownMenu opens on Enter/Space keydown in jsdom.
+    const picker = screen.getByTestId("mesh-interval-picker");
+    await act(async () => {
+      fireEvent.keyDown(picker, { key: "Enter", code: "Enter" });
+    });
+    expect(screen.getByTestId("mesh-interval-menu")).toBeInTheDocument();
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("mesh-interval-15"));
+    });
+    expect(screen.getByTestId("mesh-interval-picker")).toHaveTextContent("15s");
+    expect(JSON.parse(window.localStorage.getItem("ferriage:mesh:refresh:v1") ?? "{}")).toEqual({ auto: true, intervalSec: 15 });
+  });
+
+  it("restores a persisted paused preference on mount (session 046)", async () => {
+    window.localStorage.setItem("ferriage:mesh:refresh:v1", JSON.stringify({ auto: false, intervalSec: 30 }));
+    peerMeshMock.mockResolvedValue(SELF);
+    render(<MeshMap />);
+    await waitFor(() => expect(screen.getByTestId("mesh-auto-toggle")).toBeInTheDocument());
+    expect(screen.getByTestId("mesh-auto-toggle")).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByTestId("mesh-interval-picker")).toBeDisabled();
+    // Disabled live layer: nothing fetched on mount.
+    expect(peerMeshMock).not.toHaveBeenCalled();
   });
 
   it("migrates a legacy positional (peer-i) saved layout onto stable IDs (session 042 regression)", async () => {
