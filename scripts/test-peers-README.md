@@ -1,0 +1,109 @@
+# Isolated test peers (DinD) — dev box only
+
+Every Ferriage peer talks to a Docker daemon via the
+`docker.sock` it mounts. If several peer containers mount
+the **same** host socket, they all see the same daemon:
+same adopted stacks (labels are daemon-global), same
+Docker hostname from the Info RPC (the dev box's `ai`),
+same containers. The mesh stacks table, Mesh Map and Peers
+page then look duplicated and lie about per-peer state.
+
+These test peers avoid that by giving **each peer its own
+Docker daemon**:
+
+| File | What |
+|---|---|
+| `scripts/test-peers.yml` | 4 `docker:dind` services (`p1`–`p4`), each `--privileged`, own `/var/lib/docker` volume, own `/var/run` socket volume, `hostname: test-pN`, on the `deploy_default` network (so the dev peer resolves them as `ferriage-test-pN:8080`) |
+| `scripts/test-peers-entry.sh` | Entrypoint run inside each DinD container: clears a stale `docker.pid`, starts `dockerd` on the unix socket, waits for it, `exec`s the Ferriage peer binary |
+| `scripts/test-peers.sh` | The operator entry point (below). Also extracts the peer binary from `nopenix/ferriage` into `.test-peers-bin/` (gitignored) and bind-mounts it over `/opt/ferriage` — the DinD image carries no Ferriage binary |
+
+No daemon TCP is published (`2375/2376` stay inside the
+container network); the peer talks to its own daemon over
+the unix socket in its per-peer `/var/run` volume. The
+host's `/var/run/docker.sock` is never mounted into a test
+peer — that's the whole point.
+
+## Commands
+
+```sh
+scripts/test-peers.sh              # bring up (idempotent) + test stacks + wire mesh
+scripts/test-peers.sh --status     # health + mesh stacks summary
+scripts/test-peers.sh --stop       # stop, volumes kept
+scripts/test-peers.sh --wipe       # stop + delete volumes (peer state gone)
+docker compose -f scripts/test-peers.yml logs p1   # one peer's daemon+peer logs
+```
+
+Bring-up (the script does all of it):
+
+1. Extracts `ferriage-peer` from `nopenix/ferriage:skeleton`
+   to `.test-peers-bin/` (refreshed if missing; delete the
+   dir to force a refresh).
+2. `up -d` the 4 DinD services (overlay adds the entrypoint
+   bind-mount + `FERRIAGE_*` env; the peer pulls from
+   `http://peer:8080`, the deploy peer).
+3. Waits for each peer's `/healthz` (up to 120s — first
+   run pulls `docker:dind`).
+4. Seeds **realistic test stacks** per peer inside that
+   peer's own daemon (real images, varied service counts
+   and health states, all adopted by compose labels):
+   `web` (nginx+redis) on p1, `data` (mariadb+worker) on
+   p2, `cache` (redis + one exited) on p3, `tools`
+   (alpine sleeper) on p4. Idempotent — already-running
+   containers are left alone; retries while the daemon
+   warms up. Images pull once per daemon.
+5. `PUT /peer/config` on the dev peer (`:18080`) listing
+   the 4 test peers — live, no restart (ADR 0016).
+
+## What you get
+
+- **Mesh stacks table**: distinct rows per peer — `web`,
+  `data`, `cache`, `tools` with Host `test-pN` (the daemon
+  hostname), varied healthy/degraded states and per-service
+  dots, not 4× the dev box's stacks. The dev peer keeps its
+  own stacks (`demo`, `deploy`, `owui-tooling`, …).
+- **Mesh Map / Peers**: distinct node labels and per-peer
+  stats from each daemon's Info/meminfo — no more `ai` ×4.
+- **Down-peer tolerance**: stop one (`docker stop
+  ferriage-test-p2`) and its rows degrade to offline; the
+  page survives.
+
+## Gotchas (learned the hard way)
+
+- **Stale `docker.pid`**: the per-peer `/var/run` volume
+  persists across `down`/`up`. A resumed container's
+  previous dockerd pid file makes the new dockerd refuse
+  to start ("process with PID 7 is still running") — but
+  the peer keeps serving `/healthz` off its cached state,
+  so health checks lie and `/stacks` 502s. The entrypoint
+  clears the pid file; if you see `502` from a test peer's
+  `/stacks`, check `docker exec ferriage-test-pN docker ps`
+  first.
+- **Host socket leak**: never add
+  `/var/run/docker.sock:/var/run/docker.sock` to these
+  services — it defeats the isolation. The dev peer
+  (`deploy/docker-compose.yml`) keeps its host-socket
+  mount; that's the only peer allowed to see the host
+  daemon.
+- **`--privileged`**: DinD needs it (overlayfs + cgroups).
+  Dev box only, never prod.
+- **Images per daemon**: each DinD caches its own images
+  (`nginx`/`redis`/`mariadb`/`alpine` pull once per peer on
+  first run). Disk cost is ~1GB across 4 volumes; `--wipe`
+  reclaims it.
+- **`.test-peers-bin/`** holds the extracted peer binary
+  (gitignored). It is the `:skeleton` build from the last
+  extraction — delete it after rebuilding the peer image
+  to test new peer code in the DinD peers.
+- **TCP 2375/2376**: shown in `docker ps` output because
+  DinD exposes them internally; nothing is published to
+  the host. Don't add `ports:` — the unix socket is the
+  intended path.
+
+## Cleanup
+
+`--stop` keeps volumes (peer state + daemon images).
+`--wipe` deletes them. Old same-daemon test peers
+(`/tmp/ferriage-peers/p{1..4}` state dirs, host-socket
+mounts) are retired — if you still have `ferriage-test-p*`
+containers from that era, `docker rm -f` them before
+running the script.

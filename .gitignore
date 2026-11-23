@@ -40,3 +40,4 @@ tmp/
 tests/baselines/*.new.png
 test-results/
 playwright-report/
+.test-peers-bin/

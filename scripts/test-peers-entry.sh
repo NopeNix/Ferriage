@@ -1,0 +1,47 @@
+#!/bin/sh
+# Entrypoint for the isolated test peers (see test-peers.yml).
+#
+# Each test peer is ONE container: the Docker daemon (DinD,
+# --privileged, own data-root) plus the Ferriage peer binary.
+# The daemon's unix socket lives in the per-peer /var/run
+# volume so the peer talks to ITS OWN daemon only — never
+# the host's /var/run/docker.sock that the dev peer mounts.
+#
+# This script is bind-mounted into each DinD container by
+# test-peers.sh (compose file keeps it declarative; the
+# mount is added at up-time so the file stays in the repo
+# without a docker build context).
+set -eu
+
+# Peer binaries are bind-mounted from the host at /opt/ferriage
+# (the peer image is not what runs here — only its static
+# binary, next to the daemon).
+PEER_BIN=/opt/ferriage/ferriage-peer
+
+# A resumed container may carry a stale pid file from the
+# previous run (the /var/run volume is persistent) — dockerd
+# then refuses to start. Clear it before launching.
+rm -f /var/run/docker.pid
+
+# Start the daemon in the background; keep its stdout for
+# `docker compose logs p1` debugging.
+dockerd --host=unix:///var/run/docker.sock --data-root=/var/lib/docker --tls=false \
+    >/var/log/dockerd.log 2>&1 &
+
+# Wait for the socket (the peer's first Docker call must
+# not race the daemon).
+for i in $(seq 1 60); do
+    if [ -S /var/run/docker.sock ]; then
+        break
+    fi
+    sleep 1
+done
+if [ ! -S /var/run/docker.sock ]; then
+    echo "dockerd did not create /var/run/docker.sock" >&2
+    cat /var/log/dockerd.log >&2
+    exit 1
+fi
+
+# The peer image's entrypoint is ferriage-peer; we are
+# inside the DinD image, so invoke the peer binary directly.
+exec "$PEER_BIN"

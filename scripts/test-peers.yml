@@ -1,0 +1,114 @@
+# Isolated test peers for mesh UI work (dev home box only).
+#
+# WHY: all peers sharing one Docker daemon report the same
+# adopted stacks (labels are daemon-global) and the same
+# Docker hostname — the mesh stacks table and Mesh Map look
+# duplicated. Each test peer below runs its OWN Docker daemon
+# (DinD, --privileged) on a dedicated volume, so /stacks,
+# hostnames and containers are per-peer and distinct.
+#
+# Usage (idempotent):
+#   docker compose -f scripts/test-peers.yml up -d --build
+#   docker compose -f scripts/test-peers.yml ps
+#   docker compose -f scripts/test-peers.yml down    # images+volumes kept
+#   docker compose -f scripts/test-peers.yml down -v # wipe peer state
+#
+# The dev peer sees these peers through the deploy_default
+# network (same as before). Wiring is via PUT /peer/config
+# on the dev peer (see scripts/test-peers.sh).
+#
+# Images needed: docker:dind (daemon+CLI), nopenix/ferriage
+# (the peer binary), alpine (test stack), nginx:alpine and
+# redis:alpine (test stack images).
+#
+# Ports: DinD TCP 2375/2376 is NOT published — the peer
+# talks to the daemon over the shared /var/tmp volume's
+# unix socket (dockerd --host=unix:///var/run/docker.sock
+# inside each DinD container, the socket lives in the
+# peer's own volume). No new TCP surface.
+services:
+  p1:
+    image: docker:dind
+    container_name: ferriage-test-p1
+    privileged: true
+    # Unique per-peer daemon identity: the Docker hostname
+    # shown in the UI comes from the daemon's Info RPC.
+    hostname: test-p1
+    command: --host=unix:///var/run/docker.sock --data-root=/var/lib/docker --tls=false
+    volumes:
+      - test-p1-state:/stacks
+      - test-p1-docker:/var/lib/docker
+      - test-p1-sock:/var/run
+    networks: [deploy_default]
+    # The peer runs in the same container as the daemon:
+    # it talks to the daemon over the unix socket in the
+    # shared /var/run volume — no host socket, no shared
+    # daemon with the dev peer.
+    # (The peer image's entrypoint is ferriage-peer; DinD
+    # needs dockerd as PID 1, so the peer is started by the
+    # entrypoint script below.)
+    entrypoint: ["/bin/sh", "/entry.sh"]
+    # The entry script starts dockerd in the background and
+    # then execs the peer, so a peer crash does not take
+    # the daemon down with it.
+    # Peer: state in /stacks, mesh peers listed by the
+    # operator through PUT /peer/config on the dev peer.
+    # Peers pull from the deploy peer (same as prod):
+    # FERRIAGE_PEER is set by the operator.
+
+  p2:
+    image: docker:dind
+    container_name: ferriage-test-p2
+    privileged: true
+    hostname: test-p2
+    command: --host=unix:///var/run/docker.sock --data-root=/var/lib/docker --tls=false
+    volumes:
+      - test-p2-state:/stacks
+      - test-p2-docker:/var/lib/docker
+      - test-p2-sock:/var/run
+    networks: [deploy_default]
+    entrypoint: ["/bin/sh", "/entry.sh"]
+
+  p3:
+    image: docker:dind
+    container_name: ferriage-test-p3
+    privileged: true
+    hostname: test-p3
+    command: --host=unix:///var/run/docker.sock --data-root=/var/lib/docker --tls=false
+    volumes:
+      - test-p3-state:/stacks
+      - test-p3-docker:/var/lib/docker
+      - test-p3-sock:/var/run
+    networks: [deploy_default]
+    entrypoint: ["/bin/sh", "/entry.sh"]
+
+  p4:
+    image: docker:dind
+    container_name: ferriage-test-p4
+    privileged: true
+    hostname: test-p4
+    command: --host=unix:///var/run/docker.sock --data-root=/var/lib/docker --tls=false
+    volumes:
+      - test-p4-state:/stacks
+      - test-p4-docker:/var/lib/docker
+      - test-p4-sock:/var/run
+    networks: [deploy_default]
+    entrypoint: ["/bin/sh", "/entry.sh"]
+
+volumes:
+  test-p1-state:
+  test-p1-docker:
+  test-p1-sock:
+  test-p2-state:
+  test-p2-docker:
+  test-p2-sock:
+  test-p3-state:
+  test-p3-docker:
+  test-p3-sock:
+  test-p4-state:
+  test-p4-docker:
+  test-p4-sock:
+
+networks:
+  deploy_default:
+    external: true

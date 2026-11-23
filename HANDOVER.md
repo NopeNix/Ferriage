@@ -5,7 +5,7 @@
 > `.openhands/memory/`. Read order: this file → memory index →
 > `AGENTS.md`.
 
-**Updated:** 2026-11-23, session 055 (mesh stacks table + ADR 0021)
+**Updated:** 2026-11-23, session 056 (DinD test peers + realistic test stacks)
 **Where the work is:** Phases 0–2 done. Phase 1 (milestone, 1.1–1.6):
 peer+`/healthz`, state dir + adopt by labels, ADR 0001 manifest
 file-sync + identity, ADR 0002 snapshot export/import, health-gated
@@ -306,13 +306,21 @@ UI `:8435` (reverse-proxy target for
 `restart: unless-stopped`; stop: `deploy/dev/dev-up.sh --stop` /
 `docker compose down`). The leftover `mystifying_swirles`
 smoke-probe container and the host `:18082` peer are gone.
-Test peers `ferriage-test-p{1..4}` (deploy_default, state in
-`/tmp/ferriage-peers/pN`, docker.sock mounted) all on
-`nopenix/ferriage:skeleton` at `b9d8e74` (same identities —
-recreate with same volumes/env to update).
+Test peers (session 056): `ferriage-test-p{1..4}` are now
+**DinD** containers — each runs its own Docker daemon
+(`--privileged`, own volumes, hostname `test-pN`) plus the
+peer binary, so reporting is per-peer and honest (no more
+`ai` ×4, no more identical stack lists). Bring them up with
+`scripts/test-peers.sh` (doc: `scripts/test-peers-README.md`);
+each peer's stack is realistic (`web`/`data`/`cache`/`tools`,
+mixed healthy/degraded). Old same-daemon peers removed.
+**Next session: StackDetail deep-dive** — the stack detail
+page (click a row) is still the old layout and partly
+non-functional; ROADMAP #5.
 
 ## Session log
 
+- [056 — DinD test peers](handover/2026-11-23-056-dind-test-peers.md) — each test peer now runs its own Docker daemon (DinD, isolated); distinct stacks/hostnames; realistic stacks (web/data/cache/tools, mixed health); `scripts/test-peers.sh` + README; uncommitted
 - [055 — mesh stacks](handover/2026-11-23-055-mesh-stacks.md) — ADR 0021 GET /peer/mesh/stacks + StacksTable (filters/sort, mesh aggregation); Peers baselines signed off; layer 1 6/0, web 130; dev stack redeployed; Stacks baselines pending sign-off
 - [054 — presets + connectivity](handover/2026-11-23-054-presets-connectivity.md) — ADR 0020 mesh range proxy + Performance presets 15m–1y + full connectivity; State tab removed; layer 1 6/0, web 124; dev stack redeployed
 - [053 — Sheet + Dialog](handover/2026-11-23-053-sheet-dialog.md) — peer detail → Sheet side panel, add/remove → Dialog modal; layer 1 6/0; screenshots verified; dev stack redeployed
