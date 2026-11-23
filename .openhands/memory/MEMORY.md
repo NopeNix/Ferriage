@@ -54,3 +54,4 @@
 | 2026-11-23 | [046-mesh-map-update-controls](log/2026-11-23-046-mesh-map-update-controls.md) | ui | Mesh Map: Auto/Pause toggle + interval dropdown (shadcn RadioGroup, ThemeSwitcher pattern) + Refresh now; useLiveTopic gains enabled/safetyNetMs; header 4 rows→2; web 109, layer 1 6/0 |
 | 2026-11-23 | [047-wrap](log/2026-11-23-047-wrap.md) | handover | 046 approved and closed at f1b614e; baselines pending sign-off, pre-existing Go diff untouched, nothing pushed |
 | 2026-11-23 | [048-baselines](log/2026-11-23-048-baselines.md) | ui | operator approved fresh light/dark Mesh Map + Peer List baselines; stale mesh-status/peer-list refs retired |
+| 2026-11-23 | [049-wrap](log/2026-11-23-049-wrap.md) | handover | 048 closed at c514703; signed-off baselines current, pre-existing Go diff untouched, nothing pushed |
