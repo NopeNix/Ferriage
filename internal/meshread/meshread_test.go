@@ -474,3 +474,89 @@ func TestSelfURLSkippedNotProbed(t *testing.T) {
 		t.Fatalf("self sync_peers = %v, want [B] (self removed)", resp.Self.SyncPeers)
 	}
 }
+
+func TestRangeHandlerGuards(t *testing.T) {
+	// Unknown peer param / missing peer / unconfigured
+	// peer must never reach the network (SSRF guard).
+	agg := &Aggregator{Peers: []string{"http://b:8080"}, SelfURL: "http://a:8080"}
+	h := &RangeHandler{Aggregator: agg}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /peer/stats/range", h.serve)
+
+	for _, tc := range []struct {
+		url  string
+		want int
+	}{
+		{"/peer/stats/range", 400},
+		{"/peer/stats/range?peer=http://evil:8080", 404},
+		{"/peer/stats/range?peer=http://a:8080", 404}, // self, no Self func wired
+	} {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest("GET", tc.url, nil))
+		if rec.Code != tc.want {
+			t.Fatalf("%s: got %d want %d", tc.url, rec.Code, tc.want)
+		}
+	}
+}
+
+func TestRangeHandlerSelfServesLocally(t *testing.T) {
+	agg := &Aggregator{SelfURL: "http://a:8080"}
+	h := &RangeHandler{
+		Aggregator: agg,
+		Self: func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"latest":{},"history":[]}`))
+		},
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /peer/stats/range", h.serve)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/peer/stats/range?peer=http://a:8080&since=123", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("self: got %d want 200", rec.Code)
+	}
+}
+
+func TestRangeHandlerProxiesToRemote(t *testing.T) {
+	// A configured peer serving /peer/stats range.
+	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasPrefix(r.URL.Path, "/peer/stats") {
+			t.Errorf("unexpected path %q", r.URL.Path)
+		}
+		if r.URL.Query().Get("since") != "2026-11-23T00:00:00Z" {
+			t.Errorf("since not forwarded: %q", r.URL.Query().Get("since"))
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"latest":{},"history":[{"ts":"2026-11-23T01:00:00Z"}]}`))
+	}))
+	defer remote.Close()
+
+	agg := &Aggregator{Peers: []string{remote.URL}, SelfURL: "http://a:8080"}
+	h := &RangeHandler{Aggregator: agg}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /peer/stats/range", h.serve)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/peer/stats/range?peer="+remote.URL+"&since=2026-11-23T00:00:00Z", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("proxy: got %d want 200", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), "01:00:00") {
+		t.Fatalf("body not forwarded verbatim: %s", rec.Body.String())
+	}
+}
+
+func TestRangeHandlerDeadPeerIs502(t *testing.T) {
+	// Configured but dead: 502 with classification, never 500.
+	agg := &Aggregator{Peers: []string{"http://127.0.0.1:1"}, SelfURL: "http://a:8080", Timeout: time.Second}
+	h := &RangeHandler{Aggregator: agg}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /peer/stats/range", h.serve)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/peer/stats/range?peer=http://127.0.0.1:1", nil))
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("dead: got %d want 502", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), "error_kind") {
+		t.Fatalf("502 must carry error_kind: %s", rec.Body.String())
+	}
+}

@@ -214,6 +214,12 @@ func main() {
 		sampler.Store = statsStore
 	}
 	peerstats.RegisterWith(mux, sampler)
+	// Mesh stats range proxy (ADR 0020): the reporting
+	// peer proxies stored-history range queries to its
+	// configured mesh peers; self queries hit ServeRange
+	// above (no recursion, no stats sync).
+	statsHandler := &peerstats.Handler{Sampler: sampler}
+	meshread.RegisterRange(mux, meshAgg, statsHandler.ServeRange)
 	if os.Getenv("FERRIAGE_PEER_STATS_DISABLE") == "1" {
 		log.Printf("ferriage peerstats: disabled (FERRIAGE_PEER_STATS_DISABLE=1)")
 	} else {

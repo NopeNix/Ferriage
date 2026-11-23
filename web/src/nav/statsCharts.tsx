@@ -127,3 +127,24 @@ export function LoadChart({ history }: { history: PeerStatsSample[] }) {
     </ChartShell>
   );
 }
+
+/** Time presets for the detail Performance tab. Each maps a
+ *  range width (seconds) to an auto step (seconds) so the
+ *  server returns ≤ ~600 points. 1y is the max — the store
+ *  thins older data to 60min steps anyway (ADR 0019). */
+export const RANGE_PRESETS: Array<{ id: string; label: string; spanSec: number; stepSec: number }> = [
+  { id: "15m", label: "15m", spanSec: 15 * 60, stepSec: 5 },
+  { id: "1h", label: "1h", spanSec: 60 * 60, stepSec: 10 },
+  { id: "6h", label: "6h", spanSec: 6 * 60 * 60, stepSec: 60 },
+  { id: "24h", label: "24h", spanSec: 24 * 60 * 60, stepSec: 300 },
+  { id: "7d", label: "7d", spanSec: 7 * 24 * 60 * 60, stepSec: 900 },
+  { id: "30d", label: "30d", spanSec: 30 * 24 * 60 * 60, stepSec: 3600 },
+  { id: "90d", label: "90d", spanSec: 90 * 24 * 60 * 60, stepSec: 3600 },
+  { id: "1y", label: "1y", spanSec: 365 * 24 * 60 * 60, stepSec: 86400 },
+];
+
+export function presetArgs(id: string): { since: string; step: number } {
+  const p = RANGE_PRESETS.find((x) => x.id === id) ?? RANGE_PRESETS[0];
+  const since = new Date(Date.now() - p.spanSec * 1000).toISOString();
+  return { since, step: p.stepSec };
+}

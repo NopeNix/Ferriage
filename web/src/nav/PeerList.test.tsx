@@ -13,7 +13,7 @@ vi.mock("../api/client", () => ({
     peerConfig: () => peerConfigMock(),
     setPeerConfig: (peers: string[]) => setPeerConfigMock(peers),
     removeHost: (req: unknown) => removeHostMock(req),
-    peerStatsRange: () => peerStatsRangeMock(),
+    peerStatsRange: (...args: unknown[]) => peerStatsRangeMock(...args),
     onboardHost: () => Promise.resolve({ steps: [] }),
   },
 }));
@@ -116,6 +116,8 @@ describe("PeerList", () => {
 
   it("opens a tabbed detail in a side Sheet on row click", async () => {
     peerMeshMock.mockResolvedValue(SELF);
+    const rangeMock = vi.fn(async () => ({ latest: HIST[HIST.length - 1], history: HIST }));
+    peerStatsRangeMock.mockImplementation(rangeMock);
     render(<PeerList />);
     await waitFor(() => expect(screen.getByTestId("peer-list")).toBeInTheDocument());
     expect(screen.queryByTestId("peer-detail")).toBeNull();
@@ -125,20 +127,20 @@ describe("PeerList", () => {
     await waitFor(() => expect(document.body.querySelector('[data-testid="peer-detail"]')).toBeTruthy());
     const detail = document.body.querySelector('[data-testid="peer-detail"]')!;
     expect(document.body.querySelector('[data-testid="peer-detail-title"]')).toHaveTextContent("peerb1234567");
-    // Performance tab is default: charts + now-numbers.
+    // Performance tab is default: presets + charts + now-numbers.
+    expect(document.body.querySelector('[data-testid="range-presets"]')).toBeTruthy();
     expect(detail.querySelector('[data-testid="chart-cpu"]')).toBeTruthy();
     expect(detail.querySelector('[data-testid="detail-numbers"]')).toHaveTextContent("56.0%");
     // Switch tabs (Radix Tabs in jsdom need a keyboard event —
     // fireEvent.click alone doesn't activate, session 031).
     const tabs = detail.querySelectorAll('[role="tab"]');
+    expect(tabs).toHaveLength(2); // State tab removed
     fireEvent.keyDown(tabs[0], { key: "ArrowRight", code: "ArrowRight" });
     fireEvent.click(tabs[1]);
     await waitFor(() => expect(document.body.querySelector('[data-testid="detail-facts"]')).toBeTruthy());
     expect(document.body.querySelector('[data-testid="detail-facts"]')).toHaveTextContent("12 ms");
-    fireEvent.keyDown(tabs[1], { key: "ArrowRight", code: "ArrowRight" });
-    fireEvent.click(tabs[2]);
-    await waitFor(() => expect(document.body.querySelector('[data-testid="detail-state"]')).toBeTruthy());
-    expect(document.body.querySelector('[data-testid="detail-state"]')).toHaveTextContent("4");
+    // No State tab anywhere in the detail.
+    expect(detail.querySelector('[data-testid="detail-state"]')).toBeNull();
   });
 
   it("renders honest empty states without history", async () => {
@@ -150,6 +152,28 @@ describe("PeerList", () => {
     fireEvent.click(screen.getByTestId("peer-row-open"));
     await waitFor(() => expect(document.body.querySelector('[data-testid="peer-detail"]')).toBeTruthy());
     expect(document.body.querySelector('[data-testid="chart-cpu"]')).toHaveTextContent("collecting");
+  });
+
+  it("fetches a range for the selected preset (self via own range)", async () => {
+    peerMeshMock.mockResolvedValue(SINGLE);
+    const rangeMock = vi.fn(async (...args: unknown[]) => {
+      // The list's self-stats fetch fires with no args every
+      // refetch; only the detail passes since/step.
+      if (args.length === 0) return { latest: null, history: [] };
+      return { latest: HIST[HIST.length - 1], history: HIST };
+    });
+    peerStatsRangeMock.mockImplementation(rangeMock);
+    render(<PeerList />);
+    await waitFor(() => expect(screen.getByTestId("peer-list")).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId("peer-row-open"));
+    await waitFor(() => expect(document.body.querySelector('[data-testid="range-presets"]')).toBeTruthy());
+    // The detail fetches its range on open (default 1h, step 10s).
+    // The list's own polls also hit this mock with no args —
+    // the detail's call is the one WITH since/step.
+    await waitFor(() => expect(peerStatsRangeMock.mock.calls.some((c) => typeof c[0] === "string" && c[2] === 10)).toBe(true), { timeout: 4000 });
+    const preset24 = document.body.querySelector('[data-testid="range-preset-24h"]') as HTMLButtonElement;
+    fireEvent.click(preset24);
+    await waitFor(() => expect(peerStatsRangeMock.mock.calls.some((c) => typeof c[0] === "string" && c[2] === 300)).toBe(true), { timeout: 4000 });
   });
 
   it("shows the single-peer empty state", async () => {

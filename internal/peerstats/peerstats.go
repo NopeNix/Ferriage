@@ -472,6 +472,27 @@ func Register(mux *http.ServeMux) {
 	RegisterWith(mux, New(nil))
 }
 
+// ServeRange serves a ?since=&until=&step= range query
+// from this sampler (store, else ring). Exported so the
+// mesh stats range proxy (ADR 0020) can serve self
+// queries without re-registering /peer/stats.
+func (h *Handler) ServeRange(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	q := r.URL.Query()
+	since := parseUnix(q.Get("since"))
+	until := parseUnix(q.Get("until"))
+	step, _ := strconv.ParseInt(q.Get("step"), 10, 64)
+	rows, err := h.Sampler.Range(since, until, step, 0)
+	if err != nil {
+		rows, _ = h.Sampler.Range(0, 0, 0, 0)
+	}
+	resp := api.PeerStatsResponse{History: rows}
+	if len(rows) > 0 {
+		resp.Latest = rows[len(rows)-1]
+	}
+	_ = json.NewEncoder(w).Encode(resp)
+}
+
 func (h *Handler) serve(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	// Range query (ADR 0019): ?since=&until= (RFC 3339)
@@ -479,20 +500,7 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request) {
 	// the default latest+ring view (ADR 0014, unchanged).
 	q := r.URL.Query()
 	if h.Sampler != nil && (q.Get("since") != "" || q.Get("until") != "" || q.Get("step") != "") {
-		since := parseUnix(q.Get("since"))
-		until := parseUnix(q.Get("until"))
-		step, _ := strconv.ParseInt(q.Get("step"), 10, 64)
-		rows, err := h.Sampler.Range(since, until, step, 0)
-		if err != nil {
-			// Store errors degrade to the ring view,
-			// never a 500 (ADR 0019).
-			rows, _ = h.Sampler.Range(0, 0, 0, 0)
-		}
-		resp := api.PeerStatsResponse{History: rows}
-		if len(rows) > 0 {
-			resp.Latest = rows[len(rows)-1]
-		}
-		_ = json.NewEncoder(w).Encode(resp)
+		h.ServeRange(w, r)
 		return
 	}
 	var snap api.PeerStatsResponse

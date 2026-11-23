@@ -78,6 +78,20 @@ export const api = {
     const qs = q.toString();
     return request<PeerStats>("GET", `/peer/stats${qs ? `?${qs}` : ""}`);
   },
+  // Mesh stats range proxy (ADR 0020): the reporting peer
+  // fetches a range from one configured peer's own store
+  // over the mesh. The UI never calls the remote peer
+  // directly; `peer` must be a configured mesh peer URL
+  // (or server-side self). Errors surface as 404/502 with
+  // the mesh error_kind.
+  peerStatsRangeProxy: (peer: string, since?: string, until?: string, step?: number) => {
+    const q = new URLSearchParams();
+    q.set("peer", peer);
+    if (since) q.set("since", since);
+    if (until) q.set("until", until);
+    if (step !== undefined) q.set("step", String(step));
+    return request<PeerStats>("GET", `/peer/stats/range?${q.toString()}`);
+  },
   // Mutable peer config (ADR 0016): live sync-peer list,
   // file-backed; PUT is validated then swapped live.
   peerConfig: () => request<PeerConfig>("GET", "/peer/config"),

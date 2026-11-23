@@ -128,6 +128,30 @@ const Document = `{
         }
       }
     },
+    "/peer/stats/range": {
+      "get": {
+        "operationId": "getPeerStatsRange",
+        "summary": "Mesh stats range proxy (ADR 0020): the reporting peer proxies a stored-history range query to one configured mesh peer's store over plain HTTP. Data stays on the producing peer — no stats sync. Self queries (peer == self) are served locally.",
+        "parameters": [
+          { "name": "peer", "in": "query", "required": true, "schema": { "type": "string" } },
+          { "name": "since", "in": "query", "schema": { "type": "string" } },
+          { "name": "until", "in": "query", "schema": { "type": "string" } },
+          { "name": "step", "in": "query", "schema": { "type": "integer" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "Proxied PeerStats from the remote peer's store",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/PeerStats" }
+              }
+            }
+          },
+          "404": { "description": "peer not in this peer's mesh config" },
+          "502": { "description": "remote peer unreachable (error_kind classified, never 500)" }
+        }
+      }
+    },
     "/peer/config": {
       "get": {
         "operationId": "getPeerConfig",

@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { AlertTriangle, Check, Loader2, Boxes, ChevronRight, Trash2, X } from "lucide-react";
 import { api } from "../api/client";
 import type { PeerMesh, PeerMeshPeer, PeerMeshSelf, PeerStatsSample, RemoveResponse } from "../api/types";
@@ -11,8 +11,9 @@ import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../components/ui/tabs";
 import { OnboardHost } from "../components/OnboardHost";
 import { Sparkline } from "./Sparkline";
-import { CpuChart, DiskChart, LoadChart, MemChart, NetChart } from "./statsCharts";
+import { CpuChart, DiskChart, LoadChart, MemChart, NetChart, RANGE_PRESETS, presetArgs } from "./statsCharts";
 import { fmtBytes, fmtPct, fmtUptime, healthOf, pctClass, rates } from "./statsfmt";
+import type { SyncStatus } from "../api/types";
 
 function fmtTs(ts?: string): string {
   if (!ts) return "—";
@@ -409,32 +410,91 @@ export function MeshConfig() {
   );
 }
 
-/** Tabbed detail for one peer: connectivity, state, and
- *  performance in one place. Rendered inside a Sheet side
- *  panel (see PeerList) — charts get real width, the list
- *  stays live behind. */
-function PeerDetail({ row }: { row: RowModel }) {
+/** Tabbed detail for one peer: connectivity + performance
+ *  in one place. Rendered inside a Sheet side panel (see
+ *  PeerList) — charts get real width, the list stays live
+ *  behind. */
+function PeerDetail({ row, syncStatus, meshPeers }: { row: RowModel; syncStatus?: SyncStatus; meshPeers: PeerMeshPeer[] }) {
   const latest = row.latest;
-  const h = row.history;
-  const r = rates(h);
   const raw = row.raw as PeerMeshPeer & Partial<PeerMeshSelf>;
   const isSelf = row.kind === "self";
+  const [preset, setPreset] = useState("1h");
+  const [rangeHistory, setRangeHistory] = useState<PeerStatsSample[]>([]);
+  const [rangeError, setRangeError] = useState<string | null>(null);
+  const [rangeLoading, setRangeLoading] = useState(false);
 
+  // The Performance tab charts the SELECTED range, not
+  // the row's 60-sample window. Self/remote both go
+  // through the reporting peer (self: direct range;
+  // remote: mesh proxy — never a direct UI→peer call).
+  const loadRange = useCallback(async () => {
+    const { since, step } = presetArgs(preset);
+    setRangeLoading(true);
+    setRangeError(null);
+    try {
+      const res = isSelf
+        ? await api.peerStatsRange(since, undefined, step)
+        : await api.peerStatsRangeProxy((raw as PeerMeshPeer).url ?? "", since, undefined, step);
+      setRangeHistory(res.history ?? []);
+    } catch (err) {
+      setRangeError(err instanceof Error ? err.message : String(err));
+      setRangeHistory([]);
+    } finally {
+      setRangeLoading(false);
+    }
+  }, [preset, isSelf, raw]);
+
+  useEffect(() => {
+    void loadRange();
+  }, [loadRange]);
+
+  const h = rangeHistory.length > 0 ? rangeHistory : row.history;
+  const r = rates(h);
+
+  // Connectivity: every mesh field we already carry, for
+  // this peer (self: sync health + inbound edges from the
+  // mesh view; remote: its row + what its peers know).
+  const outbound = (raw as PeerMeshSelf).sync_peers ?? raw.sync_peers ?? [];
+  const inbound = meshPeers.filter((p) => p.sync_peers?.includes(row.kind === "self" ? "" : ((raw as PeerMeshPeer).url ?? ""))).length;
+  const selfPeerEntry = syncStatus?.peers?.find((p) => p.url === ((raw as PeerMeshPeer).url ?? ""));
   const facts: Array<[string, string]> = isSelf
     ? [
         ["Peer ID", (raw as PeerMeshSelf).peer_id],
         ["Version", (raw as PeerMeshSelf).version],
         ["Commit", (raw as PeerMeshSelf).commit],
-        ["Sync peers", String((raw as PeerMeshSelf).sync_peers?.length ?? 0)],
+        ["Sync peers (outbound)", outbound.join(", ") || "—"],
+        ["Inbound sync edges", String(meshPeers.length)],
+        ["Sync rounds", syncStatus ? `${syncStatus.ok_rounds_total}/${syncStatus.rounds_total} ok` : "—"],
+        ["Files pulled", syncStatus ? String(syncStatus.files_pulled_total ?? 0) : "—"],
+        ["Bytes pulled", syncStatus ? fmtBytes(syncStatus.bytes_pulled_total ?? 0) : "—"],
+        ["Last round", fmtTs(syncStatus?.last_round_at)],
+        ["Host", latest?.hostname ?? "—"],
+        ["Uptime", fmtUptime(latest?.uptime_sec)],
+        ["Containers", latest ? String(latest.containers) : "—"],
+        ["Docker", latest ? (latest.docker_ok ? "ok" : "unreachable") : "—"],
       ]
     : [
         ["Peer ID", raw.peer_id ?? "—"],
         ["URL", raw.url ?? "—"],
         ["Version", raw.version ?? "—"],
         ["Commit", raw.commit ?? "—"],
+        ["Role", raw.is_ui ? "ui peer" : "peer"],
+        ["Host", latest?.hostname ?? raw.hostname ?? "—"],
+        ["Uptime", fmtUptime(latest?.uptime_sec ?? raw.uptime_sec)],
+        ["Containers", latest ? String(latest.containers) : "—"],
         ["Probe", raw.probe_ms !== undefined ? `${raw.probe_ms} ms` : "—"],
         ["Last seen", fmtTs(raw.last_seen)],
         ["Manifest at", fmtTs(raw.generated_at)],
+        ["Manifest entries", String(raw.entries ?? 0)],
+        ["State bytes", fmtBytes(raw.entries_total_bytes ?? 0)],
+        ["Outbound sync peers", outbound.length ? outbound.join(", ") : "—"],
+        ["Inbound sync edges", String(inbound)],
+        ["Load depth", raw.load_status ? String(raw.load_status.depth) : "—"],
+        ["Load delivered", fmtTs(raw.load_status?.delivered_at)],
+        ["Last sync attempt", fmtTs(selfPeerEntry?.last_attempt_at)],
+        ["Last sync success", fmtTs(selfPeerEntry?.last_success_at)],
+        ["Sync failures (consec)", selfPeerEntry ? String(selfPeerEntry.consecutive_failures) : "—"],
+        ["Last sync ms", selfPeerEntry?.last_round_ms !== undefined ? `${selfPeerEntry.last_round_ms} ms` : "—"],
         ["Error kind", raw.error_kind ?? "—"],
       ];
 
@@ -444,10 +504,37 @@ function PeerDetail({ row }: { row: RowModel }) {
         <TabsList className="self-start">
           <TabsTrigger value="performance">Performance</TabsTrigger>
           <TabsTrigger value="connectivity">Connectivity</TabsTrigger>
-          <TabsTrigger value="state">State</TabsTrigger>
         </TabsList>
 
         <TabsContent value="performance" className="min-h-0 flex-1 overflow-y-auto">
+          <div className="mb-3 flex items-center gap-2">
+            <div className="inline-flex h-9 items-center gap-1 rounded-lg bg-muted p-1" role="group" aria-label="Time range" data-testid="range-presets">
+              {RANGE_PRESETS.map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  data-testid={`range-preset-${p.id}`}
+                  aria-pressed={preset === p.id}
+                  onClick={() => setPreset(p.id)}
+                  className={`inline-flex h-7 items-center rounded-md px-2.5 text-xs font-medium transition-colors ${
+                    preset === p.id ? "bg-background text-foreground shadow" : "text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  {p.label}
+                </button>
+              ))}
+            </div>
+            {rangeLoading && (
+              <span className="flex items-center gap-1 text-xs text-muted-foreground" data-testid="range-loading">
+                <Loader2 className="size-3 animate-spin" /> loading…
+              </span>
+            )}
+            {rangeError && (
+              <span className="text-xs text-destructive" data-testid="range-error">
+                {rangeError}
+              </span>
+            )}
+          </div>
           <div className="grid gap-3">
             <CpuChart history={h} />
             <MemChart history={h} />
@@ -478,7 +565,7 @@ function PeerDetail({ row }: { row: RowModel }) {
           </div>
         </TabsContent>
 
-        <TabsContent value="connectivity">
+        <TabsContent value="connectivity" className="min-h-0 flex-1 overflow-y-auto">
           <dl className="grid gap-x-6 gap-y-1 text-sm sm:grid-cols-2" data-testid="detail-facts">
             {facts.map(([k, v]) => (
               <div key={k} className="flex justify-between gap-4 border-b border-border/50 py-1">
@@ -490,35 +577,8 @@ function PeerDetail({ row }: { row: RowModel }) {
           <p className="mt-3 text-xs text-muted-foreground">
             {isSelf
               ? "This peer serves its own stored history; no probe needed."
-              : "Stats and identity are read from the mesh — this peer's own stored data, forwarded by the reporting peer (ADR 0019). A dead peer degrades to its offline row, never the page."}
+              : "Stats and identity are read from the mesh — this peer's own stored data, served by the reporting peer (ADR 0019/0020). A dead peer degrades to its offline row, never the page."}
           </p>
-        </TabsContent>
-
-        <TabsContent value="state">
-          {isSelf ? (
-            <p className="text-sm text-muted-foreground" data-testid="detail-state-self">
-              State stacks live on this peer — open <strong>Stacks</strong> in the sidebar for the adopted list.
-            </p>
-          ) : (
-            <dl className="grid gap-x-6 gap-y-1 text-sm sm:grid-cols-2" data-testid="detail-state">
-              <div className="flex justify-between gap-4 border-b border-border/50 py-1">
-                <dt className="text-muted-foreground">Manifest entries</dt>
-                <dd className="tabular-nums">{(raw as PeerMeshPeer).entries ?? 0}</dd>
-              </div>
-              <div className="flex justify-between gap-4 border-b border-border/50 py-1">
-                <dt className="text-muted-foreground">State bytes</dt>
-                <dd className="tabular-nums">{fmtBytes((raw as PeerMeshPeer).entries_total_bytes ?? 0)}</dd>
-              </div>
-              <div className="flex justify-between gap-4 border-b border-border/50 py-1">
-                <dt className="text-muted-foreground">Sync peers known</dt>
-                <dd className="tabular-nums">{(raw as PeerMeshPeer).sync_peers?.length ?? 0}</dd>
-              </div>
-              <div className="flex justify-between gap-4 border-b border-border/50 py-1">
-                <dt className="text-muted-foreground">Role</dt>
-                <dd>{(raw as PeerMeshPeer).is_ui ? "ui peer" : "peer"}</dd>
-              </div>
-            </dl>
-          )}
         </TabsContent>
       </Tabs>
     </div>
@@ -662,7 +722,7 @@ export function PeerList() {
               {selectedRow?.latest?.hostname ? ` · ${selectedRow.latest.hostname}` : ""} — live from stored peer history.
             </SheetDescription>
           </SheetHeader>
-          {selectedRow && <PeerDetail row={selectedRow} />}
+          {selectedRow && <PeerDetail row={selectedRow} syncStatus={mesh.self.sync_status} meshPeers={mesh.peers} />}
         </SheetContent>
       </Sheet>
     </div>

@@ -23,6 +23,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -545,6 +546,135 @@ func fetchMesh(ctx context.Context, fetch Fetcher, base string, timeout time.Dur
 	return m
 }
 
+// RangeHandler serves GET /peer/stats/range (ADR 0020):
+// the REPORTING peer proxies a stored-history range
+// query to one of its configured mesh peers. The UI
+// never calls a remote peer directly; the data stays
+// on the producing peer (no stats sync). Self queries
+// (peer == SelfURL) are served by the Self func instead
+// of being proxied (no recursion).
+type RangeHandler struct {
+	Aggregator *Aggregator
+	// Self serves a range for the reporting peer itself.
+	// Nil = not wired (self queries 404).
+	Self func(w http.ResponseWriter, r *http.Request)
+}
+
+// RegisterRange wires GET /peer/stats/range (cmd/peer
+// calls it after RegisterWith, with the sampler's
+// self-range handler).
+func RegisterRange(mux *http.ServeMux, agg *Aggregator, self func(w http.ResponseWriter, r *http.Request)) {
+	h := &RangeHandler{Aggregator: agg, Self: self}
+	mux.HandleFunc("GET /peer/stats/range", h.serve)
+}
+
+func (h *RangeHandler) serve(w http.ResponseWriter, r *http.Request) {
+	agg := h.Aggregator
+	if agg == nil {
+		http.Error(w, `{"error":"not wired"}`, http.StatusNotFound)
+		return
+	}
+	q := r.URL.Query()
+	peer := strings.TrimSpace(q.Get("peer"))
+	if peer == "" {
+		http.Error(w, `{"error":"peer query param required"}`, http.StatusBadRequest)
+		return
+	}
+	// Self: serve locally, never proxy to ourselves.
+	if agg.SelfURL != "" && peer == agg.SelfURL {
+		if h.Self == nil {
+			http.Error(w, `{"error":"self stats range not wired"}`, http.StatusNotFound)
+			return
+		}
+		h.Self(w, r)
+		return
+	}
+	// Configured-peers-only: arbitrary URLs are 404, so
+	// the proxy can never be aimed at an arbitrary host
+	// by a caller (SSRF guard, ADR 0020).
+	found := false
+	for _, u := range agg.PeerListURLs() {
+		if u == peer {
+			found = true
+			break
+		}
+	}
+	if !found {
+		http.Error(w, `{"error":"peer not in this peer's mesh config"}`, http.StatusNotFound)
+		return
+	}
+	proxyStatsRange(w, r, agg, peer)
+}
+
+// proxyStatsRange forwards the range query to the
+// remote peer's /peer/stats under the meshread per-peer
+// timeout, writing its response body verbatim. Failures
+// are 502 with the ADR 0018 error_kind — never 500.
+func proxyStatsRange(w http.ResponseWriter, r *http.Request, agg *Aggregator, peer string) {
+	timeout := agg.Timeout
+	if timeout <= 0 {
+		timeout = Timeout
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), timeout)
+	defer cancel()
+
+	q := r.URL.Query()
+	// Reuse the protocol: ask the remote's /peer/stats
+	// range endpoint (ADR 0019). Old peers that only
+	// have the ring still answer range queries (their
+	// handler filters the ring).
+	base := strings.TrimSuffix(peer, "/") + "/peer/stats"
+	params := map[string]string{}
+	if v := q.Get("since"); v != "" {
+		params["since"] = v
+	}
+	if v := q.Get("until"); v != "" {
+		params["until"] = v
+	}
+	if v := q.Get("step"); v != "" {
+		params["step"] = v
+	}
+	url := base
+	if len(params) > 0 {
+		vals := make([]string, 0, len(params))
+		for k, v := range params {
+			vals = append(vals, k+"="+v)
+		}
+		sort.Strings(vals)
+		url += "?" + strings.Join(vals, "&")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		writeRangeErr(w, "http", err.Error())
+		return
+	}
+	client := NewHTTPClient(timeout)
+	resp, err := client.Do(req)
+	if err != nil {
+		writeRangeErr(w, errorKind(err), fmt.Sprintf("stats proxy %s: %v", peer, err))
+		return
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		writeRangeErr(w, "http", fmt.Sprintf("stats proxy %s: %s", peer, resp.Status))
+		return
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
+	if err != nil {
+		writeRangeErr(w, "", err.Error())
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = w.Write(body)
+}
+
+func writeRangeErr(w http.ResponseWriter, kind, msg string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusBadGateway)
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": msg, "error_kind": kind})
+}
+
 // Handler serves GET /peer/mesh (ADR 0015).
 type Handler struct {
 	Aggregator *Aggregator
@@ -595,6 +725,27 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request) {
 		resp.Peers = []api.PeerMeshPeer{}
 	}
 	_ = json.NewEncoder(w).Encode(resp)
+}
+
+// PeerListURLs resolves the aggregator's live sync-peer
+// list (shared by Aggregate and the stats range proxy).
+func (a *Aggregator) PeerListURLs() []string {
+	switch v := a.Peers.(type) {
+	case nil:
+		return []string{}
+	case []string:
+		if v == nil {
+			return []string{}
+		}
+		return v
+	case PeerList:
+		if l := v.Get(); l != nil {
+			return l
+		}
+		return []string{}
+	default:
+		return []string{}
+	}
 }
 
 // New returns an Aggregator for cmd/peer: the reporting
