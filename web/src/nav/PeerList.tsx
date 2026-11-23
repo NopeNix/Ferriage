@@ -6,6 +6,8 @@ import { useLiveTopic } from "../hooks/useLiveTopic";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../components/ui/card";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "../components/ui/dialog";
+import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "../components/ui/sheet";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../components/ui/tabs";
 import { OnboardHost } from "../components/OnboardHost";
 import { Sparkline } from "./Sparkline";
@@ -408,8 +410,9 @@ export function MeshConfig() {
 }
 
 /** Tabbed detail for one peer: connectivity, state, and
- *  performance in one place. Tabs keep it uncrowded; the
- *  framework's Tabs primitive owns the active state. */
+ *  performance in one place. Rendered inside a Sheet side
+ *  panel (see PeerList) — charts get real width, the list
+ *  stays live behind. */
 function PeerDetail({ row }: { row: RowModel }) {
   const latest = row.latest;
   const h = row.history;
@@ -436,16 +439,16 @@ function PeerDetail({ row }: { row: RowModel }) {
       ];
 
   return (
-    <div data-testid="peer-detail" className="mt-3 rounded-md border border-border bg-muted/20 p-3">
-      <Tabs defaultValue="performance">
-        <TabsList>
+    <div data-testid="peer-detail" className="flex min-h-0 flex-1 flex-col">
+      <Tabs defaultValue="performance" className="flex min-h-0 flex-1 flex-col">
+        <TabsList className="self-start">
           <TabsTrigger value="performance">Performance</TabsTrigger>
           <TabsTrigger value="connectivity">Connectivity</TabsTrigger>
           <TabsTrigger value="state">State</TabsTrigger>
         </TabsList>
 
-        <TabsContent value="performance">
-          <div className="grid gap-3 lg:grid-cols-2">
+        <TabsContent value="performance" className="min-h-0 flex-1 overflow-y-auto">
+          <div className="grid gap-3">
             <CpuChart history={h} />
             <MemChart history={h} />
             <DiskChart history={h} />
@@ -526,9 +529,10 @@ function PeerDetail({ row }: { row: RowModel }) {
  *  self + one row per configured sync peer from
  *  `GET /peer/mesh` (ADR 0015), each with live traffic-light
  *  stat cells + sparklines from stored history (ADR 0019).
- *  Click a row → tabbed detail. A dead peer is an offline
- *  row, never a page error (mesh independence). Live topics:
- *  `stacks` (mesh freshness) + `peerstats` (self ticks). */
+ *  Click a row → Sheet side panel with the tabbed detail;
+ *  "Add / remove a peer" → Dialog modal. A dead peer is an
+ *  offline row, never a page error (mesh independence).
+ *  Live topics: `stacks` (mesh freshness) + `peerstats`. */
 export function PeerList() {
   const [mesh, setMesh] = useState<PeerMesh | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -590,6 +594,7 @@ export function PeerList() {
   }
 
   const singlePeer = mesh.peers.length === 0;
+  const selectedRow = selected ? rows.find((r) => r.key === selected) ?? null : null;
 
   return (
     <div data-testid="peer-list" className="space-y-4">
@@ -600,9 +605,24 @@ export function PeerList() {
         <Badge variant="secondary" data-testid="peer-count">
           {1 + mesh.peers.length} peer{mesh.peers.length === 0 ? "" : "s"}
         </Badge>
-        <Button variant="outline" size="sm" className="ml-auto" onClick={() => setShowActions((v) => !v)} data-testid="peer-actions-toggle">
-          {showActions ? "Hide peer actions" : "Add / remove a peer"}
-        </Button>
+        <Dialog open={showActions} onOpenChange={setShowActions}>
+          <Button variant="outline" size="sm" className="ml-auto" onClick={() => setShowActions(true)} data-testid="peer-actions-toggle">
+            Add / remove a peer
+          </Button>
+          <DialogContent data-testid="peer-actions-dialog" className="max-h-[85dvh] max-w-2xl overflow-y-auto">
+            <DialogHeader>
+              <DialogTitle>Add / remove a peer</DialogTitle>
+              <DialogDescription>
+                Onboard a new peer over SSH, remove one (volume kept), or edit this peer&apos;s mesh config.
+              </DialogDescription>
+            </DialogHeader>
+            <div className="grid gap-4">
+              <OnboardHost />
+              <RemovePeer peerUrl={mesh.self.sync_peers[0] ?? ""} onRemoved={() => void load()} />
+              <MeshConfig />
+            </div>
+          </DialogContent>
+        </Dialog>
       </div>
       <CardDescription>
         Every peer in the mesh with live CPU / mem / disk / IO — sampled and stored on each peer, read through the mesh.
@@ -621,15 +641,9 @@ export function PeerList() {
         <CardContent>
           <ul className="grid gap-2">
             {rows.map((row) => (
-              <PeerRow
-                key={row.key}
-                row={row}
-                selected={selected === row.key}
-                onSelect={() => setSelected((cur) => (cur === row.key ? null : row.key))}
-              />
+              <PeerRow key={row.key} row={row} selected={selected === row.key} onSelect={() => setSelected(row.key)} />
             ))}
           </ul>
-          {selected && rows.find((r) => r.key === selected) && <PeerDetail row={rows.find((r) => r.key === selected)!} />}
           {singlePeer && (
             <p data-testid="peer-single" className="mt-3 text-sm text-muted-foreground">
               Only this peer — add a peer to form a mesh. Peers join via SSH onboarding below or by setting{" "}
@@ -639,13 +653,18 @@ export function PeerList() {
         </CardContent>
       </Card>
 
-      {showActions && (
-        <div className="grid gap-4">
-          <OnboardHost />
-          <RemovePeer peerUrl={mesh.self.sync_peers[0] ?? ""} onRemoved={() => void load()} />
-          <MeshConfig />
-        </div>
-      )}
+      <Sheet open={selectedRow !== null} onOpenChange={(open) => !open && setSelected(null)}>
+        <SheetContent side="right" className="w-full sm:max-w-xl" data-testid="peer-detail-sheet">
+          <SheetHeader>
+            <SheetTitle data-testid="peer-detail-title">{selectedRow?.title ?? ""}</SheetTitle>
+            <SheetDescription>
+              {selectedRow?.subtitle}
+              {selectedRow?.latest?.hostname ? ` · ${selectedRow.latest.hostname}` : ""} — live from stored peer history.
+            </SheetDescription>
+          </SheetHeader>
+          {selectedRow && <PeerDetail row={selectedRow} />}
+        </SheetContent>
+      </Sheet>
     </div>
   );
 }

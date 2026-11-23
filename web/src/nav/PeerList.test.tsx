@@ -114,27 +114,31 @@ describe("PeerList", () => {
     expect(offlineRow.querySelector('[data-testid="peer-stats"]')).toBeNull();
   });
 
-  it("opens a tabbed detail on row click", async () => {
+  it("opens a tabbed detail in a side Sheet on row click", async () => {
     peerMeshMock.mockResolvedValue(SELF);
     render(<PeerList />);
     await waitFor(() => expect(screen.getByTestId("peer-list")).toBeInTheDocument());
     expect(screen.queryByTestId("peer-detail")).toBeNull();
     const openButtons = screen.getAllByTestId("peer-row-open");
     fireEvent.click(openButtons[1]); // peer-b
-    await waitFor(() => expect(screen.getByTestId("peer-detail")).toBeInTheDocument());
+    // Radix Sheet renders in a portal on body; assert there.
+    await waitFor(() => expect(document.body.querySelector('[data-testid="peer-detail"]')).toBeTruthy());
+    const detail = document.body.querySelector('[data-testid="peer-detail"]')!;
+    expect(document.body.querySelector('[data-testid="peer-detail-title"]')).toHaveTextContent("peerb1234567");
     // Performance tab is default: charts + now-numbers.
-    expect(screen.getByTestId("chart-cpu")).toBeInTheDocument();
-    expect(screen.getByTestId("detail-numbers")).toHaveTextContent("56.0%");
+    expect(detail.querySelector('[data-testid="chart-cpu"]')).toBeTruthy();
+    expect(detail.querySelector('[data-testid="detail-numbers"]')).toHaveTextContent("56.0%");
     // Switch tabs (Radix Tabs in jsdom need a keyboard event —
     // fireEvent.click alone doesn't activate, session 031).
-    fireEvent.keyDown(screen.getByRole("tab", { name: "Performance" }), { key: "ArrowRight", code: "ArrowRight" });
-    fireEvent.click(screen.getByRole("tab", { name: "Connectivity" }));
-    await waitFor(() => expect(screen.getByTestId("detail-facts")).toBeInTheDocument());
-    expect(screen.getByTestId("detail-facts")).toHaveTextContent("12 ms");
-    fireEvent.keyDown(screen.getByRole("tab", { name: "Connectivity" }), { key: "ArrowRight", code: "ArrowRight" });
-    fireEvent.click(screen.getByRole("tab", { name: "State" }));
-    await waitFor(() => expect(screen.getByTestId("detail-state")).toBeInTheDocument());
-    expect(screen.getByTestId("detail-state")).toHaveTextContent("4");
+    const tabs = detail.querySelectorAll('[role="tab"]');
+    fireEvent.keyDown(tabs[0], { key: "ArrowRight", code: "ArrowRight" });
+    fireEvent.click(tabs[1]);
+    await waitFor(() => expect(document.body.querySelector('[data-testid="detail-facts"]')).toBeTruthy());
+    expect(document.body.querySelector('[data-testid="detail-facts"]')).toHaveTextContent("12 ms");
+    fireEvent.keyDown(tabs[1], { key: "ArrowRight", code: "ArrowRight" });
+    fireEvent.click(tabs[2]);
+    await waitFor(() => expect(document.body.querySelector('[data-testid="detail-state"]')).toBeTruthy());
+    expect(document.body.querySelector('[data-testid="detail-state"]')).toHaveTextContent("4");
   });
 
   it("renders honest empty states without history", async () => {
@@ -144,8 +148,8 @@ describe("PeerList", () => {
     await waitFor(() => expect(screen.getByTestId("peer-list")).toBeInTheDocument());
     expect(screen.getByTestId("stat-cpu-value")).toHaveTextContent("—");
     fireEvent.click(screen.getByTestId("peer-row-open"));
-    await waitFor(() => expect(screen.getByTestId("peer-detail")).toBeInTheDocument());
-    expect(screen.getByTestId("chart-cpu")).toHaveTextContent("collecting");
+    await waitFor(() => expect(document.body.querySelector('[data-testid="peer-detail"]')).toBeTruthy());
+    expect(document.body.querySelector('[data-testid="chart-cpu"]')).toHaveTextContent("collecting");
   });
 
   it("shows the single-peer empty state", async () => {
@@ -166,17 +170,18 @@ describe("PeerList", () => {
     await waitFor(() => expect(screen.getByTestId("peer-single")).toBeInTheDocument());
   });
 
-  it("reveals add/remove/config actions on demand", async () => {
+  it("reveals add/remove/config actions in a modal on demand", async () => {
     peerMeshMock.mockResolvedValue(SINGLE);
     render(<PeerList />);
     await waitFor(() => expect(screen.getByTestId("peer-list")).toBeInTheDocument());
-    expect(screen.queryByTestId("onboard-host")).toBeNull();
-    expect(screen.queryByTestId("remove-peer")).toBeNull();
-    expect(screen.queryByTestId("mesh-config")).toBeNull();
+    expect(document.body.querySelector('[data-testid="onboard-host"]')).toBeNull();
+    expect(document.body.querySelector('[data-testid="remove-peer"]')).toBeNull();
+    expect(document.body.querySelector('[data-testid="mesh-config"]')).toBeNull();
     fireEvent.click(screen.getByTestId("peer-actions-toggle"));
-    expect(screen.getByTestId("onboard-host")).toBeInTheDocument();
-    expect(screen.getByTestId("remove-peer")).toBeInTheDocument();
-    expect(screen.getByTestId("mesh-config")).toBeInTheDocument();
+    await waitFor(() => expect(document.body.querySelector('[data-testid="peer-actions-dialog"]')).toBeTruthy());
+    expect(document.body.querySelector('[data-testid="onboard-host"]')).toBeTruthy();
+    expect(document.body.querySelector('[data-testid="remove-peer"]')).toBeTruthy();
+    expect(document.body.querySelector('[data-testid="mesh-config"]')).toBeTruthy();
   });
 
   it("saves mesh config (one URL per line) via PUT /peer/config", async () => {
