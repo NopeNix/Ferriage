@@ -5,7 +5,7 @@
 > `.openhands/memory/`. Read order: this file → memory index →
 > `AGENTS.md`.
 
-**Updated:** 2026-11-23, session 058 (services lifecycle + tabs, ADR 0023; error hunt)
+**Updated:** 2026-11-23, session 059 (stack lifecycle + stopped state + icon buttons + full-height, ADR 0024; recovery)
 **Where the work is:** Phases 0–2 done. Phase 1 (milestone, 1.1–1.6):
 peer+`/healthz`, state dir + adopt by labels, ADR 0001 manifest
 file-sync + identity, ADR 0002 snapshot export/import, health-gated
@@ -343,7 +343,20 @@ update" kept. Layer 1 **6/0**, web **134**, `gen:check`
 green; live proof (services + stop/start/restart via
 proxy, console survives disconnect); dev stack + DinD
 peers on the new binary.
+**Session 059 — stack lifecycle + stopped state + full-height:**
+recovered the dead session's uncommitted 059 (live stack was already
+rebuilt; only the commit was missing). ADR 0024: `POST
+/stacks/{name}/start|stop` (compose up/stop, adopted → 409) +
+`.ferriage/stacks.json` peer-local marker, additive `stopped_by`
+wire, mesh proxy. UI: per-row icon buttons (7 actions with
+aria-labels), stack Start/Stop, stopped marker in detail, full-height
+card (bottom 733/757px; `h-full`+`flex-1` conflict fixed,
+TabsContent scrolls in place, Monaco fills the Compose tab).
+Layer 1 6/0; live proof stop→marker→restart-survives→start→clear
++ mesh-proxy stop on test-p4; dev stack + DinD peers redeployed at
+`9fc4a87`/`359bdb6`. PNG diff 2.20% (fix is the delta).
 
+- [059 — stack lifecycle + stopped state + full-height](handover/2026-11-23-059-stack-lifecycle-state.md) — ADR 0024 stack start/stop + `.ferriage/stacks.json` stopped_by marker (peer-local, survives restart); icon buttons; full-height card; dead-session recovery; layer 1 6/0; dev stack + test peers at `359bdb6`
 - [058 — services lifecycle + tabs](handover/2026-11-23-058-stackdetail-services-tabs.md) — ADR 0023 service inspect + start/stop/restart (proxied); Services/Compose tabs; serveWS panic + BFF headers-sent fixes; layer 1 6/0, web 134; dev stack + test peers redeployed
 - [057 — StackDetail + mesh proxy](handover/2026-11-23-057-stackdetail-mesh-proxy.md) — ADR 0022 full remote control (compose/deploy/export/import/logs/stats/exec/console) via `/peer/mesh/stacks` proxy + adopted compose read-only (`source` field, `/host-root` mount); peer-aware detail with service tabs; DinD stacks carry real compose labels; layer 1 6/0, web 131; dev stack + test peers redeployed
 - [056 — DinD test peers](handover/2026-11-23-056-dind-test-peers.md) — each test peer runs its own Docker daemon (DinD, isolated); distinct stacks/hostnames; realistic stacks; `scripts/test-peers.sh` + README; committed in 057
