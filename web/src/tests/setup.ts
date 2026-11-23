@@ -72,7 +72,7 @@ if (typeof Element !== "undefined") {
   }
 }
 
-// React Flow (Mesh Status) observes its container with
+// React Flow (Mesh Map) observes its container with
 // ResizeObserver, which jsdom does not implement. The
 // observation is a no-op in tests — layout is settled
 // off-screen by d3-force, so no size is ever read.

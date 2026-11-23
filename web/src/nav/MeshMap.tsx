@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import "@xyflow/react/dist/style.css";
 import {
   Background,
@@ -24,12 +24,20 @@ import {
   type SimulationLinkDatum,
   type SimulationNodeDatum,
 } from "d3-force";
-import { AlertTriangle, ChevronDown, Loader2, Network, X } from "lucide-react";
+import { AlertTriangle, ChevronDown, Eye, Loader2, Network, X } from "lucide-react";
 import { api } from "../api/client";
 import type { PeerMesh } from "../api/types";
 import { useLiveTopic } from "../hooks/useLiveTopic";
 import { Button } from "../components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../components/ui/card";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuTrigger,
+} from "../components/ui/dropdown-menu";
 import { buildMeshGraph, type MeshGraphEdge, type MeshGraphNode, type MeshNodeData } from "./meshGraph";
 
 type PeerNodeData = MeshNodeData & { kind: MeshGraphNode["kind"] } & Record<string, unknown>;
@@ -44,7 +52,10 @@ interface SimNode extends SimulationNodeDatum {
 
 interface SimLink extends SimulationLinkDatum<SimNode> {}
 
-/** Custom peer node: dot + label, coloured by kind/freshness. */
+/** Custom peer node: dot + label, coloured by kind/freshness.
+ *  `perspective` marks the chosen viewpoint peer (session 043):
+ *  a violet outer ring + "viewpoint" stamp, so the operator
+ *  can see which peer the map is shown from. */
 function PeerNodeView({ data, selected }: NodeProps<Node<PeerNodeData, "peer">>) {
   // Ring semantics: self = primary (blue) filled; online =
   // green ring; offline = greyed muted. Selection adds an
@@ -56,11 +67,22 @@ function PeerNodeView({ data, selected }: NodeProps<Node<PeerNodeData, "peer">>)
         ? "bg-muted border-border opacity-60"
         : "bg-emerald-500/15 border-emerald-500";
   const online = data.kind === "peer";
+  const isPerspective = data.perspective === true;
   return (
-    <div data-testid="mesh-node" data-peer-id={data.peerId} data-kind={data.kind} className="relative flex flex-col items-center">
+    <div
+      data-testid="mesh-node"
+      data-peer-id={data.peerId}
+      data-kind={data.kind}
+      data-perspective={isPerspective ? "true" : undefined}
+      className="relative flex flex-col items-center"
+    >
       <Handle type="target" position={Position.Top} className="!bg-transparent !border-0" />
       <div className="relative">
-        <div className={`size-10 rounded-full border-2 ${ring} ${selected ? "ring-2 ring-ring ring-offset-2 ring-offset-background" : ""}`} />
+        <div
+          className={`size-10 rounded-full border-2 ${ring} ${
+            isPerspective ? "ring-4 ring-violet-500/70 ring-offset-2 ring-offset-background" : ""
+          } ${selected ? "ring-2 ring-ring ring-offset-2 ring-offset-background" : ""}`}
+        />
         {online && (
           <span
             data-testid="mesh-online-dot"
@@ -157,7 +179,21 @@ function fmtPct(used?: number, total?: number): string | null {
   return `${Math.round((used / total) * 100)}%`;
 }
 
-function PeerDetails({ node, onClose, syncHealth }: { node: MeshGraphNode | null; onClose: () => void; syncHealth?: import("./meshGraph").SyncHealth }) {
+function PeerDetails({
+  node,
+  onClose,
+  syncHealth,
+  perspectiveId,
+  onSetPerspective,
+  depthFromPerspective,
+}: {
+  node: MeshGraphNode | null;
+  onClose: () => void;
+  syncHealth?: import("./meshGraph").SyncHealth;
+  perspectiveId: string | null;
+  onSetPerspective: (id: string) => void;
+  depthFromPerspective: number | null;
+}) {
   if (!node) return null;
   const d = node.data;
   const pullRows: Array<[string, string]> =
@@ -354,22 +390,97 @@ function PeerDetails({ node, onClose, syncHealth }: { node: MeshGraphNode | null
               <dd className={`break-all font-mono ${k === "warning" ? "text-amber-600" : ""}`}>{v}</dd>
             </div>
           ))}
+          {depthFromPerspective !== null && (
+            <div className="flex gap-2">
+              <dt className="w-28 shrink-0 text-muted-foreground">from viewpoint</dt>
+              <dd className="break-all font-mono">
+                {depthFromPerspective === 0 ? "this is the viewpoint" : `${depthFromPerspective} hop${depthFromPerspective === 1 ? "" : "s"}`}
+              </dd>
+            </div>
+          )}
         </dl>
+        <Button
+          variant="outline"
+          size="sm"
+          className="mt-3 w-full"
+          disabled={perspectiveId === node.id}
+          onClick={() => onSetPerspective(node.id)}
+          data-testid="mesh-set-perspective"
+        >
+          <Eye className="size-4" />
+          {perspectiveId === node.id ? "Already the viewpoint" : `Show in perspective of ${d.label}`}
+        </Button>
       </CardContent>
     </Card>
   );
 }
 
 
-/** Mesh → Mesh Status (5.2.1, transitive since ADR 0017):
+/** Mesh → Mesh Map (5.2.1, transitive since ADR 0017):
  *  nodes = every peer in the mesh (transitively merged
  *  GET /peer/mesh), edges = merged FERRIAGE_PEER pull
  *  relationships (directed single, mutual double), colour =
  *  reachability/freshness. Force-directed physics (d3-force,
  *  settled off-screen), node click → details panel. A dead
  *  peer is a greyed offline node — never an error for the
- *  page (mesh independence). */
+ *  page (mesh independence).
+ *
+ *  "Show in perspective of" (session 043): the operator
+ *  picks a viewpoint peer — from the map toolbar dropdown
+ *  or the details-panel button. The merged mesh view above
+ *  is unchanged (the BFF proxies exactly one peer in
+ *  v0.1.0, so true re-rooting at another peer's own
+ *  /peer/mesh would need a peer-side `?from=` wire — no
+ *  such endpoint exists); the perspective instead marks
+ *  the viewpoint node and annotates every other node's
+ *  hop-distance from it (undirected BFS over the merged
+ *  pull edges), so the map reads from that peer's seat.
+ *  The default viewpoint is the reporting peer ("self"). */
 const POS_KEY = "ferriage:mesh:layout:v1";
+const PERSPECTIVE_KEY = "ferriage:mesh:perspective:v1";
+
+/** BFS hop-distance from one node over the graph's
+ *  undirected adjacency (pull relationships are directed
+ *  in config, but reachability hops are symmetric for the
+ *  viewpoint annotation). Returns a Map; unreachable
+ *  nodes are absent. */
+export function hopDepthsFrom(
+  graph: { nodes: MeshGraphNode[]; edges: MeshGraphEdge[] } | null,
+  fromId: string | null,
+): Map<string, number> {
+  const out = new Map<string, number>();
+  if (!graph || !fromId) return out;
+  const adj = new Map<string, string[]>();
+  for (const n of graph.nodes) adj.set(n.id, []);
+  for (const e of graph.edges) {
+    if (!adj.has(e.source) || !adj.has(e.target)) continue;
+    adj.get(e.source)?.push(e.target);
+    adj.get(e.target)?.push(e.source);
+  }
+  if (!adj.has(fromId)) return out;
+  const queue: string[] = [fromId];
+  out.set(fromId, 0);
+  while (queue.length > 0) {
+    const cur = queue.shift()!;
+    const d = out.get(cur)!;
+    for (const next of adj.get(cur) ?? []) {
+      if (!out.has(next)) {
+        out.set(next, d + 1);
+        queue.push(next);
+      }
+    }
+  }
+  return out;
+}
+
+function loadPerspective(): string | null {
+  try {
+    const v = localStorage.getItem(PERSPECTIVE_KEY);
+    return v && v.trim() ? v : null;
+  } catch {
+    return null;
+  }
+}
 
 function loadPositions(): Record<string, { x: number; y: number }> {
   try {
@@ -405,10 +516,47 @@ function savedPosition(
   return saved[legacy];
 }
 
-export function MeshStatus() {
+export function MeshMap() {
   const [mesh, setMesh] = useState<PeerMesh | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  // Viewpoint peer for "show in perspective of" (session
+  // 043). Stored (presentation-only, like node positions);
+  // validated against the live graph below — a stored id
+  // for a peer that left the mesh falls back to "self".
+  const [perspectiveStored, setPerspectiveStored] = useState<string | null>(() => loadPerspective());
+  // Map height (session 043, operator: "map overfills the
+  // screen"). The old `min-h-[540px] h-[calc(100vh-240px)]`
+  // ignored the app chrome above the map (ShellHeader +
+  // sidebar strip + page header/summary/load-status rows)
+  // and the explainer below it, so the map ran off the
+  // bottom of the viewport. The container is instead sized
+  // to the *remaining* viewport below its own top edge —
+  // measured, not guessed — so header + map + explainer
+  // always fit on one screen at any chrome height.
+  const mapWrapRef = useRef<HTMLDivElement | null>(null);
+  // Re-measure once the map container mounts (it only
+  // exists in the loaded state); the effect re-runs when
+  // `mesh` arrives, so `mapWrapRef.current` is live.
+  const mapReady = mesh !== null;
+  const [mapHeight, setMapHeight] = useState<number | null>(null);
+  useEffect(() => {
+    if (!mapReady) return;
+    const el = mapWrapRef.current;
+    if (!el) return;
+    const measure = () => {
+      const top = el.getBoundingClientRect().top;
+      // Leave the page bottom padding (pb-6) + a breath of
+      // room under the map/explainer. Clamp to a usable
+      // minimum so a very short viewport still shows a
+      // usable graph.
+      const h = Math.max(320, Math.round(window.innerHeight - top - 40));
+      setMapHeight((prev) => (prev === h ? prev : h));
+    };
+    measure();
+    window.addEventListener("resize", measure);
+    return () => window.removeEventListener("resize", measure);
+  }, [mapReady]);
   // Phase indicator for the honest busy bar: "direct" while
   // depth=0 is in flight, "full" while the transitive walk
   // runs, null when idle. The bar is visible whenever this
@@ -504,6 +652,29 @@ export function MeshStatus() {
     }
   }, []);
 
+  // Effective viewpoint: the stored choice if that peer is
+  // still in the mesh, else "self" (the reporting peer).
+  // Hop-depths are BFS distances from the viewpoint over
+  // the merged pull edges.
+  const perspectiveId = useMemo(() => {
+    if (!graph) return null;
+    if (perspectiveStored && graph.nodes.some((n) => n.id === perspectiveStored)) {
+      return perspectiveStored;
+    }
+    return graph.nodes.some((n) => n.id === "self") ? "self" : (graph.nodes[0]?.id ?? null);
+  }, [graph, perspectiveStored]);
+  const depths = useMemo(() => hopDepthsFrom(graph, perspectiveId), [graph, perspectiveId]);
+  const perspectiveNode = perspectiveId ? (graph?.nodes.find((n) => n.id === perspectiveId) ?? null) : null;
+
+  const setPerspective = useCallback((id: string) => {
+    setPerspectiveStored(id);
+    try {
+      localStorage.setItem(PERSPECTIVE_KEY, id);
+    } catch {
+      // storage unavailable — viewpoint lasts this session only
+    }
+  }, []);
+
   const initialNodes: PeerNode[] = useMemo(
     () =>
       (graph?.nodes ?? []).map((n) => {
@@ -512,10 +683,10 @@ export function MeshStatus() {
           id: n.id,
           type: "peer",
           position: pos,
-          data: { ...n.data, kind: n.kind },
+          data: { ...n.data, kind: n.kind, perspective: n.id === perspectiveId },
         };
       }),
-    [graph, layout],
+    [graph, layout, perspectiveId],
   );
   const initialEdges: PeerEdge[] = useMemo(
     () =>
@@ -567,10 +738,10 @@ export function MeshStatus() {
   // the bare spinner below title doubles as the page.
   if (mesh === null && error === null) {
     return (
-      <div data-testid="mesh-status" className="space-y-4">
+      <div data-testid="mesh-map" className="space-y-4">
         <div className="flex flex-wrap items-center gap-3">
           <h2 className="flex items-center gap-2 text-lg font-semibold">
-            <Network className="size-5" /> Mesh Status
+            <Network className="size-5" /> Mesh Map
           </h2>
           <Legend />
         </div>
@@ -613,13 +784,51 @@ export function MeshStatus() {
   const failingPeers = graph?.syncHealth?.peers.filter((p) => p.consecutive_failures > 0) ?? [];
 
   return (
-    <div data-testid="mesh-status" className="space-y-4">
+    <div data-testid="mesh-map" className="space-y-4">
       <div className="flex flex-wrap items-center gap-3">
         <h2 className="flex items-center gap-2 text-lg font-semibold">
-          <Network className="size-5" /> Mesh Status
+          <Network className="size-5" /> Mesh Map
         </h2>
         <Legend />
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button variant="outline" size="sm" data-testid="mesh-perspective-trigger">
+              <Eye className="size-4" />
+              <span className="hidden sm:inline">Show in perspective of</span>
+              <span className="font-medium">{perspectiveNode?.data.label ?? "—"}</span>
+              <ChevronDown className="size-3.5" />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" data-testid="mesh-perspective-menu" className="w-72">
+            <DropdownMenuLabel>Show in perspective of</DropdownMenuLabel>
+            <DropdownMenuRadioGroup
+              value={perspectiveId ?? ""}
+              onValueChange={(v) => v && setPerspective(v)}
+            >
+              {graphNodes.map((n) => (
+                <DropdownMenuRadioItem
+                  key={n.id}
+                  value={n.id}
+                  data-testid={`mesh-perspective-${n.id}`}
+                >
+                  <span className="flex items-center gap-2">
+                    <span className="font-medium">{n.data.label}</span>
+                    <span className="text-xs text-muted-foreground">
+                      {n.kind === "self" ? "this peer" : n.kind === "offline" ? "offline" : "peer"}
+                    </span>
+                  </span>
+                </DropdownMenuRadioItem>
+              ))}
+            </DropdownMenuRadioGroup>
+          </DropdownMenuContent>
+        </DropdownMenu>
       </div>
+      {perspectiveNode && (
+        <p data-testid="mesh-perspective-note" className="text-xs text-muted-foreground">
+          Viewpoint: <strong>{perspectiveNode.data.label}</strong> — violet ring marks it; click any peer
+          for its hop-distance from here.
+        </p>
+      )}
       <CardDescription>
         {graphNodes.length} peer{graphNodes.length === 1 ? "" : "s"} in the mesh · edges are merged pull
         relationships (transitively queried) · click a peer for details.
@@ -674,7 +883,12 @@ export function MeshStatus() {
         </Button>
       </div>
 
-      <div className="relative min-h-[540px] h-[calc(100vh-240px)] overflow-hidden rounded-lg border border-border bg-card">
+      <div
+        ref={mapWrapRef}
+        data-testid="mesh-map-wrap"
+        className="relative overflow-hidden rounded-lg border border-border bg-card"
+        style={{ height: mapHeight ?? undefined }}
+      >
         <ReactFlow<PeerNode, PeerEdge>
           nodes={nodes}
           edges={edges}
@@ -700,7 +914,14 @@ export function MeshStatus() {
           <Background />
           <Controls />
         </ReactFlow>
-        <PeerDetails node={selected} syncHealth={graph?.syncHealth} onClose={() => setSelectedId(null)} />
+        <PeerDetails
+          node={selected}
+          syncHealth={graph?.syncHealth}
+          onClose={() => setSelectedId(null)}
+          perspectiveId={perspectiveId}
+          onSetPerspective={setPerspective}
+          depthFromPerspective={selected ? (depths.get(selected.id) ?? null) : null}
+        />
       </div>
 
       {singlePeer && (

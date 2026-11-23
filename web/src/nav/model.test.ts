@@ -11,7 +11,7 @@ describe("nav model", () => {
 
   it("wired leaves are exactly the pages App renders for real", () => {
     const wired = ALL_LEAVES.filter((l) => l.wired).map((l) => l.id).sort();
-    expect(wired).toEqual(["mesh-peers", "mesh-status", "settings-about", "settings-audit", "settings-defaults", "stacks-list"]);
+    expect(wired).toEqual(["mesh-map", "mesh-peers", "settings-about", "settings-audit", "settings-defaults", "stacks-list"]);
   });
 
   it("every leaf resolves through findLeaf and SECTION_BY_LEAF", () => {

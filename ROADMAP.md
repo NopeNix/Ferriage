@@ -250,7 +250,7 @@ channels, and a peer that is down degrades its own row to
 "offline", never the page. No work package may introduce a
 new synchronous fan-out that hangs on a dead peer.
 
-#### 1. Mesh → Mesh Status (visual topology)
+#### 1. Mesh → Mesh Map (visual topology)
 
 - **Goal:** a visual representation of the mesh and its
   connections between peers — a zoomable, panable map. Nodes
@@ -516,7 +516,7 @@ new synchronous fan-out that hangs on a dead peer.
 **Non-goals for every package above (CONCEPT):** no RBAC,
 no new DB, no built-in reverse proxy, no new dependency
 without operator sign-off (the graph library is the one
-exception, confirmed in the Mesh Status session). State/
+exception, confirmed in the Mesh Map session). State/
 wire changes need an ADR (AGENTS.md §7).
 
 ### Phase 5.3 — Ship gate

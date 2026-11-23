@@ -7,7 +7,7 @@ import { StackDetail } from "./components/StackDetail";
 import { AuditLog } from "./components/AuditLog";
 import { AboutPage } from "./nav/AboutPage";
 import { DefaultsPage } from "./nav/DefaultsPage";
-import { MeshStatus } from "./nav/MeshStatus";
+import { MeshMap } from "./nav/MeshMap";
 import { PeerList } from "./nav/PeerList";
 import { Button } from "./components/ui/button";
 import { ShellHeader } from "./nav/Shell";
@@ -153,8 +153,8 @@ export default function App() {
             )
           ) : activeLeaf === "mesh-peers" ? (
             <PeerList />
-          ) : activeLeaf === "mesh-status" ? (
-            <MeshStatus />
+          ) : activeLeaf === "mesh-map" ? (
+            <MeshMap />
           ) : activeLeaf === "settings-audit" ? (
             <AuditLog />
           ) : activeLeaf === "settings-defaults" ? (

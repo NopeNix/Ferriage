@@ -35,6 +35,14 @@ describe("nav persistence", () => {
     expect(getStoredLeaf()).toBe("mesh-peers");
   });
 
+  it("resolves the renamed mesh-status leaf to mesh-map (stored + hashed)", () => {
+    window.localStorage.setItem(LEAF_KEY, "mesh-status");
+    expect(getStoredLeaf()).toBe("mesh-map");
+    window.localStorage.clear();
+    window.history.replaceState(null, "", "#/mesh-status");
+    expect(getStoredLeaf()).toBe("mesh-map");
+  });
+
   it("readHashLeafId parses the hash and rejects non-leaf hashes", () => {
     window.history.replaceState(null, "", "#/settings-about");
     expect(readHashLeafId()).toBe("settings-about");

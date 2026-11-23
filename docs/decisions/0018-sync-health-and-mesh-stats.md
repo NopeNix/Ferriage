@@ -7,7 +7,7 @@ date: 2026-11-22
 
 ## Context
 
-Mesh Status (sessions 032–038) renders **configured** pull
+Mesh Map (formerly Mesh Status; sessions 032–038) renders **configured** pull
 relationships and manifest freshness. It cannot say whether
 sync is actually *working*: the sync loop (`sync.LoopWith`)
 discards the `SyncOnce` result, and nothing records per-peer
@@ -62,7 +62,7 @@ errors from `net/http` (`*url.Error` unwrap) map to
 
 ## Consequences
 
-- Mesh Status can answer "is the mesh working, and since
+- Mesh Map can answer "is the mesh working, and since
   when?" per edge direction (self's own sync health) and
   "how loaded is that peer?" per node (forwarded stats),
   without new per-peer endpoints.

@@ -7,7 +7,7 @@ date: 2026-11-22
 
 ## Context
 
-Phase 5's Peers page (ROADMAP §5.2.2), Mesh Status topology
+Phase 5's Peers page (ROADMAP §5.2.2), Mesh Map topology
 (§5.2.1), and cross-peer Peer Performance (§5.2.3) all need
 one thing: a single UI instance that shows *all* mesh peers —
 including UI peers — honestly. Today the UI only talks to the

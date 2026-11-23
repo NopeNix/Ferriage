@@ -1,4 +1,4 @@
-import { render, screen, waitFor, fireEvent } from "@testing-library/react";
+import { render, screen, waitFor, fireEvent, act } from "@testing-library/react";
 import { describe, expect, it, vi, beforeEach } from "vitest";
 
 const peerMeshMock = vi.fn();
@@ -9,7 +9,7 @@ vi.mock("../api/client", () => ({
   },
 }));
 
-import { MeshStatus } from "./MeshStatus";
+import { MeshMap, hopDepthsFrom } from "./MeshMap";
 
 const SELF = {
   self: { peer_id: "selfpeer1234567890abcdef", version: "v0.1.0", commit: "abc123", sync_peers: ["http://peer-b:8080", "http://peer-c:8080"] },
@@ -81,7 +81,7 @@ const RICH = {
   ],
 };
 
-describe("MeshStatus", () => {
+describe("MeshMap", () => {
   beforeEach(() => {
     peerMeshMock.mockReset();
     window.localStorage.clear();
@@ -89,8 +89,8 @@ describe("MeshStatus", () => {
 
   it("renders self + peer + offline rows and fresh/offline edges", async () => {
     peerMeshMock.mockResolvedValue(SELF);
-    const { container } = render(<MeshStatus />);
-    await waitFor(() => expect(screen.getByTestId("mesh-status")).toBeInTheDocument());
+    const { container } = render(<MeshMap />);
+    await waitFor(() => expect(screen.getByTestId("mesh-map")).toBeInTheDocument());
     // React Flow mounts nodes async (zero-rect jsdom init)
     await waitFor(() => expect(container.querySelector(".react-flow__node")).not.toBeNull());
     const nodes = screen.getAllByTestId("mesh-node");
@@ -103,7 +103,7 @@ describe("MeshStatus", () => {
 
   it("shows the mesh explainer (collapsed by default, expandable)", async () => {
     peerMeshMock.mockResolvedValue(SELF);
-    render(<MeshStatus />);
+    render(<MeshMap />);
     await waitFor(() => expect(screen.getByTestId("mesh-explainer")).toBeInTheDocument());
     // Collapsed by default: header present, body hidden.
     expect(screen.getByTestId("mesh-explainer-toggle")).toHaveAttribute("aria-expanded", "false");
@@ -118,7 +118,7 @@ describe("MeshStatus", () => {
 
   it("shows incremental load status (delivered vs pending)", async () => {
     peerMeshMock.mockResolvedValue(SELF);
-    render(<MeshStatus />);
+    render(<MeshMap />);
     await waitFor(() => expect(screen.getByTestId("mesh-load-status")).toBeInTheDocument());
     expect(screen.getByTestId("mesh-load-status")).toHaveTextContent("delivered");
     expect(screen.getByTestId("mesh-refresh")).toBeInTheDocument();
@@ -126,7 +126,7 @@ describe("MeshStatus", () => {
 
   it("shows the single-peer empty state", async () => {
     peerMeshMock.mockResolvedValue(SINGLE);
-    render(<MeshStatus />);
+    render(<MeshMap />);
     await waitFor(() => expect(screen.getByTestId("mesh-single")).toBeInTheDocument());
     expect(screen.getByTestId("mesh-single")).toHaveTextContent("Only this peer");
   });
@@ -134,7 +134,7 @@ describe("MeshStatus", () => {
   it("shows an error state with retry when the mesh is unreachable", async () => {
     // Two concurrent calls (direct depth=0 + full); fail both.
     peerMeshMock.mockRejectedValue(new Error("/peer/mesh: 502 peer unreachable"));
-    render(<MeshStatus />);
+    render(<MeshMap />);
     await waitFor(() => expect(screen.getByTestId("mesh-error")).toBeInTheDocument());
     expect(screen.getByTestId("mesh-error")).toHaveTextContent("peer unreachable");
     peerMeshMock.mockResolvedValue(SINGLE);
@@ -144,8 +144,8 @@ describe("MeshStatus", () => {
 
   it("opens the details panel for a clicked peer node", async () => {
     peerMeshMock.mockResolvedValue(SELF);
-    const { container } = render(<MeshStatus />);
-    await waitFor(() => expect(screen.getByTestId("mesh-status")).toBeInTheDocument());
+    const { container } = render(<MeshMap />);
+    await waitFor(() => expect(screen.getByTestId("mesh-map")).toBeInTheDocument());
     // React Flow measures node size via getBoundingClientRect
     // and only marks nodes "initialized" (visibility:visible)
     // once measured; under jsdom's zero rect it initializes
@@ -163,7 +163,7 @@ describe("MeshStatus", () => {
 
   it("renders the ADR 0018 summary strip, skew dot and rich details", async () => {
     peerMeshMock.mockResolvedValue(RICH);
-    const { container } = render(<MeshStatus />);
+    const { container } = render(<MeshMap />);
     await waitFor(() => expect(screen.getByTestId("mesh-summary")).toBeInTheDocument());
     expect(screen.getByTestId("mesh-summary-online")).toHaveTextContent("1 online");
     expect(screen.getByTestId("mesh-summary-sync-ok")).toHaveTextContent("7 (7 ok)");
@@ -207,7 +207,7 @@ describe("MeshStatus", () => {
     };
     // First call = direct phase, second = full phase.
     peerMeshMock.mockResolvedValueOnce(DIRECT).mockResolvedValueOnce(FULL);
-    const { container } = render(<MeshStatus />);
+    const { container } = render(<MeshMap />);
     await waitFor(() => expect(screen.getAllByTestId("mesh-node")).toHaveLength(3));
     const saved = JSON.parse(window.localStorage.getItem("ferriage:mesh:layout:v1") ?? "{}");
     expect(saved.peerc1234567890abcdef).toEqual({ x: 777, y: 555 });
@@ -236,11 +236,117 @@ describe("MeshStatus", () => {
       ],
     };
     peerMeshMock.mockResolvedValue(MESH);
-    const { container } = render(<MeshStatus />);
+    const { container } = render(<MeshMap />);
     await waitFor(() => expect(screen.getAllByTestId("mesh-node")).toHaveLength(3));
     const b = container.querySelector('[data-id="peerb1234567890abcdef"]');
     const c = container.querySelector('[data-id="peerc1234567890abcdef"]');
     expect(b?.getAttribute("style")).toContain("translate(111px,11px)");
     expect(c?.getAttribute("style")).toContain("translate(222px,22px)");
+  });
+
+  // ---- Show in perspective of (session 043) --------------------
+
+  describe("hopDepthsFrom (pure)", () => {
+    const G = {
+      nodes: [
+        { id: "a", kind: "self" as const, data: { label: "a", peerId: "a", version: "", commit: "", fullId: "a" } },
+        { id: "b", kind: "peer" as const, data: { label: "b", peerId: "b", version: "", commit: "", fullId: "b" } },
+        { id: "c", kind: "peer" as const, data: { label: "c", peerId: "c", version: "", commit: "", fullId: "c" } },
+        { id: "z", kind: "peer" as const, data: { label: "z", peerId: "z", version: "", commit: "", fullId: "z" } },
+      ],
+      edges: [
+        { id: "e1", source: "a", target: "b", freshness: "fresh" as const, directed: true, count: 1 },
+        { id: "e2", source: "b", target: "c", freshness: "fresh" as const, directed: true, count: 1 },
+      ],
+    };
+    it("computes BFS hop distances and omits unreachable nodes", () => {
+      const d = hopDepthsFrom(G, "a");
+      expect(d.get("a")).toBe(0);
+      expect(d.get("b")).toBe(1);
+      expect(d.get("c")).toBe(2);
+      expect(d.has("z")).toBe(false);
+    });
+    it("returns an empty map for null graph / unknown viewpoint", () => {
+      expect(hopDepthsFrom(null, "a").size).toBe(0);
+      expect(hopDepthsFrom(G, null).size).toBe(0);
+      expect(hopDepthsFrom(G, "missing").size).toBe(0);
+    });
+  });
+
+  it("defaults the viewpoint to self and marks it with data-perspective", async () => {
+    peerMeshMock.mockResolvedValue(SELF);
+    const { container } = render(<MeshMap />);
+    await waitFor(() => expect(screen.getAllByTestId("mesh-node")).toHaveLength(3));
+    const selfNode = container.querySelector('[data-testid="mesh-node"][data-kind="self"]');
+    expect(selfNode).not.toBeNull();
+    expect(selfNode).toHaveAttribute("data-perspective", "true");
+    expect(container.querySelectorAll('[data-perspective="true"]')).toHaveLength(1);
+    expect(screen.getByTestId("mesh-perspective-trigger")).toHaveTextContent("Show in perspective of");
+    expect(screen.getByTestId("mesh-perspective-note")).toHaveTextContent("Viewpoint:");
+  });
+
+  it("changes viewpoint from the dropdown and persists it", async () => {
+    peerMeshMock.mockResolvedValue(SELF);
+    const { container } = render(<MeshMap />);
+    await waitFor(() => expect(screen.getAllByTestId("mesh-node")).toHaveLength(3));
+    const btn = screen.getByTestId("mesh-perspective-trigger");
+    // Radix DropdownMenu opens on Enter/Space in jsdom (same
+    // pattern as ThemeSwitcher tests).
+    await act(async () => {
+      fireEvent.keyDown(btn, { key: "Enter", code: "Enter" });
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("mesh-perspective-peerb1234567890abcdef"));
+    });
+    expect(window.localStorage.getItem("ferriage:mesh:perspective:v1")).toBe("peerb1234567890abcdef");
+    await waitFor(() => {
+      const n = container.querySelector('[data-testid="mesh-node"][data-peer-id="peerb1234567890abcdef"]');
+      expect(n).toHaveAttribute("data-perspective", "true");
+    });
+    // The note shows the truncated display label (shortId).
+    expect(screen.getByTestId("mesh-perspective-note")).toHaveTextContent("peerb1234567…");
+  });
+
+  it("changes viewpoint from the details-panel button and shows hop distance", async () => {
+    peerMeshMock.mockResolvedValue(SELF);
+    const { container } = render(<MeshMap />);
+    await waitFor(() => expect(container.querySelector(".react-flow__node")).not.toBeNull());
+    // Click the peer-b node (second mesh-node) to open details.
+    const nodes = container.querySelectorAll('[data-testid="mesh-node"]');
+    expect(nodes).toHaveLength(3);
+    fireEvent.click(nodes[1]);
+    await waitFor(() => expect(screen.getByTestId("mesh-details")).toBeInTheDocument(), { timeout: 3000 });
+    // Default viewpoint is self; peer-b is 1 hop from self.
+    expect(screen.getByTestId("mesh-details")).toHaveTextContent("from viewpoint");
+    expect(screen.getByTestId("mesh-details")).toHaveTextContent("1 hop");
+    const setBtn = screen.getByTestId("mesh-set-perspective");
+    expect(setBtn).toHaveTextContent("Show in perspective of");
+    fireEvent.click(setBtn);
+    expect(window.localStorage.getItem("ferriage:mesh:perspective:v1")).toBe("peerb1234567890abcdef");
+    await waitFor(() => {
+      const n = container.querySelector('[data-testid="mesh-node"][data-peer-id="peerb1234567890abcdef"]');
+      expect(n).toHaveAttribute("data-perspective", "true");
+    });
+    // Now peer-b is the viewpoint itself.
+    expect(screen.getByTestId("mesh-details")).toHaveTextContent("this is the viewpoint");
+    expect(screen.getByTestId("mesh-set-perspective")).toBeDisabled();
+  });
+
+  it("restores a stored viewpoint on reload (presentation-only persist)", async () => {
+    window.localStorage.setItem("ferriage:mesh:perspective:v1", "peerb1234567890abcdef");
+    peerMeshMock.mockResolvedValue(SELF);
+    const { container } = render(<MeshMap />);
+    await waitFor(() => expect(screen.getAllByTestId("mesh-node")).toHaveLength(3));
+    const n = container.querySelector('[data-testid="mesh-node"][data-peer-id="peerb1234567890abcdef"]');
+    expect(n).toHaveAttribute("data-perspective", "true");
+  });
+
+  it("falls back to self when the stored viewpoint left the mesh", async () => {
+    window.localStorage.setItem("ferriage:mesh:perspective:v1", "ghostpeer0000000000000");
+    peerMeshMock.mockResolvedValue(SELF);
+    const { container } = render(<MeshMap />);
+    await waitFor(() => expect(screen.getAllByTestId("mesh-node")).toHaveLength(3));
+    const n = container.querySelector('[data-testid="mesh-node"][data-kind="self"]');
+    expect(n).toHaveAttribute("data-perspective", "true");
   });
 });

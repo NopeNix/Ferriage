@@ -211,14 +211,14 @@ describe("App", () => {
     unmount();
   });
 
-  it("shows the real Mesh Status page for the wired mesh-status leaf", async () => {
+  it("shows the real Mesh Map page for the wired mesh-map leaf", async () => {
     mockFetch((url) => (url.includes("/peer/mesh") ? MESH : url.includes("/stacks") ? STACKS : PEER));
     const { unmount } = render(<App />);
     await waitFor(() => expect(screen.getByTestId("stack-card")).toBeInTheDocument());
     fireEvent.click(screen.getByTestId("nav-toggle-mesh"));
-    fireEvent.click(screen.getByTestId("nav-leaf-mesh-status"));
-    await waitFor(() => expect(screen.getByTestId("mesh-status")).toBeInTheDocument());
-    expect(screen.getByTestId("mesh-status")).toHaveTextContent("Mesh Status");
+    fireEvent.click(screen.getByTestId("nav-leaf-mesh-map"));
+    await waitFor(() => expect(screen.getByTestId("mesh-map")).toBeInTheDocument());
+    expect(screen.getByTestId("mesh-map")).toHaveTextContent("Mesh Map");
     expect(screen.queryByTestId("placeholder-page")).toBeNull();
     expect(screen.queryByTestId("stack-card")).toBeNull();
     unmount();

@@ -7,7 +7,7 @@ date: 2026-11-22
 
 ## Context
 
-Mesh Status (5.2.1, session 032) rendered a star: every
+Mesh Map (formerly Mesh Status; 5.2.1, session 032) rendered a star: every
 edge was `self → configured peer`. The operator pointed
 out that a mesh is not a star. The cause was the wire:
 `GET /peer/mesh` (ADR 0015) reported only the reporting

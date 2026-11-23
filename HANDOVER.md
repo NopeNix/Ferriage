@@ -5,7 +5,7 @@
 > `.openhands/memory/`. Read order: this file → memory index →
 > `AGENTS.md`.
 
-**Updated:** 2026-11-22, session 042 (mesh position persistence)
+**Updated:** 2026-11-23, session 043 (Mesh Map rename + perspective + height)
 **Where the work is:** Phases 0–2 done. Phase 1 (milestone, 1.1–1.6):
 peer+`/healthz`, state dir + adopt by labels, ADR 0001 manifest
 file-sync + identity, ADR 0002 snapshot export/import, health-gated
@@ -313,6 +313,7 @@ recreate with same volumes/env to update).
 
 ## Session log
 
+- [043 — Mesh Map rename + perspective + height](handover/2026-11-23-043-mesh-map-perspective.md) — Mesh Status → Mesh Map everywhere (MeshMap.tsx, leaf mesh-map + LEAF_ALIASES migration, ROADMAP+ADRs); "Show in perspective of" via header dropdown + details-panel button (violet-ring viewpoint + BFS hop-depth annotation; BFF proxies one peer so no true re-rooting wire exists); map height = remaining viewport below its top edge (was 797>757 overfill); web 110, layer 1 6/0; dev stack at 977e71d; baselines not regenerated (sign-off); pre-existing Go diff still untouched; not pushed
 - [042 — mesh position persistence](handover/2026-11-22-042-mesh-position-persistence.md) — Mesh Status nodes keyed on peer identity + merge persist + onNodeDragStop save + legacy peer-i layout migration: transitive-only peer d565… keeps its spot across refresh; web 102, layer 1 6/0; CDP real-drag proof (drag → LS write → reload restore); dev stack at 3cbd8ef; pre-existing uncommitted Go diff (keep-alive client/SelfURL) flagged to operator, untouched; not pushed
 - [041 — mesh sync-health + stats](handover/2026-11-22-041-mesh-sync-health.md) — ADR 0018: sync_status tracker (per-peer last ok/fails + round totals), mesh rows gain forwarded stats/probe_ms/error_kind, UI summary strip + skew dots + rich details; layer 1 6/0, web 99, gen:check green; dev stack + test peers at b9d8e74 (5/5 reachable, 0 skew); baselines not regenerated (sign-off pending); not pushed
 - [040 — nav persistence](handover/2026-11-22-040-nav-persistence.md) — refresh restores page + sidebar folds (localStorage + hash + controlled provider); web 94, layer 1 6/0, layer 3 8/8; CDP refresh proof; dev stack at 81f6751, operator-confirmed; not pushed to origin

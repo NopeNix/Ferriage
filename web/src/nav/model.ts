@@ -49,7 +49,7 @@ export const NAV: NavSection[] = [
     label: "Mesh",
     icon: Network,
     children: [
-      { id: "mesh-status", label: "Mesh Status", icon: Workflow, hint: "Visual peer graph: nodes, links, sync freshness, per-peer tolerance (ADR 0012).", wired: true },
+      { id: "mesh-map", label: "Mesh Map", icon: Workflow, hint: "Visual peer graph: nodes, links, sync freshness, per-peer tolerance (ADR 0012).", wired: true },
       { id: "mesh-peers", label: "Peer List", icon: Boxes, hint: "All peers (UI and normal): add via SSH onboarding, inspect, remove. Backed by GET /peer/mesh + GET/PUT /peer/config (ADR 0016).", wired: true },
       { id: "mesh-performance", label: "Peer Performance", icon: Gauge, hint: "Per-peer CPU / mem / disk / IO / container stats, sampled on the peer (GET /peer/stats)." },
     ],

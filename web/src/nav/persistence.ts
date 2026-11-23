@@ -16,12 +16,26 @@ export const SECTION_KEY = "ferriage:nav:sections";
 
 export const DEFAULT_LEAF = "stacks-list";
 
+/** Leaf ids renamed since stored nav was written. A stored or
+ *  hashed old id (e.g. `#/mesh-status`, renamed to Mesh Map in
+ *  session 043) must still land on the renamed page — the
+ *  rename must not silently drop a returning operator to the
+ *  default page. */
+export const LEAF_ALIASES: Record<string, string> = {
+  "mesh-status": "mesh-map",
+};
+
+function resolveLeaf(id: string): string | null {
+  const aliased = LEAF_ALIASES[id] ?? id;
+  return findLeaf(aliased) ? aliased : null;
+}
+
 function readHashLeaf(): string | null {
   try {
     const hash = window.location.hash;
     if (!hash.startsWith("#/")) return null;
     const id = hash.slice(2).split(/[?/]/)[0]?.trim() ?? "";
-    return findLeaf(id) ? id : null;
+    return id ? resolveLeaf(id) : null;
   } catch {
     return null;
   }
@@ -37,7 +51,7 @@ export function getStoredLeaf(): string {
 function getStoredLeafFromStorage(): string | null {
   try {
     const v = window.localStorage.getItem(LEAF_KEY);
-    return v && findLeaf(v) ? v : null;
+    return v ? resolveLeaf(v) : null;
   } catch {
     return null;
   }
