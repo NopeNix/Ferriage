@@ -6,6 +6,7 @@
 > `AGENTS.md`.
 
 **Updated:** 2026-11-23, session 059 (stack lifecycle + stopped state + icon buttons + full-height, ADR 0024; recovery)
+**Next session:** the **Peers page** (operator: not the last session there) — ROADMAP #6 (Settings → Defaults + per-peer update defaults & backup restore) waits; logs follow/tail is still ROADMAP #5's remainder.
 **Where the work is:** Phases 0–2 done. Phase 1 (milestone, 1.1–1.6):
 peer+`/healthz`, state dir + adopt by labels, ADR 0001 manifest
 file-sync + identity, ADR 0002 snapshot export/import, health-gated
