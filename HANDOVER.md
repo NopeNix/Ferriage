@@ -5,7 +5,7 @@
 > `.openhands/memory/`. Read order: this file → memory index →
 > `AGENTS.md`.
 
-**Updated:** 2026-11-23, session 044 (remove perspective; rename + height remain)
+**Updated:** 2026-11-23, session 045 (wrap)
 **Where the work is:** Phases 0–2 done. Phase 1 (milestone, 1.1–1.6):
 peer+`/healthz`, state dir + adopt by labels, ADR 0001 manifest
 file-sync + identity, ADR 0002 snapshot export/import, health-gated
@@ -313,6 +313,7 @@ recreate with same volumes/env to update).
 
 ## Session log
 
+- [045 — wrap](handover/2026-11-23-045-wrap.md) — 043/044 closed: Mesh Map rename + height fix live, perspective removed; nothing pushed
 - [044 — remove perspective](handover/2026-11-23-044-remove-perspective.md) — operator killed the 043 "Show in perspective of" work (dropdown, details btn, violet ring, BFS, tests all gone); rename + height fix remain; web 103, layer 1 6/0; not pushed
 - [043 — Mesh Map rename + perspective + height](handover/2026-11-23-043-mesh-map-perspective.md) — Mesh Status → Mesh Map everywhere (MeshMap.tsx, leaf mesh-map + LEAF_ALIASES migration, ROADMAP+ADRs); "Show in perspective of" via header dropdown + details-panel button (violet-ring viewpoint + BFS hop-depth annotation; BFF proxies one peer so no true re-rooting wire exists); map height = remaining viewport below its top edge (was 797>757 overfill); web 110, layer 1 6/0; dev stack at 977e71d; baselines not regenerated (sign-off); pre-existing Go diff still untouched; not pushed
 - [042 — mesh position persistence](handover/2026-11-22-042-mesh-position-persistence.md) — Mesh Status nodes keyed on peer identity + merge persist + onNodeDragStop save + legacy peer-i layout migration: transitive-only peer d565… keeps its spot across refresh; web 102, layer 1 6/0; CDP real-drag proof (drag → LS write → reload restore); dev stack at 3cbd8ef; pre-existing uncommitted Go diff (keep-alive client/SelfURL) flagged to operator, untouched; not pushed
