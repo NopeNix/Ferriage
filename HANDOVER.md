@@ -5,7 +5,7 @@
 > `.openhands/memory/`. Read order: this file → memory index →
 > `AGENTS.md`.
 
-**Updated:** 2026-11-23, session 052 (Peers UI, session B)
+**Updated:** 2026-11-23, session 053 (Sheet + Dialog)
 **Where the work is:** Phases 0–2 done. Phase 1 (milestone, 1.1–1.6):
 peer+`/healthz`, state dir + adopt by labels, ADR 0001 manifest
 file-sync + identity, ADR 0002 snapshot export/import, health-gated
@@ -313,6 +313,7 @@ recreate with same volumes/env to update).
 
 ## Session log
 
+- [053 — Sheet + Dialog](handover/2026-11-23-053-sheet-dialog.md) — peer detail → Sheet side panel, add/remove → Dialog modal; layer 1 6/0; screenshots verified; dev stack redeployed
 - [052 — Peers UI (session B)](handover/2026-11-23-052-peers-ui-session-b.md) — Peer List→Peers, traffic-light sparkline rows, tabbed detail (Recharts); web 123, layer 1 6/0; dev stack redeployed; new baselines pending sign-off
 - [051 — stats store session A](handover/2026-11-23-051-stats-store-session-a.md) — ADR 0019: per-peer SQLite stats (2y, tiered thinning, never synced) + range queries + mesh stats_history; layer 1 6/0; session B = Peers UI
 - [050 — Go diff commit](handover/2026-11-23-050-go-diff-commit.md) — pre-existing Go diff committed at `9b6c9a3`: shared keep-alive HTTP client, self-skip, remaining-depth transitive walk; layer 1 6/0; not pushed
