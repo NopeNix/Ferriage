@@ -2,12 +2,18 @@
 date: 2026-11-23
 session: 043
 slug: mesh-map-perspective
-topics: [mesh-map, ui, perspective, navigation]
+topics: [mesh-map, ui, navigation]
 ---
 
-# Session 043 — Mesh Map rename + perspective + height fix
+# Session 043 — Mesh Map rename + height fix
 
-Three operator asks on the mesh page (formerly "Mesh Status"):
+> Session 044 follow-up: the perspective feature (§2, shipped
+> briefly in 043) was removed at the operator's call — the
+> remaining §1 rename and §3 height fix are the surviving
+> changes. This file keeps §2 as history; §3 below is the
+> final state.
+
+Two operator asks on the mesh page (formerly "Mesh Status"):
 
 ## 1. Rename: Mesh Status → Mesh Map (everywhere)
 
@@ -24,24 +30,18 @@ Three operator asks on the mesh page (formerly "Mesh Status"):
 - Historical sessions (handover/ + memory logs) kept as-is — they record
   the name at the time.
 
-## 2. "Show in perspective of"
+## 2. "Show in perspective of" — REMOVED (session 044)
 
-- **Two entry points, as asked:** (a) a shadcn `DropdownMenu` radio
-  control in the page header row ("Show in perspective of <label>"),
-  mirroring `ThemeSwitcher`'s pattern; (b) a button in the node
-  details panel ("Show in perspective of <label>", disabled when the
-  clicked peer already is the viewpoint).
-- **Semantics (honest):** the BFF proxies exactly one peer server-side,
-  and there is no peer-side `?from=` wire — so the perspective does
-  **not** re-root the data. It marks the viewpoint node (violet ring +
-  `data-perspective`) and annotates hop-distance from it: BFS depths
-  (`hopDepthsFrom`, pure + unit-tested) over the merged pull edges are
-  shown in the details panel ("from viewpoint: N hops / this is the
-  viewpoint") plus a viewpoint note above the map.
-- Default viewpoint = self; stored in localStorage
-  (`ferriage:mesh:perspective:v1`, presentation-only like node
-  positions); a stored id for a peer no longer in the mesh falls back
-  to self.
+Shipped in 043 as a frontend-only annotation (header dropdown +
+details-panel button; violet-ring viewpoint + BFS hop-distance,
+`hopDepthsFrom`, localStorage `ferriage:mesh:perspective:v1`).
+Removed the same day at the operator's call ("that perspective
+thing was bullshit"). All of it is gone: dropdown, details
+button, violet ring, BFS, persistence, tests. The stored
+localStorage key is inert leftover (never read again; browsers
+keep it — harmless, and a future re-add can reuse it). If a
+real re-root ("show the mesh from peer X's own /peer/mesh") is
+ever wanted, it needs a peer-side `?from=` wire + ADR.
 
 ## 3. Map height: no more overfill
 
