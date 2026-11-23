@@ -20,16 +20,16 @@ describe("ServiceTools", () => {
 
   it("shows log lines when Logs is opened", async () => {
     mockFetch();
-    render(<ServiceTools stack="demo" service="app" />);
-    fireEvent.click(screen.getByTestId("tool-logs-btn"));
+    render(<ServiceTools stack="demo" service="app" tool="logs" onClear={() => {}} />);
+    expect(screen.getByTestId("tool-logs-btn")).toBeInTheDocument();
     await waitFor(() => expect(screen.getByTestId("logs-view")).toBeInTheDocument());
     await waitFor(() => expect(screen.getByTestId("logs-view")).toHaveTextContent("hello logs"));
   });
 
   it("runs an exec command and renders its output", async () => {
     mockFetch();
-    render(<ServiceTools stack="demo" service="app" />);
-    fireEvent.click(screen.getByTestId("tool-exec-btn"));
+    render(<ServiceTools stack="demo" service="app" tool="exec" onClear={() => {}} />);
+    expect(screen.getByTestId("tool-exec-btn")).toBeInTheDocument();
     fireEvent.change(screen.getByTestId("exec-input"), { target: { value: "ls /" } });
     fireEvent.click(screen.getByTestId("exec-run"));
     await waitFor(() => expect(screen.getByTestId("exec-output")).toBeInTheDocument());
@@ -50,8 +50,8 @@ describe("ServiceTools", () => {
         close() {}
       },
     );
-    render(<ServiceTools stack="demo" service="app" />);
-    fireEvent.click(screen.getByTestId("tool-console-btn"));
+    render(<ServiceTools stack="demo" service="app" tool="console" onClear={() => {}} />);
+    expect(screen.getByTestId("tool-console-btn")).toBeInTheDocument();
     expect(screen.getByTestId("console-panel")).toBeInTheDocument();
   });
 });

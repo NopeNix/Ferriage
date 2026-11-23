@@ -59,12 +59,14 @@ func NewHandlerWithLister(l Lister, stateDir string) http.Handler {
 			return
 		}
 		origins := map[string]string{}
+		var stoppedStore *state.StoppedStore
 		if stateDir != "" {
 			if d, err := state.New(stateDir); err == nil {
 				for _, s := range stacks {
 					origins[s.Name] = d.Origin(s.Name)
 				}
 			}
+			stoppedStore = state.NewStoppedStore(stateDir)
 		}
 		w.Header().Set("Content-Type", "application/json")
 		out := make([]api.Stack, 0, len(stacks))
@@ -73,7 +75,11 @@ func NewHandlerWithLister(l Lister, stateDir string) http.Handler {
 			if origin == "" {
 				origin = state.OriginAdopted
 			}
-			out = append(out, toAPIStack(s, origin))
+			st := toAPIStack(s, origin)
+			if stoppedStore != nil {
+				st.StoppedBy = stoppedStore.StoppedBy(s.Name)
+			}
+			out = append(out, st)
 		}
 		_ = json.NewEncoder(w).Encode(Response{Stacks: out})
 	})
@@ -91,12 +97,14 @@ func LocalStacks(stateDir string) func() []api.Stack {
 			return []api.Stack{}
 		}
 		origins := map[string]string{}
+		var stoppedStore *state.StoppedStore
 		if stateDir != "" {
 			if d, err := state.New(stateDir); err == nil {
 				for _, s := range stacks {
 					origins[s.Name] = d.Origin(s.Name)
 				}
 			}
+			stoppedStore = state.NewStoppedStore(stateDir)
 		}
 		out := make([]api.Stack, 0, len(stacks))
 		for _, s := range stacks {
@@ -104,7 +112,11 @@ func LocalStacks(stateDir string) func() []api.Stack {
 			if origin == "" {
 				origin = state.OriginAdopted
 			}
-			out = append(out, toAPIStack(s, origin))
+			st := toAPIStack(s, origin)
+			if stoppedStore != nil {
+				st.StoppedBy = stoppedStore.StoppedBy(s.Name)
+			}
+			out = append(out, st)
 		}
 		return out
 	}

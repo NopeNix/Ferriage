@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ArrowLeft, Download, Rocket, Upload, X } from "lucide-react";
+import { ArrowLeft, Download, Play, Rocket, Square, Upload, X } from "lucide-react";
 import { api } from "../api/client";
 import type { DeployResult, Stack } from "../api/types";
 import { ComposeEditor } from "./ComposeEditor";
@@ -10,7 +10,7 @@ import { Button } from "./ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "./ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "./ui/tabs";
 
-type Action = "deploy" | "export" | "import" | null;
+type Action = "deploy" | "export" | "import" | "start" | "stop" | null;
 
 export interface StackDetailProps {
   stack: Stack;
@@ -23,9 +23,13 @@ export interface StackDetailProps {
   // they talk to the local peer directly.
   host?: string;
   peerUrl?: string;
+  // fill: the detail card stretches to the viewport
+  // height (session 059: "make the box on the stack
+  // page full height") — tabs become the scroll region.
+  fill?: boolean;
 }
 
-export function StackDetail({ stack, onBack, onChanged, host, peerUrl }: StackDetailProps) {
+export function StackDetail({ stack, onBack, onChanged, host, peerUrl, fill }: StackDetailProps) {
   const [action, setAction] = useState<Action>(null);
   const [result, setResult] = useState<DeployResult | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -51,6 +55,8 @@ export function StackDetail({ stack, onBack, onChanged, host, peerUrl }: StackDe
         a.download = `${stack.name}.tar.gz`;
         a.click();
         URL.revokeObjectURL(url);
+      } else if (what === "stop") {
+        // Stop answers a ServiceAction, not a DeployResult.
       } else {
         setResult(out as DeployResult);
       }
@@ -63,11 +69,11 @@ export function StackDetail({ stack, onBack, onChanged, host, peerUrl }: StackDe
   };
 
   return (
-    <div>
-      <Button variant="ghost" size="sm" onClick={onBack} data-testid="detail-back">
+    <div className={fill ? "flex h-full min-h-0 flex-1 flex-col" : undefined}>
+      <Button variant="ghost" size="sm" onClick={onBack} data-testid="detail-back" className="self-start">
         <ArrowLeft className="size-4" /> All stacks
       </Button>
-      <Card className="mt-2">
+      <Card className={fill ? "mt-2 flex h-full min-h-0 flex-1 flex-col" : "mt-2"}>
         <CardHeader>
           <div className="flex items-center justify-between gap-2">
             <CardTitle data-testid="detail-name">{stack.name}</CardTitle>
@@ -81,6 +87,11 @@ export function StackDetail({ stack, onBack, onChanged, host, peerUrl }: StackDe
               {peerUrl ? ` · ${peerUrl}` : " · this peer"}
             </CardDescription>
           )}
+          {stack.stopped_by && (
+            <CardDescription data-testid="stopped-by">
+              stopped by Ferriage at {stack.stopped_by}
+            </CardDescription>
+          )}
           {stack.compose_file && <CardDescription className="truncate">{stack.compose_file}</CardDescription>}
           {stack.working_dir && <CardDescription className="truncate">working dir: {stack.working_dir}</CardDescription>}
           {adopted && (
@@ -90,9 +101,15 @@ export function StackDetail({ stack, onBack, onChanged, host, peerUrl }: StackDe
             </CardDescription>
           )}
         </CardHeader>
-        <CardContent className="space-y-4">
+        <CardContent className={fill ? "flex h-full min-h-0 flex-1 flex-col space-y-4" : "space-y-4"}>
           <div className="flex flex-wrap items-center gap-2">
-            <Button size="sm" onClick={() => void run("deploy", () => api.deploy(stack.name, peerUrl))} disabled={action !== null || adopted} data-testid="deploy-btn">
+            <Button size="sm" onClick={() => void run("start", () => api.stackAction(stack.name, "start", peerUrl))} disabled={action !== null || adopted} data-testid="stack-start-btn" title="Start the stack (compose up, health-gated)">
+              <Play className="size-4" /> Start
+            </Button>
+            <Button size="sm" variant="outline" onClick={() => void run("stop", () => api.stackAction(stack.name, "stop", peerUrl))} disabled={action !== null || adopted} data-testid="stack-stop-btn" title="Stop the stack (compose stop)">
+              <Square className="size-4" /> Stop
+            </Button>
+            <Button size="sm" onClick={() => void run("deploy", () => api.deploy(stack.name, peerUrl))} disabled={action !== null || adopted} data-testid="deploy-btn" title="Deploy / update the stack (pull + recreate + health gate)">
               <Rocket className="size-4" /> Deploy / update
             </Button>
             <Button size="sm" variant="outline" onClick={() => void run("export", () => api.exportStack(stack.name, peerUrl))} disabled={action !== null || adopted} data-testid="export-btn">
@@ -132,7 +149,7 @@ export function StackDetail({ stack, onBack, onChanged, host, peerUrl }: StackDe
             {action && <span className="text-sm text-muted-foreground">{action}ing…</span>}
           </div>
 
-          <Tabs defaultValue="services" data-testid="detail-tabs">
+          <Tabs defaultValue="services" data-testid="detail-tabs" className={fill ? "flex h-full min-h-0 flex-1 flex-col" : undefined}>
             <TabsList className="self-start">
               <TabsTrigger value="services" data-testid="tab-services">
                 Services
@@ -141,11 +158,16 @@ export function StackDetail({ stack, onBack, onChanged, host, peerUrl }: StackDe
                 Compose
               </TabsTrigger>
             </TabsList>
-            <TabsContent value="services" data-testid="tab-content-services">
-              <ServicesTable stack={stack.name} peer={peerUrl} onChanged={onChanged} />
+            <TabsContent value="services" data-testid="tab-content-services" className={fill ? "h-full min-h-0 flex-1 overflow-auto" : undefined}>
+              <ServicesTable
+                stack={stack.name}
+                peer={peerUrl}
+                onChanged={onChanged}
+                onUpdate={() => void run("deploy", () => api.deploy(stack.name, peerUrl))}
+              />
               <StatsPanel stack={stack.name} peer={peerUrl} />
             </TabsContent>
-            <TabsContent value="compose" data-testid="tab-content-compose">
+            <TabsContent value="compose" data-testid="tab-content-compose" className={fill ? "h-full min-h-0 flex-1 overflow-auto" : undefined}>
               <ComposeEditor stack={stack.name} peer={peerUrl} onSaved={onChanged} />
             </TabsContent>
           </Tabs>

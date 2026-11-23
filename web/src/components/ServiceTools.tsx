@@ -1,10 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Terminal, X } from "lucide-react";
+import { X } from "lucide-react";
 import { api, consoleUrl } from "../api/client";
 import type { ExecResult, LogLine } from "../api/types";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
-
 type Tool = "logs" | "exec" | "console" | null;
 
 interface Props {
@@ -14,17 +13,17 @@ interface Props {
   // 0022): every call routes through the mesh proxy.
   // Undefined = the local peer.
   peer?: string;
-  // Lifecycle callbacks (ADR 0023), wired by
-  // ServicesTable for the row's Start/Stop/Restart.
-  onAction?: (action: "start" | "stop" | "restart") => Promise<void> | void;
-  actionBusy?: boolean;
+  // Tool to show: driven by ServicesTable's per-row
+  // logs/console buttons (session 059) — one panel per
+  // container, keyed by the row's service.
+  tool: Tool;
+  onClear?: () => void;
 }
 
 const splitCmd = (raw: string): string[] =>
   raw.trim().split(/\s+/).filter(Boolean);
 
-export function ServiceTools({ stack, service, peer, onAction, actionBusy }: Props) {
-  const [tool, setTool] = useState<Tool>(null);
+export function ServiceTools({ stack, service, peer, tool, onClear }: Props) {
   const [lines, setLines] = useState<LogLine[]>([]);
   const [logsErr, setLogsErr] = useState<string | null>(null);
   const [cmd, setCmd] = useState("ls -la /");
@@ -33,7 +32,6 @@ export function ServiceTools({ stack, service, peer, onAction, actionBusy }: Pro
   const [busy, setBusy] = useState(false);
   const [term, setTerm] = useState("");
   const [termErr, setTermErr] = useState<string | null>(null);
-  const [actBusy, setActBusy] = useState(false);
   const wsRef = useRef<WebSocket | null>(null);
   const termRef = useRef<HTMLPreElement | null>(null);
 
@@ -118,43 +116,25 @@ export function ServiceTools({ stack, service, peer, onAction, actionBusy }: Pro
     if (ws && ws.readyState === WebSocket.OPEN) ws.send(text);
   };
 
-  const runAction = async (action: "start" | "stop" | "restart") => {
-    if (!onAction) return;
-    setActBusy(true);
-    try {
-      await onAction(action);
-    } finally {
-      setActBusy(false);
-    }
-  };
+  if (!tool) return null;
 
   return (
     <div className="mt-4 border-t pt-4" data-testid="service-tools">
       <div className="flex flex-wrap items-center gap-2">
-        <span className="text-sm font-medium">{service}</span>
-        {onAction &&
-          (["start", "stop", "restart"] as const).map((a) => (
-            <Button
-              key={a}
-              size="sm"
-              variant="outline"
-              disabled={actBusy || actionBusy}
-              onClick={() => void runAction(a)}
-              data-testid={`action-${a}-btn`}
-            >
-              {a[0].toUpperCase() + a.slice(1)}
-            </Button>
-          ))}
+        <span className="text-sm font-medium">
+          {service} · {tool}
+        </span>
         {(["logs", "exec", "console"] as Tool[]).map((t) =>
           t ? (
             <Button
               key={t}
               size="sm"
               variant={tool === t ? "default" : "outline"}
-              onClick={() => setTool(tool === t ? null : t)}
+              onClick={() => onClear?.()}
               data-testid={`tool-${t}-btn`}
+              aria-label={`${t[0].toUpperCase()}${t.slice(1)} ${service}`}
+              title={`${t[0].toUpperCase()}${t.slice(1)} ${service}`}
             >
-              {t === "console" && <Terminal className="size-4" />}
               {t[0].toUpperCase() + t.slice(1)}
             </Button>
           ) : null,

@@ -152,6 +152,10 @@ export default function App() {
                 peerUrl={selected.self ? undefined : selected.peerUrl}
                 onBack={() => setSelected(null)}
                 onChanged={() => void load()}
+                // Full-height: the detail card fills the
+                // viewport below the header/sidebar
+                // controls (session 059).
+                fill
               />
             ) : (
               <StacksTable onOpen={(row) => setSelected(row)} />
@@ -180,7 +184,7 @@ export default function App() {
   );
 
   return (
-    <div className="min-h-dvh bg-background text-foreground">
+    <div className="h-screen overflow-hidden bg-background text-foreground">
       <AppSidebar active={activeLeaf} onSelect={select} header={header}>
         {content}
       </AppSidebar>

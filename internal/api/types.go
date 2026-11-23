@@ -29,6 +29,10 @@ type Stack struct {
 	Services       []Service `json:"services"`
 	RunningCount   int       `json:"running_count"`
 	ContainerCount int       `json:"container_count"`
+	// StoppedBy is the peer-local marker that Ferriage
+	// stopped this stack (ADR 0024): set on stop,
+	// cleared on start/deploy. RFC 3339 timestamp.
+	StoppedBy string `json:"stopped_by,omitempty"`
 }
 
 // StacksResponse is the body of GET /stacks.

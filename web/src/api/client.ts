@@ -169,6 +169,22 @@ export const api = {
   // remote peer directly.
   deploy: (name: string, peer?: string) =>
     request<DeployResult>("POST", stackPath(name, peer, "/deploy")),
+  // Stack lifecycle (ADR 0024): compose up/stop. Start
+  // is health-gated like deploy; stop persists the
+  // stopped-by marker peer-side.
+  stackAction: async (name: string, action: "start" | "stop", peer?: string): Promise<DeployResult | ServiceAction> => {
+    const session = await getSession();
+    if (!session) throw new Error("401 Unauthorized");
+    const res = await fetch(`/api${stackPath(name, peer, `/${action}`)}`, {
+      method: "POST",
+      headers: { "x-csrf-token": session.csrf },
+    });
+    if (!res.ok) {
+      const body = (await res.json().catch(() => null)) as ApiError | null;
+      throw new Error(`${res.status} ${body?.error ?? res.statusText}`);
+    }
+    return (await res.json()) as DeployResult | ServiceAction;
+  },
   logs: (name: string, svc: string, tail = 200, peer?: string) =>
     request<Logs>("GET", `${stackPath(name, peer, `/services/${enc(svc)}/logs`)}?tail=${tail}`),
   stats: (name: string, peer?: string) => request<Stats>("GET", stackPath(name, peer, "/stats")),

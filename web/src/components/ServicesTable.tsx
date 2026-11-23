@@ -1,10 +1,26 @@
 import { useCallback, useEffect, useState } from "react";
+import { Play, RotateCcw, Square, RefreshCw, ScrollText, Terminal, SquareTerminal } from "lucide-react";
 import { api, consoleUrl } from "../api/client";
 import type { ServiceDetail } from "../api/types";
 import { ServiceTools } from "./ServiceTools";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "./ui/table";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "./ui/tooltip";
+
+const ACTION_ICONS = {
+  start: Play,
+  stop: Square,
+  restart: RotateCcw,
+} as const;
+
+const TOOL_ICONS = {
+  logs: ScrollText,
+  exec: SquareTerminal,
+  console: Terminal,
+} as const;
+
+type Tool = "logs" | "exec" | "console" | null;
 
 function shortImage(image: string): string {
   const name = image.split("/").pop() ?? image;
@@ -41,16 +57,25 @@ export function ServicesTable({
   stack,
   peer,
   onChanged,
+  onUpdate,
 }: {
   stack: string;
   peer?: string;
   onChanged: () => void;
+  // Stack-level "Deploy / update" (deploy = pull +
+  // recreate + health gate, ADR 0024); the row's
+  // update icon triggers it.
+  onUpdate?: () => void;
 }) {
   const [services, setServices] = useState<ServiceDetail[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busySvc, setBusySvc] = useState<string | null>(null);
   const [actionErr, setActionErr] = useState<string | null>(null);
-  const [selectedSvc, setSelectedSvc] = useState<string | null>(null);
+  // Which container's panel is open, and which tool.
+  // Per-container: the row's logs/console buttons set
+  // this; one panel at a time (session 059).
+  const [panelSvc, setPanelSvc] = useState<string | null>(null);
+  const [panelTool, setPanelTool] = useState<Tool>("logs");
 
   const load = useCallback(async () => {
     try {
@@ -86,8 +111,10 @@ export function ServicesTable({
     [stack, peer, load, onChanged],
   );
 
-  const activeSvc = selectedSvc ?? services?.[0]?.name ?? null;
-  const activeDetail = services?.find((s) => s.name === activeSvc) ?? null;
+  const openPanel = (svc: string, tool: Exclude<Tool, null>) => {
+    setPanelSvc(svc);
+    setPanelTool(tool);
+  };
 
   if (error && (services === null || services.length === 0)) {
     return (
@@ -104,6 +131,7 @@ export function ServicesTable({
   }
 
   return (
+    <TooltipProvider>
     <div className="space-y-4">
       {actionErr && (
         <p data-testid="services-action-error" className="text-sm text-destructive">
@@ -136,14 +164,7 @@ export function ServicesTable({
                 </span>
               </TableCell>
               <TableCell className="font-medium" data-testid="service-name">
-                <button
-                  type="button"
-                  className="underline-offset-2 hover:underline"
-                  onClick={() => setSelectedSvc(s.name)}
-                  data-testid={`service-open-${s.name}`}
-                >
-                  {s.name}
-                </button>
+                {s.name}
               </TableCell>
               <TableCell className="max-w-40 truncate text-muted-foreground" title={s.container}>
                 {s.container}
@@ -165,18 +186,77 @@ export function ServicesTable({
               <TableCell className="text-muted-foreground">{s.network_mode || "—"}</TableCell>
               <TableCell>
                 <div className="flex flex-wrap gap-1">
-                  {(["start", "stop", "restart"] as const).map((a) => (
-                    <Button
-                      key={a}
-                      size="sm"
-                      variant="outline"
-                      disabled={busySvc !== null}
-                      onClick={() => void runAction(s.name, a)}
-                      data-testid={`row-${a}-${s.name}`}
-                    >
-                      {a[0].toUpperCase() + a.slice(1)}
-                    </Button>
-                  ))}
+                  {(["start", "stop", "restart"] as const).map((a) => {
+                    const Icon = ACTION_ICONS[a];
+                    return (
+                      <Tooltip key={a}>
+                        <TooltipTrigger asChild>
+                          <Button
+                            size="icon"
+                            variant="outline"
+                            disabled={busySvc !== null}
+                            onClick={() => void runAction(s.name, a)}
+                            data-testid={`row-${a}-${s.name}`}
+                            aria-label={`${a[0].toUpperCase()}${a.slice(1)} ${s.name}`}
+                            title={`${a[0].toUpperCase()}${a.slice(1)} ${s.name}`}
+                          >
+                            <Icon className="size-4" />
+                          </Button>
+                        </TooltipTrigger>
+                        <TooltipContent>
+                          <p>
+                            {a[0].toUpperCase()}
+                            {a.slice(1)} {s.name}
+                          </p>
+                        </TooltipContent>
+                      </Tooltip>
+                    );
+                  })}
+                  {onUpdate && (
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <Button
+                          size="icon"
+                          variant="outline"
+                          disabled={busySvc !== null}
+                          onClick={onUpdate}
+                          data-testid={`row-update-${s.name}`}
+                          aria-label={`Update ${s.name} (stack deploy)`}
+                          title={`Update ${s.name} (stack deploy)`}
+                        >
+                          <RefreshCw className="size-4" />
+                        </Button>
+                      </TooltipTrigger>
+                      <TooltipContent>
+                        <p>Update {s.name} (stack deploy)</p>
+                      </TooltipContent>
+                    </Tooltip>
+                  )}
+                  {(["logs", "exec", "console"] as const).map((t) => {
+                    const Icon = TOOL_ICONS[t];
+                    return (
+                      <Tooltip key={t}>
+                        <TooltipTrigger asChild>
+                          <Button
+                            size="icon"
+                            variant={panelSvc === s.name && panelTool === t ? "default" : "outline"}
+                            onClick={() => openPanel(s.name, t)}
+                            data-testid={`row-${t}-${s.name}`}
+                            aria-label={`${t[0].toUpperCase()}${t.slice(1)} ${s.name}`}
+                            title={`${t[0].toUpperCase()}${t.slice(1)} ${s.name}`}
+                          >
+                            <Icon className="size-4" />
+                          </Button>
+                        </TooltipTrigger>
+                        <TooltipContent>
+                          <p>
+                            {t[0].toUpperCase()}
+                            {t.slice(1)} {s.name}
+                          </p>
+                        </TooltipContent>
+                      </Tooltip>
+                    );
+                  })}
                 </div>
               </TableCell>
             </TableRow>
@@ -184,18 +264,20 @@ export function ServicesTable({
         </TableBody>
       </Table>
 
-      {activeDetail && (
+      {panelSvc && (
         <div data-testid="service-tools-host">
           <ServiceTools
+            key={`${panelSvc}-${panelTool}`}
             stack={stack}
-            service={activeDetail.name}
+            service={panelSvc}
             peer={peer}
-            onAction={(a) => runAction(activeDetail.name, a)}
-            actionBusy={busySvc !== null}
+            tool={panelTool}
+            onClear={() => setPanelSvc(null)}
           />
         </div>
       )}
     </div>
+    </TooltipProvider>
   );
 }
 

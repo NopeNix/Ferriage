@@ -25,6 +25,8 @@ func Register(mux *http.ServeMux, stateDir string, n *notify.Notifier) {
 func RegisterWith(mux *http.ServeMux, stateDir string, n *notify.Notifier, bus interface{ Publish(events.Topic) }) {
 	h := &Handler{StateDir: stateDir, Cfg: DefaultConfig(), Notifier: n, Bus: bus}
 	mux.HandleFunc("POST /stacks/{name}/deploy", h.deploy)
+	mux.HandleFunc("POST /stacks/{name}/start", h.start)
+	mux.HandleFunc("POST /stacks/{name}/stop", h.stop)
 }
 
 // Handler deploys stacks from the state directory.
@@ -69,6 +71,96 @@ func (h *Handler) isAdopted(ctx context.Context, name string) bool {
 		}
 	}
 	return false
+}
+
+// start brings a stack up (POST /stacks/{name}/start,
+// ADR 0024): same health-gated compose up as deploy,
+// and clears the stopped-by marker on success.
+func (h *Handler) start(w http.ResponseWriter, r *http.Request) {
+	name, stackDir, compose, ok := h.stackCompose(r, w)
+	if !ok {
+		return
+	}
+	_ = compose
+	cfg := h.Cfg
+	if cfg.Compose == "" {
+		cfg.Compose = "docker"
+	}
+	if cfg.Timeout <= 0 {
+		cfg.Timeout = 120 * time.Second
+	}
+	res, err := Deploy(r.Context(), stackDir, cfg)
+	if h.Bus != nil {
+		h.Bus.Publish(events.TopicStacks)
+	}
+	if err != nil {
+		h.Notifier.Notify(r.Context(), notify.EventDeployFailed, name, err.Error())
+		if res != nil {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadGateway)
+			res.Detail = err.Error()
+			_ = json.NewEncoder(w).Encode(res)
+			return
+		}
+		writeErr(w, statusFor(err), err.Error())
+		return
+	}
+	// Cleared on a healthy start: the stack is running
+	// again, so the stopped-by marker no longer applies.
+	store := state.NewStoppedStore(h.StateDir)
+	_ = store.SetStopped(name, time.Time{})
+	h.Notifier.Notify(r.Context(), notify.EventDeployOK, name, "healthy")
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(toResponse(res))
+}
+
+// stop brings a stack down (POST /stacks/{name}/stop,
+// ADR 0024): plain `docker compose stop`, then the
+// stopped-by marker is persisted — that persistence is
+// what outlives a peer restart ("again on the peer
+// itself, in the db").
+func (h *Handler) stop(w http.ResponseWriter, r *http.Request) {
+	name, stackDir, _, ok := h.stackCompose(r, w)
+	if !ok {
+		return
+	}
+	if err := Stop(r.Context(), stackDir, h.Cfg); err != nil {
+		writeErr(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	store := state.NewStoppedStore(h.StateDir)
+	_ = store.SetStopped(name, time.Now().UTC())
+	if h.Bus != nil {
+		h.Bus.Publish(events.TopicStacks)
+	}
+	h.Notifier.Notify(r.Context(), notify.EventDeployOK, name, "stopped")
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"service": name,
+		"action":  "stop",
+		"ok":      true,
+	})
+}
+
+// stackCompose resolves (stack name, dir) or answers
+// 409/404 like deploy does.
+func (h *Handler) stackCompose(r *http.Request, w http.ResponseWriter) (string, string, string, bool) {
+	name := r.PathValue("name")
+	if name == "" || name == "." || name == ".." || filepath.Base(name) != name {
+		writeErr(w, http.StatusBadRequest, "bad stack name")
+		return "", "", "", false
+	}
+	stackDir := filepath.Join(h.StateDir, name)
+	compose := filepath.Join(stackDir, "compose.yaml")
+	if _, err := os.Stat(compose); err != nil {
+		if h.isAdopted(r.Context(), name) {
+			writeErr(w, http.StatusConflict, state.ErrAdopted(name))
+			return "", "", "", false
+		}
+		writeErr(w, http.StatusNotFound, "stack not found")
+		return "", "", "", false
+	}
+	return name, stackDir, compose, true
 }
 
 func (h *Handler) deploy(w http.ResponseWriter, r *http.Request) {

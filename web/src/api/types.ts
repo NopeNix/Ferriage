@@ -58,6 +58,7 @@ export interface Stack {
   services: Service[];
   running_count: number;
   container_count: number;
+  stopped_by?: string;
 }
 
 export interface Stacks {

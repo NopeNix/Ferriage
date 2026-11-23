@@ -114,6 +114,22 @@ func Deploy(ctx context.Context, stackDir string, cfg Config) (*Result, error) {
 	return gate(upCtx, stackDir, cfg)
 }
 
+// Stop runs `docker compose stop` for the stack (ADR
+// 0024): graceful down, containers kept (not removed).
+func Stop(ctx context.Context, stackDir string, cfg Config) error {
+	if cfg.Compose == "" {
+		cfg.Compose = "docker"
+	}
+	var stderr bytes.Buffer
+	cmd := composeCmd(cfg.Compose, stackDir, "stop")
+	cmd.Dir = stackDir
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return internal(fmt.Sprintf("docker compose stop: %v: %s", err, errText(stderr.Bytes())))
+	}
+	return nil
+}
+
 // gate polls container health until all health-checked containers
 // are healthy; on context expiry it returns the last observed state
 // as a bad-request error so the caller can report what was sick.

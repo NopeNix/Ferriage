@@ -70,7 +70,7 @@ export function AppSidebar({
 
   return (
     <SidebarProvider open={sidebarOpen} onOpenChange={onSidebarChange}>
-      <div className="flex w-full" data-testid="app-shell">
+      <div className="flex h-screen w-full" data-testid="app-shell">
         <Sidebar collapsible="offcanvas">
           <SidebarContent>
             <SidebarGroup>
@@ -126,13 +126,13 @@ export function AppSidebar({
             </SidebarGroup>
           </SidebarContent>
         </Sidebar>
-        <div className="flex min-w-0 flex-1 flex-col">
+        <div className="flex h-screen min-w-0 flex-1 flex-col">
           {header}
           <div className="flex items-center gap-2 px-4 py-2">
             <SidebarTrigger />
             <span className="text-xs text-muted-foreground">Sections fold, subitems threaded</span>
           </div>
-          <main className="px-4 pb-6" data-testid="app-content">
+          <main className="flex min-h-0 flex-1 flex-col px-4 pb-6" data-testid="app-content">
             {children}
           </main>
         </div>

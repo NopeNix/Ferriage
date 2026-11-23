@@ -920,6 +920,8 @@ func RegisterStackProxy(mux *http.ServeMux, agg *Aggregator) {
 	mux.HandleFunc("GET /peer/mesh/stacks/{name}/compose", h.serve)
 	mux.HandleFunc("PUT /peer/mesh/stacks/{name}/compose", h.serve)
 	mux.HandleFunc("POST /peer/mesh/stacks/{name}/deploy", h.serve)
+	mux.HandleFunc("POST /peer/mesh/stacks/{name}/start", h.serve)
+	mux.HandleFunc("POST /peer/mesh/stacks/{name}/stop", h.serve)
 	mux.HandleFunc("POST /peer/mesh/stacks/{name}/export", h.serve)
 	mux.HandleFunc("POST /peer/mesh/stacks/{name}/import", h.serve)
 	mux.HandleFunc("GET /peer/mesh/stacks/{name}/stats", h.serve)

@@ -274,6 +274,32 @@ const Document = `{
         }
       }
     },
+    "/stacks/{name}/start": {
+      "post": {
+        "operationId": "startStack",
+        "summary": "Bring a stack up with compose (ADR 0024)",
+        "parameters": [{ "$ref": "#/components/parameters/StackName" }],
+        "responses": {
+          "200": { "description": "Started", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/DeployResult" } } } },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "502": { "$ref": "#/components/responses/UpstreamError" }
+        }
+      }
+    },
+    "/stacks/{name}/stop": {
+      "post": {
+        "operationId": "stopStack",
+        "summary": "Bring a stack down with compose stop (ADR 0024)",
+        "parameters": [{ "$ref": "#/components/parameters/StackName" }],
+        "responses": {
+          "200": { "description": "Stopped", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ServiceAction" } } } },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "502": { "$ref": "#/components/responses/UpstreamError" }
+        }
+      }
+    },
     "/stacks/{name}/export": {
       "post": {
         "operationId": "exportStack",
@@ -1063,7 +1089,8 @@ const Document = `{
           "working_dir": { "type": "string" },
           "services": { "type": "array", "items": { "$ref": "#/components/schemas/Service" } },
           "running_count": { "type": "integer" },
-          "container_count": { "type": "integer" }
+          "container_count": { "type": "integer" },
+          "stopped_by": { "type": "string" }
         }
       },
       "Stacks": {

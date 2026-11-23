@@ -46,6 +46,43 @@ describe("ServicesTable", () => {
     expect(screen.getByTestId("row-start-app")).toBeInTheDocument();
     expect(screen.getByTestId("row-stop-app")).toBeInTheDocument();
     expect(screen.getByTestId("row-restart-app")).toBeInTheDocument();
+    // Icon buttons carry accessible labels (icon-only).
+    expect(screen.getByTestId("row-start-app")).toHaveAttribute("aria-label", "Start app");
+    expect(screen.getByTestId("row-restart-app")).toHaveAttribute("aria-label", "Restart app");
+    expect(screen.getByTestId("row-start-app").querySelector("svg")).toBeTruthy();
+  });
+
+  it("shows the update icon when onUpdate is wired", async () => {
+    mockFetch();
+    const onUpdate = vi.fn();
+    render(<ServicesTable stack="web" onChanged={() => {}} onUpdate={onUpdate} />);
+    await waitFor(() => expect(screen.getByTestId("services-table")).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId("row-update-app"));
+    expect(onUpdate).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId("row-update-app")).toHaveAttribute("aria-label", "Update app (stack deploy)");
+  });
+
+  it("opens logs/console per container from row icon buttons", async () => {
+    mockFetch((url) => {
+      if (url.includes("/services") && !url.includes("/services/")) {
+        return { ok: true, status: 200, json: async () => SERVICES };
+      }
+      if (url.includes("/logs")) {
+        return { ok: true, status: 200, json: async () => ({ container: "cid", lines: [{ stream: "stdout", message: "hello logs" }], truncated: false }) };
+      }
+      return { ok: true, status: 200, json: async () => ({}) };
+    });
+    render(<ServicesTable stack="web" onChanged={() => {}} />);
+    await waitFor(() => expect(screen.getByTestId("services-table")).toBeInTheDocument());
+    // Per-container buttons exist on every row.
+    expect(screen.getByTestId("row-logs-app")).toHaveAttribute("aria-label", "Logs app");
+    expect(screen.getByTestId("row-console-app")).toHaveAttribute("aria-label", "Console app");
+    expect(screen.getByTestId("row-logs-db")).toBeInTheDocument();
+    // Clicking db's logs opens db's panel, not app's.
+    fireEvent.click(screen.getByTestId("row-logs-db"));
+    await waitFor(() => expect(screen.getByTestId("service-tools")).toBeInTheDocument());
+    expect(screen.getByTestId("service-tools")).toHaveTextContent("db");
+    await waitFor(() => expect(screen.getByTestId("logs-view")).toHaveTextContent("hello logs"));
   });
 
   it("routes lifecycle through the mesh proxy when remote", async () => {

@@ -167,4 +167,49 @@ describe("StackDetail", () => {
     await waitFor(() => expect(urls.some((u) => u.includes("/peer/mesh/stacks/web/services?peer="))).toBe(true));
     unmount();
   });
+
+  it("starts and stops the stack and shows the stopped-by marker", async () => {
+    mockFetch((url) => {
+      if (url.includes("/services") && !url.includes("/services/")) {
+        return { ok: true, status: 200, statusText: "OK", json: async () => ({ services: [] }) };
+      }
+      if (url.includes("/stats")) {
+        return { ok: true, status: 200, statusText: "OK", json: async () => ({ stats: [] }) };
+      }
+      if (url.includes("/stop")) {
+        return { ok: true, status: 200, statusText: "OK", json: async () => ({ service: "demo", action: "stop", ok: true }) };
+      }
+      if (url.includes("/start")) {
+        return { ok: true, status: 200, statusText: "OK", json: async () => ({ stack: "demo", healthy: true, services: [] }) };
+      }
+      return { ok: true, status: 200, statusText: "OK", json: async () => ({}) };
+    });
+    const onChanged = vi.fn();
+    const stopped: Stack = { ...STACK, stopped_by: "2026-11-23T17:00:00Z" };
+    const { unmount } = render(<StackDetail stack={stopped} onBack={() => {}} onChanged={onChanged} />);
+    await waitFor(() => expect(screen.getByTestId("detail-name")).toHaveTextContent("demo"));
+    expect(screen.getByTestId("stopped-by")).toHaveTextContent("2026-11-23T17:00:00Z");
+    expect(screen.getByTestId("stack-start-btn")).toBeInTheDocument();
+    expect(screen.getByTestId("stack-stop-btn")).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("stack-stop-btn"));
+    await waitFor(() => expect(onChanged).toHaveBeenCalled());
+    fireEvent.click(screen.getByTestId("stack-start-btn"));
+    await waitFor(() => expect(screen.getByTestId("deploy-result")).toBeInTheDocument());
+    unmount();
+  });
+
+  it("gates stack start/stop for adopted stacks", async () => {
+    mockFetch((url) => {
+      if (url.includes("/services") && !url.includes("/services/")) {
+        return { ok: true, status: 200, statusText: "OK", json: async () => ({ services: [] }) };
+      }
+      return { ok: true, status: 200, statusText: "OK", json: async () => ({}) };
+    });
+    const adopted: Stack = { ...STACK, name: "labelonly", origin: "adopted" };
+    const { unmount } = render(<StackDetail stack={adopted} onBack={() => {}} onChanged={() => {}} />);
+    await waitFor(() => expect(screen.getByTestId("detail-name")).toHaveTextContent("labelonly"));
+    expect(screen.getByTestId("stack-start-btn")).toBeDisabled();
+    expect(screen.getByTestId("stack-stop-btn")).toBeDisabled();
+    unmount();
+  });
 });
