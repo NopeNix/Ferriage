@@ -5,7 +5,7 @@
 > `.openhands/memory/`. Read order: this file → memory index →
 > `AGENTS.md`.
 
-**Updated:** 2026-11-23, session 049 (wrap)
+**Updated:** 2026-11-23, session 050 (Go diff commit)
 **Where the work is:** Phases 0–2 done. Phase 1 (milestone, 1.1–1.6):
 peer+`/healthz`, state dir + adopt by labels, ADR 0001 manifest
 file-sync + identity, ADR 0002 snapshot export/import, health-gated
@@ -313,6 +313,7 @@ recreate with same volumes/env to update).
 
 ## Session log
 
+- [050 — Go diff commit](handover/2026-11-23-050-go-diff-commit.md) — pre-existing Go diff committed at `9b6c9a3`: shared keep-alive HTTP client, self-skip, remaining-depth transitive walk; layer 1 6/0; not pushed
 - [049 — wrap](handover/2026-11-23-049-wrap.md) — session 048 closed at `c514703`; signed-off baselines current, pre-existing Go diff untouched, nothing pushed
 - [048 — baselines](handover/2026-11-23-048-baselines.md) — operator approved fresh light/dark Mesh Map + Peer List baselines; stale mesh-status/peer-list references retired; sign-off item closed
 - [047 — wrap](handover/2026-11-23-047-wrap.md) — operator approved session 046 and requested closure; no code changed in wrap; baselines pending sign-off, pre-existing Go diff untouched, nothing pushed
