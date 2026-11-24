@@ -27,12 +27,13 @@ import (
 type Topic string
 
 const (
-	TopicStacks    Topic = "stacks"
-	TopicAudit     Topic = "audit"
-	TopicBackup    Topic = "backup"
-	TopicUpdate    Topic = "update"
-	TopicNotify    Topic = "notify"
-	TopicPeerStats Topic = "peerstats"
+	TopicStacks     Topic = "stacks"
+	TopicAudit      Topic = "audit"
+	TopicBackup     Topic = "backup"
+	TopicUpdate     Topic = "update"
+	TopicNotify     Topic = "notify"
+	TopicPeerStats  Topic = "peerstats"
+	TopicMigrations Topic = "migrations"
 )
 
 // Envelope is the SSE data payload for one event. Rev is

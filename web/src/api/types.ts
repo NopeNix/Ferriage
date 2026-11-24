@@ -273,6 +273,64 @@ export interface MeshStacksSelf {
   stacks: Stack[];
 }
 
+export interface MigrateAccepted {
+  id: string;
+}
+
+export interface MigrateItem {
+  stack: string;
+  peer?: string;
+  origin?: string;
+}
+
+export interface MigrationSettings {
+  include_volumes: boolean;
+  stop_before_snapshot: boolean;
+  source_action: string;
+  remove_source_only_if_healthy: boolean;
+  start_mode: string;
+  pull_images: boolean;
+  backup_source_first: boolean;
+  notify: boolean;
+}
+
+export interface MigrateRequest {
+  items: MigrateItem[];
+  target?: string;
+  settings?: MigrationSettings;
+}
+
+export interface MigrationStep {
+  name: string;
+  ok: boolean;
+  detail?: string;
+  at: string;
+}
+
+export interface MigrationStack {
+  stack: string;
+  peer?: string;
+  status: string;
+  steps?: MigrationStep[];
+}
+
+export interface Migration {
+  id: string;
+  started_at: string;
+  finished_at?: string;
+  actor: string;
+  source: string;
+  target: string;
+  status: string;
+  error?: string;
+  settings: MigrationSettings;
+  stacks: MigrationStack[];
+}
+
+export interface MigrationList {
+  migrations: Migration[];
+}
+
 export interface NotifyStatus {
   enabled: boolean;
   channels: number;

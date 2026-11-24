@@ -8,6 +8,7 @@ import { AuditLog } from "./components/AuditLog";
 import { AboutPage } from "./nav/AboutPage";
 import { DefaultsPage } from "./nav/DefaultsPage";
 import { MeshMap } from "./nav/MeshMap";
+import { Migrations } from "./nav/Migrations";
 import { PeerList } from "./nav/PeerList";
 import { Button } from "./components/ui/button";
 import { ShellHeader } from "./nav/Shell";
@@ -158,8 +159,16 @@ export default function App() {
                 fill
               />
             ) : (
-              <StacksTable onOpen={(row) => setSelected(row)} />
+              <StacksTable
+                onOpen={(row) => setSelected(row)}
+                onMigrateStarted={() => {
+                  setActiveLeaf("stacks-migrations");
+                  persistLeaf("stacks-migrations");
+                }}
+              />
             )
+          ) : activeLeaf === "stacks-migrations" ? (
+            <Migrations />
           ) : activeLeaf === "mesh-peers" ? (
             <PeerList />
           ) : activeLeaf === "mesh-map" ? (

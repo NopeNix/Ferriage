@@ -1,13 +1,15 @@
 import { useCallback, useMemo, useState } from "react";
-import { ArrowDown, ArrowUp, ChevronUp, Container, Search } from "lucide-react";
+import { ArrowDown, ArrowUp, ArrowRight, ChevronUp, Container, Search, X } from "lucide-react";
 import { api } from "../api/client";
 import type { PeerMeshStacks, Stack } from "../api/types";
 import { useLiveTopic } from "../hooks/useLiveTopic";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { CardDescription } from "./ui/card";
+import { Checkbox } from "./ui/checkbox";
 import { Input } from "./ui/input";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "./ui/table";
+import { MigrateDialog } from "./MigrateDialog";
 
 export interface MeshStackRow {
   key: string;
@@ -58,7 +60,13 @@ export function flattenMeshStacks(mesh: PeerMeshStacks): MeshStackRow[] {
   return rows;
 }
 
-export function StacksTable({ onOpen }: { onOpen: (row: MeshStackRow) => void }) {
+export function StacksTable({
+  onOpen,
+  onMigrateStarted,
+}: {
+  onOpen: (row: MeshStackRow) => void;
+  onMigrateStarted?: (id: string) => void;
+}) {
   const [mesh, setMesh] = useState<PeerMeshStacks | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [query, setQuery] = useState("");
@@ -66,6 +74,8 @@ export function StacksTable({ onOpen }: { onOpen: (row: MeshStackRow) => void })
   const [health, setHealth] = useState<HealthFilter>("all");
   const [sortKey, setSortKey] = useState<SortKey>("name");
   const [sortDir, setSortDir] = useState<1 | -1>(1);
+  const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
+  const [migrateOpen, setMigrateOpen] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -129,6 +139,32 @@ export function StacksTable({ onOpen }: { onOpen: (row: MeshStackRow) => void })
     }
   };
 
+  const toggleSelected = (key: string, on: boolean) => {
+    setSelected((cur) => {
+      const next = new Set(cur);
+      if (on) next.add(key);
+      else next.delete(key);
+      return next;
+    });
+  };
+
+  const allVisibleSelected = visible.length > 0 && visible.every((r) => selected.has(r.key));
+  const toggleAllVisible = (on: boolean) => {
+    setSelected((cur) => {
+      const next = new Set(cur);
+      for (const r of visible) {
+        if (on) next.add(r.key);
+        else next.delete(r.key);
+      }
+      return next;
+    });
+  };
+
+  const selectedRows = useMemo(
+    () => rows.filter((r) => selected.has(r.key)),
+    [rows, selected],
+  );
+
   const sortIcon = (key: SortKey) =>
     key !== sortKey ? (
       <ChevronUp className="size-3.5 opacity-40" />
@@ -166,6 +202,19 @@ export function StacksTable({ onOpen }: { onOpen: (row: MeshStackRow) => void })
           <Badge variant="outline" data-testid="stacks-offline">
             {offlinePeers.length} peer{offlinePeers.length === 1 ? "" : "s"} offline
           </Badge>
+        )}
+        {selected.size > 0 && (
+          <div className="ml-auto flex items-center gap-2" data-testid="stacks-selection-bar">
+            <Badge variant="default" data-testid="stacks-selected-count">
+              {selected.size} selected
+            </Badge>
+            <Button size="sm" onClick={() => setMigrateOpen(true)} data-testid="migrate-open-btn">
+              <ArrowRight className="size-4" /> Migrate
+            </Button>
+            <Button size="sm" variant="ghost" onClick={() => setSelected(new Set())} data-testid="migrate-clear-btn" aria-label="Clear selection">
+              <X className="size-4" />
+            </Button>
+          </div>
         )}
       </div>
       <CardDescription>
@@ -220,6 +269,14 @@ export function StacksTable({ onOpen }: { onOpen: (row: MeshStackRow) => void })
               <TableHeader>
                 <TableRow>
                   <TableHead>
+                    <Checkbox
+                      checked={allVisibleSelected}
+                      onCheckedChange={(v) => toggleAllVisible(v === true)}
+                      data-testid="stacks-select-all"
+                      aria-label="Select all visible stacks"
+                    />
+                  </TableHead>
+                  <TableHead>
                     <button
                       type="button"
                       className="flex items-center gap-1"
@@ -266,6 +323,14 @@ export function StacksTable({ onOpen }: { onOpen: (row: MeshStackRow) => void })
               <TableBody>
                 {visible.map((row) => (
                   <TableRow key={row.key} className="cursor-pointer" onClick={() => onOpen(row)}>
+                    <TableCell onClick={(e) => e.stopPropagation()}>
+                      <Checkbox
+                        checked={selected.has(row.key)}
+                        onCheckedChange={(v) => toggleSelected(row.key, v === true)}
+                        data-testid={`stack-select-${row.key}`}
+                        aria-label={`Select stack ${row.stack.name}`}
+                      />
+                    </TableCell>
                     <TableCell className="font-medium" data-testid="stack-name">
                       {row.stack.name}
                     </TableCell>
@@ -306,6 +371,19 @@ export function StacksTable({ onOpen }: { onOpen: (row: MeshStackRow) => void })
                 ))}
               </TableBody>
             </Table>
+      )}
+
+      {mesh && migrateOpen && (
+        <MigrateDialog
+          open={migrateOpen}
+          rows={selectedRows}
+          mesh={mesh}
+          onClose={() => setMigrateOpen(false)}
+          onStarted={(id) => {
+            setSelected(new Set());
+            onMigrateStarted?.(id);
+          }}
+        />
       )}
     </div>
   );

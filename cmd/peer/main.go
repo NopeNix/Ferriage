@@ -26,6 +26,7 @@ import (
 	"github.com/NopeNix/Ferriage/internal/logs"
 	"github.com/NopeNix/Ferriage/internal/mcp"
 	"github.com/NopeNix/Ferriage/internal/meshread"
+	"github.com/NopeNix/Ferriage/internal/migrate"
 	"github.com/NopeNix/Ferriage/internal/notify"
 	"github.com/NopeNix/Ferriage/internal/onboard"
 	"github.com/NopeNix/Ferriage/internal/peerconfig"
@@ -231,6 +232,31 @@ func main() {
 	// peer (compose/deploy/export/import/logs/stats/
 	// exec), configured-peers-only, no recursion.
 	meshread.RegisterStackProxy(mux, meshAgg)
+	// Stack migration (ADR 0025): async peer-to-peer jobs
+	// on this peer; job records in .ferriage/migrations.jsonl
+	// (peer-local, never synced). The orchestrator reuses
+	// the mesh HTTP client and the live peer list.
+	migrateStore, err := migrate.Open(stateDir)
+	if err != nil {
+		log.Fatalf("migrate store: %v", err)
+	}
+	migrateOrch := &migrate.Orchestrator{
+		Store:    migrateStore,
+		StateDir: stateDir,
+		PeerID:   idn.ID(),
+		SelfURL:  selfURL,
+		HTTP:     meshClient,
+		Bus:      busAdapter{bus},
+		Notifier: migrateNotifier{notifier},
+		Peers:    peerCfg.Get,
+	}
+	migrate.Register(mux, &migrate.Handler{
+		Orchestrator: migrateOrch,
+		Store:        migrateStore,
+		Peers:        peerCfg.Get,
+		SelfURL:      selfURL,
+		Bus:          busAdapter{bus},
+	})
 	if os.Getenv("FERRIAGE_PEER_STATS_DISABLE") == "1" {
 		log.Printf("ferriage peerstats: disabled (FERRIAGE_PEER_STATS_DISABLE=1)")
 	} else {
@@ -294,6 +320,29 @@ func main() {
 type notifierAdapter struct{ n *notify.Notifier }
 
 func (a notifierAdapter) Notify(_ context.Context, ev update.Event, subject, detail string) {
+	if a.n == nil {
+		return
+	}
+	a.n.Notify(context.Background(), notify.Event(ev), subject, detail)
+}
+
+// busAdapter bridges *events.Bus onto migrate's string-topic
+// publisher (the migrate package keeps its topic vocabulary
+// stringly-typed to avoid an import cycle with events).
+type busAdapter struct{ b *events.Bus }
+
+func (a busAdapter) Publish(topic string) {
+	if a.b == nil {
+		return
+	}
+	a.b.Publish(events.Topic(topic))
+}
+
+// migrateNotifier bridges *notify.Notifier onto migrate's
+// string-event notifier.
+type migrateNotifier struct{ n *notify.Notifier }
+
+func (a migrateNotifier) Notify(_ context.Context, ev, subject, detail string) {
 	if a.n == nil {
 		return
 	}

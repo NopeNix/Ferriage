@@ -2,10 +2,12 @@ import { render, screen, waitFor, fireEvent } from "@testing-library/react";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 const peerMeshStacksMock = vi.fn();
+const startMigrationMock = vi.fn();
 
 vi.mock("../api/client", () => ({
   api: {
     peerMeshStacks: () => peerMeshStacksMock(),
+    startMigration: (...args: unknown[]) => startMigrationMock(...args),
   },
 }));
 
@@ -151,5 +153,47 @@ describe("StacksTable", () => {
     render(<StacksTable onOpen={vi.fn()} />);
     await waitFor(() => expect(screen.getByTestId("stacks-error")).toBeInTheDocument());
     expect(screen.getByTestId("stacks-error")).toHaveTextContent("boom");
+  });
+
+  it("selects stacks via checkboxes and opens the migrate dialog", async () => {
+    startMigrationMock.mockResolvedValue({ id: "job-1" });
+    const onMigrateStarted = vi.fn();
+    render(<StacksTable onOpen={vi.fn()} onMigrateStarted={onMigrateStarted} />);
+    await waitFor(() => expect(screen.getByTestId("stacks-rows")).toBeInTheDocument());
+
+    // No selection bar before any checkbox.
+    expect(screen.queryByTestId("stacks-selection-bar")).toBeNull();
+
+    fireEvent.click(screen.getByTestId("stack-select-self:db"));
+    await waitFor(() => expect(screen.getByTestId("stacks-selected-count")).toHaveTextContent("1 selected"));
+
+    fireEvent.click(screen.getByTestId("migrate-open-btn"));
+    await waitFor(() => expect(screen.getByTestId("migrate-dialog")).toBeInTheDocument());
+    expect(screen.getByTestId("migrate-rows")).toHaveTextContent("db");
+
+    // Move (full) needs the extra confirm before submit enables.
+    fireEvent.click(screen.getByTestId("migrate-source-move-full"));
+    expect(screen.getByTestId("migrate-full-confirm")).toBeInTheDocument();
+    expect(screen.getByTestId("migrate-submit")).toBeDisabled();
+    fireEvent.click(screen.getByTestId("migrate-confirm-full"));
+    expect(screen.getByTestId("migrate-submit")).not.toBeDisabled();
+
+    fireEvent.click(screen.getByTestId("migrate-target-self"));
+    fireEvent.click(screen.getByTestId("migrate-submit"));
+    await waitFor(() => expect(startMigrationMock).toHaveBeenCalledTimes(1));
+    const [items, target, settings] = startMigrationMock.mock.calls[0];
+    expect(items).toEqual([{ stack: "db", peer: "", origin: "adopted" }]);
+    expect(target).toBe("");
+    expect(settings.source_action).toBe("move-full");
+    expect(onMigrateStarted).toHaveBeenCalledWith("job-1");
+  });
+
+  it("select-all selects the visible rows", async () => {
+    render(<StacksTable onOpen={vi.fn()} />);
+    await waitFor(() => expect(screen.getByTestId("stacks-rows")).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId("stacks-select-all"));
+    await waitFor(() => expect(screen.getByTestId("stacks-selected-count")).toHaveTextContent("2 selected"));
+    fireEvent.click(screen.getByTestId("migrate-clear-btn"));
+    await waitFor(() => expect(screen.queryByTestId("stacks-selection-bar")).toBeNull());
   });
 });

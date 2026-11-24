@@ -1,4 +1,5 @@
 import {
+  ArrowRight,
   Boxes,
   CircleDot,
   Container,
@@ -41,6 +42,7 @@ export const NAV: NavSection[] = [
     icon: Layers,
     children: [
       { id: "stacks-list", label: "Stacks", icon: Container, hint: "Mesh stacks table — every peer's adopted stacks with filters/sort (ADR 0021). Status, logs, console, and settings are per stack: open a stack (StackDetail) for ServiceTools logs/console, StatsPanel, and ComposeEditor.", wired: true },
+      { id: "stacks-migrations", label: "Migrations", icon: ArrowRight, hint: "Async stack moves orchestrated by this peer, peer-to-peer (ADR 0025). Start one from the Stacks table (checkboxes → Migrate); progress here.", wired: true },
     ],
   },
   {

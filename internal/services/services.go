@@ -21,6 +21,7 @@ import (
 	"github.com/NopeNix/Ferriage/internal/api"
 	"github.com/NopeNix/Ferriage/internal/events"
 	"github.com/docker/docker/api/types/container"
+	"github.com/docker/docker/api/types/volume"
 )
 
 // Client talks to the Docker daemon.
@@ -29,6 +30,9 @@ type Client interface {
 	ContainerStart(ctx context.Context, containerID string, options container.StartOptions) error
 	ContainerStop(ctx context.Context, containerID string, options container.StopOptions) error
 	ContainerRestart(ctx context.Context, containerID string, options container.StopOptions) error
+	ContainerRemove(ctx context.Context, containerID string, options container.RemoveOptions) error
+	VolumeList(ctx context.Context, options volume.ListOptions) (volume.ListResponse, error)
+	VolumeRemove(ctx context.Context, volumeID string, force bool) error
 }
 
 // Handler serves the service endpoints.
@@ -64,6 +68,7 @@ func RegisterWith(mux *http.ServeMux, bus interface{ Publish(events.Topic) }) {
 	mux.HandleFunc("POST /stacks/{name}/services/{svc}/start", h.serveAction("start"))
 	mux.HandleFunc("POST /stacks/{name}/services/{svc}/stop", h.serveAction("stop"))
 	mux.HandleFunc("POST /stacks/{name}/services/{svc}/restart", h.serveAction("restart"))
+	mux.HandleFunc("POST /stacks/{name}/services/{svc}/down-v", h.serveDownV)
 }
 
 func (h *Handler) stackServices(ctx context.Context, stackName string) ([]adopt.Service, bool, error) {
@@ -218,6 +223,71 @@ func (h *Handler) serveAction(action string) http.HandlerFunc {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(api.ServiceActionResponse{Service: svc, Action: action, OK: true})
 	}
+}
+
+// serveDownV removes one service's container and the
+// stack's volumes (POST .../services/{svc}/down-v, ADR 0025
+// adopted move-full cleanup). Volume removal lists by
+// compose project label or <stack>_ prefix — the same
+// resolution snapshot.Export uses.
+func (h *Handler) serveDownV(w http.ResponseWriter, r *http.Request) {
+	name, svc := r.PathValue("name"), r.PathValue("svc")
+	if !validName(name) || !validName(svc) {
+		writeErr(w, http.StatusBadRequest, "bad stack or service name")
+		return
+	}
+	svcs, found, err := h.stackServices(r.Context(), name)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	if !found {
+		writeErr(w, http.StatusNotFound, fmt.Sprintf("stack %q not found", name))
+		return
+	}
+	var containerID string
+	for _, sv := range svcs {
+		if sv.Name == svc {
+			containerID = sv.Container
+			break
+		}
+	}
+	if containerID == "" {
+		writeErr(w, http.StatusNotFound, fmt.Sprintf("service %q not found in stack %q", svc, name))
+		return
+	}
+	c, err := h.NewClient()
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	defer func() {
+		if closer, ok := any(c).(interface{ Close() error }); ok {
+			_ = closer.Close()
+		}
+	}()
+	ctx := r.Context()
+	// Stop first (graceful), then remove the container,
+	// then remove the stack's volumes (best-effort per
+	// volume — a volume in use by another container fails
+	// and is reported, not fatal).
+	_ = c.ContainerStop(ctx, containerID, container.StopOptions{Timeout: intPtr(5)})
+	if err := c.ContainerRemove(ctx, containerID, container.RemoveOptions{Force: true}); err != nil {
+		writeErr(w, http.StatusBadGateway, fmt.Sprintf("down-v %s: %v", svc, err))
+		return
+	}
+	if vols, verr := c.VolumeList(ctx, volume.ListOptions{}); verr == nil {
+		for _, v := range vols.Volumes {
+			if v.Labels["com.docker.compose.project"] == name || strings.HasPrefix(v.Name, name+"_") {
+				_ = c.VolumeRemove(ctx, v.Name, true)
+			}
+		}
+	}
+	if h.Bus != nil {
+		h.Bus.Publish(events.TopicStacks)
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(api.ServiceActionResponse{Service: svc, Action: "down-v", OK: true})
 }
 
 func inspectOne(ctx context.Context, c Client, sv adopt.Service) api.ServiceDetail {

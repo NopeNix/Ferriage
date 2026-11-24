@@ -82,6 +82,9 @@ const (
 	// Host removal events (ADR 0016).
 	EventRemoveOK     Event = "remove.ok"
 	EventRemoveFailed Event = "remove.failed"
+	// Stack migration events (ADR 0025).
+	EventMigrateOK     Event = "migrate.ok"
+	EventMigrateFailed Event = "migrate.failed"
 )
 
 // message is one notification: an event, its subject (stack or

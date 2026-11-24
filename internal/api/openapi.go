@@ -41,6 +41,9 @@
 //	POST /backup/restore             restore + health-gated deploy
 //	POST /backup/forget              retention pruning
 //	GET  /events                     SSE invalidation signals (internal/events, ADR 0013)
+//	POST /peer/mesh/migrate          start an async stack migration (internal/migrate, ADR 0025)
+//	GET  /peer/mesh/migrations       list migration jobs (internal/migrate, ADR 0025)
+//	GET  /peer/mesh/migrations/{id}  one migration job (internal/migrate, ADR 0025)
 package api
 
 import (
@@ -121,6 +124,67 @@ const Document = `{
               }
             }
           }
+        }
+      }
+    },
+    "/peer/mesh/migrate": {
+      "post": {
+        "operationId": "startMigration",
+        "summary": "Start an async stack migration on the reporting peer (ADR 0025): peer-to-peer snapshot streaming, 202 with the job id; the job outlives the request and is listed at GET /peer/mesh/migrations",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/MigrateRequest" }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Job queued",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/MigrateAccepted" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" }
+        }
+      }
+    },
+    "/peer/mesh/migrations": {
+      "get": {
+        "operationId": "listMigrations",
+        "summary": "List migration jobs, newest first (ADR 0025)",
+        "responses": {
+          "200": {
+            "description": "Migration jobs",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/MigrationList" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/peer/mesh/migrations/{id}": {
+      "get": {
+        "operationId": "getMigration",
+        "summary": "One migration job with per-stack steps (ADR 0025)",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "Migration job",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Migration" }
+              }
+            }
+          },
+          "404": { "$ref": "#/components/responses/NotFound" }
         }
       }
     },
@@ -1677,6 +1741,88 @@ const Document = `{
           "uptime_sec": { "type": "number" },
           "docker_ok": { "type": "boolean" },
           "hostname": { "type": "string" }
+        }
+      },
+      "MigrateRequest": {
+        "type": "object",
+        "required": ["items"],
+        "properties": {
+          "items": { "type": "array", "items": { "$ref": "#/components/schemas/MigrateItem" } },
+          "target": { "type": "string" },
+          "settings": { "$ref": "#/components/schemas/MigrationSettings" }
+        }
+      },
+      "MigrateItem": {
+        "type": "object",
+        "required": ["stack"],
+        "properties": {
+          "stack": { "type": "string" },
+          "peer": { "type": "string" },
+          "origin": { "type": "string" }
+        }
+      },
+      "MigrateAccepted": {
+        "type": "object",
+        "required": ["id"],
+        "properties": {
+          "id": { "type": "string" }
+        }
+      },
+      "MigrationSettings": {
+        "type": "object",
+        "required": ["include_volumes", "stop_before_snapshot", "source_action", "remove_source_only_if_healthy", "start_mode", "pull_images", "backup_source_first", "notify"],
+        "properties": {
+          "include_volumes": { "type": "boolean" },
+          "stop_before_snapshot": { "type": "boolean" },
+          "source_action": { "type": "string" },
+          "remove_source_only_if_healthy": { "type": "boolean" },
+          "start_mode": { "type": "string" },
+          "pull_images": { "type": "boolean" },
+          "backup_source_first": { "type": "boolean" },
+          "notify": { "type": "boolean" }
+        }
+      },
+      "MigrationStep": {
+        "type": "object",
+        "required": ["name", "ok", "at"],
+        "properties": {
+          "name": { "type": "string" },
+          "ok": { "type": "boolean" },
+          "detail": { "type": "string" },
+          "at": { "type": "string", "format": "date-time" }
+        }
+      },
+      "MigrationStack": {
+        "type": "object",
+        "required": ["stack", "status"],
+        "properties": {
+          "stack": { "type": "string" },
+          "peer": { "type": "string" },
+          "status": { "type": "string" },
+          "steps": { "type": "array", "items": { "$ref": "#/components/schemas/MigrationStep" } }
+        }
+      },
+      "Migration": {
+        "type": "object",
+        "required": ["id", "started_at", "actor", "source", "target", "status", "settings", "stacks"],
+        "properties": {
+          "id": { "type": "string" },
+          "started_at": { "type": "string", "format": "date-time" },
+          "finished_at": { "type": "string", "format": "date-time" },
+          "actor": { "type": "string" },
+          "source": { "type": "string" },
+          "target": { "type": "string" },
+          "status": { "type": "string" },
+          "error": { "type": "string" },
+          "settings": { "$ref": "#/components/schemas/MigrationSettings" },
+          "stacks": { "type": "array", "items": { "$ref": "#/components/schemas/MigrationStack" } }
+        }
+      },
+      "MigrationList": {
+        "type": "object",
+        "required": ["migrations"],
+        "properties": {
+          "migrations": { "type": "array", "items": { "$ref": "#/components/schemas/Migration" } }
         }
       }
     }

@@ -409,14 +409,26 @@ func writeFileEntry(tw *tar.Writer, arc, src, sum string) error {
 
 // Restore reads a snapshot archive from r and extracts it into
 // stateDir/stack and fresh volume mountpoints. It refuses to
-// overwrite an existing stack directory or an existing volume
-// (ADR 0002). The archive is buffered once so each entry can be
-// checksum-verified while extracting; on any failure after volumes
-// are created, those volumes are removed again.
+// overwrite an existing volume (ADR 0002) — volumes are data,
+// never silently clobbered.
+//
+// State files are different: they are synced mesh-wide (ADR
+// 0001), so a stack directory on a synced peer is normally
+// ALREADY there as a synced copy. Refusing that would make
+// migration between synced peers impossible (ADR 0025).
+// Restore therefore keeps an existing state dir and only
+// writes files that are missing or differ; identical files
+// are left alone (mtime preserved, no sync churn). The
+// archive is buffered once so each entry can be
+// checksum-verified while extracting; on any failure after
+// volumes are created, those volumes are removed again.
 func Restore(ctx context.Context, r io.Reader, stateDir, stack string, vols Backend) (*Manifest, error) {
 	stackDir := filepath.Join(stateDir, stack)
+	// An existing stack dir is expected on synced peers
+	// (ADR 0025): files are merged in below, not refused.
+	existingDir := false
 	if _, err := os.Stat(stackDir); err == nil {
-		return nil, badRequest("stack already exists")
+		existingDir = true
 	}
 	if err := os.MkdirAll(stateDir, 0o755); err != nil {
 		return nil, fmt.Errorf("snapshot: create state dir: %w", err)
@@ -529,11 +541,59 @@ func Restore(ctx context.Context, r io.Reader, stateDir, stack string, vols Back
 		cleanup()
 		return nil, fmt.Errorf("snapshot: create stack dir: %w", err)
 	}
+	if existingDir {
+		// Synced-peer case (ADR 0025): merge files in.
+		// Identical files keep their mtime (no sync churn);
+		// differing/missing files are written.
+		if err := mergeStackDir(filepath.Join(tmpDir, "stack"), stackDir); err != nil {
+			cleanup()
+			return nil, err
+		}
+		if err := os.RemoveAll(filepath.Join(tmpDir, "stack")); err != nil {
+			// Best-effort: the deferred RemoveAll(tmpDir) cleans up.
+			_ = err
+		}
+		return manifest, nil
+	}
 	if err := os.Rename(filepath.Join(tmpDir, "stack"), stackDir); err != nil {
 		cleanup()
 		return nil, fmt.Errorf("snapshot: install stack dir: %w", err)
 	}
 	return manifest, nil
+}
+
+// mergeStackDir copies extracted stack files (src) into the
+// existing stack dir (dst). Files whose bytes already match
+// are skipped so their mtime survives (the sync engine's LWW
+// clock must not churn on a no-op import).
+func mergeStackDir(src, dst string) error {
+	return filepath.WalkDir(src, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return nil
+		}
+		rel, err := filepath.Rel(src, path)
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(dst, rel)
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return fmt.Errorf("snapshot: read %s: %w", rel, err)
+		}
+		if existing, err := os.ReadFile(target); err == nil && bytes.Equal(existing, data) {
+			return nil // identical: keep mtime, no churn
+		}
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			return fmt.Errorf("snapshot: create dir: %w", err)
+		}
+		if err := os.WriteFile(target, data, 0o644); err != nil {
+			return fmt.Errorf("snapshot: write %s: %w", rel, err)
+		}
+		return nil
+	})
 }
 
 // entryDest maps an archive path to its extraction location under root.

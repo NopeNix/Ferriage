@@ -1,4 +1,4 @@
-import type { Audit, BackupList, BackupResult, ComposeFile, DeployResult, Error as ApiError, ExecResult, Logs, NotifyStatus, NotifyTest, OnboardResponse, Peer, PeerConfig, PeerMesh, PeerMeshStacks, PeerStats, RemoveResponse, ServiceAction, ServiceDetails, SnapshotManifest, Stacks, Stats, UpdateList, UpdatePolicyResponse, UpdateRun, UpdateStatus } from "./types";
+import type { Audit, BackupList, BackupResult, ComposeFile, DeployResult, Error as ApiError, ExecResult, Logs, MigrateAccepted, Migration, MigrationList, MigrationSettings, NotifyStatus, NotifyTest, OnboardResponse, Peer, PeerConfig, PeerMesh, PeerMeshStacks, PeerStats, RemoveResponse, ServiceAction, ServiceDetails, SnapshotManifest, Stacks, Stats, UpdateList, UpdatePolicyResponse, UpdateRun, UpdateStatus } from "./types";
 
 // The UI talks to the BFF at /api/*, which proxies to the peer.
 // The peer API is typed by the OpenAPI contract served at
@@ -84,6 +84,30 @@ export const api = {
   // own stacks plus one row per configured sync peer. A
   // dead peer is a reachable:false row, not an error.
   peerMeshStacks: () => request<PeerMeshStacks>("GET", "/peer/mesh/stacks"),
+  // Stack migration (ADR 0025): async peer-to-peer jobs on
+  // the reporting peer. startMigration answers 202 with the
+  // job id; list/get serve the Migrations page live over
+  // the `migrations` SSE topic.
+  migrations: () => request<MigrationList>("GET", "/peer/mesh/migrations"),
+  migration: (id: string) => request<Migration>("GET", `/peer/mesh/migrations/${encodeURIComponent(id)}`),
+  startMigration: async (
+    items: { stack: string; peer: string; origin: string }[],
+    target: string,
+    settings: MigrationSettings,
+  ): Promise<MigrateAccepted> => {
+    const session = await getSession();
+    if (!session) throw new Error(`/peer/mesh/migrate: 401 Unauthorized`);
+    const res = await fetch(`/api/peer/mesh/migrate`, {
+      method: "POST",
+      headers: { "x-csrf-token": session.csrf, "content-type": "application/json" },
+      body: JSON.stringify({ items, target, settings }),
+    });
+    if (!res.ok) {
+      const body = (await res.json().catch(() => null)) as ApiError | null;
+      throw new Error(`/peer/mesh/migrate: ${res.status} ${body?.error ?? res.statusText}`);
+    }
+    return (await res.json()) as MigrateAccepted;
+  },
   // Peer-local stats history range (ADR 0019): the
   // reporting peer's own stored samples. Mesh rows carry
   // a bounded `stats_history` already; this is for the

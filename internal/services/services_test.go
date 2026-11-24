@@ -10,6 +10,7 @@ import (
 
 	"github.com/NopeNix/Ferriage/internal/adopt"
 	"github.com/docker/docker/api/types/container"
+	"github.com/docker/docker/api/types/volume"
 	"github.com/docker/go-connections/nat"
 )
 
@@ -37,7 +38,14 @@ func (f *fakeClient) ContainerRestart(ctx context.Context, id string, o containe
 	f.restarted = append(f.restarted, id)
 	return nil
 }
-func (f *fakeClient) Close() error { return nil }
+func (f *fakeClient) ContainerRemove(ctx context.Context, id string, o container.RemoveOptions) error {
+	return nil
+}
+func (f *fakeClient) VolumeList(ctx context.Context, o volume.ListOptions) (volume.ListResponse, error) {
+	return volume.ListResponse{}, nil
+}
+func (f *fakeClient) VolumeRemove(ctx context.Context, id string, force bool) error { return nil }
+func (f *fakeClient) Close() error                                                  { return nil }
 
 func fakeHandler(t *testing.T) (*Handler, *fakeClient) {
 	t.Helper()

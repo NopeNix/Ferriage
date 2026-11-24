@@ -27,6 +27,7 @@ func RegisterWith(mux *http.ServeMux, stateDir string, n *notify.Notifier, bus i
 	mux.HandleFunc("POST /stacks/{name}/deploy", h.deploy)
 	mux.HandleFunc("POST /stacks/{name}/start", h.start)
 	mux.HandleFunc("POST /stacks/{name}/stop", h.stop)
+	mux.HandleFunc("POST /stacks/{name}/down-v", h.downV)
 }
 
 // Handler deploys stacks from the state directory.
@@ -138,6 +139,34 @@ func (h *Handler) stop(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"service": name,
 		"action":  "stop",
+		"ok":      true,
+	})
+}
+
+// downV removes a stack incl. volumes (POST
+// /stacks/{name}/down-v, ADR 0025 move-full cleanup).
+// Destructive: the migrate orchestrator only calls it
+// after the target is healthy (or the operator disabled
+// that gate). The state dir itself is NOT deleted here —
+// the caller (local migrate cleanup) removes it and
+// tombstones the delete in the sync ledger.
+func (h *Handler) downV(w http.ResponseWriter, r *http.Request) {
+	name, stackDir, _, ok := h.stackCompose(r, w)
+	if !ok {
+		return
+	}
+	if err := DownV(r.Context(), stackDir, h.Cfg); err != nil {
+		writeErr(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	if h.Bus != nil {
+		h.Bus.Publish(events.TopicStacks)
+	}
+	h.Notifier.Notify(r.Context(), notify.EventDeployOK, name, "down -v (migration cleanup)")
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"service": name,
+		"action":  "down-v",
 		"ok":      true,
 	})
 }

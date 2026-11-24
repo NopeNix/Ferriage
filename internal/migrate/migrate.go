@@ -1,0 +1,281 @@
+// Package migrate implements stack migration (ADR 0025):
+// moving one or more stacks between mesh peers including
+// their volumes, orchestrated by the reporting peer so a
+// closed browser kills nothing.
+//
+// A migration is an async job: POST /peer/mesh/migrate
+// answers 202 with the job id, and the orchestrator streams
+// export(source) → import(target) peer-to-peer in Go. Job
+// state is persisted as JSON lines in
+// .ferriage/migrations.jsonl (peer-local, never synced —
+// .ferriage/ is never walked by the sync engine, same rule
+// as the audit log) and invalidated over the SSE bus
+// (TopicMigrations). A job found "running" at startup is
+// marked "interrupted" — never auto-resumed, because
+// re-running a half-move could double-import.
+//
+// Wire/format note: this package adds no sync wire format.
+// Source cleanup for move-full deletes the state dir and
+// writes a sync tombstone through the same ledger the sync
+// loop uses (ADR 0012), so the delete propagates instead of
+// being healed back. That is a local ledger write, not a
+// new wire field.
+package migrate
+
+import (
+	"bufio"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/NopeNix/Ferriage/internal/identity"
+)
+
+// Job and per-stack statuses.
+const (
+	StatusQueued      = "queued"
+	StatusRunning     = "running"
+	StatusDone        = "done"
+	StatusFailed      = "failed"
+	StatusSkipped     = "skipped"
+	StatusInterrupted = "interrupted"
+)
+
+// Source actions (settings.source_action).
+const (
+	SourceCopy     = "copy"      // source untouched, still running
+	SourceMoveStop = "move-stop" // source stopped, state + volumes kept
+	SourceMoveFull = "move-full" // down -v + state dir deleted + tombstone
+)
+
+// Start modes (settings.start_mode).
+const (
+	StartPreserve = "preserve" // running→deploy on target, stopped→import only
+	StartAlways   = "always"
+	StartNever    = "never"
+)
+
+// Settings is one migration's settings snapshot (ADR 0025).
+type Settings struct {
+	IncludeVolumes            bool   `json:"include_volumes"`
+	StopBeforeSnapshot        bool   `json:"stop_before_snapshot"`
+	SourceAction              string `json:"source_action"`
+	RemoveSourceOnlyIfHealthy bool   `json:"remove_source_only_if_healthy"`
+	StartMode                 string `json:"start_mode"`
+	PullImages                bool   `json:"pull_images"`
+	BackupSourceFirst         bool   `json:"backup_source_first"`
+	Notify                    bool   `json:"notify"`
+}
+
+// DefaultSettings are the modal defaults (ADR 0025).
+func DefaultSettings() Settings {
+	return Settings{
+		IncludeVolumes:            true,
+		StopBeforeSnapshot:        true,
+		SourceAction:              SourceMoveStop,
+		RemoveSourceOnlyIfHealthy: true,
+		StartMode:                 StartPreserve,
+		PullImages:                false,
+		BackupSourceFirst:         false,
+		Notify:                    true,
+	}
+}
+
+// Item is one requested stack in a migration.
+type Item struct {
+	Stack string `json:"stack"`
+	// Peer is the source peer URL; "" = self (reporting peer).
+	Peer string `json:"peer,omitempty"`
+	// Origin is the source origin ("state" or "adopted"),
+	// captured by the UI from the mesh row; the orchestrator
+	// re-checks it against the source peer's /stacks.
+	Origin string `json:"origin,omitempty"`
+}
+
+// Step is one recorded orchestration step.
+type Step struct {
+	Name string `json:"name"`
+	OK   bool   `json:"ok"`
+	// Detail is a short human-readable note (error text, sizes).
+	Detail string `json:"detail,omitempty"`
+	At     string `json:"at"`
+}
+
+// StackResult is one item's outcome.
+type StackResult struct {
+	Stack  string `json:"stack"`
+	Status string `json:"status"`
+	Steps  []Step `json:"steps,omitempty"`
+}
+
+// Job is one migration's full record. The migrations.jsonl
+// file holds one line per update; List folds to the latest.
+type Job struct {
+	ID         string        `json:"id"`
+	StartedAt  string        `json:"started_at"`
+	FinishedAt string        `json:"finished_at,omitempty"`
+	Actor      string        `json:"actor"`
+	Source     string        `json:"source"` // "self" or a peer URL
+	Target     string        `json:"target"` // "self" or a peer URL
+	Settings   Settings      `json:"settings"`
+	StackNames []string      `json:"stacks"`
+	Results    []StackResult `json:"results,omitempty"`
+	Status     string        `json:"status"`
+	Error      string        `json:"error,omitempty"`
+}
+
+// Store persists jobs to migrations.jsonl and keeps the
+// folded in-memory view. Safe for concurrent use.
+type Store struct {
+	mu   sync.Mutex
+	path string
+	jobs map[string]Job
+}
+
+func storePath(stateDir string) string {
+	return filepath.Join(stateDir, identity.DirName, "migrations.jsonl")
+}
+
+// Open loads the job store, folding the JSONL to the latest
+// record per id. Jobs found "running" (or "queued") are
+// marked interrupted: the process that owned them is gone.
+func Open(stateDir string) (*Store, error) {
+	s := &Store{path: storePath(stateDir), jobs: map[string]Job{}}
+	f, err := os.Open(s.path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return s, nil
+		}
+		return nil, fmt.Errorf("migrate: open store: %w", err)
+	}
+	defer func() { _ = f.Close() }()
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 0, 64<<10), 8<<20)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" {
+			continue
+		}
+		var j Job
+		if err := json.Unmarshal([]byte(line), &j); err != nil {
+			continue // torn last line (crash mid-append): skip it
+		}
+		s.jobs[j.ID] = j
+	}
+	if err := sc.Err(); err != nil {
+		return nil, fmt.Errorf("migrate: read store: %w", err)
+	}
+	for id, j := range s.jobs {
+		if j.Status == StatusRunning || j.Status == StatusQueued {
+			j.Status = StatusInterrupted
+			j.Error = "interrupted by peer restart"
+			j.FinishedAt = time.Now().UTC().Format(time.RFC3339)
+			s.jobs[id] = j
+			_ = s.appendLocked(j)
+		}
+	}
+	return s, nil
+}
+
+func (s *Store) appendLocked(j Job) error {
+	if err := os.MkdirAll(filepath.Dir(s.path), 0o755); err != nil {
+		return err
+	}
+	data, err := json.Marshal(j)
+	if err != nil {
+		return err
+	}
+	f, err := os.OpenFile(s.path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(append(data, '\n')); err != nil {
+		_ = f.Close()
+		return err
+	}
+	return f.Close()
+}
+
+// Put records a job update (full record, one JSON line).
+func (s *Store) Put(j Job) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.jobs[j.ID] = j
+	return s.appendLocked(j)
+}
+
+// Get returns one job by id.
+func (s *Store) Get(id string) (Job, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	j, ok := s.jobs[id]
+	return j, ok
+}
+
+// List returns all jobs, newest first.
+func (s *Store) List() []Job {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]Job, 0, len(s.jobs))
+	for _, j := range s.jobs {
+		out = append(out, j)
+	}
+	sort.Slice(out, func(i, k int) bool { return out[i].StartedAt > out[k].StartedAt })
+	return out
+}
+
+// NewID returns a random job id (hex, sortable by creation
+// time only via StartedAt — ids are opaque).
+func NewID() string {
+	var b [12]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return fmt.Sprintf("%d", time.Now().UnixNano())
+	}
+	return hex.EncodeToString(b[:])
+}
+
+// Now formats a timestamp for job records.
+func Now() string { return time.Now().UTC().Format(time.RFC3339) }
+
+// Validate checks a migrate request before a job exists.
+func Validate(items []Item, target string, peers []string, selfURL string) error {
+	if len(items) == 0 {
+		return fmt.Errorf("at least one stack is required")
+	}
+	seen := map[string]bool{}
+	for _, it := range items {
+		name := strings.TrimSpace(it.Stack)
+		if name == "" || name == "." || name == ".." || filepath.Base(name) != name {
+			return fmt.Errorf("bad stack name %q", it.Stack)
+		}
+		key := it.Peer + "\x00" + name
+		if seen[key] {
+			return fmt.Errorf("duplicate stack %q", name)
+		}
+		seen[key] = true
+		if it.Peer != "" && !contains(peers, it.Peer) {
+			return fmt.Errorf("source peer %q is not in this peer's mesh config", it.Peer)
+		}
+		// Target must be self or a configured peer.
+		if target != "" && target != selfURL && !contains(peers, target) {
+			return fmt.Errorf("target peer %q is not in this peer's mesh config", target)
+		}
+	}
+	return nil
+}
+
+func contains(list []string, v string) bool {
+	for _, u := range list {
+		if u == v {
+			return true
+		}
+	}
+	return false
+}

@@ -114,6 +114,38 @@ func Deploy(ctx context.Context, stackDir string, cfg Config) (*Result, error) {
 	return gate(upCtx, stackDir, cfg)
 }
 
+// DownV runs `docker compose down -v` for the stack
+// (ADR 0025 move-full cleanup): containers AND volumes
+// removed. Destructive — callers must confirm.
+func DownV(ctx context.Context, stackDir string, cfg Config) error {
+	if cfg.Compose == "" {
+		cfg.Compose = "docker"
+	}
+	var stderr bytes.Buffer
+	cmd := composeCmd(cfg.Compose, stackDir, "down", "-v")
+	cmd.Dir = stackDir
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return internal(fmt.Sprintf("docker compose down -v: %v: %s", err, errText(stderr.Bytes())))
+	}
+	return nil
+}
+
+// Pull runs `docker compose pull` (ADR 0025 pull_images).
+func Pull(ctx context.Context, stackDir string, cfg Config) error {
+	if cfg.Compose == "" {
+		cfg.Compose = "docker"
+	}
+	var stderr bytes.Buffer
+	cmd := composeCmd(cfg.Compose, stackDir, "pull")
+	cmd.Dir = stackDir
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return internal(fmt.Sprintf("docker compose pull: %v: %s", err, errText(stderr.Bytes())))
+	}
+	return nil
+}
+
 // Stop runs `docker compose stop` for the stack (ADR
 // 0024): graceful down, containers kept (not removed).
 func Stop(ctx context.Context, stackDir string, cfg Config) error {

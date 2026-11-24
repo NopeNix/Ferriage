@@ -56,6 +56,8 @@ const (
 	ActionBackupRun     Action = "backup.run"
 	ActionBackupRestore Action = "backup.restore"
 	ActionBackupForget  Action = "backup.forget"
+	// ActionMigrate starts an async stack migration (ADR 0025).
+	ActionMigrate Action = "migrate"
 )
 
 // ActorHeader carries the reported operator identity. The BFF

@@ -177,7 +177,10 @@ func TestExportMissingStack(t *testing.T) {
 	}
 }
 
-func TestRestoreRefusesExistingStack(t *testing.T) {
+func TestRestoreMergesExistingStackDir(t *testing.T) {
+	// Synced-peer case (ADR 0025): the state dir already
+	// exists as a synced copy. Restore must merge, not refuse
+	// — identical files keep their mtime.
 	stateDir := t.TempDir()
 	writeTestStack(t, stateDir, "demo")
 	backend := &fakeBackend{volumes: map[string]string{}}
@@ -185,9 +188,14 @@ func TestRestoreRefusesExistingStack(t *testing.T) {
 	if err := Export(context.Background(), &buf, stateDir, "demo", "peer", backend); err != nil {
 		t.Fatalf("Export: %v", err)
 	}
-	// State dir already has demo/ -> restore must refuse.
-	if _, err := Restore(context.Background(), bytes.NewReader(buf.Bytes()), stateDir, "demo", backend); err == nil {
-		t.Fatal("expected refusal for existing stack")
+	// A second restore into the same dir (now existing) must
+	// succeed and preserve the file.
+	if _, err := Restore(context.Background(), bytes.NewReader(buf.Bytes()), stateDir, "demo", backend); err != nil {
+		t.Fatalf("Restore into existing dir: %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(stateDir, "demo", "compose.yaml"))
+	if err != nil || string(data) != "services:\n  app:\n    image: x\n" {
+		t.Fatalf("compose.yaml = %q, %v", data, err)
 	}
 }
 

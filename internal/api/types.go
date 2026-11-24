@@ -664,3 +664,52 @@ type RemoveResponse struct {
 	Steps      []OnboardStep `json:"steps"`
 	Error      string        `json:"error,omitempty"`
 }
+
+// MigrationSettings is one migration's settings snapshot
+// (ADR 0025): the exact values the operator confirmed in
+// the modal, persisted on the job for the detail view.
+type MigrationSettings struct {
+	IncludeVolumes            bool   `json:"include_volumes"`
+	StopBeforeSnapshot        bool   `json:"stop_before_snapshot"`
+	SourceAction              string `json:"source_action"`
+	RemoveSourceOnlyIfHealthy bool   `json:"remove_source_only_if_healthy"`
+	StartMode                 string `json:"start_mode"`
+	PullImages                bool   `json:"pull_images"`
+	BackupSourceFirst         bool   `json:"backup_source_first"`
+	Notify                    bool   `json:"notify"`
+}
+
+// MigrationStep is one recorded orchestration step.
+type MigrationStep struct {
+	Name   string `json:"name"`
+	OK     bool   `json:"ok"`
+	Detail string `json:"detail,omitempty"`
+	At     string `json:"at"`
+}
+
+// MigrationStack is one requested stack's outcome.
+type MigrationStack struct {
+	Stack  string          `json:"stack"`
+	Peer   string          `json:"peer,omitempty"`
+	Status string          `json:"status"`
+	Steps  []MigrationStep `json:"steps,omitempty"`
+}
+
+// Migration is one async migration job (ADR 0025).
+type Migration struct {
+	ID         string            `json:"id"`
+	StartedAt  string            `json:"started_at"`
+	FinishedAt string            `json:"finished_at,omitempty"`
+	Actor      string            `json:"actor"`
+	Source     string            `json:"source"`
+	Target     string            `json:"target"`
+	Status     string            `json:"status"`
+	Error      string            `json:"error,omitempty"`
+	Settings   MigrationSettings `json:"settings"`
+	Stacks     []MigrationStack  `json:"stacks"`
+}
+
+// MigrationListResponse is the body of GET /peer/mesh/migrations.
+type MigrationListResponse struct {
+	Migrations []Migration `json:"migrations"`
+}

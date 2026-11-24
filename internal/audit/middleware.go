@@ -101,6 +101,12 @@ func actorOf(r *http.Request) string {
 	return "unknown"
 }
 
+// ActorOf returns the reported operator identity for a
+// request (X-Ferriage-Actor, default "unknown"). Exported
+// for handlers that persist the actor on their own records
+// (migrations, ADR 0025).
+func ActorOf(r *http.Request) string { return actorOf(r) }
+
 // classify maps a request to its audit action and target.
 // The second return is the target (stack or host name). The
 // route patterns mirror the mux registrations; unknown
@@ -138,6 +144,11 @@ func classify(r *http.Request) (Action, string, bool) {
 		return ActionBackupRestore, "backup", true
 	case p == "/backup/forget":
 		return ActionBackupForget, "backup", true
+	case p == "/peer/mesh/migrate":
+		// Async migration start (ADR 0025): the job record
+		// carries the per-stack detail; the audit entry marks
+		// who started it.
+		return ActionMigrate, "migrate", true
 	case strings.HasPrefix(p, "/update/"):
 		// /update/{name}/policy | /update/{name}/run (ADR 0009).
 		// /update/{name}/check is a probe, not an action: it is

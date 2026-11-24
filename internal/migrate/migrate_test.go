@@ -1,0 +1,380 @@
+package migrate
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/NopeNix/Ferriage/internal/api"
+)
+
+// fakePeer is a minimal in-memory peer: stacks, compose,
+// export/import/deploy/stop/down-v. It stands in for a real
+// peer's HTTP API so the orchestrator is tested end-to-end
+// without Docker.
+type fakePeer struct {
+	stacks   map[string]*api.Stack
+	imported map[string][]byte
+	deployed map[string]bool
+	stopped  map[string]bool
+	downV    map[string]bool
+	healthy  bool
+}
+
+func newFakePeer() *fakePeer {
+	return &fakePeer{
+		stacks:   map[string]*api.Stack{},
+		imported: map[string][]byte{},
+		deployed: map[string]bool{},
+		stopped:  map[string]bool{},
+		downV:    map[string]bool{},
+		healthy:  true,
+	}
+}
+
+func (f *fakePeer) handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /stacks", func(w http.ResponseWriter, r *http.Request) {
+		var out []api.Stack
+		for _, s := range f.stacks {
+			out = append(out, *s)
+		}
+		if out == nil {
+			out = []api.Stack{}
+		}
+		_ = json.NewEncoder(w).Encode(api.StacksResponse{Stacks: out})
+	})
+	mux.HandleFunc("GET /stacks/{name}/compose", func(w http.ResponseWriter, r *http.Request) {
+		name := r.PathValue("name")
+		if _, ok := f.stacks[name]; !ok {
+			w.WriteHeader(http.StatusNotFound)
+			_ = json.NewEncoder(w).Encode(api.ErrorResponse{Error: "not found"})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(api.ComposeResponse{Name: name, File: "compose.yaml", Content: "services: {}\n", Source: "state"})
+	})
+	mux.HandleFunc("POST /stacks/{name}/export", func(w http.ResponseWriter, r *http.Request) {
+		name := r.PathValue("name")
+		if _, ok := f.stacks[name]; !ok {
+			w.WriteHeader(http.StatusNotFound)
+			_ = json.NewEncoder(w).Encode(api.ErrorResponse{Error: "not found"})
+			return
+		}
+		snap, err := buildComposeSnapshot(name, "fake-peer", []byte("services: {}\n"), nil)
+		if err != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/gzip")
+		_, _ = w.Write(snap)
+	})
+	mux.HandleFunc("POST /stacks/{name}/import", func(w http.ResponseWriter, r *http.Request) {
+		name := r.PathValue("name")
+		if _, ok := f.stacks[name]; ok {
+			w.WriteHeader(http.StatusConflict)
+			_ = json.NewEncoder(w).Encode(api.ErrorResponse{Error: "stack already exists"})
+			return
+		}
+		body, _ := readAll(r)
+		f.imported[name] = body
+		f.stacks[name] = &api.Stack{Name: name, Origin: "state", Services: []api.Service{}, RunningCount: 0, ContainerCount: 0}
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+	})
+	mux.HandleFunc("POST /stacks/{name}/deploy", func(w http.ResponseWriter, r *http.Request) {
+		name := r.PathValue("name")
+		f.deployed[name] = true
+		if f.healthy {
+			_ = json.NewEncoder(w).Encode(api.DeployResponse{Stack: name, Services: []api.DeploySvc{}, Healthy: true})
+			return
+		}
+		w.WriteHeader(http.StatusBadGateway)
+		_ = json.NewEncoder(w).Encode(api.DeployResponse{Stack: name, Services: []api.DeploySvc{}, Healthy: false, Detail: "health gate timed out"})
+	})
+	mux.HandleFunc("POST /stacks/{name}/stop", func(w http.ResponseWriter, r *http.Request) {
+		name := r.PathValue("name")
+		st, ok := f.stacks[name]
+		if !ok {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		f.stopped[name] = true
+		st.RunningCount = 0
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+	})
+	mux.HandleFunc("POST /stacks/{name}/down-v", func(w http.ResponseWriter, r *http.Request) {
+		name := r.PathValue("name")
+		if _, ok := f.stacks[name]; !ok {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		f.downV[name] = true
+		delete(f.stacks, name)
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+	})
+	mux.HandleFunc("GET /stacks/{name}/services", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(api.ServiceDetailsResponse{Services: []api.ServiceDetail{}})
+	})
+	return mux
+}
+
+func readAll(r *http.Request) ([]byte, error) {
+	var buf strings.Builder
+	_, err := writeTo(&buf, r.Body)
+	return []byte(buf.String()), err
+}
+
+func writeTo(w *strings.Builder, r interface{ Read([]byte) (int, error) }) (int64, error) {
+	var n int64
+	b := make([]byte, 8192)
+	for {
+		m, err := r.Read(b)
+		if m > 0 {
+			w.Write(b[:m])
+			n += int64(m)
+		}
+		if err != nil {
+			return n, nil
+		}
+	}
+}
+
+func testOrchestrator(t *testing.T, src, tgt *fakePeer) (*Orchestrator, *Store) {
+	t.Helper()
+	dir := t.TempDir()
+	store, err := Open(filepath.Join(dir, "stacks"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	// Self = tgt peer (the reporting peer IS the target in
+	// these tests); src is reached by URL.
+	mux := http.NewServeMux()
+	mux.Handle("/", src.handler())
+	srcSrv := httptest.NewServer(mux)
+	t.Cleanup(srcSrv.Close)
+	selfSrv := httptest.NewServer(tgt.handler())
+	t.Cleanup(selfSrv.Close)
+	o := &Orchestrator{
+		Store:    store,
+		StateDir: filepath.Join(dir, "stacks"),
+		PeerID:   "test-peer",
+		SelfURL:  selfSrv.URL,
+		HTTP:     selfSrv.Client(),
+		Peers:    func() []string { return []string{srcSrv.URL} },
+	}
+	// Patch the source base: items carry Peer = src URL.
+	_ = selfSrv
+	return o, store
+}
+
+func TestMigrateHappyMoveStop(t *testing.T) {
+	src := newFakePeer()
+	src.stacks["web"] = &api.Stack{Name: "web", Origin: "state", RunningCount: 1, ContainerCount: 1, Services: []api.Service{{Name: "app", Running: true}}}
+	tgt := newFakePeer()
+	o, store := testOrchestrator(t, src, tgt)
+	// Source base must be the src server URL: rebuild with it.
+	srcURL := sourceBase(t, o)
+	job := Job{
+		ID:         "t1",
+		Actor:      "dev",
+		Source:     srcURL,
+		Target:     "self",
+		Settings:   DefaultSettings(), // move-stop, preserve
+		StackNames: []string{srcURL + "\x00web"},
+		Status:     StatusQueued,
+	}
+	if err := o.Run(context.Background(), job); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	got, ok := store.Get("t1")
+	if !ok {
+		t.Fatal("job missing")
+	}
+	if got.Status != StatusDone {
+		t.Fatalf("status = %s, want done (%+v)", got.Status, got.Results)
+	}
+	if !tgt.deployed["web"] {
+		t.Errorf("target not deployed (preserve running state)")
+	}
+	if !src.stopped["web"] {
+		t.Errorf("source not stopped (stop_before_snapshot)")
+	}
+	if src.downV["web"] {
+		t.Errorf("move-stop must not down-v the source")
+	}
+	if _, ok := tgt.imported["web"]; !ok {
+		t.Errorf("target import missing")
+	}
+}
+
+func TestMigrateConflictSkips(t *testing.T) {
+	src := newFakePeer()
+	src.stacks["web"] = &api.Stack{Name: "web", Origin: "state", RunningCount: 1, ContainerCount: 1}
+	tgt := newFakePeer()
+	tgt.stacks["web"] = &api.Stack{Name: "web", Origin: "state"}
+	o, store := testOrchestrator(t, src, tgt)
+	srcURL := sourceBase(t, o)
+	job := Job{
+		ID:         "t2",
+		Actor:      "dev",
+		Source:     srcURL,
+		Target:     "self",
+		Settings:   DefaultSettings(),
+		StackNames: []string{srcURL + "\x00web"},
+		Status:     StatusQueued,
+	}
+	_ = o.Run(context.Background(), job)
+	got, _ := store.Get("t2")
+	if len(got.Results) != 1 || got.Results[0].Status != StatusSkipped {
+		t.Fatalf("want skipped, got %+v", got.Results)
+	}
+	// Skipped = deliberate refuse, not a job failure.
+	if got.Status != StatusDone {
+		t.Fatalf("job status = %s, want done (skip is not failure)", got.Status)
+	}
+}
+
+func TestMigrateUnhealthyBlocksCleanup(t *testing.T) {
+	src := newFakePeer()
+	src.stacks["web"] = &api.Stack{Name: "web", Origin: "state", RunningCount: 1, ContainerCount: 1}
+	tgt := newFakePeer()
+	tgt.healthy = false
+	o, store := testOrchestrator(t, src, tgt)
+	srcURL := sourceBase(t, o)
+	settings := DefaultSettings()
+	settings.SourceAction = SourceMoveFull
+	job := Job{
+		ID:         "t3",
+		Actor:      "dev",
+		Source:     srcURL,
+		Target:     "self",
+		Settings:   settings,
+		StackNames: []string{srcURL + "\x00web"},
+		Status:     StatusQueued,
+	}
+	_ = o.Run(context.Background(), job)
+	got, _ := store.Get("t3")
+	// Target unhealthy + remove_source_only_if_healthy (default
+	// true): the stack itself imports fine (done), but the
+	// source must NOT be cleaned up. Our model marks the stack
+	// done and records the skipped cleanup as a step.
+	if src.downV["web"] {
+		t.Errorf("source down-v'd despite unhealthy target")
+	}
+	if len(got.Results) != 1 {
+		t.Fatalf("results = %+v", got.Results)
+	}
+	found := false
+	for _, s := range got.Results[0].Steps {
+		if s.Name == "cleanup-source" && strings.Contains(s.Detail, "unhealthy") {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("cleanup-skip step missing: %+v", got.Results[0].Steps)
+	}
+}
+
+func TestMigratePreserveStopped(t *testing.T) {
+	src := newFakePeer()
+	src.stacks["db"] = &api.Stack{Name: "db", Origin: "state", RunningCount: 0, ContainerCount: 1, StoppedBy: "2026-11-23T10:00:00Z"}
+	tgt := newFakePeer()
+	o, store := testOrchestrator(t, src, tgt)
+	srcURL := sourceBase(t, o)
+	job := Job{
+		ID:         "t4",
+		Actor:      "dev",
+		Source:     srcURL,
+		Target:     "self",
+		Settings:   DefaultSettings(), // preserve
+		StackNames: []string{srcURL + "\x00db"},
+		Status:     StatusQueued,
+	}
+	_ = o.Run(context.Background(), job)
+	got, _ := store.Get("t4")
+	if got.Status != StatusDone {
+		t.Fatalf("status = %s", got.Status)
+	}
+	if tgt.deployed["db"] {
+		t.Errorf("stopped source must not deploy on target (preserve)")
+	}
+	if _, ok := tgt.imported["db"]; !ok {
+		t.Errorf("import missing")
+	}
+}
+
+func TestStoreInterruptedOnOpen(t *testing.T) {
+	dir := t.TempDir()
+	stateDir := filepath.Join(dir, "stacks")
+	store, err := Open(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = store.Put(Job{ID: "x1", Status: StatusRunning, StartedAt: "2026-11-23T10:00:00Z", StackNames: []string{"web"}})
+	reopened, err := Open(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	j, ok := reopened.Get("x1")
+	if !ok || j.Status != StatusInterrupted {
+		t.Fatalf("running job after restart = %+v ok=%v, want interrupted", j, ok)
+	}
+}
+
+func TestValidate(t *testing.T) {
+	peers := []string{"http://b:8080"}
+	if err := Validate(nil, "", peers, ""); err == nil {
+		t.Error("empty items must fail")
+	}
+	if err := Validate([]Item{{Stack: "web", Peer: "http://evil:8080"}}, "", peers, ""); err == nil {
+		t.Error("unconfigured source peer must fail")
+	}
+	if err := Validate([]Item{{Stack: "web"}}, "http://evil:8080", peers, ""); err == nil {
+		t.Error("unconfigured target peer must fail")
+	}
+	if err := Validate([]Item{{Stack: "web"}, {Stack: "web"}}, "", peers, ""); err == nil {
+		t.Error("duplicate must fail")
+	}
+	if err := Validate([]Item{{Stack: "web"}}, "http://b:8080", peers, ""); err != nil {
+		t.Errorf("valid must pass: %v", err)
+	}
+}
+
+// sourceBase extracts the source peer URL the orchestrator
+// was wired with in testOrchestrator — it is stored in the
+// Peers func; instead we recompute it from the httptest
+// servers captured by the helper. Simpler: the helper sets
+// Peers to a single URL; read it back.
+func sourceBase(t *testing.T, o *Orchestrator) string {
+	t.Helper()
+	peers := o.Peers()
+	if len(peers) != 1 {
+		t.Fatalf("peers = %v", peers)
+	}
+	return peers[0]
+}
+
+func TestStorePersistsAcrossOpen(t *testing.T) {
+	dir := t.TempDir()
+	stateDir := filepath.Join(dir, "stacks")
+	s1, _ := Open(stateDir)
+	_ = s1.Put(Job{ID: "p1", Status: StatusDone, StartedAt: "2026-11-23T10:00:00Z", StackNames: []string{"web"}})
+	s2, _ := Open(stateDir)
+	if _, ok := s2.Get("p1"); !ok {
+		t.Fatal("job not persisted")
+	}
+	data, err := os.ReadFile(filepath.Join(stateDir, ".ferriage", "migrations.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"id":"p1"`) {
+		t.Fatalf("jsonl missing job: %s", data)
+	}
+}
+
+var _ = time.Now

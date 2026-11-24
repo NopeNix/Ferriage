@@ -1,0 +1,297 @@
+import { useCallback, useEffect, useState } from "react";
+import { AlertTriangle, ArrowRight, Check, Loader2, X } from "lucide-react";
+import { api } from "../api/client";
+import type { Migration, MigrationSettings } from "../api/types";
+import { useLiveTopic } from "../hooks/useLiveTopic";
+import { Badge } from "../components/ui/badge";
+import { Button } from "../components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../components/ui/card";
+import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "../components/ui/sheet";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "../components/ui/tabs";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../components/ui/table";
+
+function fmtTs(ts?: string): string {
+  if (!ts) return "—";
+  const d = new Date(ts);
+  return Number.isNaN(d.getTime()) ? ts : d.toLocaleString();
+}
+
+function fmtDur(a?: string, b?: string): string {
+  if (!a || !b) return "—";
+  const ms = new Date(b).getTime() - new Date(a).getTime();
+  if (Number.isNaN(ms) || ms < 0) return "—";
+  if (ms < 1000) return `${ms}ms`;
+  const s = Math.round(ms / 1000);
+  if (s < 60) return `${s}s`;
+  return `${Math.floor(s / 60)}m ${s % 60}s`;
+}
+
+function peerLabel(v?: string): string {
+  if (!v || v === "self") return "this peer";
+  if (v === "mixed") return "mixed sources";
+  return v;
+}
+
+function statusBadge(status: string) {
+  switch (status) {
+    case "done":
+      return <Badge>done</Badge>;
+    case "running":
+    case "queued":
+      return <Badge variant="secondary">{status}…</Badge>;
+    case "failed":
+      return <Badge variant="destructive">failed</Badge>;
+    case "interrupted":
+      return <Badge variant="destructive">interrupted</Badge>;
+    case "skipped":
+      return <Badge variant="outline">skipped</Badge>;
+    default:
+      return <Badge variant="outline">{status}</Badge>;
+  }
+}
+
+function SettingRow({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="flex justify-between gap-4 border-b border-border/50 py-1">
+      <dt className="text-muted-foreground">{label}</dt>
+      <dd className="font-mono text-xs">{value}</dd>
+    </div>
+  );
+}
+
+function settingsFacts(s: MigrationSettings): Array<[string, string]> {
+  return [
+    ["Include volumes", s.include_volumes ? "yes" : "no (compose-only)"],
+    ["Stop before snapshot", s.stop_before_snapshot ? "yes" : "no (live)"],
+    ["Source action", s.source_action],
+    ["Remove source only if healthy", s.remove_source_only_if_healthy ? "yes" : "no"],
+    ["Start mode", s.start_mode],
+    ["Pull images", s.pull_images ? "yes" : "no"],
+    ["Backup source first", s.backup_source_first ? "yes" : "no"],
+    ["Notify", s.notify ? "yes" : "no"],
+  ];
+}
+
+function MigrationDetail({ job }: { job: Migration }) {
+  return (
+    <div data-testid="migration-detail" className="flex min-h-0 flex-1 flex-col">
+      <Tabs defaultValue="overview" className="flex min-h-0 flex-1 flex-col">
+        <TabsList className="self-start">
+          <TabsTrigger value="overview" data-testid="tab-overview">
+            Overview
+          </TabsTrigger>
+          <TabsTrigger value="stacks" data-testid="tab-stacks">
+            Stacks
+          </TabsTrigger>
+          <TabsTrigger value="steps" data-testid="tab-steps">
+            Steps
+          </TabsTrigger>
+        </TabsList>
+
+        <TabsContent value="overview" className="min-h-0 flex-1 overflow-y-auto">
+          <dl className="grid gap-x-6 gap-y-1 text-sm sm:grid-cols-2" data-testid="migration-facts">
+            <SettingRow label="Status" value={job.status} />
+            <SettingRow label="Actor" value={job.actor} />
+            <SettingRow label="Started" value={fmtTs(job.started_at)} />
+            <SettingRow label="Finished" value={fmtTs(job.finished_at)} />
+            <SettingRow label="Duration" value={fmtDur(job.started_at, job.finished_at)} />
+            <SettingRow label="Source" value={peerLabel(job.source)} />
+            <SettingRow label="Target" value={peerLabel(job.target)} />
+            <SettingRow label="Stacks" value={String(job.stacks.length)} />
+          </dl>
+          <p className="mt-4 text-xs font-medium text-muted-foreground">Settings</p>
+          <dl className="grid gap-x-6 gap-y-1 text-sm sm:grid-cols-2" data-testid="migration-settings">
+            {settingsFacts(job.settings).map(([k, v]) => (
+              <SettingRow key={k} label={k} value={v} />
+            ))}
+          </dl>
+          {job.error && (
+            <p data-testid="migration-error" className="mt-3 rounded-md border border-destructive/50 p-3 text-sm text-destructive">
+              {job.error}
+            </p>
+          )}
+        </TabsContent>
+
+        <TabsContent value="stacks" className="min-h-0 flex-1 overflow-y-auto">
+          <Table data-testid="migration-stacks">
+            <TableHeader>
+              <TableRow>
+                <TableHead>Stack</TableHead>
+                <TableHead>Source</TableHead>
+                <TableHead>Status</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {job.stacks.map((s) => (
+                <TableRow key={s.stack}>
+                  <TableCell className="font-medium">{s.stack}</TableCell>
+                  <TableCell>{peerLabel(s.peer)}</TableCell>
+                  <TableCell>{statusBadge(s.status)}</TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </TabsContent>
+
+        <TabsContent value="steps" className="min-h-0 flex-1 overflow-y-auto">
+          <ol data-testid="migration-steps" className="grid gap-3">
+            {job.stacks.flatMap((s) =>
+              (s.steps ?? []).map((step, i) => (
+                <li key={`${s.stack}-${i}`} className="flex items-start gap-2 text-sm">
+                  {step.ok ? (
+                    <Check className="mt-0.5 size-4 shrink-0 text-emerald-600" />
+                  ) : (
+                    <X className="mt-0.5 size-4 shrink-0 text-destructive" />
+                  )}
+                  <span>
+                    <span className="font-medium">
+                      {s.stack} · {step.name}
+                    </span>
+                    {step.detail && <span className="block text-xs text-muted-foreground">{step.detail}</span>}
+                    <span className="block text-[11px] text-muted-foreground">{fmtTs(step.at)}</span>
+                  </span>
+                </li>
+              )),
+            )}
+          </ol>
+        </TabsContent>
+      </Tabs>
+    </div>
+  );
+}
+
+/** Stacks → Migrations (ADR 0025): async migration jobs on
+ *  the reporting peer. List + Sheet detail (Peers →
+ *  Performance pattern); live over the `migrations` topic. */
+export function Migrations() {
+  const [jobs, setJobs] = useState<Migration[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    try {
+      const res = await api.migrations();
+      setJobs(res.migrations ?? []);
+      setError(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+      setJobs((cur) => cur ?? null);
+    }
+  }, []);
+
+  useLiveTopic("migrations", load);
+
+  // Keep the detail fresh on its own topic while open.
+  const selected = jobs?.find((j) => j.id === selectedId) ?? null;
+  useEffect(() => {
+    if (!selectedId) return;
+    let live = true;
+    const tick = async () => {
+      try {
+        const fresh = await api.migration(selectedId);
+        if (live) setJobs((cur) => (cur ? cur.map((j) => (j.id === fresh.id ? fresh : j)) : cur));
+      } catch {
+        /* list refetch surfaces errors; detail just stays stale */
+      }
+    };
+    void tick();
+    const id = setInterval(() => void tick(), 3000);
+    return () => {
+      live = false;
+      clearInterval(id);
+    };
+  }, [selectedId]);
+
+  if (jobs === null && error === null) {
+    return (
+      <div data-testid="migrations" className="flex items-center gap-2 text-sm text-muted-foreground">
+        <Loader2 className="size-4 animate-spin" /> Loading migrations…
+      </div>
+    );
+  }
+  if (jobs === null) {
+    return (
+      <div data-testid="migrations-error" className="flex items-start gap-3 rounded-lg border border-destructive/50 p-4">
+        <AlertTriangle className="mt-0.5 size-5 text-destructive" />
+        <div>
+          <p className="font-medium">Could not load migrations</p>
+          <p className="text-sm text-muted-foreground">{error}</p>
+          <Button className="mt-3" onClick={() => void load()}>
+            Retry
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div data-testid="migrations" className="space-y-4">
+      <div className="flex flex-wrap items-center gap-3">
+        <h2 className="flex items-center gap-2 text-lg font-semibold">
+          <ArrowRight className="size-5" /> Migrations
+        </h2>
+        <Badge variant="secondary" data-testid="migration-count">
+          {jobs.length} migration{jobs.length === 1 ? "" : "s"}
+        </Badge>
+      </div>
+      <CardDescription>
+        Async stack moves orchestrated by this peer, peer-to-peer — a closed tab stops nothing. Live from{" "}
+        <code className="font-mono">GET /peer/mesh/migrations</code> (ADR 0025).
+      </CardDescription>
+
+      {jobs.length === 0 ? (
+        <p data-testid="migrations-empty" className="text-sm text-muted-foreground">
+          No migrations yet. Select stacks on the Stacks page and choose <strong>Migrate</strong>.
+        </p>
+      ) : (
+        <Card>
+          <CardHeader>
+            <CardTitle>Migrations</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <Table data-testid="migrations-rows">
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Started</TableHead>
+                  <TableHead>Route</TableHead>
+                  <TableHead>Stacks</TableHead>
+                  <TableHead>Status</TableHead>
+                  <TableHead>Duration</TableHead>
+                  <TableHead>Actor</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {jobs.map((job) => (
+                  <TableRow key={job.id} className="cursor-pointer" onClick={() => setSelectedId(job.id)}>
+                    <TableCell data-testid="migration-started">{fmtTs(job.started_at)}</TableCell>
+                    <TableCell>
+                      {peerLabel(job.source)} <ArrowRight className="inline size-3.5" /> {peerLabel(job.target)}
+                    </TableCell>
+                    <TableCell data-testid="migration-stacks-cell">{job.stacks.map((s) => s.stack).join(", ")}</TableCell>
+                    <TableCell data-testid="migration-status">{statusBadge(job.status)}</TableCell>
+                    <TableCell>{fmtDur(job.started_at, job.finished_at)}</TableCell>
+                    <TableCell>{job.actor}</TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </CardContent>
+        </Card>
+      )}
+
+      <Sheet open={selected !== null} onOpenChange={(open) => !open && setSelectedId(null)}>
+        <SheetContent side="right" className="w-full sm:max-w-xl" data-testid="migration-detail-sheet">
+          <SheetHeader>
+            <SheetTitle data-testid="migration-detail-title">
+              {selected ? `Migration · ${selected.stacks.map((s) => s.stack).join(", ")}` : ""}
+            </SheetTitle>
+            <SheetDescription>
+              {selected ? `${peerLabel(selected.source)} → ${peerLabel(selected.target)} · ${selected.status}` : ""}
+            </SheetDescription>
+          </SheetHeader>
+          {selected && <MigrationDetail job={selected} />}
+        </SheetContent>
+      </Sheet>
+    </div>
+  );
+}
