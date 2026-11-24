@@ -97,6 +97,39 @@ const (
 	ShortTimeout = 30 * time.Second
 )
 
+// MergeSyncedDir reports whether the peer's snapshot import
+// merges into an existing synced state dir (ADR 0025, the
+// x-merge-synced-dirs marker on POST /stacks/{name}/import).
+// An old binary without the marker refuses with
+// "400 stack already exists" on any synced target — the
+// orchestrator preflights this so the failure names the
+// real cause (upgrade the target peer) instead of looking
+// like a migration defect.
+func (c *PeerClient) MergeSyncedDir(ctx context.Context) (bool, error) {
+	status, data, err := c.do(ctx, http.MethodGet, "/openapi.json", nil, ShortTimeout)
+	if err != nil {
+		return false, err
+	}
+	if status != http.StatusOK {
+		return false, &peerError{Status: status, Msg: errBody(data)}
+	}
+	var doc struct {
+		Paths map[string]struct {
+			Post struct {
+				MergeSyncedDir bool `json:"x-merge-synced-dirs"`
+			} `json:"post"`
+		} `json:"paths"`
+	}
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return false, fmt.Errorf("decode openapi: %w", err)
+	}
+	p, ok := doc.Paths["/stacks/{name}/import"]
+	if !ok {
+		return false, nil
+	}
+	return p.Post.MergeSyncedDir, nil
+}
+
 // Stacks lists one peer's stacks (GET /stacks).
 func (c *PeerClient) Stacks(ctx context.Context) ([]api.Stack, error) {
 	status, data, err := c.do(ctx, http.MethodGet, "/stacks", nil, ShortTimeout)

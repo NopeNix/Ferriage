@@ -120,6 +120,12 @@ func (f *fakePeer) handler() http.Handler {
 	mux.HandleFunc("GET /stacks/{name}/services", func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(api.ServiceDetailsResponse{Services: []api.ServiceDetail{}})
 	})
+	mux.HandleFunc("GET /openapi.json", func(w http.ResponseWriter, r *http.Request) {
+		// Test peers advertise the merge marker (current
+		// binary). TestMergePreflightOldPeer overrides this
+		// handler to drop the marker (old binary).
+		_, _ = w.Write([]byte(`{"paths":{"/stacks/{name}/import":{"post":{"x-merge-synced-dirs":true}}}}`))
+	})
 	return mux
 }
 
@@ -209,6 +215,54 @@ func TestMigrateHappyMoveStop(t *testing.T) {
 	}
 	if _, ok := tgt.imported["web"]; !ok {
 		t.Errorf("target import missing")
+	}
+}
+
+// TestMergePreflightOldPeer: a target running an old binary
+// (no x-merge-synced-dirs marker) must fail at preflight with
+// a message naming the upgrade, not at import with the bare
+// "400 stack already exists" (2026-11-24 operator incident).
+func TestMergePreflightOldPeer(t *testing.T) {
+	src := newFakePeer()
+	src.stacks["web"] = &api.Stack{Name: "web", Origin: "state", RunningCount: 1, ContainerCount: 1}
+	tgt := newFakePeer()
+	o, store := testOrchestrator(t, src, tgt)
+	// Override the target's openapi to an old binary doc.
+	oldMux := http.NewServeMux()
+	oldMux.Handle("/", tgt.handler())
+	oldMux.HandleFunc("GET /openapi.json", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"paths":{"/stacks/{name}/import":{"post":{}}}}`))
+	})
+	oldSrv := httptest.NewServer(oldMux)
+	defer oldSrv.Close()
+	o.SelfURL = oldSrv.URL
+
+	srcURL := sourceBase(t, o)
+	job := Job{
+		ID:         "t-old",
+		Actor:      "dev",
+		Source:     srcURL,
+		Target:     "self",
+		Settings:   DefaultSettings(),
+		StackNames: []string{srcURL + "\x00web"},
+		Status:     StatusQueued,
+	}
+	_ = o.Run(context.Background(), job)
+	got, _ := store.Get("t-old")
+	if len(got.Results) != 1 || got.Results[0].Status != StatusFailed {
+		t.Fatalf("want failed, got %+v", got.Results)
+	}
+	found := false
+	for _, s := range got.Results[0].Steps {
+		if s.Name == "preflight-target" && strings.Contains(s.Detail, "upgrade it first") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("preflight detail missing upgrade hint: %+v", got.Results[0].Steps)
+	}
+	if len(tgt.imported) != 0 {
+		t.Errorf("old target must never receive an import")
 	}
 }
 

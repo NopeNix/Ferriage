@@ -189,6 +189,19 @@ func (o *Orchestrator) runStack(ctx context.Context, job Job, item Item) StackRe
 		res.Status = StatusSkipped
 		return res
 	}
+	// 2b. Version preflight: the target must run a binary
+	// whose snapshot import merges into an existing synced
+	// state dir (ADR 0025). An old binary refuses with
+	// "400 stack already exists" on any synced target — name
+	// the real cause here instead of failing at import.
+	if ok, err := tgt.MergeSyncedDir(ctx); err != nil {
+		step("preflight-target", false, "check target version: "+err.Error())
+		return fail(err.Error())
+	} else if !ok {
+		msg := fmt.Sprintf("target peer %s runs an old binary without the synced-dir snapshot merge (ADR 0025) — upgrade it first", displayPeer(job.Target))
+		step("preflight-target", false, msg)
+		return fail(msg)
+	}
 	step("preflight-target", true, "")
 
 	// 3. Optional backup of the source before any mutation.

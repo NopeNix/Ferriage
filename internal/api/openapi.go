@@ -388,7 +388,8 @@ const Document = `{
     "/stacks/{name}/import": {
       "post": {
         "operationId": "importStack",
-        "summary": "Restore a snapshot archive into a fresh stack directory and volumes",
+        "summary": "Restore a snapshot archive into a fresh stack directory and volumes. Merges into an existing synced state dir (ADR 0025) — see x-merge-synced-dirs below",
+        "x-merge-synced-dirs": true,
         "parameters": [{ "$ref": "#/components/parameters/StackName" }],
         "requestBody": {
           "required": true,
