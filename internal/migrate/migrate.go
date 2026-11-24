@@ -72,6 +72,11 @@ type Settings struct {
 	PullImages                bool   `json:"pull_images"`
 	BackupSourceFirst         bool   `json:"backup_source_first"`
 	Notify                    bool   `json:"notify"`
+	// OverwriteVolumes (ADR 0026): replace an existing
+	// target volume of the same name instead of refusing.
+	// Destructive; the modal requires an explicit
+	// confirmation, mirroring move-full.
+	OverwriteVolumes bool `json:"overwrite_volumes"`
 }
 
 // DefaultSettings are the modal defaults (ADR 0025).

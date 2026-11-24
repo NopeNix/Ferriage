@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 
 	"github.com/NopeNix/Ferriage/internal/adopt"
 	"github.com/NopeNix/Ferriage/internal/api"
@@ -126,7 +127,17 @@ func (h *Handler) importSnapshot(w http.ResponseWriter, r *http.Request) {
 	// body still gets a generous cap so a hostile peer can't
 	// stream forever: 64GiB is far above any operator stack.
 	r.Body = http.MaxBytesReader(w, r.Body, 64<<30)
-	m, err := Restore(r.Context(), r.Body, h.StateDir, name, backend)
+	// Overwrite opt-in (ADR 0026): ?overwrite_volumes=true or
+	// the x-overwrite-volumes header replaces an existing
+	// target volume of the same name instead of refusing.
+	overwrite := r.URL.Query().Get("overwrite_volumes") == "true" ||
+		strings.EqualFold(r.Header.Get("x-overwrite-volumes"), "true")
+	var m *Manifest
+	if overwrite {
+		m, err = RestoreOverwrite(r.Context(), r.Body, h.StateDir, name, backend)
+	} else {
+		m, err = Restore(r.Context(), r.Body, h.StateDir, name, backend)
+	}
 	if err != nil {
 		writeErr(w, statusFor(err), err.Error())
 		return
@@ -165,7 +176,7 @@ var _ Backend = (*dockerBackend)(nil)
 func toManifest(m *Manifest) api.SnapshotManifest {
 	vols := make([]api.VolumeDesc, 0, len(m.Volumes))
 	for _, v := range m.Volumes {
-		vols = append(vols, api.VolumeDesc{Name: v.Name})
+		vols = append(vols, api.VolumeDesc{Name: v.Name, Full: v.Full})
 	}
 	var skipped []api.SkippedVolumeDesc
 	for _, v := range m.SkippedVolumes {

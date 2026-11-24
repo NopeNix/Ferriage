@@ -5,15 +5,15 @@
 > `.openhands/memory/`. Read order: this file → memory index →
 > `AGENTS.md`.
 
-**Updated:** 2026-11-24, session 061 wrap (**both volume bugs fixed**
-+ transfer-timeout + Restore-cap bugs found live and fixed; 3GB
-`big` P3→P4 **md5-matched**, job done; restore name-map wart open;
-fixes **uncommitted**)
-**Next session:** fix the restore name-map wart (captured `bigdata`
-restores as `big_bigdata` but compose mounts `big_data` — data safe,
-wiring wrong; detail: `handover/2026-11-24-061-volume-bugs-fixed.md`),
-then ROADMAP Phase 5.2 #6 (Settings → Defaults). Commit session-061
-work first.
+**Updated:** 2026-11-24, session 062 wrap (**ADR 0026 shipped**:
+restore under original daemon volume name + `overwrite_volumes`
+modal switch with destructive confirm; live refuse+overwrite
+proof; **uncommitted**)
+**Next session:** commit session-062, then ROADMAP Phase 5.2 #6
+(Settings → Defaults: per-peer update defaults + backup restore UI).
+Note: P4's `big` still runs off empty `big_data` (session-061
+restore); recovery = overwrite move with the new binary, not
+hand-edits. Detail: `handover/2026-11-24-062-original-volume-name.md`.
 **Where the work is:** Phases 0–2 done. Phase 1 (milestone, 1.1–1.6):
 peer+`/healthz`, state dir + adopt by labels, ADR 0001 manifest
 file-sync + identity, ADR 0002 snapshot export/import, health-gated
@@ -364,6 +364,7 @@ Layer 1 6/0; live proof stop→marker→restart-survives→start→clear
 + mesh-proxy stop on test-p4; dev stack + DinD peers redeployed at
 `9fc4a87`/`359bdb6`. PNG diff 2.20% (fix is the delta).
 
+- [062 — original volume name + overwrite switch](handover/2026-11-24-062-original-volume-name.md) — ADR 0026: `Voldesc.Full`, restore under original daemon name; `overwrite_volumes` modal switch (off, destructive confirm); live refuse/overwrite proof (probe stack); layer 1 6/0, uncommitted
 - [061 — volume bugs fixed](handover/2026-11-24-061-volume-bugs-fixed.md) — unlabeled volumes via container mounts + `manifest.skipped_volumes`; streaming stripVolumes + Restore; no total timeout + idle watchdog on transfers; live 3GB P3→P4 md5-match (`131f51a1`); restore name-map wart open; layer 1 6/0, uncommitted
 - [060 — stack migration](handover/2026-11-24-060-stack-migration.md) — ADR 0025 async peer-side migrations (`.ferriage/migrations.jsonl`, `migrations` SSE) + Stacks→Migrations page; snapshot restore merges synced files; live P1→P2 move done; layer 1 6/0, web 144
 - [060 wrap — volume bugs + badge](handover/2026-11-24-060-stack-migration-wrap.md) — badge UI uncommitted; 2 open bugs: export silently skips unlabeled volumes, stripVolumes buffers whole archive; 3 GB `big` data still on P3

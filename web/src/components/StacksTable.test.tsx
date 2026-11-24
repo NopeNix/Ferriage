@@ -117,6 +117,7 @@ describe("StacksTable", () => {
     peerMeshStacksMock.mockResolvedValue(MESH);
     migrationsMock.mockReset();
     migrationsMock.mockResolvedValue({ migrations: [] });
+    startMigrationMock.mockReset();
   });
 
   it("renders mesh rows with host labels and offline badge", async () => {
@@ -223,6 +224,36 @@ describe("StacksTable", () => {
     expect(target).toBe("");
     expect(settings.source_action).toBe("move-full");
     expect(onMigrateStarted).toHaveBeenCalledWith("job-1");
+  });
+
+  it("overwrite volumes is unchecked by default and needs its own confirm (ADR 0026)", async () => {
+    startMigrationMock.mockResolvedValue({ id: "job-2" });
+    render(<StacksTable onOpen={vi.fn()} onMigrateStarted={vi.fn()} />);
+    await waitFor(() => expect(screen.getByTestId("stacks-rows")).toBeInTheDocument());
+
+    fireEvent.click(screen.getByTestId("stack-select-self:db"));
+    await waitFor(() => expect(screen.getByTestId("stacks-selected-count")).toHaveTextContent("1 selected"));
+    fireEvent.click(screen.getByTestId("migrate-open-btn"));
+    await waitFor(() => expect(screen.getByTestId("migrate-dialog")).toBeInTheDocument());
+
+    // Unchecked by default: no confirm box, submit enabled.
+    const overwrite = screen.getByTestId("migrate-overwrite-volumes") as HTMLButtonElement;
+    expect(overwrite).toHaveAttribute("aria-checked", "false");
+    expect(screen.queryByTestId("migrate-overwrite-confirm")).toBeNull();
+
+    // Checking it reveals the destructive confirm and blocks submit.
+    fireEvent.click(overwrite);
+    expect(screen.getByTestId("migrate-overwrite-confirm")).toBeInTheDocument();
+    expect(screen.getByTestId("migrate-submit")).toBeDisabled();
+
+    // Confirming unblocks submit and the flag rides along.
+    fireEvent.click(screen.getByTestId("migrate-confirm-overwrite"));
+    expect(screen.getByTestId("migrate-submit")).not.toBeDisabled();
+    fireEvent.click(screen.getByTestId("migrate-target-self"));
+    fireEvent.click(screen.getByTestId("migrate-submit"));
+    await waitFor(() => expect(startMigrationMock).toHaveBeenCalledTimes(1));
+    const [, , settings] = startMigrationMock.mock.calls[0];
+    expect(settings.overwrite_volumes).toBe(true);
   });
 
   it("select-all selects the visible rows", async () => {

@@ -225,6 +225,7 @@ func toAPISettings(s Settings) api.MigrationSettings {
 		PullImages:                s.PullImages,
 		BackupSourceFirst:         s.BackupSourceFirst,
 		Notify:                    s.Notify,
+		OverwriteVolumes:          s.OverwriteVolumes,
 	}
 }
 

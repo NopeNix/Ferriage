@@ -1189,7 +1189,8 @@ const Document = `{
         "type": "object",
         "required": ["name"],
         "properties": {
-          "name": { "type": "string" }
+          "name": { "type": "string" },
+          "full": { "type": "string" }
         }
       },
       "SkippedVolumeDesc": {
@@ -1789,7 +1790,8 @@ const Document = `{
           "start_mode": { "type": "string" },
           "pull_images": { "type": "boolean" },
           "backup_source_first": { "type": "boolean" },
-          "notify": { "type": "boolean" }
+          "notify": { "type": "boolean" },
+          "overwrite_volumes": { "type": "boolean" }
         }
       },
       "MigrationStep": {

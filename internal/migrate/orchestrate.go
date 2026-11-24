@@ -225,7 +225,7 @@ func (o *Orchestrator) runStack(ctx context.Context, job Job, item Item) StackRe
 
 	// 5. Snapshot: stream export(source) → import(target).
 	// include_volumes=false strips volume entries in flight.
-	manifest, err := o.transfer(ctx, src, tgt, item.Stack, origin, job.Settings.IncludeVolumes)
+	manifest, err := o.transfer(ctx, src, tgt, item.Stack, origin, job.Settings.IncludeVolumes, job.Settings.OverwriteVolumes)
 	if err != nil {
 		if ce, ok := err.(*conflictError); ok {
 			step("import-target", false, ce.msg)
@@ -439,11 +439,14 @@ func (o *Orchestrator) backupSource(ctx context.Context, src *PeerClient, name, 
 // flight so the target gets fresh empty volumes. It returns
 // the target's import manifest (nil for old peers) so the
 // caller can surface skipped volumes.
-func (o *Orchestrator) transfer(ctx context.Context, src, tgt *PeerClient, name, origin string, includeVolumes bool) (*api.SnapshotManifest, error) {
+//
+// overwriteVolumes (ADR 0026) replaces an existing target
+// volume of the same name instead of refusing.
+func (o *Orchestrator) transfer(ctx context.Context, src, tgt *PeerClient, name, origin string, includeVolumes, overwriteVolumes bool) (*api.SnapshotManifest, error) {
 	// Adopted stacks cannot be exported (409) — build the
 	// snapshot from the labelled compose + volumes instead.
 	if origin == "adopted" {
-		return o.transferAdopted(ctx, src, tgt, name, includeVolumes)
+		return o.transferAdopted(ctx, src, tgt, name, includeVolumes, overwriteVolumes)
 	}
 	body, err := src.Export(ctx, name)
 	if err != nil {
@@ -451,20 +454,20 @@ func (o *Orchestrator) transfer(ctx context.Context, src, tgt *PeerClient, name,
 	}
 	defer func() { _ = body.Close() }()
 	if includeVolumes {
-		return tgt.ImportManifest(ctx, name, body)
+		return tgt.ImportManifest(ctx, name, body, overwriteVolumes)
 	}
 	filtered, err := stripVolumes(body)
 	if err != nil {
 		return nil, err
 	}
-	return tgt.ImportManifest(ctx, name, filtered)
+	return tgt.ImportManifest(ctx, name, filtered, overwriteVolumes)
 }
 
 // transferAdopted builds a v1 snapshot in memory: the
 // labelled compose as stack/compose.yaml plus volumes
 // resolved from the daemon (label/prefix). Volumes stream
 // through the same helper-container mechanism as Export.
-func (o *Orchestrator) transferAdopted(ctx context.Context, src, tgt *PeerClient, name string, includeVolumes bool) (*api.SnapshotManifest, error) {
+func (o *Orchestrator) transferAdopted(ctx context.Context, src, tgt *PeerClient, name string, includeVolumes, overwriteVolumes bool) (*api.SnapshotManifest, error) {
 	content, status, err := src.Compose(ctx, name)
 	if err != nil {
 		if status == 409 {
@@ -487,7 +490,7 @@ func (o *Orchestrator) transferAdopted(ctx context.Context, src, tgt *PeerClient
 	if err != nil {
 		return nil, err
 	}
-	return tgt.ImportManifest(ctx, name, bytes.NewReader(snap))
+	return tgt.ImportManifest(ctx, name, bytes.NewReader(snap), overwriteVolumes)
 }
 
 // stripVolumes re-emits a snapshot archive without its

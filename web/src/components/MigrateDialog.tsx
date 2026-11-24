@@ -36,6 +36,7 @@ const DEFAULTS: MigrationSettings = {
   pull_images: false,
   backup_source_first: false,
   notify: true,
+  overwrite_volumes: false,
 };
 
 function Check({
@@ -79,12 +80,18 @@ export function MigrateDialog({
   const [target, setTarget] = useState("");
   const [settings, setSettings] = useState<MigrationSettings>(DEFAULTS);
   const [confirmFull, setConfirmFull] = useState(false);
+  const [confirmOverwrite, setConfirmOverwrite] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const set = (patch: Partial<MigrationSettings>) => setSettings((s) => ({ ...s, ...patch }));
   const isFull = settings.source_action === "move-full";
-  const canSubmit = !busy && ( !isFull || confirmFull) && targets.some((t) => t.value === target && t.reachable);
+  const wantsOverwrite = settings.overwrite_volumes === true;
+  const canSubmit =
+    !busy &&
+    (!isFull || confirmFull) &&
+    (!wantsOverwrite || confirmOverwrite) &&
+    targets.some((t) => t.value === target && t.reachable);
 
   const submit = async () => {
     setBusy(true);
@@ -242,6 +249,27 @@ export function MigrateDialog({
               onChange={(v) => set({ pull_images: v })}
               testId="migrate-pull-images"
             />
+            <Check
+              label="Overwrite existing volumes on the target"
+              hint="Off = refuse (skip the stack) when a volume of the same name already exists on the target. On = delete the target's volume and restore the source's data into it."
+              checked={wantsOverwrite}
+              onChange={(v) => set({ overwrite_volumes: v })}
+              testId="migrate-overwrite-volumes"
+            />
+            {wantsOverwrite && (
+              <div className="grid gap-2 rounded-md border border-destructive/50 p-3" data-testid="migrate-overwrite-confirm">
+                <p className="text-sm text-destructive">
+                  This <strong>deletes the target's existing volumes</strong> of the same name before restoring the source's data. The
+                  deleted data cannot be recovered. This cannot be undone.
+                </p>
+                <Check
+                  label="I understand the target's existing volumes will be deleted and replaced"
+                  checked={confirmOverwrite}
+                  onChange={setConfirmOverwrite}
+                  testId="migrate-confirm-overwrite"
+                />
+              </div>
+            )}
           </div>
 
           <div className="grid gap-3">

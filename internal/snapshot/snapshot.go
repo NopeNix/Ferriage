@@ -43,6 +43,15 @@ type Manifest struct {
 // Voldesc describes one captured volume.
 type Voldesc struct {
 	Name string `json:"name"`
+	// Full is the exact daemon volume name the volume was
+	// captured from (ADR 0026). Restore recreates the volume
+	// under this name when present, so a bare `docker volume
+	// create bigdata` lands as `bigdata` on the target —
+	// where the stack actually mounted it — instead of as
+	// `<stack>_bigdata`, which compose would never mount.
+	// Empty for old archives: restore falls back to
+	// `<stack>_<name>` (today's behavior).
+	Full string `json:"full,omitempty"`
 }
 
 // SkippedVoldesc records a volume mounted into the stack that
@@ -281,7 +290,7 @@ func Export(ctx context.Context, w io.Writer, stateDir, stack, peerID string, vo
 	sort.Strings(names)
 	desc := make([]Voldesc, 0, len(volRefs))
 	for _, v := range volRefs {
-		desc = append(desc, Voldesc{Name: v.name})
+		desc = append(desc, Voldesc{Name: v.name, Full: v.full})
 	}
 	manifest := Manifest{
 		FormatVersion:  FormatVersion,
@@ -468,7 +477,21 @@ func writeFileEntry(tw *tar.Writer, arc, src, sum string) error {
 // archive is buffered once so each entry can be
 // checksum-verified while extracting; on any failure after
 // volumes are created, those volumes are removed again.
+//
+// overwriteVolumes (ADR 0026) replaces an existing target volume
+// of the same name instead of refusing: the existing volume is
+// removed first. This is destructive — the caller must have an
+// explicit operator opt-in.
 func Restore(ctx context.Context, r io.Reader, stateDir, stack string, vols Backend) (*Manifest, error) {
+	return restoreOpts(ctx, r, stateDir, stack, vols, false)
+}
+
+// RestoreOverwrite is Restore with overwriteVolumes=true.
+func RestoreOverwrite(ctx context.Context, r io.Reader, stateDir, stack string, vols Backend) (*Manifest, error) {
+	return restoreOpts(ctx, r, stateDir, stack, vols, true)
+}
+
+func restoreOpts(ctx context.Context, r io.Reader, stateDir, stack string, vols Backend, overwriteVolumes bool) (*Manifest, error) {
 	stackDir := filepath.Join(stateDir, stack)
 	// An existing stack dir is expected on synced peers
 	// (ADR 0025): files are merged in below, not refused.
@@ -569,10 +592,23 @@ func Restore(ctx context.Context, r io.Reader, stateDir, stack string, vols Back
 		}
 	}
 	for _, vd := range manifest.Volumes {
-		full := stack + "_" + vd.Name
+		// ADR 0026: restore under the original daemon name
+		// when the archive records it; old archives fall
+		// back to <stack>_<name>.
+		full := vd.Full
+		if full == "" {
+			full = stack + "_" + vd.Name
+		}
 		if _, err := vols.VolumeInspect(ctx, full); err == nil {
-			cleanup()
-			return nil, badRequest("volume already exists: " + full)
+			if !overwriteVolumes {
+				cleanup()
+				return nil, badRequest("volume already exists: " + full)
+			}
+			// Destructive opt-in (ADR 0026): remove first.
+			if err := vols.VolumeRemove(ctx, full, true); err != nil {
+				cleanup()
+				return nil, fmt.Errorf("snapshot: remove existing volume %s: %w", full, err)
+			}
 		}
 		if _, err := vols.VolumeCreate(ctx, volume.CreateOptions{Name: full}); err != nil {
 			cleanup()

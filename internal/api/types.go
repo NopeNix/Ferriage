@@ -144,6 +144,9 @@ type DeployResponse struct {
 // VolumeDesc describes one captured volume in a snapshot.
 type VolumeDesc struct {
 	Name string `json:"name"`
+	// Full is the exact daemon volume name captured from
+	// (ADR 0026); empty for old archives.
+	Full string `json:"full,omitempty"`
 }
 
 // SkippedVolumeDesc records a volume mounted into the stack
@@ -685,6 +688,11 @@ type MigrationSettings struct {
 	PullImages                bool   `json:"pull_images"`
 	BackupSourceFirst         bool   `json:"backup_source_first"`
 	Notify                    bool   `json:"notify"`
+	// OverwriteVolumes (ADR 0026) replaces an existing
+	// target volume of the same name instead of refusing.
+	// Destructive; the modal requires an explicit
+	// confirmation, mirroring move-full.
+	OverwriteVolumes bool `json:"overwrite_volumes"`
 }
 
 // MigrationStep is one recorded orchestration step.

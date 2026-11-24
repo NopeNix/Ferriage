@@ -81,6 +81,7 @@ export interface DeployResult {
 
 export interface VolumeDesc {
   name: string;
+  full?: string;
 }
 
 export interface SkippedVolumeDesc {
@@ -298,6 +299,7 @@ export interface MigrationSettings {
   pull_images: boolean;
   backup_source_first: boolean;
   notify: boolean;
+  overwrite_volumes?: boolean;
 }
 
 export interface MigrateRequest {

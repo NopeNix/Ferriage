@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/NopeNix/Ferriage/internal/api"
 )
@@ -481,4 +480,32 @@ func TestMigrateSurfacesSkippedVolumes(t *testing.T) {
 	}
 }
 
-var _ = time.Now
+// TestMigrateOverwriteVolumesPlumbsToImport (ADR 0026): the
+// overwrite_volumes setting must reach the target's import
+// URL (?overwrite_volumes=true + header) so the target
+// replaces an existing volume instead of refusing.
+func TestMigrateOverwriteVolumesPlumbsToImport(t *testing.T) {
+	var urls, headers []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		urls = append(urls, r.URL.String())
+		headers = append(headers, r.Header.Get("x-overwrite-volumes"))
+		_ = json.NewEncoder(w).Encode(api.SnapshotManifest{FormatVersion: 1, Stack: "big", Files: []string{}})
+	}))
+	defer srv.Close()
+	c := &PeerClient{Base: srv.URL, Client: srv.Client()}
+	if _, err := c.ImportManifest(context.Background(), "big", strings.NewReader("x"), true); err != nil {
+		t.Fatalf("ImportManifest(overwrite): %v", err)
+	}
+	if len(urls) != 1 || !strings.Contains(urls[0], "overwrite_volumes=true") {
+		t.Fatalf("import URLs = %v, want overwrite_volumes=true", urls)
+	}
+	if headers[0] != "true" {
+		t.Fatalf("x-overwrite-volumes header = %q, want true", headers[0])
+	}
+	if _, err := c.ImportManifest(context.Background(), "big", strings.NewReader("x"), false); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(urls[1], "overwrite") || headers[1] != "" {
+		t.Fatalf("clean import leaked overwrite flags: %v / %q", urls[1], headers[1])
+	}
+}

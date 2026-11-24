@@ -332,7 +332,7 @@ func (e *conflictError) Error() string { return e.msg }
 // includeVolumes is encoded by the orchestrator, which
 // strips volume entries before calling.
 func (c *PeerClient) Import(ctx context.Context, name string, r io.Reader) error {
-	_, err := c.ImportManifest(ctx, name, r)
+	_, err := c.ImportManifest(ctx, name, r, false)
 	return err
 }
 
@@ -342,16 +342,26 @@ func (c *PeerClient) Import(ctx context.Context, name string, r io.Reader) error
 // is uploaded while the target restores it — the watchdog
 // is the transfer transport's idle timeouts, and a stalled
 // upload fails there.
-func (c *PeerClient) ImportManifest(ctx context.Context, name string, r io.Reader) (*api.SnapshotManifest, error) {
+//
+// overwriteVolumes (ADR 0026) asks the target to replace an
+// existing volume of the same name instead of refusing.
+func (c *PeerClient) ImportManifest(ctx context.Context, name string, r io.Reader, overwriteVolumes bool) (*api.SnapshotManifest, error) {
 	ctx, w := newTransferWatchdog(ctx, TransferTimeout)
 	defer w.stop()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.url("/stacks/"+name+"/import"),
+	path := "/stacks/" + name + "/import"
+	if overwriteVolumes {
+		path += "?overwrite_volumes=true"
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.url(path),
 		&progressReader{Reader: r, w: w})
 	if err != nil {
 		return nil, err
 	}
 	if c.Actor != "" {
 		req.Header.Set("X-Ferriage-Actor", c.Actor)
+	}
+	if overwriteVolumes {
+		req.Header.Set("x-overwrite-volumes", "true")
 	}
 	client := &http.Client{Transport: transferTransport()}
 	resp, err := client.Do(req)
