@@ -155,13 +155,29 @@ const Document = `{
     "/peer/mesh/migrations": {
       "get": {
         "operationId": "listMigrations",
-        "summary": "List migration jobs, newest first (ADR 0025)",
+        "summary": "List migration jobs with steps, newest first (ADR 0025)",
         "responses": {
           "200": {
             "description": "Migration jobs",
             "content": {
               "application/json": {
                 "schema": { "$ref": "#/components/schemas/MigrationList" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/peer/mesh/migrations/summary": {
+      "get": {
+        "operationId": "listMigrationsSummary",
+        "summary": "List migration jobs without step history (ADR 0028) — for the Stacks badge and Migrations list; the full record stays on GET /peer/mesh/migrations/{id}",
+        "responses": {
+          "200": {
+            "description": "Migration job summaries",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/MigrationSummaryList" }
               }
             }
           }
@@ -1841,6 +1857,36 @@ const Document = `{
         "required": ["migrations"],
         "properties": {
           "migrations": { "type": "array", "items": { "$ref": "#/components/schemas/Migration" } }
+        }
+      },
+      "MigrationSummaryStack": {
+        "type": "object",
+        "required": ["stack"],
+        "properties": {
+          "stack": { "type": "string" },
+          "peer": { "type": "string" }
+        }
+      },
+      "MigrationSummary": {
+        "type": "object",
+        "required": ["id", "started_at", "actor", "source", "target", "status", "stacks"],
+        "properties": {
+          "id": { "type": "string" },
+          "started_at": { "type": "string", "format": "date-time" },
+          "finished_at": { "type": "string", "format": "date-time" },
+          "actor": { "type": "string" },
+          "source": { "type": "string" },
+          "target": { "type": "string" },
+          "status": { "type": "string" },
+          "error": { "type": "string" },
+          "stacks": { "type": "array", "items": { "$ref": "#/components/schemas/MigrationSummaryStack" } }
+        }
+      },
+      "MigrationSummaryList": {
+        "type": "object",
+        "required": ["migrations"],
+        "properties": {
+          "migrations": { "type": "array", "items": { "$ref": "#/components/schemas/MigrationSummary" } }
         }
       }
     }

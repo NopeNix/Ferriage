@@ -746,3 +746,33 @@ type Migration struct {
 type MigrationListResponse struct {
 	Migrations []Migration `json:"migrations"`
 }
+
+// MigrationSummary is the small per-job view for the
+// Stacks badge and the Migrations list (ADR 0028): no
+// step history, no settings — the full record stays on
+// GET /peer/mesh/migrations/{id}. Stacks carry their
+// source peer (the badge keys on peerURL|stack).
+type MigrationSummary struct {
+	ID         string                  `json:"id"`
+	StartedAt  string                  `json:"started_at"`
+	FinishedAt string                  `json:"finished_at,omitempty"`
+	Actor      string                  `json:"actor"`
+	Source     string                  `json:"source"`
+	Target     string                  `json:"target"`
+	Status     string                  `json:"status"`
+	Error      string                  `json:"error,omitempty"`
+	Stacks     []MigrationSummaryStack `json:"stacks"`
+}
+
+// MigrationSummaryStack is one stack in a migration
+// summary (name + source peer; "" = self).
+type MigrationSummaryStack struct {
+	Stack string `json:"stack"`
+	Peer  string `json:"peer,omitempty"`
+}
+
+// MigrationSummaryListResponse is the body of
+// GET /peer/mesh/migrations/summary.
+type MigrationSummaryListResponse struct {
+	Migrations []MigrationSummary `json:"migrations"`
+}

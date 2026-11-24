@@ -5,15 +5,14 @@
 > `.openhands/memory/`. Read order: this file → memory index →
 > `AGENTS.md`.
 
-**Updated:** 2026-11-24, session 063 (**ADR 0027 — live migration
-steps + progress bar**: incremental persist/publish, running
-steps, decompressed-payload progress with % + size; live 1 GiB
-proof w/ CDP shots; layer 1 6/0; dev stack on new binary;
-test env cleaned back to playground)
+**Updated:** 2026-11-24, session 064 (**ADR 0028 — migrations
+payload throttle**: debounced topic, throttled persists,
+summary endpoint; live 3 GiB measured 253 reqs/1.31 MB vs
+3,600/100 MB; layer 1 6/0; dev stack on new binary)
 **Next session:** ROADMAP Phase 5.2 #6 (Settings → Defaults:
 per-peer update defaults + backup restore UI) when the operator
 picks it up. Baselines from session 060 still pending sign-off.
-Detail: `handover/2026-11-24-063-live-steps-progress.md`.
+Detail: `handover/2026-11-24-064-migration-payload-throttle.md`.
 **Where the work is:** Phases 0–2 done. Phase 1 (milestone, 1.1–1.6):
 peer+`/healthz`, state dir + adopt by labels, ADR 0001 manifest
 file-sync + identity, ADR 0002 snapshot export/import, health-gated

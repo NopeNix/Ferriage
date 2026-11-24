@@ -90,12 +90,20 @@ func NewWith(bufSize int, disabled bool) *Bus {
 // every subscriber without blocking. The stacks topic is
 // debounced (250ms): mesh sync applies many file writes
 // per round and each would otherwise emit its own event.
+// The migrations topic is debounced (350ms): a 3 GiB
+// transfer publishes progress ticks every ~1 MiB —
+// without debouncing that is thousands of full-list
+// refetches per consumer (ADR 0028).
 func (b *Bus) Publish(topic Topic) {
 	if b == nil || b.disabled {
 		return
 	}
 	if topic == TopicStacks {
 		b.publishDebounced(topic, 250*time.Millisecond)
+		return
+	}
+	if topic == TopicMigrations {
+		b.publishDebounced(topic, 350*time.Millisecond)
 		return
 	}
 	e := b.next(topic)

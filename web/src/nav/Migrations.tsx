@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AlertTriangle, ArrowRight, Check, Loader2, X } from "lucide-react";
 import { api } from "../api/client";
-import type { Migration, MigrationSettings, MigrationStep } from "../api/types";
+import type { Migration, MigrationSettings, MigrationStep, MigrationSummary } from "../api/types";
 import { useLiveTopic } from "../hooks/useLiveTopic";
 import { fmtBytes } from "./statsfmt";
 import { Badge } from "../components/ui/badge";
@@ -233,14 +233,19 @@ function MigrationDetail({ job, defaultTab }: { job: Migration; defaultTab?: str
  *  `initialSelected` deep-links one job (the Stacks table's
  *  migrating badge) straight into its Steps tab. */
 export function Migrations({ initialSelected, initialTab }: { initialSelected?: string; initialTab?: string }) {
-  const [jobs, setJobs] = useState<Migration[] | null>(null);
+  // List rows are summaries (ADR 0028: no step history);
+  // the sheet's full record lives in `detail`, fetched on
+  // open and re-fetched at 1.5s while open — one small
+  // record, not the whole list per tick.
+  const [jobs, setJobs] = useState<MigrationSummary[] | null>(null);
+  const [detail, setDetail] = useState<Migration | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(initialSelected ?? null);
   const [detailTab] = useState<string | undefined>(initialTab);
 
   const load = useCallback(async () => {
     try {
-      const res = await api.migrations();
+      const res = await api.migrationsSummary();
       setJobs(res.migrations ?? []);
       setError(null);
     } catch (err) {
@@ -251,26 +256,29 @@ export function Migrations({ initialSelected, initialTab }: { initialSelected?: 
 
   useLiveTopic("migrations", load);
 
-  // Keep the detail fresh on its own topic while open.
-  const selected = jobs?.find((j) => j.id === selectedId) ?? null;
+  // Full record for the open sheet, refreshed while open.
   useEffect(() => {
     if (!selectedId) return;
     let live = true;
     const tick = async () => {
       try {
         const fresh = await api.migration(selectedId);
-        if (live) setJobs((cur) => (cur ? cur.map((j) => (j.id === fresh.id ? fresh : j)) : cur));
+        if (live) setDetail(fresh);
       } catch {
         /* list refetch surfaces errors; detail just stays stale */
       }
     };
     void tick();
-    const id = setInterval(() => void tick(), 3000);
+    const id = setInterval(() => void tick(), 1500);
     return () => {
       live = false;
       clearInterval(id);
     };
   }, [selectedId]);
+
+  // Keep list-side fields (status, route, stacks) fresh
+  // whenever the summary changes under the open sheet.
+  const selected = detail && selectedId ? detail : null;
 
   if (jobs === null && error === null) {
     return (
@@ -306,7 +314,7 @@ export function Migrations({ initialSelected, initialTab }: { initialSelected?: 
       </div>
       <CardDescription>
         Async stack moves orchestrated by this peer, peer-to-peer — a closed tab stops nothing. Live from{" "}
-        <code className="font-mono">GET /peer/mesh/migrations</code> (ADR 0025).
+        <code className="font-mono">GET /peer/mesh/migrations/summary</code> (ADR 0025/0028).
       </CardDescription>
 
       {jobs.length === 0 ? (
@@ -349,14 +357,22 @@ export function Migrations({ initialSelected, initialTab }: { initialSelected?: 
         </Card>
       )}
 
-      <Sheet open={selected !== null} onOpenChange={(open) => !open && setSelectedId(null)}>
+      <Sheet
+        open={selectedId !== null}
+        onOpenChange={(open) => {
+          if (!open) {
+            setSelectedId(null);
+            setDetail(null);
+          }
+        }}
+      >
         <SheetContent side="right" className="w-full sm:max-w-xl" data-testid="migration-detail-sheet">
           <SheetHeader>
             <SheetTitle data-testid="migration-detail-title">
-              {selected ? `Migration · ${selected.stacks.map((s) => s.stack).join(", ")}` : ""}
+              {selected ? `Migration · ${selected.stacks.map((s) => s.stack).join(", ")}` : selectedId ? "Migration · …" : ""}
             </SheetTitle>
             <SheetDescription>
-              {selected ? `${peerLabel(selected.source)} → ${peerLabel(selected.target)} · ${selected.status}` : ""}
+              {selected ? `${peerLabel(selected.source)} → ${peerLabel(selected.target)} · ${selected.status}` : "Loading…"}
             </SheetDescription>
           </SheetHeader>
           {selected && <MigrationDetail job={selected} defaultTab={detailTab} />}

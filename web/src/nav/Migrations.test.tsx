@@ -3,10 +3,12 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 
 const migrationsMock = vi.fn();
 const migrationMock = vi.fn();
+const migrationsSummaryMock = vi.fn();
 
 vi.mock("../api/client", () => ({
   api: {
     migrations: () => migrationsMock(),
+    migrationsSummary: () => migrationsSummaryMock(),
     migration: (id: string) => migrationMock(id),
   },
 }));
@@ -45,11 +47,24 @@ const JOB = {
   ],
 };
 
+const SUMMARY = {
+  id: "abc",
+  started_at: "2026-11-23T10:00:00Z",
+  finished_at: "2026-11-23T10:02:30Z",
+  actor: "dev",
+  source: "http://peer-b:8080",
+  target: "",
+  status: "done",
+  stacks: [{ stack: "web", peer: "http://peer-b:8080" }],
+};
+
 describe("Migrations", () => {
   beforeEach(() => {
     migrationsMock.mockReset();
+    migrationsSummaryMock.mockReset();
     migrationMock.mockReset();
     migrationsMock.mockResolvedValue({ migrations: [JOB] });
+    migrationsSummaryMock.mockResolvedValue({ migrations: [SUMMARY] });
     migrationMock.mockResolvedValue(JOB);
   });
 
@@ -111,6 +126,7 @@ describe("Migrations", () => {
       ],
     };
     migrationsMock.mockResolvedValue({ migrations: [live] });
+    migrationsSummaryMock.mockResolvedValue({ migrations: [{ ...SUMMARY, status: "running", finished_at: undefined, stacks: live.stacks.map((s) => ({ stack: s.stack, peer: s.peer })) }] });
     migrationMock.mockResolvedValue(live);
     render(<Migrations />);
     await waitFor(() => expect(screen.getByTestId("migrations-rows")).toBeInTheDocument());
@@ -159,6 +175,7 @@ describe("Migrations", () => {
       ],
     };
     migrationsMock.mockResolvedValue({ migrations: [live] });
+    migrationsSummaryMock.mockResolvedValue({ migrations: [{ ...SUMMARY, status: "running", finished_at: undefined, stacks: live.stacks.map((s) => ({ stack: s.stack, peer: s.peer })) }] });
     migrationMock.mockResolvedValue(live);
     render(<Migrations />);
     await waitFor(() => expect(screen.getByTestId("migrations-rows")).toBeInTheDocument());
@@ -176,12 +193,13 @@ describe("Migrations", () => {
 
   it("renders the empty state", async () => {
     migrationsMock.mockResolvedValue({ migrations: [] });
+    migrationsSummaryMock.mockResolvedValue({ migrations: [] });
     render(<Migrations />);
     await waitFor(() => expect(screen.getByTestId("migrations-empty")).toBeInTheDocument());
   });
 
   it("renders an error with retry", async () => {
-    migrationsMock.mockRejectedValue(new Error("boom"));
+    migrationsSummaryMock.mockRejectedValue(new Error("boom"));
     render(<Migrations />);
     await waitFor(() => expect(screen.getByTestId("migrations-error")).toBeInTheDocument());
     expect(screen.getByTestId("migrations-error")).toHaveTextContent("boom");

@@ -4,12 +4,14 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 const peerMeshStacksMock = vi.fn();
 const startMigrationMock = vi.fn();
 const migrationsMock = vi.fn();
+const migrationsSummaryMock = vi.fn();
 
 vi.mock("../api/client", () => ({
   api: {
     peerMeshStacks: () => peerMeshStacksMock(),
     startMigration: (...args: unknown[]) => startMigrationMock(...args),
     migrations: () => migrationsMock(),
+    migrationsSummary: () => migrationsSummaryMock(),
   },
 }));
 
@@ -86,17 +88,7 @@ describe("migratingIndex", () => {
     source: peer,
     target: "",
     status,
-    settings: {
-      include_volumes: true,
-      stop_before_snapshot: true,
-      source_action: "move-stop",
-      remove_source_only_if_healthy: true,
-      start_mode: "preserve",
-      pull_images: false,
-      backup_source_first: false,
-      notify: true,
-    },
-    stacks: [{ stack, peer, status }],
+    stacks: [{ stack, peer }],
   });
 
   it("indexes only running/queued jobs", () => {
@@ -117,6 +109,8 @@ describe("StacksTable", () => {
     peerMeshStacksMock.mockResolvedValue(MESH);
     migrationsMock.mockReset();
     migrationsMock.mockResolvedValue({ migrations: [] });
+    migrationsSummaryMock.mockReset();
+    migrationsSummaryMock.mockResolvedValue({ migrations: [] });
     startMigrationMock.mockReset();
   });
 
@@ -266,7 +260,7 @@ describe("StacksTable", () => {
   });
 
   it("badges a stack being migrated and deep-links to its job", async () => {
-    migrationsMock.mockResolvedValue({
+    migrationsSummaryMock.mockResolvedValue({
       migrations: [
         {
           id: "mig-42",
@@ -275,17 +269,7 @@ describe("StacksTable", () => {
           source: "http://peer-b:8080",
           target: "",
           status: "running",
-          settings: {
-            include_volumes: true,
-            stop_before_snapshot: true,
-            source_action: "move-stop",
-            remove_source_only_if_healthy: true,
-            start_mode: "preserve",
-            pull_images: false,
-            backup_source_first: false,
-            notify: true,
-          },
-          stacks: [{ stack: "web", peer: "http://peer-b:8080", status: "running" }],
+          stacks: [{ stack: "web", peer: "http://peer-b:8080" }],
         },
       ],
     });
@@ -301,7 +285,7 @@ describe("StacksTable", () => {
   });
 
   it("does not badge settled migrations", async () => {
-    migrationsMock.mockResolvedValue({
+    migrationsSummaryMock.mockResolvedValue({
       migrations: [
         {
           id: "mig-done",
@@ -310,17 +294,7 @@ describe("StacksTable", () => {
           source: "http://peer-b:8080",
           target: "",
           status: "done",
-          settings: {
-            include_volumes: true,
-            stop_before_snapshot: true,
-            source_action: "move-stop",
-            remove_source_only_if_healthy: true,
-            start_mode: "preserve",
-            pull_images: false,
-            backup_source_first: false,
-            notify: true,
-          },
-          stacks: [{ stack: "web", peer: "http://peer-b:8080", status: "done" }],
+          stacks: [{ stack: "web", peer: "http://peer-b:8080" }],
         },
       ],
     });

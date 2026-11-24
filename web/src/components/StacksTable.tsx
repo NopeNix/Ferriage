@@ -1,7 +1,7 @@
 import { useCallback, useMemo, useState } from "react";
 import { ArrowDown, ArrowUp, ArrowRight, ChevronUp, Container, Loader2, Search, X } from "lucide-react";
 import { api } from "../api/client";
-import type { Migration, PeerMeshStacks, Stack } from "../api/types";
+import type { MigrationSummary, PeerMeshStacks, Stack } from "../api/types";
 import { useLiveTopic } from "../hooks/useLiveTopic";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
@@ -66,8 +66,8 @@ const ACTIVE_MIGRATION = (s: string) => s === "running" || s === "queued";
  *  row can badge it. Self rows use `self|name`; remote rows
  *  use their configured `peerUrl`. Only running/queued jobs
  *  count — settled jobs are history, not an indicator. */
-export function migratingIndex(migrations: Migration[]): Map<string, Migration> {
-  const out = new Map<string, Migration>();
+export function migratingIndex(migrations: MigrationSummary[]): Map<string, MigrationSummary> {
+  const out = new Map<string, MigrationSummary>();
   for (const m of migrations) {
     if (!ACTIVE_MIGRATION(m.status)) continue;
     for (const s of m.stacks) {
@@ -106,10 +106,14 @@ export function StacksTable({
     }
   }, []);
 
-  const [migrations, setMigrations] = useState<Migration[]>([]);
+  const [migrations, setMigrations] = useState<MigrationSummary[]>([]);
   const loadMigrations = useCallback(async () => {
     try {
-      const res = await api.migrations();
+      // Summary only (ADR 0028): the badge needs id +
+      // status + per-stack peer, not step history —
+      // a full list refetch on every migration tick
+      // was megabytes per transfer.
+      const res = await api.migrationsSummary();
       setMigrations(res.migrations ?? []);
     } catch {
       // A failed migrations fetch must not break the table —

@@ -1,4 +1,4 @@
-import type { Audit, BackupList, BackupResult, ComposeFile, DeployResult, Error as ApiError, ExecResult, Logs, MigrateAccepted, Migration, MigrationList, MigrationSettings, NotifyStatus, NotifyTest, OnboardResponse, Peer, PeerConfig, PeerMesh, PeerMeshStacks, PeerStats, RemoveResponse, ServiceAction, ServiceDetails, SnapshotManifest, Stacks, Stats, UpdateList, UpdatePolicyResponse, UpdateRun, UpdateStatus } from "./types";
+import type { Audit, BackupList, BackupResult, ComposeFile, DeployResult, Error as ApiError, ExecResult, Logs, MigrateAccepted, Migration, MigrationList, MigrationSettings, MigrationSummaryList, NotifyStatus, NotifyTest, OnboardResponse, Peer, PeerConfig, PeerMesh, PeerMeshStacks, PeerStats, RemoveResponse, ServiceAction, ServiceDetails, SnapshotManifest, Stacks, Stats, UpdateList, UpdatePolicyResponse, UpdateRun, UpdateStatus } from "./types";
 
 // The UI talks to the BFF at /api/*, which proxies to the peer.
 // The peer API is typed by the OpenAPI contract served at
@@ -89,6 +89,10 @@ export const api = {
   // job id; list/get serve the Migrations page live over
   // the `migrations` SSE topic.
   migrations: () => request<MigrationList>("GET", "/peer/mesh/migrations"),
+  // Small summary list (ADR 0028): no step history —
+  // the Stacks badge and Migrations list use this; the
+  // detail sheet fetches the full record via `migration`.
+  migrationsSummary: () => request<MigrationSummaryList>("GET", "/peer/mesh/migrations/summary"),
   migration: (id: string) => request<Migration>("GET", `/peer/mesh/migrations/${encodeURIComponent(id)}`),
   startMigration: async (
     items: { stack: string; peer: string; origin: string }[],

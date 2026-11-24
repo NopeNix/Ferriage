@@ -35,6 +35,7 @@ type Handler struct {
 func Register(mux *http.ServeMux, h *Handler) {
 	mux.HandleFunc("POST /peer/mesh/migrate", h.start)
 	mux.HandleFunc("GET /peer/mesh/migrations", h.list)
+	mux.HandleFunc("GET /peer/mesh/migrations/summary", h.summary)
 	mux.HandleFunc("GET /peer/mesh/migrations/{id}", h.get)
 }
 
@@ -168,6 +169,37 @@ func (h *Handler) get(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(toAPIJob(job))
+}
+
+// summary serves the small per-job list (ADR 0028): no
+// step history, no settings. The Stacks badge and the
+// Migrations list consume this; the detail sheet keeps
+// the full record from GET /{id}.
+func (h *Handler) summary(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	jobs := h.Store.List()
+	out := make([]api.MigrationSummary, 0, len(jobs))
+	for _, j := range jobs {
+		stacks := make([]api.MigrationSummaryStack, 0, len(j.StackNames))
+		for _, n := range parseJobItems(j) {
+			stacks = append(stacks, api.MigrationSummaryStack{Stack: n.Stack, Peer: n.Peer})
+		}
+		if stacks == nil {
+			stacks = []api.MigrationSummaryStack{}
+		}
+		out = append(out, api.MigrationSummary{
+			ID:         j.ID,
+			StartedAt:  j.StartedAt,
+			FinishedAt: j.FinishedAt,
+			Actor:      j.Actor,
+			Source:     j.Source,
+			Target:     j.Target,
+			Status:     j.Status,
+			Error:      j.Error,
+			Stacks:     stacks,
+		})
+	}
+	_ = json.NewEncoder(w).Encode(api.MigrationSummaryListResponse{Migrations: out})
 }
 
 func (h *Handler) peerList() []string {

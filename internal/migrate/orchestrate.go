@@ -288,9 +288,18 @@ func (o *Orchestrator) runStack(ctx context.Context, job Job, item Item, save fu
 	// The transfer records a RUNNING step first, then
 	// progress ticks (ADR 0027), then the final result.
 	stepRunning("snapshot-transfer")
+	// Throttle progress persists (ADR 0028): a 3 GiB
+	// transfer ticks every 1 MiB slab. Persisting every
+	// tick wrote 5,300 JSONL lines and drove a full-list
+	// refetch per consumer per tick. Persist at most once
+	// per 350 ms AND once per 1% gained; smaller moves
+	// still tick (min-interval or the final step).
+	var lastTick time.Time
+	var lastPct int
 	manifest, tr, err := o.transfer(ctx, src, tgt, item.Stack, origin, job.Settings.IncludeVolumes, job.Settings.OverwriteVolumes, func(got, total int64) {
 		// Progress tick: update the running step in
-		// place (never append duplicates) and persist.
+		// place (never append duplicates) and persist,
+		// throttled.
 		idx := -1
 		for i := range res.Steps {
 			if res.Steps[i].Name == "snapshot-transfer" && res.Steps[i].Running {
@@ -310,10 +319,20 @@ func (o *Orchestrator) runStack(ctx context.Context, job Job, item Item, save fu
 			}
 			st.ProgressPct = pct
 			st.Detail = fmt.Sprintf("%s / %s · %d%%", humanBytes(got), humanBytes(total), pct)
+			// Persist when the interval passed AND at
+			// least 1% was gained (ADR 0028).
+			if time.Since(lastTick) < 350*time.Millisecond || pct-lastPct < 1 {
+				return
+			}
+			lastPct = pct
 		} else {
 			st.ProgressPct = 0
 			st.Detail = fmt.Sprintf("%s transferred (total unknown)", humanBytes(got))
+			if time.Since(lastTick) < 350*time.Millisecond {
+				return
+			}
 		}
+		lastTick = time.Now()
 		if save != nil {
 			save(res)
 		}

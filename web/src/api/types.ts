@@ -345,6 +345,27 @@ export interface MigrationList {
   migrations: Migration[];
 }
 
+export interface MigrationSummaryStack {
+  stack: string;
+  peer?: string;
+}
+
+export interface MigrationSummary {
+  id: string;
+  started_at: string;
+  finished_at?: string;
+  actor: string;
+  source: string;
+  target: string;
+  status: string;
+  error?: string;
+  stacks: MigrationSummaryStack[];
+}
+
+export interface MigrationSummaryList {
+  migrations: MigrationSummary[];
+}
+
 export interface NotifyStatus {
   enabled: boolean;
   channels: number;
