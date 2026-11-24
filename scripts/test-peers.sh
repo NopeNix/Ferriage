@@ -203,7 +203,7 @@ seed_stack ferriage-test-p1 web cache redis:alpine redis-server
 # p2: data — mariadb + a busy worker (mariadb needs a
 # password env or it exits immediately — that crash loop is
 # the degraded row, but let it at least try to run)
-seed_compose ferriage-test-p2 data sh -c 'printf "  db:\n    image: mariadb:11\n    environment:\n      MARIADB_ROOT_PASSWORD: test\n  worker:\n    image: alpine:3.20\n"'
+seed_compose ferriage-test-p2 data sh -c 'printf "  db:\n    image: mariadb:11\n    environment:\n      MARIADB_ROOT_PASSWORD: test\n  worker:\n    image: alpine:3.20\n    command: [\"sh\", \"-c\", \"while true; do sleep 30; done\"]\n"'
 docker exec ferriage-test-p2 docker run -d --name data-db \
   --restart unless-stopped \
   --label com.docker.compose.project=data \
@@ -224,7 +224,7 @@ docker exec ferriage-test-p3 docker run -d --name cache-replica \
   --label com.docker.compose.project.working_dir=/stacks/cache \
   alpine:3.20 sleep 2 >/dev/null 2>&1 || true
 # p4: tools — single alpine sleeper
-seed_compose ferriage-test-p4 tools sh -c 'printf "  runner:\n    image: alpine:3.20\n"'
+seed_compose ferriage-test-p4 tools sh -c 'printf "  runner:\n    image: alpine:3.20\n    command: [\"sleep\", \"infinity\"]\n"'
 seed_stack ferriage-test-p4 tools runner alpine:3.20 sleep infinity
 echo "test stacks seeded"
 

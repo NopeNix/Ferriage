@@ -48,9 +48,26 @@ func (c *PeerClient) do(ctx context.Context, method, path string, body io.Reader
 	if c.Actor != "" {
 		req.Header.Set("X-Ferriage-Actor", c.Actor)
 	}
-	client := c.Client
-	if client == nil {
-		client = http.DefaultClient
+	// Clone the client without a total Timeout: the caller's
+	// context already bounds the request, and a client-level
+	// Timeout shorter than a remote deploy's health gate
+	// (120s) would kill the call first and discard the real
+	// server response ("...unhealthy: worker(exited)").
+	// LongTimeout exceeds the deploy gate, so no clone runs
+	// with a shorter total timeout than its own budget.
+	transport := http.DefaultTransport
+	if c.Client != nil && c.Client.Transport != nil {
+		transport = c.Client.Transport
+	}
+	callerTimeout := time.Duration(0)
+	if c.Client != nil {
+		callerTimeout = c.Client.Timeout
+	}
+	client := &http.Client{Transport: transport}
+	if callerTimeout == 0 || callerTimeout < applyTimeout {
+		client.Timeout = applyTimeout
+	} else {
+		client.Timeout = callerTimeout
 	}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -143,10 +160,11 @@ func (c *PeerClient) Export(ctx context.Context, name string) (io.ReadCloser, er
 	if c.Actor != "" {
 		req.Header.Set("X-Ferriage-Actor", c.Actor)
 	}
-	client := c.Client
-	if client == nil {
-		client = http.DefaultClient
+	transport := http.DefaultTransport
+	if c.Client != nil && c.Client.Transport != nil {
+		transport = c.Client.Transport
 	}
+	client := &http.Client{Transport: transport, Timeout: LongTimeout}
 	resp, err := client.Do(req)
 	if err != nil {
 		cancel()
