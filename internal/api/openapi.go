@@ -380,6 +380,28 @@ const Document = `{
         }
       }
     },
+    "/stacks/{name}": {
+      "delete": {
+        "operationId": "removeStack",
+        "summary": "Delete a stack outright (ADR 0029): compose down [-v], state dir + ledger tombstone",
+        "parameters": [
+          { "$ref": "#/components/parameters/StackName" },
+          {
+            "name": "volumes",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "boolean" },
+            "description": "When true, also remove the stack's named volumes (docker compose down -v); default keeps them"
+          }
+        ],
+        "responses": {
+          "200": { "description": "Removed", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ServiceAction" } } } },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "502": { "$ref": "#/components/responses/UpstreamError" }
+        }
+      }
+    },
     "/stacks/{name}/export": {
       "post": {
         "operationId": "exportStack",

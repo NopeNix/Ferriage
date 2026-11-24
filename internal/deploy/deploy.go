@@ -114,6 +114,23 @@ func Deploy(ctx context.Context, stackDir string, cfg Config) (*Result, error) {
 	return gate(upCtx, stackDir, cfg)
 }
 
+// Down runs `docker compose down` for the stack
+// (ADR 0029 remove with volumes kept): containers and
+// networks removed, named volumes kept.
+func Down(ctx context.Context, stackDir string, cfg Config) error {
+	if cfg.Compose == "" {
+		cfg.Compose = "docker"
+	}
+	var stderr bytes.Buffer
+	cmd := composeCmd(cfg.Compose, stackDir, "down")
+	cmd.Dir = stackDir
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return internal(fmt.Sprintf("docker compose down: %v: %s", err, errText(stderr.Bytes())))
+	}
+	return nil
+}
+
 // DownV runs `docker compose down -v` for the stack
 // (ADR 0025 move-full cleanup): containers AND volumes
 // removed. Destructive — callers must confirm.

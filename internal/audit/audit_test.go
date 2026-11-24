@@ -190,6 +190,22 @@ func TestMiddlewareRecordsMutatingOnly(t *testing.T) {
 	}
 }
 
+func TestClassifyStackRemove(t *testing.T) {
+	s := New(t.TempDir(), 0, false)
+	mux := http.NewServeMux()
+	mux.HandleFunc("DELETE /stacks/{name}", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	})
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodDelete, "/stacks/demo?volumes=true", nil)
+	req.Header.Set(ActorHeader, "operator")
+	Middleware(s, mux).ServeHTTP(rec, req)
+	got := s.Query(Filter{})
+	if len(got) != 1 || got[0].Action != "remove" || got[0].Target != "demo" || got[0].Actor != "operator" {
+		t.Errorf("DELETE /stacks/demo recorded = %+v, want one remove/demo/operator entry", got)
+	}
+}
+
 func TestClassifyUnknownMutatingRecorded(t *testing.T) {
 	s := New(t.TempDir(), 0, false)
 	mux := http.NewServeMux()

@@ -213,6 +213,29 @@ export const api = {
     }
     return (await res.json()) as DeployResult | ServiceAction;
   },
+  // Stack remove (ADR 0029): DELETE /stacks/{name}?volumes=
+  // — compose down [-v], state dir + ledger tombstone.
+  // volumes omitted/false keeps the named volumes.
+  removeStack: async (name: string, volumes: boolean, peer?: string): Promise<ServiceAction> => {
+    const session = await getSession();
+    if (!session) throw new Error("401 Unauthorized");
+    const leaf = `?volumes=${volumes ? "true" : "false"}`;
+    // stackPath appends ?peer= for remote rows; the query
+    // must stay a single ?… string, so carry volumes in
+    // the leaf for the local case and merge for remote.
+    const path = peer
+      ? `/peer/mesh/stacks/${enc(name)}?volumes=${volumes ? "true" : "false"}&peer=${encodeURIComponent(peer)}`
+      : `/stacks/${enc(name)}${leaf}`;
+    const res = await fetch(`/api${path}`, {
+      method: "DELETE",
+      headers: { "x-csrf-token": session.csrf },
+    });
+    if (!res.ok) {
+      const body = (await res.json().catch(() => null)) as ApiError | null;
+      throw new Error(`${res.status} ${body?.error ?? res.statusText}`);
+    }
+    return (await res.json()) as ServiceAction;
+  },
   logs: (name: string, svc: string, tail = 200, peer?: string) =>
     request<Logs>("GET", `${stackPath(name, peer, `/services/${enc(svc)}/logs`)}?tail=${tail}`),
   stats: (name: string, peer?: string) => request<Stats>("GET", stackPath(name, peer, "/stats")),

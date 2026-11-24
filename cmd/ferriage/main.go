@@ -11,6 +11,7 @@
 // ferriage [--peer URL] [--json] peer config set <url>...
 // ferriage [--peer URL] [--json] hosts remove <address> --key <file> [--user U] [--backup] [--peer-url URL]
 // ferriage [--peer URL] [--json] deploy <stack>
+// ferriage [--peer URL] [--json] remove <stack> [--volumes]
 // ferriage [--peer URL] export <stack> [-o file.tar.gz]
 // ferriage [--peer URL] import <stack> <file.tar.gz>
 // ferriage [--peer URL] [--json] logs <stack> <service> [--tail N]
@@ -65,6 +66,7 @@ Usage:
   ferriage [--peer URL] [--json] peer config set <url>...
   ferriage [--peer URL] [--json] hosts remove <address> --key <file> [--user U] [--backup] [--peer-url URL]
   ferriage [--peer URL] [--json] deploy <stack>
+  ferriage [--peer URL] [--json] remove <stack> [--volumes]
   ferriage [--peer URL] export <stack> [-o file.tar.gz]
   ferriage [--peer URL] import <stack> <file.tar.gz>
   ferriage [--peer URL] [--json] logs <stack> <service> [--tail N]
@@ -206,6 +208,31 @@ func run(args []string, stdout, stderr io.Writer) error {
 		if resp.Detail != "" {
 			_, _ = fmt.Fprintf(stdout, "  detail: %s\n", resp.Detail)
 		}
+		return nil
+	case "remove":
+		if len(argv) < 1 {
+			return usageErr("remove needs a stack name")
+		}
+		volumes := false
+		for _, a := range argv[1:] {
+			if a == "--volumes" {
+				volumes = true
+			} else {
+				return usageErr("remove: unknown flag %q", a)
+			}
+		}
+		var resp api.ServiceActionResponse
+		if err := c.do(http.MethodDelete, "/stacks/"+url.PathEscape(argv[0])+"?volumes="+strconv.FormatBool(volumes), nil, nil, &resp); err != nil {
+			return err
+		}
+		if opts.json {
+			return writeJSON(stdout, &resp)
+		}
+		detail := ""
+		if resp.Detail != "" {
+			detail = " (" + resp.Detail + ")"
+		}
+		_, _ = fmt.Fprintf(stdout, "%s: removed%s\n", resp.Service, detail)
 		return nil
 	case "export":
 		if len(argv) < 1 {

@@ -33,6 +33,10 @@ ws.onmessage = (ev) => {
   }
 };
 
+const { result: { targets } } = await send("Target.getTargets", {});
+for (const t of targets ?? []) {
+  if (t.type === "page") await send("Target.closeTarget", { targetId: t.targetId }).catch(() => {});
+}
 const { result: { targetId } } = await send("Target.createTarget", { url: "about:blank" });
 const { result: { sessionId } } = await send("Target.attachToTarget", { targetId, flatten: true });
 await send("Page.enable", {}, sessionId);
@@ -65,4 +69,7 @@ const { result } = await send(
 );
 writeFileSync(out, Buffer.from(result.data, "base64"));
 console.log(`shot: ${out}`);
+try {
+  await send("Target.closeTarget", { targetId });
+} catch {}
 process.exit(0);

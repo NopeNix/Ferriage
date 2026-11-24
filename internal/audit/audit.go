@@ -58,6 +58,9 @@ const (
 	ActionBackupForget  Action = "backup.forget"
 	// ActionMigrate starts an async stack migration (ADR 0025).
 	ActionMigrate Action = "migrate"
+	// ActionRemove deletes a stack outright (ADR 0029):
+	// compose down [-v] + state dir gone + tombstone.
+	ActionRemove Action = "remove"
 )
 
 // ActorHeader carries the reported operator identity. The BFF

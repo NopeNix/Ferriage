@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useState } from "react";
-import { ArrowDown, ArrowUp, ArrowRight, ChevronUp, Container, Loader2, Search, X } from "lucide-react";
+import { ArrowDown, ArrowUp, ArrowRight, ChevronUp, Container, Loader2, Play, Search, Square, Trash2, X } from "lucide-react";
 import { api } from "../api/client";
 import type { MigrationSummary, PeerMeshStacks, Stack } from "../api/types";
 import { useLiveTopic } from "../hooks/useLiveTopic";
@@ -10,6 +10,7 @@ import { Checkbox } from "./ui/checkbox";
 import { Input } from "./ui/input";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "./ui/table";
 import { MigrateDialog } from "./MigrateDialog";
+import { RemoveDialog } from "./RemoveDialog";
 
 export interface MeshStackRow {
   key: string;
@@ -66,6 +67,21 @@ const ACTIVE_MIGRATION = (s: string) => s === "running" || s === "queued";
  *  row can badge it. Self rows use `self|name`; remote rows
  *  use their configured `peerUrl`. Only running/queued jobs
  *  count — settled jobs are history, not an indicator. */
+/** A row participates in bulk lifecycle actions when it
+ *  is state-backed (adopted rows 409 server-side and
+ *  are never offered) and not mid-migration (the
+ *  orchestrator owns it until the job settles). */
+export const actionableRow = (row: MeshStackRow, migrating: Map<string, MigrationSummary>) =>
+  (row.stack.origin ?? "adopted") !== "adopted" && !migrating.has(`${row.peerUrl ?? "self"}|${row.stack.name}`);
+
+/** Stopped = Ferriage-stopped marker OR no service
+ *  running (ADR 0024 marker is the durable fact; the
+ *  count covers stacks stopped out-of-band). */
+export const isStopped = (stack: Stack) => Boolean(stack.stopped_by) || stack.running_count === 0;
+
+/** Running = at least one service up. */
+export const isRunning = (stack: Stack) => stack.running_count > 0;
+
 export function migratingIndex(migrations: MigrationSummary[]): Map<string, MigrationSummary> {
   const out = new Map<string, MigrationSummary>();
   for (const m of migrations) {
@@ -96,6 +112,9 @@ export function StacksTable({
   const [sortDir, setSortDir] = useState<1 | -1>(1);
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const [migrateOpen, setMigrateOpen] = useState(false);
+  const [removeOpen, setRemoveOpen] = useState(false);
+  const [lifecycleBusy, setLifecycleBusy] = useState<"start" | "stop" | null>(null);
+  const [lifecycleError, setLifecycleError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -203,6 +222,43 @@ export function StacksTable({
 
   const migrating = useMemo(() => migratingIndex(migrations), [migrations]);
 
+  // Bulk lifecycle subsets (operator 2026-11-24): Start
+  // covers only actionable stopped rows, Stop only
+  // actionable running ones — a running stack is never
+  // re-started, a stopped one never stopped, and a
+  // migrating one is never touched at all.
+  const startableRows = useMemo(
+    () => selectedRows.filter((r) => actionableRow(r, migrating) && isStopped(r.stack)),
+    [selectedRows, migrating],
+  );
+  const stoppableRows = useMemo(
+    () => selectedRows.filter((r) => actionableRow(r, migrating) && isRunning(r.stack)),
+    [selectedRows, migrating],
+  );
+  const removableRows = useMemo(
+    () => selectedRows.filter((r) => actionableRow(r, migrating)),
+    [selectedRows, migrating],
+  );
+
+  const runLifecycle = async (action: "start" | "stop", targets: MeshStackRow[]) => {
+    setLifecycleBusy(action);
+    setLifecycleError(null);
+    const failed: string[] = [];
+    for (const r of targets) {
+      try {
+        await api.stackAction(r.stack.name, action, r.peerUrl);
+      } catch (err) {
+        failed.push(`${r.stack.name}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+    setLifecycleBusy(null);
+    if (failed.length === 0) {
+      setSelected(new Set());
+    } else {
+      setLifecycleError(failed.join("; "));
+    }
+  };
+
   const sortIcon = (key: SortKey) =>
     key !== sortKey ? (
       <ChevronUp className="size-3.5 opacity-40" />
@@ -249,10 +305,49 @@ export function StacksTable({
             <Button size="sm" onClick={() => setMigrateOpen(true)} data-testid="migrate-open-btn">
               <ArrowRight className="size-4" /> Migrate
             </Button>
+            {startableRows.length > 0 && (
+              <Button
+                size="sm"
+                onClick={() => void runLifecycle("start", startableRows)}
+                disabled={lifecycleBusy !== null}
+                data-testid="stack-start-btn"
+                title={`Start ${startableRows.length} stopped stack${startableRows.length === 1 ? "" : "s"} (health-gated)`}
+              >
+                {lifecycleBusy === "start" ? <Loader2 className="size-4 animate-spin" /> : <Play className="size-4" />} Start
+              </Button>
+            )}
+            {stoppableRows.length > 0 && (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => void runLifecycle("stop", stoppableRows)}
+                disabled={lifecycleBusy !== null}
+                data-testid="stack-stop-btn"
+                title={`Stop ${stoppableRows.length} running stack${stoppableRows.length === 1 ? "" : "s"}`}
+              >
+                {lifecycleBusy === "stop" ? <Loader2 className="size-4 animate-spin" /> : <Square className="size-4" />} Stop
+              </Button>
+            )}
+            {removableRows.length > 0 && (
+              <Button
+                size="sm"
+                variant="destructive"
+                onClick={() => setRemoveOpen(true)}
+                data-testid="stack-remove-btn"
+                title={`Remove ${removableRows.length} stack${removableRows.length === 1 ? "" : "s"} from the mesh`}
+              >
+                <Trash2 className="size-4" /> Remove
+              </Button>
+            )}
             <Button size="sm" variant="ghost" onClick={() => setSelected(new Set())} data-testid="migrate-clear-btn" aria-label="Clear selection">
               <X className="size-4" />
             </Button>
           </div>
+        )}
+        {lifecycleError && (
+          <p data-testid="stacks-lifecycle-error" className="text-sm text-destructive">
+            {lifecycleError}
+          </p>
         )}
       </div>
       <CardDescription>
@@ -440,6 +535,15 @@ export function StacksTable({
             setSelected(new Set());
             onMigrateStarted?.(id);
           }}
+        />
+      )}
+
+      {mesh && removeOpen && (
+        <RemoveDialog
+          open={removeOpen}
+          rows={removableRows}
+          onClose={() => setRemoveOpen(false)}
+          onDone={() => setSelected(new Set())}
         />
       )}
     </div>

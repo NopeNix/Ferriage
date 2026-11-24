@@ -257,6 +257,35 @@ func TestImportBuildsDecodedBody(t *testing.T) {
 	}
 }
 
+func TestRemoveStackBuildsDelete(t *testing.T) {
+	tool := findTool("remove_stack")
+	if tool == nil {
+		t.Fatal("remove_stack not found")
+	}
+	if tool.ReadOnly || !tool.Destructive {
+		t.Errorf("remove_stack hints: readOnly=%v destructive=%v, want false/true", tool.ReadOnly, tool.Destructive)
+	}
+	method, path, _, err := tool.build(map[string]any{"stack": "web", "volumes": true})
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	if method != "DELETE" || path != "/stacks/web?volumes=true" {
+		t.Errorf("got %s %s, want DELETE /stacks/web?volumes=true", method, path)
+	}
+	// Volumes omitted = no query string (peer default false).
+	if _, path, _, err := tool.build(map[string]any{"stack": "web"}); err != nil || path != "/stacks/web" {
+		t.Errorf("build without volumes: %q, err %v", path, err)
+	}
+	// Non-boolean volumes is a tool error, not a peer 400.
+	if _, _, _, err := tool.build(map[string]any{"stack": "web", "volumes": "yes"}); err == nil {
+		t.Errorf("string volumes accepted")
+	}
+	// Missing stack is a tool error.
+	if _, _, _, err := tool.build(map[string]any{"volumes": true}); err == nil {
+		t.Errorf("missing stack accepted")
+	}
+}
+
 func TestToolResultWrapsBody(t *testing.T) {
 	res := toolResult(200, []byte(`{"stacks":[]}`))
 	if res["isError"] != false {

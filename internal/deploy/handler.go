@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/NopeNix/Ferriage/internal/adopt"
@@ -13,6 +14,7 @@ import (
 	"github.com/NopeNix/Ferriage/internal/events"
 	"github.com/NopeNix/Ferriage/internal/notify"
 	"github.com/NopeNix/Ferriage/internal/state"
+	"github.com/NopeNix/Ferriage/internal/sync"
 )
 
 // Register serves POST /stacks/{name}/deploy on the peer mux.
@@ -22,17 +24,30 @@ func Register(mux *http.ServeMux, stateDir string, n *notify.Notifier) {
 }
 
 // RegisterWith wires deploy with an event bus.
+// peerID feeds the sync store used by remove's tombstones;
+// empty = ledger best-effort (the sync loop's local-delete
+// scan still tombstones on its next round).
 func RegisterWith(mux *http.ServeMux, stateDir string, n *notify.Notifier, bus interface{ Publish(events.Topic) }) {
-	h := &Handler{StateDir: stateDir, Cfg: DefaultConfig(), Notifier: n, Bus: bus}
+	RegisterWithPeer(mux, stateDir, "", n, bus)
+}
+
+// RegisterWithPeer is RegisterWith plus the peer identity.
+func RegisterWithPeer(mux *http.ServeMux, stateDir, peerID string, n *notify.Notifier, bus interface{ Publish(events.Topic) }) {
+	h := &Handler{StateDir: stateDir, PeerID: peerID, Cfg: DefaultConfig(), Notifier: n, Bus: bus}
 	mux.HandleFunc("POST /stacks/{name}/deploy", h.deploy)
 	mux.HandleFunc("POST /stacks/{name}/start", h.start)
 	mux.HandleFunc("POST /stacks/{name}/stop", h.stop)
 	mux.HandleFunc("POST /stacks/{name}/down-v", h.downV)
+	mux.HandleFunc("DELETE /stacks/{name}", h.remove)
 }
 
 // Handler deploys stacks from the state directory.
 type Handler struct {
 	StateDir string
+	// PeerID is this peer's sync identity (remove's
+	// tombstone cursor). Empty disables immediate
+	// tombstones; the sync loop backstops it.
+	PeerID   string
 	Cfg      Config
 	Notifier *notify.Notifier
 	// Lister overrides the adoption check (tests); nil = daemon.
@@ -169,6 +184,95 @@ func (h *Handler) downV(w http.ResponseWriter, r *http.Request) {
 		"action":  "down-v",
 		"ok":      true,
 	})
+}
+
+// remove deletes a stack outright (DELETE
+// /stacks/{name}?volumes=<bool>, ADR 0029): compose down
+// (with -v when volumes=true), ledger tombstones for
+// every synced file in the stack dir, then the state dir
+// itself. The whole stack goes away — this is not a
+// stop, and it is not down-v (which keeps the dir). The
+// UI double-confirms, but the peer enforces nothing
+// extra: the request IS the confirmation.
+func (h *Handler) remove(w http.ResponseWriter, r *http.Request) {
+	name, stackDir, _, ok := h.stackCompose(r, w)
+	if !ok {
+		return
+	}
+	volumes := r.URL.Query().Get("volumes") == "true"
+	var err error
+	if volumes {
+		err = DownV(r.Context(), stackDir, h.Cfg)
+	} else {
+		err = Down(r.Context(), stackDir, h.Cfg)
+	}
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	if err := h.deleteState(name, stackDir); err != nil {
+		writeErr(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	// Peer-local lifecycle state is meaningless once the
+	// stack is gone (ADR 0024).
+	_ = state.NewStoppedStore(h.StateDir).SetStopped(name, time.Time{})
+	if h.Bus != nil {
+		h.Bus.Publish(events.TopicStacks)
+	}
+	detail := "removed"
+	if volumes {
+		detail = "removed incl. volumes"
+	}
+	h.Notifier.Notify(r.Context(), notify.EventDeployOK, name, detail)
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"service": name,
+		"action":  "remove",
+		"ok":      true,
+	})
+}
+
+// deleteState tombstones every ledger-known file under
+// the stack dir, then removes the dir (ADR 0029 — the
+// Orchestrator.deleteLocalState pattern): tombstones are
+// written BEFORE the delete so the delete is immediate
+// and durable, and sync's local-delete scan (pull.go
+// Apply) is the backstop. Best-effort throughout: a
+// ledger failure must not fail the removal — sync
+// tombstones any ledger-known path missing from disk on
+// its next round anyway.
+func (h *Handler) deleteState(name, stackDir string) error {
+	if ledger, store, err := h.localLedger(); err == nil {
+		if m, err := store.BuildManifest(); err == nil {
+			for _, e := range m.Entries {
+				if strings.HasPrefix(e.Path, name+"/") {
+					ledger.Entries[e.Path] = sync.LedgerEntry{
+						Deleted:   true,
+						UpdatedAt: e.UpdatedAt,
+						PeerID:    e.PeerID,
+						OriginID:  e.OriginID,
+						SHA256:    e.SHA256,
+					}
+				}
+			}
+			_ = ledger.Save()
+		}
+	}
+	if err := os.RemoveAll(stackDir); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (h *Handler) localLedger() (*sync.Ledger, *sync.Store, error) {
+	ledger, err := sync.LoadLedger(h.StateDir)
+	if err != nil {
+		return nil, nil, err
+	}
+	store := sync.New(h.StateDir, h.PeerID)
+	store.SetOrigins(ledger.Origins())
+	return ledger, store, nil
 }
 
 // stackCompose resolves (stack name, dir) or answers

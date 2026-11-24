@@ -5,16 +5,18 @@
 > `.openhands/memory/`. Read order: this file → memory index →
 > `AGENTS.md`.
 
-**Updated:** 2026-11-24, session 064 wrap (**ADR 0028 —
-migrations payload throttle**: debounced topic, throttled
-persists, summary endpoint; live 3 GiB measured 253
-reqs/1.31 MB vs 3,600/100 MB; layer 1 6/0; dev stack on
-`76df02c` binary; nothing pushed)
-**Next session (operator, 2026-11-24):** Stacks: **stop,
-remove, start** lifecycle actions. ROADMAP Phase 5.2 #6
-(Settings → Defaults) after that. Baselines from session
-060 still pending sign-off.
-Detail: `handover/2026-11-24-064-migration-payload-throttle.md`.
+**Updated:** 2026-11-24, session 065 wrap (**ADR 0029 —
+stacks stop/remove/start**: selection bar Migrate/Start/
+Stop/Remove with stopped/running + migrating exclusion,
+`DELETE /stacks/{name}?volumes=` + state-dir delete +
+ledger tombstone; layer 1 6/0, web 160, dev stack on
+new binary; nothing pushed)
+**Next session (operator, 2026-11-24):** ROADMAP Phase
+5.2 #6 (Settings → Defaults: per-peer update defaults +
+backup restore UI). Baselines from session 060 still
+pending sign-off; new selection-bar/modal baselines
+not captured yet.
+Detail: `handover/2026-11-24-065-stack-remove.md`.
 **Where the work is:** Phases 0–2 done. Phase 1 (milestone, 1.1–1.6):
 peer+`/healthz`, state dir + adopt by labels, ADR 0001 manifest
 file-sync + identity, ADR 0002 snapshot export/import, health-gated
@@ -365,6 +367,7 @@ Layer 1 6/0; live proof stop→marker→restart-survives→start→clear
 + mesh-proxy stop on test-p4; dev stack + DinD peers redeployed at
 `9fc4a87`/`359bdb6`. PNG diff 2.20% (fix is the delta).
 
+- [065 — stacks stop/remove/start](handover/2026-11-24-065-stack-remove.md) — ADR 0029 `DELETE /stacks/{name}?volumes=` (compose down [-v], tombstones, dir gone); bar Migrate/Start/Stop/Remove with stopped/running + migrating exclusion; layer 1 6/0, web 160, dev stack redeployed; full routine 63/5 all pre-existing on HEAD
 - [062 wrap — P1 playground cleanup](handover/2026-11-24-062-cleanup-p1-playground.md) — P1=data+web 2/2 live, P2–P4 empty (containers+volumes+dirs); compose down is no-op on seeded containers
 - [062 — original volume name + overwrite switch](handover/2026-11-24-062-original-volume-name.md) — ADR 0026: `Voldesc.Full`, restore under original daemon name; `overwrite_volumes` modal switch (off, destructive confirm); live refuse/overwrite proof (probe stack); layer 1 6/0, uncommitted
 - [061 — volume bugs fixed](handover/2026-11-24-061-volume-bugs-fixed.md) — unlabeled volumes via container mounts + `manifest.skipped_volumes`; streaming stripVolumes + Restore; no total timeout + idle watchdog on transfers; live 3GB P3→P4 md5-match (`131f51a1`); restore name-map wart open; layer 1 6/0, uncommitted

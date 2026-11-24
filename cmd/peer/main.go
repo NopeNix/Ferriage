@@ -122,7 +122,7 @@ func main() {
 	if notifier.Enabled() {
 		log.Printf("ferriage notify: %d channel(s) enabled (FERRIAGE_NOTIFY_URLS)", notifier.Channels())
 	}
-	deploy.RegisterWith(mux, stateDir, notifier, bus)
+	deploy.RegisterWithPeer(mux, stateDir, idn.ID(), notifier, bus)
 	logs.Register(mux)
 	stats.Register(mux)
 	exec.Register(mux)

@@ -175,6 +175,10 @@ func classify(r *http.Request) (Action, string, bool) {
 		parts := strings.SplitN(rest, "/", 3)
 		name := parts[0]
 		if len(parts) < 2 {
+			// Stack remove (ADR 0029): DELETE /stacks/{name}.
+			if r.Method == http.MethodDelete {
+				return ActionRemove, name, true
+			}
 			return "", "", false
 		}
 		switch parts[1] {

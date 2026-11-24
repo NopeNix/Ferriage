@@ -5,6 +5,8 @@ const peerMeshStacksMock = vi.fn();
 const startMigrationMock = vi.fn();
 const migrationsMock = vi.fn();
 const migrationsSummaryMock = vi.fn();
+const stackActionMock = vi.fn();
+const removeStackMock = vi.fn();
 
 vi.mock("../api/client", () => ({
   api: {
@@ -12,10 +14,12 @@ vi.mock("../api/client", () => ({
     startMigration: (...args: unknown[]) => startMigrationMock(...args),
     migrations: () => migrationsMock(),
     migrationsSummary: () => migrationsSummaryMock(),
+    stackAction: (...args: unknown[]) => stackActionMock(...args),
+    removeStack: (...args: unknown[]) => removeStackMock(...args),
   },
 }));
 
-import { StacksTable, flattenMeshStacks, migratingIndex } from "./StacksTable";
+import { StacksTable, actionableRow, flattenMeshStacks, isRunning, isStopped, migratingIndex } from "./StacksTable";
 
 const svc = (name: string, running: boolean, image = `${name}:1`) => ({
   name,
@@ -282,6 +286,191 @@ describe("StacksTable", () => {
     fireEvent.click(badge);
     expect(onOpenMigration).toHaveBeenCalledWith("mig-42");
     expect(onOpen).not.toHaveBeenCalled();
+  });
+
+  describe("bulk lifecycle actions (operator order: Migrate, Start, Stop, Remove)", () => {
+    // Fixture: self has one stopped state stack (media,
+    // stopped_by set) + one running state stack (plex);
+    // peer-b has an adopted stack (db) and a state stack
+    // currently migrating (web).
+    const MESH_LIFECYCLE = {
+      self: {
+        peer_id: "self",
+        stacks: [
+          { name: "media", origin: "state", services: [svc("app", false)], running_count: 0, container_count: 1, stopped_by: "2026-11-24T10:00:00Z" },
+          { name: "plex", origin: "state", services: [svc("app", true)], running_count: 1, container_count: 1 },
+        ],
+      },
+      peers: [
+        {
+          url: "http://peer-b:8080",
+          reachable: true,
+          peer_id: "peer-b",
+          hostname: "edge-01",
+          stacks: [
+            { name: "db", origin: "adopted", services: [svc("pg", false)], running_count: 0, container_count: 1 },
+            { name: "web", origin: "state", services: [svc("app", true)], running_count: 1, container_count: 1 },
+          ],
+        },
+      ],
+    };
+    const MIGRATING_WEB = {
+      migrations: [
+        {
+          id: "mig-1",
+          started_at: "2026-11-24T10:00:00Z",
+          actor: "dev",
+          source: "http://peer-b:8080",
+          target: "",
+          status: "running",
+          stacks: [{ stack: "web", peer: "http://peer-b:8080" }],
+        },
+      ],
+    };
+
+    beforeEach(() => {
+      peerMeshStacksMock.mockResolvedValue(MESH_LIFECYCLE);
+      migrationsSummaryMock.mockResolvedValue(MIGRATING_WEB);
+      stackActionMock.mockReset();
+      stackActionMock.mockResolvedValue({ ok: true });
+      removeStackMock.mockReset();
+      removeStackMock.mockResolvedValue({ ok: true });
+    });
+
+    const selectAll = async () => {
+      fireEvent.click(screen.getByTestId("stacks-select-all"));
+      await waitFor(() => expect(screen.getByTestId("stacks-selected-count")).toHaveTextContent("4 selected"));
+    };
+
+    it("shows no lifecycle buttons without a selection", async () => {
+      render(<StacksTable onOpen={vi.fn()} />);
+      await waitFor(() => expect(screen.getByTestId("stacks-rows")).toBeInTheDocument());
+      expect(screen.queryByTestId("stack-start-btn")).toBeNull();
+      expect(screen.queryByTestId("stack-stop-btn")).toBeNull();
+      expect(screen.queryByTestId("stack-remove-btn")).toBeNull();
+    });
+
+    it("shows Start only for a stopped row and Stop only for a running one", async () => {
+      render(<StacksTable onOpen={vi.fn()} />);
+      await waitFor(() => expect(screen.getByTestId("stacks-rows")).toBeInTheDocument());
+
+      fireEvent.click(screen.getByTestId("stack-select-self:media"));
+      await waitFor(() => expect(screen.getByTestId("stacks-selected-count")).toHaveTextContent("1 selected"));
+      expect(screen.getByTestId("stack-start-btn")).toBeInTheDocument();
+      expect(screen.queryByTestId("stack-stop-btn")).toBeNull();
+      expect(screen.getByTestId("stack-remove-btn")).toBeInTheDocument();
+
+      fireEvent.click(screen.getByTestId("stack-select-self:plex"));
+      await waitFor(() => expect(screen.getByTestId("stacks-selected-count")).toHaveTextContent("2 selected"));
+      expect(screen.getByTestId("stack-start-btn")).toBeInTheDocument();
+      expect(screen.getByTestId("stack-stop-btn")).toBeInTheDocument();
+    });
+
+    it("hides adopted and migrating rows from every action", async () => {
+      render(<StacksTable onOpen={vi.fn()} />);
+      await waitFor(() => expect(screen.getByTestId("stacks-rows")).toBeInTheDocument());
+
+      // Only the adopted + migrating rows: no action at all.
+      fireEvent.click(screen.getByTestId("stack-select-http://peer-b:8080:db"));
+      fireEvent.click(screen.getByTestId("stack-select-http://peer-b:8080:web"));
+      await waitFor(() => expect(screen.getByTestId("stacks-selected-count")).toHaveTextContent("2 selected"));
+      expect(screen.queryByTestId("stack-start-btn")).toBeNull();
+      expect(screen.queryByTestId("stack-stop-btn")).toBeNull();
+      expect(screen.queryByTestId("stack-remove-btn")).toBeNull();
+      // Migrate stays (it is not a lifecycle action).
+      expect(screen.getByTestId("migrate-open-btn")).toBeInTheDocument();
+    });
+
+    it("orders the bar Migrate, Start, Stop, Remove", async () => {
+      render(<StacksTable onOpen={vi.fn()} />);
+      await waitFor(() => expect(screen.getByTestId("stacks-rows")).toBeInTheDocument());
+      await selectAll();
+      const bar = screen.getByTestId("stacks-selection-bar");
+      const ids = [...bar.querySelectorAll("[data-testid]")].map((el) => el.getAttribute("data-testid"));
+      expect(ids).toEqual(["stacks-selected-count", "migrate-open-btn", "stack-start-btn", "stack-stop-btn", "stack-remove-btn", "migrate-clear-btn"]);
+    });
+
+    it("Start applies only to the stopped subset", async () => {
+      render(<StacksTable onOpen={vi.fn()} />);
+      await waitFor(() => expect(screen.getByTestId("stacks-rows")).toBeInTheDocument());
+      await selectAll();
+      fireEvent.click(screen.getByTestId("stack-start-btn"));
+      await waitFor(() => expect(stackActionMock).toHaveBeenCalledTimes(1));
+      expect(stackActionMock).toHaveBeenCalledWith("media", "start", undefined);
+    });
+
+    it("Stop applies only to the running subset", async () => {
+      render(<StacksTable onOpen={vi.fn()} />);
+      await waitFor(() => expect(screen.getByTestId("stacks-rows")).toBeInTheDocument());
+      await selectAll();
+      fireEvent.click(screen.getByTestId("stack-stop-btn"));
+      await waitFor(() => expect(stackActionMock).toHaveBeenCalledTimes(1));
+      // web is running but migrating — never touched.
+      expect(stackActionMock).toHaveBeenCalledWith("plex", "stop", undefined);
+    });
+
+    it("Remove modal removes only actionable rows, with volumes double-confirm", async () => {
+      render(<StacksTable onOpen={vi.fn()} />);
+      await waitFor(() => expect(screen.getByTestId("stacks-rows")).toBeInTheDocument());
+      await selectAll();
+      fireEvent.click(screen.getByTestId("stack-remove-btn"));
+      await waitFor(() => expect(screen.getByTestId("remove-dialog")).toBeInTheDocument());
+      // db (adopted) and web (migrating) are not listed.
+      expect(screen.getByTestId("remove-rows")).toHaveTextContent("media");
+      expect(screen.getByTestId("remove-rows")).toHaveTextContent("plex");
+      expect(screen.getByTestId("remove-rows")).not.toHaveTextContent("web");
+      expect(screen.queryByTestId("remove-volumes-confirm")).toBeNull();
+
+      // Volumes on → second confirm gates the submit.
+      fireEvent.click(screen.getByTestId("remove-volumes"));
+      expect(screen.getByTestId("remove-volumes-confirm")).toBeInTheDocument();
+      expect(screen.getByTestId("remove-submit")).toBeDisabled();
+      fireEvent.click(screen.getByTestId("remove-confirm-volumes"));
+      expect(screen.getByTestId("remove-submit")).not.toBeDisabled();
+
+      fireEvent.click(screen.getByTestId("remove-submit"));
+      await waitFor(() => expect(removeStackMock).toHaveBeenCalledTimes(2));
+      expect(removeStackMock).toHaveBeenCalledWith("media", true, undefined);
+      expect(removeStackMock).toHaveBeenCalledWith("plex", true, undefined);
+    });
+
+    it("Remove without volumes keeps them (volumes=false)", async () => {
+      render(<StacksTable onOpen={vi.fn()} />);
+      await waitFor(() => expect(screen.getByTestId("stacks-rows")).toBeInTheDocument());
+      fireEvent.click(screen.getByTestId("stack-select-self:media"));
+      await waitFor(() => expect(screen.getByTestId("stack-remove-btn")).toBeInTheDocument());
+      fireEvent.click(screen.getByTestId("stack-remove-btn"));
+      await waitFor(() => expect(screen.getByTestId("remove-dialog")).toBeInTheDocument());
+      fireEvent.click(screen.getByTestId("remove-submit"));
+      await waitFor(() => expect(removeStackMock).toHaveBeenCalledTimes(1));
+      expect(removeStackMock).toHaveBeenCalledWith("media", false, undefined);
+    });
+
+    it("pure helpers classify stopped/running/actionable", () => {
+      const stack = (running_count: number, stopped_by?: string) => ({
+        name: "x",
+        services: [],
+        running_count,
+        container_count: 1,
+        stopped_by,
+      });
+      expect(isStopped(stack(0, "t"))).toBe(true);
+      expect(isStopped(stack(0))).toBe(true);
+      expect(isStopped(stack(1))).toBe(false);
+      expect(isRunning(stack(2))).toBe(true);
+      expect(isRunning(stack(0))).toBe(false);
+      const idx = migratingIndex(MIGRATING_WEB.migrations);
+      const row = (name: string, origin: string, peerUrl?: string) => ({
+        key: `${peerUrl ?? "self"}:${name}`,
+        stack: { name, origin, services: [], running_count: 0, container_count: 0 },
+        host: "h",
+        peerUrl,
+        self: !peerUrl,
+      });
+      expect(actionableRow(row("a", "state"), idx)).toBe(true);
+      expect(actionableRow(row("db", "adopted"), idx)).toBe(false);
+      expect(actionableRow(row("web", "state", "http://peer-b:8080"), idx)).toBe(false);
+    });
   });
 
   it("does not badge settled migrations", async () => {

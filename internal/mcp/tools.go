@@ -510,6 +510,33 @@ var tools = []tool{
 			return "POST", "/backup/forget", nil, nil
 		},
 	},
+	{
+		Name:        "remove_stack",
+		Description: "Delete a stack outright (ADR 0029): compose down, state dir + sync tombstone gone. With volumes=true the stack's named volumes are removed too.",
+		ReadOnly:    false,
+		Destructive: true,
+		Properties: map[string]any{
+			"stack":   map[string]any{"type": "string", "description": "Stack name"},
+			"volumes": map[string]any{"type": "boolean", "description": "Also remove the stack's named volumes (default false)"},
+		},
+		Required: []string{"stack"},
+		build: func(args map[string]any) (string, string, []byte, error) {
+			stack := stringArg(args, "stack")
+			if stack == "" {
+				return "", "", nil, fmt.Errorf("remove_stack requires argument \"stack\"")
+			}
+			// boolArg is absent; JSON bools decode to bool.
+			volumes := ""
+			if v, ok := args["volumes"]; ok {
+				if b, isBool := v.(bool); isBool {
+					volumes = "?volumes=" + fmt.Sprint(b)
+				} else {
+					return "", "", nil, fmt.Errorf("remove_stack: \"volumes\" must be a boolean")
+				}
+			}
+			return "DELETE", "/stacks/" + url.PathEscape(stack) + volumes, nil, nil
+		},
+	},
 }
 
 // findTool looks up a tool by name (nil when unknown).

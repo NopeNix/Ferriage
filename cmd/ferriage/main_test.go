@@ -30,6 +30,18 @@ func fakePeer(t *testing.T) *httptest.Server {
 			Services: []api.DeploySvc{{Name: "app", Health: "healthy", HasHealth: true, Running: true}},
 		})
 	})
+	mux.HandleFunc("DELETE /stacks/{name}", func(w http.ResponseWriter, r *http.Request) {
+		detail := "removed"
+		if r.URL.Query().Get("volumes") == "true" {
+			detail = "removed incl. volumes"
+		}
+		_ = json.NewEncoder(w).Encode(api.ServiceActionResponse{
+			Service: r.PathValue("name"),
+			Action:  "remove",
+			OK:      true,
+			Detail:  detail,
+		})
+	})
 	mux.HandleFunc("POST /stacks/{name}/export", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/gzip")
 		_, _ = w.Write([]byte("gzip-bytes"))
@@ -114,6 +126,40 @@ func TestDeploy(t *testing.T) {
 	var resp api.DeployResponse
 	if err := json.Unmarshal(out.Bytes(), &resp); err != nil || !resp.Healthy || resp.Stack != "demo" {
 		t.Errorf("json deploy = %+v, err %v", resp, err)
+	}
+}
+
+func TestRemove(t *testing.T) {
+	srv := fakePeer(t)
+	defer srv.Close()
+	var out bytes.Buffer
+	if err := run([]string{"--peer", srv.URL, "remove", "demo"}, &out, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "demo: removed (removed)") {
+		t.Errorf("remove output = %q", out.String())
+	}
+	out.Reset()
+	if err := run([]string{"--peer", srv.URL, "remove", "demo", "--volumes"}, &out, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "removed incl. volumes") {
+		t.Errorf("remove --volumes output = %q", out.String())
+	}
+	out.Reset()
+	if err := run([]string{"--peer", srv.URL, "--json", "remove", "demo"}, &out, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	var resp api.ServiceActionResponse
+	if err := json.Unmarshal(out.Bytes(), &resp); err != nil || resp.Action != "remove" || !resp.OK {
+		t.Errorf("json remove = %+v, err %v", resp, err)
+	}
+	out.Reset()
+	if err := run([]string{"--peer", srv.URL, "remove", "demo", "--bogus"}, &out, &bytes.Buffer{}); err == nil {
+		t.Error("remove --bogus should fail")
+	}
+	if err := run([]string{"--peer", srv.URL, "remove"}, &out, &bytes.Buffer{}); err == nil {
+		t.Error("remove without a stack should fail")
 	}
 }
 
