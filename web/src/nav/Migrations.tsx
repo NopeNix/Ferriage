@@ -72,10 +72,10 @@ function settingsFacts(s: MigrationSettings): Array<[string, string]> {
   ];
 }
 
-function MigrationDetail({ job }: { job: Migration }) {
+function MigrationDetail({ job, defaultTab }: { job: Migration; defaultTab?: string }) {
   return (
     <div data-testid="migration-detail" className="flex min-h-0 flex-1 flex-col">
-      <Tabs defaultValue="overview" className="flex min-h-0 flex-1 flex-col">
+      <Tabs defaultValue={defaultTab ?? "overview"} className="flex min-h-0 flex-1 flex-col">
         <TabsList className="self-start">
           <TabsTrigger value="overview" data-testid="tab-overview">
             Overview
@@ -162,11 +162,14 @@ function MigrationDetail({ job }: { job: Migration }) {
 
 /** Stacks → Migrations (ADR 0025): async migration jobs on
  *  the reporting peer. List + Sheet detail (Peers →
- *  Performance pattern); live over the `migrations` topic. */
-export function Migrations() {
+ *  Performance pattern); live over the `migrations` topic.
+ *  `initialSelected` deep-links one job (the Stacks table's
+ *  migrating badge) straight into its Steps tab. */
+export function Migrations({ initialSelected, initialTab }: { initialSelected?: string; initialTab?: string }) {
   const [jobs, setJobs] = useState<Migration[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(initialSelected ?? null);
+  const [detailTab] = useState<string | undefined>(initialTab);
 
   const load = useCallback(async () => {
     try {
@@ -289,7 +292,7 @@ export function Migrations() {
               {selected ? `${peerLabel(selected.source)} → ${peerLabel(selected.target)} · ${selected.status}` : ""}
             </SheetDescription>
           </SheetHeader>
-          {selected && <MigrationDetail job={selected} />}
+          {selected && <MigrationDetail job={selected} defaultTab={detailTab} />}
         </SheetContent>
       </Sheet>
     </div>

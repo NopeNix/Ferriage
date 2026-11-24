@@ -37,6 +37,9 @@ export default function App() {
   const [selected, setSelected] = useState<MeshStackRow | null>(null);
   const [activeLeaf, setActiveLeaf] = useState<string>(() => getStoredLeaf());
   const [uiIdentity, setUiIdentity] = useState<UiIdentity | null>(null);
+  // Deep-link from the Stacks table's migrating badge: jump
+  // to the Migrations page with that job open on its Steps tab.
+  const [migrationDeepLink, setMigrationDeepLink] = useState<string | null>(null);
 
   // On mount, re-assert the restored page into the URL hash so
   // a refresh/deep-link keeps showing `#/leaf` (back/forward
@@ -165,10 +168,15 @@ export default function App() {
                   setActiveLeaf("stacks-migrations");
                   persistLeaf("stacks-migrations");
                 }}
+                onOpenMigration={(id) => {
+                  setMigrationDeepLink(id);
+                  setActiveLeaf("stacks-migrations");
+                  persistLeaf("stacks-migrations");
+                }}
               />
             )
           ) : activeLeaf === "stacks-migrations" ? (
-            <Migrations />
+            <Migrations key={migrationDeepLink ?? "list"} initialSelected={migrationDeepLink ?? undefined} initialTab="steps" />
           ) : activeLeaf === "mesh-peers" ? (
             <PeerList />
           ) : activeLeaf === "mesh-map" ? (

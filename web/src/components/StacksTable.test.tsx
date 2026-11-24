@@ -3,15 +3,17 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 
 const peerMeshStacksMock = vi.fn();
 const startMigrationMock = vi.fn();
+const migrationsMock = vi.fn();
 
 vi.mock("../api/client", () => ({
   api: {
     peerMeshStacks: () => peerMeshStacksMock(),
     startMigration: (...args: unknown[]) => startMigrationMock(...args),
+    migrations: () => migrationsMock(),
   },
 }));
 
-import { StacksTable, flattenMeshStacks } from "./StacksTable";
+import { StacksTable, flattenMeshStacks, migratingIndex } from "./StacksTable";
 
 const svc = (name: string, running: boolean, image = `${name}:1`) => ({
   name,
@@ -76,10 +78,45 @@ describe("flattenMeshStacks", () => {
   });
 });
 
+describe("migratingIndex", () => {
+  const job = (id: string, status: string, stack = "web", peer = "http://peer-b:8080") => ({
+    id,
+    started_at: "2026-11-24T10:00:00Z",
+    actor: "dev",
+    source: peer,
+    target: "",
+    status,
+    settings: {
+      include_volumes: true,
+      stop_before_snapshot: true,
+      source_action: "move-stop",
+      remove_source_only_if_healthy: true,
+      start_mode: "preserve",
+      pull_images: false,
+      backup_source_first: false,
+      notify: true,
+    },
+    stacks: [{ stack, peer, status }],
+  });
+
+  it("indexes only running/queued jobs", () => {
+    const idx = migratingIndex([job("a", "running"), job("b", "done"), job("c", "failed"), job("d", "interrupted")]);
+    expect(idx.get("http://peer-b:8080|web")?.id).toBe("a");
+    expect(idx.size).toBe(1);
+  });
+
+  it("maps self rows to the self key", () => {
+    const idx = migratingIndex([job("a", "queued", "db", "")]);
+    expect(idx.get("self|db")?.id).toBe("a");
+  });
+});
+
 describe("StacksTable", () => {
   beforeEach(() => {
     peerMeshStacksMock.mockReset();
     peerMeshStacksMock.mockResolvedValue(MESH);
+    migrationsMock.mockReset();
+    migrationsMock.mockResolvedValue({ migrations: [] });
   });
 
   it("renders mesh rows with host labels and offline badge", async () => {
@@ -195,5 +232,70 @@ describe("StacksTable", () => {
     await waitFor(() => expect(screen.getByTestId("stacks-selected-count")).toHaveTextContent("2 selected"));
     fireEvent.click(screen.getByTestId("migrate-clear-btn"));
     await waitFor(() => expect(screen.queryByTestId("stacks-selection-bar")).toBeNull());
+  });
+
+  it("badges a stack being migrated and deep-links to its job", async () => {
+    migrationsMock.mockResolvedValue({
+      migrations: [
+        {
+          id: "mig-42",
+          started_at: "2026-11-24T10:00:00Z",
+          actor: "dev",
+          source: "http://peer-b:8080",
+          target: "",
+          status: "running",
+          settings: {
+            include_volumes: true,
+            stop_before_snapshot: true,
+            source_action: "move-stop",
+            remove_source_only_if_healthy: true,
+            start_mode: "preserve",
+            pull_images: false,
+            backup_source_first: false,
+            notify: true,
+          },
+          stacks: [{ stack: "web", peer: "http://peer-b:8080", status: "running" }],
+        },
+      ],
+    });
+    const onOpenMigration = vi.fn();
+    const onOpen = vi.fn();
+    render(<StacksTable onOpen={onOpen} onOpenMigration={onOpenMigration} />);
+    await waitFor(() => expect(screen.getByTestId("stacks-rows")).toBeInTheDocument());
+    const badge = await screen.findByTestId("migrating-badge-http://peer-b:8080:web");
+    expect(badge).toHaveTextContent("migrating…");
+    fireEvent.click(badge);
+    expect(onOpenMigration).toHaveBeenCalledWith("mig-42");
+    expect(onOpen).not.toHaveBeenCalled();
+  });
+
+  it("does not badge settled migrations", async () => {
+    migrationsMock.mockResolvedValue({
+      migrations: [
+        {
+          id: "mig-done",
+          started_at: "2026-11-24T10:00:00Z",
+          actor: "dev",
+          source: "http://peer-b:8080",
+          target: "",
+          status: "done",
+          settings: {
+            include_volumes: true,
+            stop_before_snapshot: true,
+            source_action: "move-stop",
+            remove_source_only_if_healthy: true,
+            start_mode: "preserve",
+            pull_images: false,
+            backup_source_first: false,
+            notify: true,
+          },
+          stacks: [{ stack: "web", peer: "http://peer-b:8080", status: "done" }],
+        },
+      ],
+    });
+    render(<StacksTable onOpen={vi.fn()} />);
+    await waitFor(() => expect(screen.getByTestId("stacks-rows")).toBeInTheDocument());
+    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.queryByTestId(/migrating-badge/)).toBeNull();
   });
 });

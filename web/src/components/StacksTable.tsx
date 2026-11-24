@@ -1,7 +1,7 @@
 import { useCallback, useMemo, useState } from "react";
-import { ArrowDown, ArrowUp, ArrowRight, ChevronUp, Container, Search, X } from "lucide-react";
+import { ArrowDown, ArrowUp, ArrowRight, ChevronUp, Container, Loader2, Search, X } from "lucide-react";
 import { api } from "../api/client";
-import type { PeerMeshStacks, Stack } from "../api/types";
+import type { Migration, PeerMeshStacks, Stack } from "../api/types";
 import { useLiveTopic } from "../hooks/useLiveTopic";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
@@ -60,12 +60,32 @@ export function flattenMeshStacks(mesh: PeerMeshStacks): MeshStackRow[] {
   return rows;
 }
 
+const ACTIVE_MIGRATION = (s: string) => s === "running" || s === "queued";
+
+/** Index of in-flight migrations by `peerURL|stack` so the
+ *  row can badge it. Self rows use `self|name`; remote rows
+ *  use their configured `peerUrl`. Only running/queued jobs
+ *  count — settled jobs are history, not an indicator. */
+export function migratingIndex(migrations: Migration[]): Map<string, Migration> {
+  const out = new Map<string, Migration>();
+  for (const m of migrations) {
+    if (!ACTIVE_MIGRATION(m.status)) continue;
+    for (const s of m.stacks) {
+      const peer = s.peer && s.peer !== "self" ? s.peer : "self";
+      out.set(`${peer}|${s.stack}`, m);
+    }
+  }
+  return out;
+}
+
 export function StacksTable({
   onOpen,
   onMigrateStarted,
+  onOpenMigration,
 }: {
   onOpen: (row: MeshStackRow) => void;
   onMigrateStarted?: (id: string) => void;
+  onOpenMigration?: (id: string) => void;
 }) {
   const [mesh, setMesh] = useState<PeerMeshStacks | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -86,7 +106,19 @@ export function StacksTable({
     }
   }, []);
 
+  const [migrations, setMigrations] = useState<Migration[]>([]);
+  const loadMigrations = useCallback(async () => {
+    try {
+      const res = await api.migrations();
+      setMigrations(res.migrations ?? []);
+    } catch {
+      // A failed migrations fetch must not break the table —
+      // the badge simply does not appear.
+    }
+  }, []);
+
   useLiveTopic("stacks", load);
+  useLiveTopic("migrations", loadMigrations);
 
   const rows = useMemo(() => (mesh ? flattenMeshStacks(mesh) : []), [mesh]);
   const offlinePeers = useMemo(() => (mesh ? mesh.peers.filter((p) => !p.reachable) : []), [mesh]);
@@ -164,6 +196,8 @@ export function StacksTable({
     () => rows.filter((r) => selected.has(r.key)),
     [rows, selected],
   );
+
+  const migrating = useMemo(() => migratingIndex(migrations), [migrations]);
 
   const sortIcon = (key: SortKey) =>
     key !== sortKey ? (
@@ -321,7 +355,9 @@ export function StacksTable({
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {visible.map((row) => (
+                {visible.map((row) => {
+                  const mig = migrating.get(`${row.peerUrl ?? "self"}|${row.stack.name}`);
+                  return (
                   <TableRow key={row.key} className="cursor-pointer" onClick={() => onOpen(row)}>
                     <TableCell onClick={(e) => e.stopPropagation()}>
                       <Checkbox
@@ -333,6 +369,22 @@ export function StacksTable({
                     </TableCell>
                     <TableCell className="font-medium" data-testid="stack-name">
                       {row.stack.name}
+                      {mig && (
+                        <button
+                          type="button"
+                          className="ml-2 inline-flex items-center gap-1 align-middle"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onOpenMigration?.(mig.id);
+                          }}
+                          data-testid={`migrating-badge-${row.key}`}
+                          title={`Migration ${mig.id.slice(0, 8)}… is ${mig.status} — open its steps`}
+                        >
+                          <Badge variant="secondary" className="animate-pulse">
+                            <Loader2 className="size-3 animate-spin" /> migrating…
+                          </Badge>
+                        </button>
+                      )}
                     </TableCell>
                     <TableCell>
                       {(row.stack.origin ?? "adopted") === "adopted" ? (
@@ -368,7 +420,8 @@ export function StacksTable({
                       {row.self && <Badge variant="secondary" className="ml-2">self</Badge>}
                     </TableCell>
                   </TableRow>
-                ))}
+                  );
+                })}
               </TableBody>
             </Table>
       )}

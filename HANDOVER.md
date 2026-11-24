@@ -5,8 +5,8 @@
 > `.openhands/memory/`. Read order: this file → memory index →
 > `AGENTS.md`.
 
-**Updated:** 2026-11-24, session 060 (**stack migration**, ADR 0025: async peer-side jobs + Stacks→Migrations; snapshot restore merges synced files)
-**Next session:** the **Peers page** (operator: not the last session there) — ROADMAP #6 (Settings → Defaults + per-peer update defaults & backup restore) waits; logs follow/tail is still ROADMAP #5's remainder. Session 060 follow-ups noted in detail: CLI/MCP twins for migrate, pull_images wiring, remote adopted volume capture.
+**Updated:** 2026-11-24, session 060 wrap (migration shipped + two volume bugs found, **not fixed**; badge UI uncommitted)
+**Next session:** fix the two open volume bugs first (detail: `handover/2026-11-24-060-stack-migration-wrap.md`): (1) export silently drops unlabeled volumes — record skips in the manifest; (2) `stripVolumes` buffers the whole archive — stream-filter instead. Then re-run the 3 GB `big` move (data still on P3) to verify the badge live. Peers page / ROADMAP #6 after that.
 **Where the work is:** Phases 0–2 done. Phase 1 (milestone, 1.1–1.6):
 peer+`/healthz`, state dir + adopt by labels, ADR 0001 manifest
 file-sync + identity, ADR 0002 snapshot export/import, health-gated
@@ -358,6 +358,7 @@ Layer 1 6/0; live proof stop→marker→restart-survives→start→clear
 `9fc4a87`/`359bdb6`. PNG diff 2.20% (fix is the delta).
 
 - [060 — stack migration](handover/2026-11-24-060-stack-migration.md) — ADR 0025 async peer-side migrations (`.ferriage/migrations.jsonl`, `migrations` SSE) + Stacks→Migrations page; snapshot restore merges synced files; live P1→P2 move done; layer 1 6/0, web 144
+- [060 wrap — volume bugs + badge](handover/2026-11-24-060-stack-migration-wrap.md) — badge UI uncommitted; 2 open bugs: export silently skips unlabeled volumes, stripVolumes buffers whole archive; 3 GB `big` data still on P3
 - [059 — stack lifecycle + stopped state + full-height](handover/2026-11-23-059-stack-lifecycle-state.md) — ADR 0024 stack start/stop + `.ferriage/stacks.json` stopped_by marker (peer-local, survives restart); icon buttons; full-height card; dead-session recovery; layer 1 6/0; dev stack + test peers at `359bdb6`
 - [058 — services lifecycle + tabs](handover/2026-11-23-058-stackdetail-services-tabs.md) — ADR 0023 service inspect + start/stop/restart (proxied); Services/Compose tabs; serveWS panic + BFF headers-sent fixes; layer 1 6/0, web 134; dev stack + test peers redeployed
 - [057 — StackDetail + mesh proxy](handover/2026-11-23-057-stackdetail-mesh-proxy.md) — ADR 0022 full remote control (compose/deploy/export/import/logs/stats/exec/console) via `/peer/mesh/stacks` proxy + adopted compose read-only (`source` field, `/host-root` mount); peer-aware detail with service tabs; DinD stacks carry real compose labels; layer 1 6/0, web 131; dev stack + test peers redeployed
