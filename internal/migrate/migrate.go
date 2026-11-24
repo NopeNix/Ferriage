@@ -108,9 +108,24 @@ type Item struct {
 type Step struct {
 	Name string `json:"name"`
 	OK   bool   `json:"ok"`
+	// Running marks the step currently in flight (ADR 0027):
+	// the orchestrator persists it immediately so the Steps
+	// tab shows progress live instead of going blank until
+	// the whole stack finishes. A running step has
+	// Running=true and OK=false (not yet decided).
+	Running bool `json:"running,omitempty"`
 	// Detail is a short human-readable note (error text, sizes).
 	Detail string `json:"detail,omitempty"`
-	At     string `json:"at"`
+	// Progress fields feed the transfer progress bar. They
+	// are additive: finished steps carry the final values,
+	// running steps carry the latest tick. TotalBytes=0
+	// means unknown (old source peer without Content-Length
+	// or a manifest total) — the UI then shows a bytes-only
+	// indeterminate bar instead of a fabricated percentage.
+	TotalBytes    int64  `json:"total_bytes,omitempty"`
+	ProgressBytes int64  `json:"progress_bytes,omitempty"`
+	ProgressPct   int    `json:"progress_pct,omitempty"`
+	At            string `json:"at"`
 }
 
 // StackResult is one item's outcome.

@@ -166,6 +166,11 @@ type SnapshotManifest struct {
 	Files          []string            `json:"files"`
 	Volumes        []VolumeDesc        `json:"volumes,omitempty"`
 	SkippedVolumes []SkippedVolumeDesc `json:"skipped_volumes,omitempty"`
+	// TotalBytes/FileCount (ADR 0027) seed the migration
+	// progress bar — the uncompressed entry total the
+	// export capture phase measured. Zero = unknown.
+	TotalBytes int64 `json:"total_bytes,omitempty"`
+	FileCount  int   `json:"file_count,omitempty"`
 }
 
 // ErrorResponse is the uniform error body.
@@ -697,10 +702,22 @@ type MigrationSettings struct {
 
 // MigrationStep is one recorded orchestration step.
 type MigrationStep struct {
-	Name   string `json:"name"`
-	OK     bool   `json:"ok"`
+	Name string `json:"name"`
+	OK   bool   `json:"ok"`
+	// Running marks the step in flight (ADR 0027): the
+	// orchestrator persists it immediately so the Steps
+	// tab shows progress live. Running steps have
+	// Running=true and OK=false (not yet decided).
+	Running bool `json:"running,omitempty"`
+	// Detail is a short human-readable note (error text, sizes).
 	Detail string `json:"detail,omitempty"`
-	At     string `json:"at"`
+	// Progress fields feed the transfer progress bar.
+	// TotalBytes=0 means unknown (old source peer) — the
+	// UI shows a bytes-only indeterminate bar.
+	TotalBytes    int64  `json:"total_bytes,omitempty"`
+	ProgressBytes int64  `json:"progress_bytes,omitempty"`
+	ProgressPct   int    `json:"progress_pct,omitempty"`
+	At            string `json:"at"`
 }
 
 // MigrationStack is one requested stack's outcome.

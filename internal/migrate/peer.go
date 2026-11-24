@@ -1,6 +1,9 @@
 package migrate
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -215,12 +218,17 @@ func (c *PeerClient) Compose(ctx context.Context, name string) (string, int, err
 // flow for that long — a wedged peer dies, a slow peer
 // that keeps flowing does not (2026-11-24: the 150s total
 // budget killed the 3GB `big` transfer).
-func (c *PeerClient) Export(ctx context.Context, name string) (io.ReadCloser, error) {
+//
+// The returned body also carries the archive's manifest
+// total (ADR 0027): Export peeks the first tar entry
+// (manifest.json), reads its total_bytes, and replays the
+// peeked bytes. TotalBytes=0 means unknown (old peer).
+func (c *PeerClient) Export(ctx context.Context, name string) (io.ReadCloser, int64, error) {
 	ctx, w := newTransferWatchdog(ctx, TransferTimeout)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.url("/stacks/"+name+"/export"), nil)
 	if err != nil {
 		w.stop()
-		return nil, err
+		return nil, 0, err
 	}
 	if c.Actor != "" {
 		req.Header.Set("X-Ferriage-Actor", c.Actor)
@@ -229,16 +237,73 @@ func (c *PeerClient) Export(ctx context.Context, name string) (io.ReadCloser, er
 	resp, err := client.Do(req)
 	if err != nil {
 		w.stop()
-		return nil, err
+		return nil, 0, err
 	}
 	if resp.StatusCode != http.StatusOK {
 		defer func() { _ = resp.Body.Close() }()
 		data, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 		w.stop()
-		return nil, &peerError{Status: resp.StatusCode, Msg: errBody(data)}
+		return nil, 0, &peerError{Status: resp.StatusCode, Msg: errBody(data)}
 	}
-	return &progressBody{ReadCloser: resp.Body, w: w}, nil
+	body := &progressBody{ReadCloser: resp.Body, w: w}
+	// Peek the manifest total, then replay. The peek
+	// reads only the first gzip member's first tar
+	// entry (small); the rest streams untouched.
+	peek, total, peekErr := peekManifestTotal(body)
+	if peekErr != nil {
+		// The peek consumed an unrecoverable prefix of
+		// the stream, so the transfer cannot proceed —
+		// fail loudly instead of importing garbage. On
+		// any real snapshot the first entry parses.
+		_ = body.Close()
+		return nil, 0, peekErr
+	}
+	return &replayedBody{Reader: io.MultiReader(bytes.NewReader(peek), body), rc: body}, total, nil
 }
+
+// peekManifestTotal reads the first tar entry of a gzip
+// snapshot stream and returns its raw gzip bytes plus the
+// manifest's total_bytes. The returned bytes are the exact
+// prefix consumed, so the caller can replay them.
+func peekManifestTotal(r io.Reader) ([]byte, int64, error) {
+	buf := &bytes.Buffer{}
+	// The TeeReader captures every compressed byte the
+	// gzip/tar readers pull — exactly the replay prefix.
+	// Everything past the manifest entry stays in r.
+	tee := io.TeeReader(r, buf)
+	gz, err := gzip.NewReader(tee)
+	if err != nil {
+		return buf.Bytes(), 0, fmt.Errorf("peek manifest: %w", err)
+	}
+	tr := tar.NewReader(gz)
+	hdr, err := tr.Next()
+	if err != nil {
+		return buf.Bytes(), 0, fmt.Errorf("peek manifest: %w", err)
+	}
+	if hdr.Name != "manifest.json" {
+		return buf.Bytes(), 0, fmt.Errorf("peek manifest: first entry is %q, want manifest.json", hdr.Name)
+	}
+	raw, err := io.ReadAll(io.LimitReader(tr, 1<<20))
+	if err != nil {
+		return buf.Bytes(), 0, fmt.Errorf("peek manifest: %w", err)
+	}
+	var m struct {
+		TotalBytes int64 `json:"total_bytes"`
+	}
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return buf.Bytes(), 0, fmt.Errorf("peek manifest: %w", err)
+	}
+	return buf.Bytes(), m.TotalBytes, nil
+}
+
+// replayedBody is an io.ReadCloser whose reads come from
+// the peeked prefix first, then the live stream.
+type replayedBody struct {
+	io.Reader
+	rc io.ReadCloser
+}
+
+func (b *replayedBody) Close() error { return b.rc.Close() }
 
 // transferWatchdog tracks progress on a transfer stream.
 // A goroutine cancels the call's context when no bytes
@@ -308,15 +373,23 @@ func (b *progressBody) Close() error {
 // progressReader is the upload-side twin of progressBody:
 // it wraps the request body of an import so a source peer
 // that stops streaming kills the import instead of hanging.
+// When onProgress is set it reports cumulative bytes
+// read (the orchestrator's progress bar).
 type progressReader struct {
 	io.Reader
-	w *transferWatchdog
+	w          *transferWatchdog
+	onProgress func(int64)
+	read       int64
 }
 
 func (b *progressReader) Read(p []byte) (int, error) {
 	n, err := b.Reader.Read(p)
 	if n > 0 {
 		b.w.touch()
+		if b.onProgress != nil {
+			b.read += int64(n)
+			b.onProgress(b.read)
+		}
 	}
 	return n, err
 }
@@ -332,7 +405,7 @@ func (e *conflictError) Error() string { return e.msg }
 // includeVolumes is encoded by the orchestrator, which
 // strips volume entries before calling.
 func (c *PeerClient) Import(ctx context.Context, name string, r io.Reader) error {
-	_, err := c.ImportManifest(ctx, name, r, false)
+	_, err := c.importManifest(ctx, name, r, false, nil)
 	return err
 }
 
@@ -345,7 +418,18 @@ func (c *PeerClient) Import(ctx context.Context, name string, r io.Reader) error
 //
 // overwriteVolumes (ADR 0026) asks the target to replace an
 // existing volume of the same name instead of refusing.
-func (c *PeerClient) ImportManifest(ctx context.Context, name string, r io.Reader, overwriteVolumes bool) (*api.SnapshotManifest, error) {
+//
+// onProgress, when non-nil, receives cumulative uploaded
+// (compressed) bytes (ADR 0027 progress bar).
+func (c *PeerClient) ImportManifest(ctx context.Context, name string, r io.Reader, overwriteVolumes bool, onProgress ...func(int64)) (*api.SnapshotManifest, error) {
+	var cb func(int64)
+	if len(onProgress) > 0 {
+		cb = onProgress[0]
+	}
+	return c.importManifest(ctx, name, r, overwriteVolumes, cb)
+}
+
+func (c *PeerClient) importManifest(ctx context.Context, name string, r io.Reader, overwriteVolumes bool, cb func(int64)) (*api.SnapshotManifest, error) {
 	ctx, w := newTransferWatchdog(ctx, TransferTimeout)
 	defer w.stop()
 	path := "/stacks/" + name + "/import"
@@ -353,7 +437,7 @@ func (c *PeerClient) ImportManifest(ctx context.Context, name string, r io.Reade
 		path += "?overwrite_volumes=true"
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.url(path),
-		&progressReader{Reader: r, w: w})
+		&progressReader{Reader: r, w: w, onProgress: cb})
 	if err != nil {
 		return nil, err
 	}

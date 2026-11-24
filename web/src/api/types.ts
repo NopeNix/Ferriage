@@ -97,6 +97,8 @@ export interface SnapshotManifest {
   files: string[];
   volumes?: VolumeDesc[];
   skipped_volumes?: SkippedVolumeDesc[];
+  total_bytes?: number;
+  file_count?: number;
 }
 
 export interface SyncEntry {
@@ -311,7 +313,11 @@ export interface MigrateRequest {
 export interface MigrationStep {
   name: string;
   ok: boolean;
+  running?: boolean;
   detail?: string;
+  total_bytes?: number;
+  progress_bytes?: number;
+  progress_pct?: number;
   at: string;
 }
 

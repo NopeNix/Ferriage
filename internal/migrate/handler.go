@@ -243,7 +243,16 @@ func toAPIStacks(j Job) []api.MigrationStack {
 		if r, ok := byName[it.Stack]; ok {
 			ms.Status = r.Status
 			for _, s := range r.Steps {
-				ms.Steps = append(ms.Steps, api.MigrationStep{Name: s.Name, OK: s.OK, Detail: s.Detail, At: s.At})
+				ms.Steps = append(ms.Steps, api.MigrationStep{
+					Name:          s.Name,
+					OK:            s.OK,
+					Running:       s.Running,
+					Detail:        s.Detail,
+					TotalBytes:    s.TotalBytes,
+					ProgressBytes: s.ProgressBytes,
+					ProgressPct:   s.ProgressPct,
+					At:            s.At,
+				})
 			}
 		}
 		out = append(out, ms)

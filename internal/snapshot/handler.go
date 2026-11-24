@@ -99,6 +99,11 @@ func (h *Handler) export(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer done()
+	// Streaming export stays chunked (gzip length is
+	// unknowable before writing). The manifest's
+	// total_bytes travels inside the archive as entry
+	// #1 — the migration orchestrator peeks it to seed
+	// the progress bar (ADR 0027).
 	w.Header().Set("Content-Type", "application/gzip")
 	w.Header().Set("Content-Disposition", `attachment; filename="`+name+`.tar.gz"`)
 	if err := Export(r.Context(), w, h.StateDir, name, h.PeerID, backend); err != nil {
@@ -190,5 +195,7 @@ func toManifest(m *Manifest) api.SnapshotManifest {
 		Files:          m.Files,
 		Volumes:        vols,
 		SkippedVolumes: skipped,
+		TotalBytes:     m.TotalBytes,
+		FileCount:      m.FileCount,
 	}
 }

@@ -38,6 +38,14 @@ type Manifest struct {
 	Files          []string         `json:"files"`
 	Volumes        []Voldesc        `json:"volumes,omitempty"`
 	SkippedVolumes []SkippedVoldesc `json:"skipped_volumes,omitempty"`
+	// TotalBytes/FileCount (ADR 0027) seed the migration
+	// progress bar: the streaming export cannot know its
+	// gzip length before writing, but the capture phase
+	// already knows every entry's uncompressed size, so
+	// the total is a lower bound the bar can fill toward.
+	// Zero-value = unknown (old archives).
+	TotalBytes int64 `json:"total_bytes,omitempty"`
+	FileCount  int   `json:"file_count,omitempty"`
 }
 
 // Voldesc describes one captured volume.
@@ -245,9 +253,14 @@ func Export(ctx context.Context, w io.Writer, stateDir, stack, peerID string, vo
 	// Capture each volume into a temp tar, then walk that tar to
 	// build the manifest entry list. Volumes are small at milestone
 	// scale; the temp tar keeps export streaming past the manifest.
+	// The walk also sums entry sizes (ADR 0027 progress total).
 	var entryNames []string
+	var totalBytes int64
 	for _, e := range stackEntries {
 		entryNames = append(entryNames, e.arc)
+		if st, err := os.Stat(e.src); err == nil {
+			totalBytes += st.Size()
+		}
 	}
 	type captured struct {
 		ref     volumeRef
@@ -277,6 +290,9 @@ func Export(ctx context.Context, w io.Writer, stateDir, stack, peerID string, vo
 		for _, f := range files {
 			entryNames = append(entryNames, "volumes/"+v.name+"/"+f)
 		}
+		if sz, err := sumTarEntries(tf.Name()); err == nil {
+			totalBytes += sz
+		}
 		caps = append(caps, &captured{ref: v, tarPath: tf.Name(), files: files})
 	}
 	defer func() {
@@ -300,6 +316,8 @@ func Export(ctx context.Context, w io.Writer, stateDir, stack, peerID string, vo
 		Files:          names,
 		Volumes:        desc,
 		SkippedVolumes: skipped,
+		TotalBytes:     totalBytes,
+		FileCount:      len(names),
 	}
 	mb, err := json.Marshal(manifest)
 	if err != nil {
@@ -329,6 +347,30 @@ func Export(ctx context.Context, w io.Writer, stateDir, stack, peerID string, vo
 		return err
 	}
 	return gz.Close()
+}
+
+// sumTarEntries sums the regular-file sizes inside a tar
+// archive (its uncompressed entry bytes, tar headers aside).
+func sumTarEntries(path string) (int64, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = f.Close() }()
+	tr := tar.NewReader(f)
+	var total int64
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			return total, nil
+		}
+		if err != nil {
+			return 0, err
+		}
+		if hdr.Typeflag == tar.TypeReg {
+			total += hdr.Size
+		}
+	}
 }
 
 // listTar returns the regular-file paths inside a tar archive,

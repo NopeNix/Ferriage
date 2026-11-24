@@ -1,11 +1,13 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { AlertTriangle, ArrowRight, Check, Loader2, X } from "lucide-react";
 import { api } from "../api/client";
-import type { Migration, MigrationSettings } from "../api/types";
+import type { Migration, MigrationSettings, MigrationStep } from "../api/types";
 import { useLiveTopic } from "../hooks/useLiveTopic";
+import { fmtBytes } from "./statsfmt";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../components/ui/card";
+import { Progress } from "../components/ui/progress";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "../components/ui/sheet";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../components/ui/tabs";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../components/ui/table";
@@ -56,6 +58,90 @@ function SettingRow({ label, value }: { label: string; value: string }) {
       <dt className="text-muted-foreground">{label}</dt>
       <dd className="font-mono text-xs">{value}</dd>
     </div>
+  );
+}
+
+/** The Steps tab: ordered step rows + auto-scroll to the
+ *  latest step while a job is running (ADR 0027).
+ *  Scrolls only when already near the bottom, so reading
+ *  history never yanks. */
+function StepsList({ job }: { job: Migration }) {
+  const ref = useRef<HTMLOListElement>(null);
+  const rows = job.stacks.flatMap((s) => (s.steps ?? []).map((step) => ({ stack: s.stack, step })));
+  const signature = rows.map((r) => `${r.stack}.${r.step.name}:${r.step.progress_bytes ?? 0}:${r.step.running ? "r" : r.step.ok ? "ok" : "x"}`).join("|");
+  useEffect(() => {
+    const el = ref.current?.closest("[data-scroll]") as HTMLElement | null;
+    if (!el) return;
+    if (el.scrollHeight - el.scrollTop - el.clientHeight < 80) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [signature]);
+  if (rows.length === 0) {
+    return (
+      <p data-testid="migration-steps-empty" className="text-sm text-muted-foreground">
+        No steps recorded yet — the first step appears as soon as the job starts.
+      </p>
+    );
+  }
+  return (
+    <ol ref={ref} data-testid="migration-steps" className="grid gap-3">
+      {rows.map((r, i) => (
+        <StepRow key={`${r.stack}-${i}`} stack={r.stack} step={r.step} />
+      ))}
+    </ol>
+  );
+}
+
+/** One step row: spinner while running, check/X when done,
+ *  and a progress bar whenever the peer reported bytes.
+ *  `total_bytes > 0` → determinate bar with %; otherwise a
+ *  bytes-only indeterminate bar (old source peer). */
+function StepRow({ stack, step }: { stack: string; step: MigrationStep }) {
+  const hasProgress = (step.progress_bytes ?? 0) > 0;
+  const determinate = hasProgress && (step.total_bytes ?? 0) > 0;
+  const pct = determinate ? (step.progress_pct ?? 0) : 0;
+  return (
+    <li className="flex items-start gap-2 text-sm">
+      {step.running ? (
+        <Loader2 data-testid={`step-running-${step.name}`} className="mt-0.5 size-4 shrink-0 animate-spin text-primary" />
+      ) : step.ok ? (
+        <Check data-testid={`step-done-${step.name}`} className="mt-0.5 size-4 shrink-0 text-emerald-600" />
+      ) : (
+        <X className="mt-0.5 size-4 shrink-0 text-destructive" />
+      )}
+      <div className="min-w-0 flex-1">
+        <span className="font-medium">
+          {stack} · {step.name}
+          {step.running && (
+            <Badge variant="secondary" className="ml-2">
+              running
+            </Badge>
+          )}
+        </span>
+        {hasProgress && (
+          <div data-testid={`step-progress-${step.name}`} className="mt-1.5 flex items-center gap-2">
+            {determinate ? (
+              <Progress value={pct} className="max-w-56" />
+            ) : (
+              <div className="h-2 w-24 animate-pulse rounded-full bg-primary/20" />
+            )}
+            <span className="text-xs text-muted-foreground">
+              {fmtBytes(step.progress_bytes ?? 0)}
+              {determinate ? (
+                <>
+                  {" "}
+                  / {fmtBytes(step.total_bytes ?? 0)} · {pct}%
+                </>
+              ) : (
+                " transferred (total unknown)"
+              )}
+            </span>
+          </div>
+        )}
+        {step.detail && <span className="block text-xs text-muted-foreground">{step.detail}</span>}
+        <span className="block text-[11px] text-muted-foreground">{fmtTs(step.at)}</span>
+      </div>
+    </li>
   );
 }
 
@@ -133,27 +219,8 @@ function MigrationDetail({ job, defaultTab }: { job: Migration; defaultTab?: str
           </Table>
         </TabsContent>
 
-        <TabsContent value="steps" className="min-h-0 flex-1 overflow-y-auto">
-          <ol data-testid="migration-steps" className="grid gap-3">
-            {job.stacks.flatMap((s) =>
-              (s.steps ?? []).map((step, i) => (
-                <li key={`${s.stack}-${i}`} className="flex items-start gap-2 text-sm">
-                  {step.ok ? (
-                    <Check className="mt-0.5 size-4 shrink-0 text-emerald-600" />
-                  ) : (
-                    <X className="mt-0.5 size-4 shrink-0 text-destructive" />
-                  )}
-                  <span>
-                    <span className="font-medium">
-                      {s.stack} · {step.name}
-                    </span>
-                    {step.detail && <span className="block text-xs text-muted-foreground">{step.detail}</span>}
-                    <span className="block text-[11px] text-muted-foreground">{fmtTs(step.at)}</span>
-                  </span>
-                </li>
-              )),
-            )}
-          </ol>
+        <TabsContent value="steps" className="min-h-0 flex-1 overflow-y-auto" data-scroll>
+          <StepsList job={job} />
         </TabsContent>
       </Tabs>
     </div>

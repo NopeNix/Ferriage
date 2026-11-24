@@ -84,6 +84,96 @@ describe("Migrations", () => {
     expect(screen.getByTestId("migration-steps")).toHaveTextContent("snapshot-transfer");
   });
 
+  it("renders a running step with a determinate progress bar", async () => {
+    const live = {
+      ...JOB,
+      status: "running",
+      finished_at: undefined,
+      stacks: [
+        {
+          stack: "web",
+          peer: "http://peer-b:8080",
+          status: "running",
+          steps: [
+            { name: "resolve-source", ok: true, detail: "origin=state running=1/1", at: "2026-11-23T10:00:01Z" },
+            {
+              name: "snapshot-transfer",
+              ok: false,
+              running: true,
+              detail: "6.0 MiB / 20.0 MiB · 30%",
+              total_bytes: 20 * 1024 * 1024,
+              progress_bytes: 6 * 1024 * 1024,
+              progress_pct: 30,
+              at: "2026-11-23T10:00:30Z",
+            },
+          ],
+        },
+      ],
+    };
+    migrationsMock.mockResolvedValue({ migrations: [live] });
+    migrationMock.mockResolvedValue(live);
+    render(<Migrations />);
+    await waitFor(() => expect(screen.getByTestId("migrations-rows")).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId("migrations-rows").querySelector("tbody tr")!);
+    await waitFor(() => expect(screen.getByTestId("migration-detail-sheet")).toBeInTheDocument());
+
+    const tabs = document.body.querySelectorAll('[role="tab"]');
+    fireEvent.keyDown(tabs[1], { key: "ArrowRight", code: "ArrowRight" });
+    fireEvent.click(tabs[2]);
+    await waitFor(() => expect(screen.getByTestId("migration-steps")).toBeInTheDocument());
+
+    const steps = screen.getByTestId("migration-steps");
+    expect(steps).toHaveTextContent("snapshot-transfer");
+    expect(screen.getByTestId("step-running-snapshot-transfer")).toBeInTheDocument();
+    expect(screen.getByTestId("step-progress-snapshot-transfer")).toBeInTheDocument();
+    expect(screen.getByTestId("step-progress-snapshot-transfer")).toHaveTextContent("30%");
+    expect(screen.getByTestId("step-progress-snapshot-transfer")).toHaveTextContent("MiB");
+    expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "30");
+    // Finished steps keep their check, the running one spins.
+    expect(screen.getByTestId("step-done-resolve-source")).toBeInTheDocument();
+  });
+
+  it("renders bytes-only indeterminate progress when total is unknown", async () => {
+    const live = {
+      ...JOB,
+      status: "running",
+      finished_at: undefined,
+      stacks: [
+        {
+          stack: "web",
+          peer: "http://peer-b:8080",
+          status: "running",
+          steps: [
+            {
+              name: "snapshot-transfer",
+              ok: false,
+              running: true,
+              detail: "6.0 MiB transferred (total unknown)",
+              total_bytes: 0,
+              progress_bytes: 6 * 1024 * 1024,
+              progress_pct: 0,
+              at: "2026-11-23T10:00:30Z",
+            },
+          ],
+        },
+      ],
+    };
+    migrationsMock.mockResolvedValue({ migrations: [live] });
+    migrationMock.mockResolvedValue(live);
+    render(<Migrations />);
+    await waitFor(() => expect(screen.getByTestId("migrations-rows")).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId("migrations-rows").querySelector("tbody tr")!);
+    await waitFor(() => expect(screen.getByTestId("migration-detail-sheet")).toBeInTheDocument());
+
+    const tabs = document.body.querySelectorAll('[role="tab"]');
+    fireEvent.keyDown(tabs[1], { key: "ArrowRight", code: "ArrowRight" });
+    fireEvent.click(tabs[2]);
+    await waitFor(() => expect(screen.getByTestId("migration-steps")).toBeInTheDocument());
+
+    expect(screen.getByTestId("step-progress-snapshot-transfer")).toHaveTextContent("MiB");
+    expect(screen.queryByRole("progressbar")).not.toBeInTheDocument();
+  });
+
   it("renders the empty state", async () => {
     migrationsMock.mockResolvedValue({ migrations: [] });
     render(<Migrations />);

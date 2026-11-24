@@ -1211,7 +1211,9 @@ const Document = `{
           "created_by": { "type": "string" },
           "files": { "type": "array", "items": { "type": "string" } },
           "volumes": { "type": "array", "items": { "$ref": "#/components/schemas/VolumeDesc" } },
-          "skipped_volumes": { "type": "array", "items": { "$ref": "#/components/schemas/SkippedVolumeDesc" } }
+          "skipped_volumes": { "type": "array", "items": { "$ref": "#/components/schemas/SkippedVolumeDesc" } },
+          "total_bytes": { "type": "integer" },
+          "file_count": { "type": "integer" }
         }
       },
       "LogLine": {
@@ -1800,7 +1802,11 @@ const Document = `{
         "properties": {
           "name": { "type": "string" },
           "ok": { "type": "boolean" },
+          "running": { "type": "boolean" },
           "detail": { "type": "string" },
+          "total_bytes": { "type": "integer" },
+          "progress_bytes": { "type": "integer" },
+          "progress_pct": { "type": "integer" },
           "at": { "type": "string", "format": "date-time" }
         }
       },

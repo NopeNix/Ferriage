@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/NopeNix/Ferriage/internal/api"
@@ -70,7 +71,17 @@ func (o *Orchestrator) Run(ctx context.Context, job Job) error {
 	items := parseJobItems(job)
 	results := make([]StackResult, 0, len(items))
 	for _, item := range items {
-		res := o.runStack(ctx, job, item)
+		// save persists the job with the in-progress
+		// result slice and publishes (ADR 0027): every
+		// step — and every progress tick during the
+		// transfer — becomes visible in the Steps tab
+		// while the stack is still running.
+		save := func(res StackResult) {
+			job.Results = append(append([]StackResult{}, results...), res)
+			_ = o.Store.Put(job)
+			o.publish()
+		}
+		res := o.runStack(ctx, job, item, save)
 		results = append(results, res)
 		job.Results = results
 		_ = o.Store.Put(job)
@@ -146,10 +157,59 @@ func displayPeer(u string) string {
 	return u
 }
 
-func (o *Orchestrator) runStack(ctx context.Context, job Job, item Item) StackResult {
+// humanBytes formats a byte count like "1.5 KiB" / "3.0 GiB".
+func humanBytes(n int64) string {
+	if n < 0 {
+		n = 0
+	}
+	units := []string{"B", "KiB", "MiB", "GiB", "TiB"}
+	v := float64(n)
+	i := 0
+	for v >= 1024 && i < len(units)-1 {
+		v /= 1024
+		i++
+	}
+	if i == 0 {
+		return fmt.Sprintf("%d %s", n, units[0])
+	}
+	if v >= 100 {
+		return fmt.Sprintf("%.0f %s", v, units[i])
+	}
+	return fmt.Sprintf("%.1f %s", v, units[i])
+}
+
+func (o *Orchestrator) runStack(ctx context.Context, job Job, item Item, save func(StackResult)) StackResult {
 	res := StackResult{Stack: item.Stack, Status: StatusQueued}
 	step := func(name string, ok bool, detail string) {
 		res.Steps = append(res.Steps, Step{Name: name, OK: ok, Detail: detail, At: Now()})
+		if save != nil {
+			save(res)
+		}
+	}
+	// stepRunning records the in-flight step (Running=true,
+	// OK undecided) and persists it immediately — the Steps
+	// tab shows it with a spinner the moment it starts.
+	stepRunning := func(name string) {
+		res.Steps = append(res.Steps, Step{Name: name, Running: true, At: Now()})
+		if save != nil {
+			save(res)
+		}
+	}
+	// replaceRunning swaps the in-flight step of this name
+	// for its finished value, in place, and persists.
+	replaceRunning := func(name string, ok bool, detail string, extra ...func(*Step)) {
+		for i := range res.Steps {
+			if res.Steps[i].Name == name && res.Steps[i].Running {
+				res.Steps[i] = Step{Name: name, OK: ok, Detail: detail, At: Now()}
+				for _, f := range extra {
+					f(&res.Steps[i])
+				}
+				break
+			}
+		}
+		if save != nil {
+			save(res)
+		}
 	}
 	fail := func(detail string) StackResult {
 		res.Status = StatusFailed
@@ -225,14 +285,48 @@ func (o *Orchestrator) runStack(ctx context.Context, job Job, item Item) StackRe
 
 	// 5. Snapshot: stream export(source) → import(target).
 	// include_volumes=false strips volume entries in flight.
-	manifest, err := o.transfer(ctx, src, tgt, item.Stack, origin, job.Settings.IncludeVolumes, job.Settings.OverwriteVolumes)
+	// The transfer records a RUNNING step first, then
+	// progress ticks (ADR 0027), then the final result.
+	stepRunning("snapshot-transfer")
+	manifest, tr, err := o.transfer(ctx, src, tgt, item.Stack, origin, job.Settings.IncludeVolumes, job.Settings.OverwriteVolumes, func(got, total int64) {
+		// Progress tick: update the running step in
+		// place (never append duplicates) and persist.
+		idx := -1
+		for i := range res.Steps {
+			if res.Steps[i].Name == "snapshot-transfer" && res.Steps[i].Running {
+				idx = i
+			}
+		}
+		if idx < 0 {
+			return
+		}
+		st := &res.Steps[idx]
+		st.ProgressBytes = got
+		st.TotalBytes = total
+		if total > 0 {
+			pct := int(got * 100 / total)
+			if pct > 100 {
+				pct = 100
+			}
+			st.ProgressPct = pct
+			st.Detail = fmt.Sprintf("%s / %s · %d%%", humanBytes(got), humanBytes(total), pct)
+		} else {
+			st.ProgressPct = 0
+			st.Detail = fmt.Sprintf("%s transferred (total unknown)", humanBytes(got))
+		}
+		if save != nil {
+			save(res)
+		}
+	})
 	if err != nil {
 		if ce, ok := err.(*conflictError); ok {
+			// Replace the running step with the skip.
+			res.Steps = res.Steps[:len(res.Steps)-1]
 			step("import-target", false, ce.msg)
 			res.Status = StatusSkipped
 			return res
 		}
-		step("snapshot-transfer", false, err.Error())
+		replaceRunning("snapshot-transfer", false, err.Error())
 		return fail(err.Error())
 	}
 	transferDetail := ""
@@ -243,7 +337,15 @@ func (o *Orchestrator) runStack(ctx context.Context, job Job, item Item) StackRe
 		}
 		transferDetail = fmt.Sprintf("volumes skipped (not captured): %s", strings.Join(names, ", "))
 	}
-	step("snapshot-transfer", true, transferDetail)
+	// No "transferred X" line: the progress bar's label
+	// carries the final size (and % when total is known).
+	// Replace the running step with the completed one
+	// (same position, carrying the final progress).
+	replaceRunning("snapshot-transfer", true, transferDetail, func(st *Step) {
+		st.TotalBytes = tr.TotalBytes
+		st.ProgressBytes = tr.ProgressBytes
+		st.ProgressPct = 100
+	})
 
 	// 6. Start on target per start_mode.
 	healthy := true
@@ -252,22 +354,30 @@ func (o *Orchestrator) runStack(ctx context.Context, job Job, item Item) StackRe
 	case StartNever:
 		step("start-target", true, "skipped (start_mode=never)")
 	case StartAlways:
+		stepRunning("start-target")
 		h, d, err := tgt.Deploy(ctx, item.Stack)
+		replaceRunning("start-target", err == nil && h, d, func(st *Step) {
+			if err != nil {
+				st.Detail = err.Error()
+			}
+		})
 		if err != nil {
-			step("start-target", false, err.Error())
 			return fail(err.Error())
 		}
 		healthy, startDetail = h, d
-		step("start-target", h, d)
 	case StartPreserve: // default
 		if wasRunning {
+			stepRunning("start-target")
 			h, d, err := tgt.Deploy(ctx, item.Stack)
+			replaceRunning("start-target", err == nil && h, d, func(st *Step) {
+				if err != nil {
+					st.Detail = err.Error()
+				}
+			})
 			if err != nil {
-				step("start-target", false, err.Error())
 				return fail(err.Error())
 			}
 			healthy, startDetail = h, d
-			step("start-target", h, d)
 		} else {
 			step("start-target", true, "preserved stopped state (import only)")
 		}
@@ -423,7 +533,7 @@ func (o *Orchestrator) backupSource(ctx context.Context, src *PeerClient, name, 
 		return err
 	}
 	defer func() { _ = out.Close() }()
-	body, err := src.Export(ctx, name)
+	body, _, err := src.Export(ctx, name)
 	if err != nil {
 		return err
 	}
@@ -434,33 +544,146 @@ func (o *Orchestrator) backupSource(ctx context.Context, src *PeerClient, name, 
 	return nil
 }
 
+// transferProgress carries the final byte counts of one
+// transfer (ADR 0027). TotalBytes is the archive's
+// uncompressed entry total (0 = unknown).
+type transferProgress struct {
+	ProgressBytes int64
+	TotalBytes    int64
+}
+
 // transfer streams export(source) → import(target). When
 // includeVolumes is false, volume entries are stripped in
 // flight so the target gets fresh empty volumes. It returns
 // the target's import manifest (nil for old peers) so the
-// caller can surface skipped volumes.
+// caller can surface skipped volumes, plus the final
+// progress counters.
 //
 // overwriteVolumes (ADR 0026) replaces an existing target
 // volume of the same name instead of refusing.
-func (o *Orchestrator) transfer(ctx context.Context, src, tgt *PeerClient, name, origin string, includeVolumes, overwriteVolumes bool) (*api.SnapshotManifest, error) {
+//
+// onProgress, when non-nil, is called with (entry payload
+// bytes seen so far, manifest total) as the snapshot
+// streams — and once at the end with the final counts.
+func (o *Orchestrator) transfer(ctx context.Context, src, tgt *PeerClient, name, origin string, includeVolumes, overwriteVolumes bool, onProgress func(got, total int64)) (*api.SnapshotManifest, *transferProgress, error) {
 	// Adopted stacks cannot be exported (409) — build the
 	// snapshot from the labelled compose + volumes instead.
 	if origin == "adopted" {
-		return o.transferAdopted(ctx, src, tgt, name, includeVolumes, overwriteVolumes)
+		m, err := o.transferAdopted(ctx, src, tgt, name, includeVolumes, overwriteVolumes)
+		if err != nil {
+			return nil, nil, err
+		}
+		return m, &transferProgress{}, nil
 	}
-	body, err := src.Export(ctx, name)
+	body, total, err := src.Export(ctx, name)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer func() { _ = body.Close() }()
-	if includeVolumes {
-		return tgt.ImportManifest(ctx, name, body, overwriteVolumes)
+	// Count decompressed entry payload as it flows: the
+	// manifest total measures exactly that unit.
+	counted, closer := countEntryPayload(body, total, onProgress)
+	var stream io.Reader = counted
+	if !includeVolumes {
+		filtered, err := stripVolumes(counted)
+		if err != nil {
+			_ = closer.Close()
+			return nil, nil, err
+		}
+		stream = filtered
 	}
-	filtered, err := stripVolumes(body)
+	defer func() { _ = closer.Close() }()
+	m, err := tgt.ImportManifest(ctx, name, stream, overwriteVolumes)
+	prog := &transferProgress{TotalBytes: total, ProgressBytes: counted.seen()}
 	if err != nil {
-		return nil, err
+		return nil, prog, err
 	}
-	return tgt.ImportManifest(ctx, name, filtered, overwriteVolumes)
+	return m, prog, nil
+}
+
+// entryCounter passes a gzip snapshot stream through to
+// the import untouched while a side goroutine parses a
+// tee of the same bytes and reports decompressed entry
+// payload totals to cb (the unit the manifest total
+// measures). Counting is best-effort: a parse error
+// stops counting but never the transfer.
+type entryCounter struct {
+	r     io.Reader
+	seenN atomic.Int64
+}
+
+func (c *entryCounter) Read(p []byte) (int, error) { return c.r.Read(p) }
+
+func (c *entryCounter) seen() int64 { return c.seenN.Load() }
+
+// pipeCloser closes both sides of the counting pipe.
+type pipeCloser struct {
+	pw *io.PipeWriter
+	pr *io.PipeReader
+}
+
+func (c *pipeCloser) Close() error {
+	_ = c.pw.Close()
+	_ = c.pr.Close()
+	return nil
+}
+
+// countEntryPayload wraps a gzip snapshot stream so its
+// decompressed entry payload is counted and reported to
+// cb as (payloadSoFar, total). The pipe writer is closed
+// when the main stream isDone via closer.
+func countEntryPayload(r io.Reader, total int64, cb func(got, total int64)) (*entryCounter, *pipeCloser) {
+	pr, pw := io.Pipe()
+	counter := &entryCounter{r: pr}
+	go func() {
+		defer func() { _ = pw.Close() }()
+		gz, err := gzip.NewReader(io.TeeReader(r, pw))
+		if err != nil {
+			return
+		}
+		tr := tar.NewReader(gz)
+		var seen int64
+		for {
+			hdr, err := tr.Next()
+			if err != nil {
+				return
+			}
+			if hdr.Typeflag != tar.TypeReg {
+				continue
+			}
+			// The manifest entry itself is bookkeeping,
+			// not payload — the snapshot's total_bytes
+			// excludes it, so the counter must too.
+			if hdr.Name == "manifest.json" {
+				if _, err := io.CopyN(io.Discard, tr, hdr.Size); err != nil {
+					return
+				}
+				continue
+			}
+			// Count in slabs so a 3GB entry ticks
+			// continuously, not once at the end.
+			remaining := hdr.Size
+			for remaining > 0 {
+				slab := remaining
+				if slab > 1<<20 {
+					slab = 1 << 20
+				}
+				n, err := io.CopyN(io.Discard, tr, slab)
+				seen += n
+				counter.seenN.Store(seen)
+				if cb != nil {
+					cb(seen, total)
+				}
+				remaining -= n
+				if err != nil {
+					return
+				}
+			}
+		}
+	}()
+	// Closing unblocks the goroutine even if the transfer
+	// ended early (it is parked on a pipe write).
+	return counter, &pipeCloser{pw: pw, pr: pr}
 }
 
 // transferAdopted builds a v1 snapshot in memory: the
