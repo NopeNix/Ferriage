@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/NopeNix/Ferriage/internal/api"
 	"github.com/NopeNix/Ferriage/internal/identity"
 	"github.com/NopeNix/Ferriage/internal/sync"
 )
@@ -224,7 +225,8 @@ func (o *Orchestrator) runStack(ctx context.Context, job Job, item Item) StackRe
 
 	// 5. Snapshot: stream export(source) → import(target).
 	// include_volumes=false strips volume entries in flight.
-	if err := o.transfer(ctx, src, tgt, item.Stack, origin, job.Settings.IncludeVolumes); err != nil {
+	manifest, err := o.transfer(ctx, src, tgt, item.Stack, origin, job.Settings.IncludeVolumes)
+	if err != nil {
 		if ce, ok := err.(*conflictError); ok {
 			step("import-target", false, ce.msg)
 			res.Status = StatusSkipped
@@ -233,7 +235,15 @@ func (o *Orchestrator) runStack(ctx context.Context, job Job, item Item) StackRe
 		step("snapshot-transfer", false, err.Error())
 		return fail(err.Error())
 	}
-	step("snapshot-transfer", true, "")
+	transferDetail := ""
+	if manifest != nil && len(manifest.SkippedVolumes) > 0 {
+		var names []string
+		for _, sv := range manifest.SkippedVolumes {
+			names = append(names, sv.Name+" ("+sv.Reason+")")
+		}
+		transferDetail = fmt.Sprintf("volumes skipped (not captured): %s", strings.Join(names, ", "))
+	}
+	step("snapshot-transfer", true, transferDetail)
 
 	// 6. Start on target per start_mode.
 	healthy := true
@@ -426,8 +436,10 @@ func (o *Orchestrator) backupSource(ctx context.Context, src *PeerClient, name, 
 
 // transfer streams export(source) → import(target). When
 // includeVolumes is false, volume entries are stripped in
-// flight so the target gets fresh empty volumes.
-func (o *Orchestrator) transfer(ctx context.Context, src, tgt *PeerClient, name, origin string, includeVolumes bool) error {
+// flight so the target gets fresh empty volumes. It returns
+// the target's import manifest (nil for old peers) so the
+// caller can surface skipped volumes.
+func (o *Orchestrator) transfer(ctx context.Context, src, tgt *PeerClient, name, origin string, includeVolumes bool) (*api.SnapshotManifest, error) {
 	// Adopted stacks cannot be exported (409) — build the
 	// snapshot from the labelled compose + volumes instead.
 	if origin == "adopted" {
@@ -435,65 +447,113 @@ func (o *Orchestrator) transfer(ctx context.Context, src, tgt *PeerClient, name,
 	}
 	body, err := src.Export(ctx, name)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer func() { _ = body.Close() }()
 	if includeVolumes {
-		return tgt.Import(ctx, name, body)
+		return tgt.ImportManifest(ctx, name, body)
 	}
 	filtered, err := stripVolumes(body)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return tgt.Import(ctx, name, filtered)
+	return tgt.ImportManifest(ctx, name, filtered)
 }
 
 // transferAdopted builds a v1 snapshot in memory: the
 // labelled compose as stack/compose.yaml plus volumes
 // resolved from the daemon (label/prefix). Volumes stream
 // through the same helper-container mechanism as Export.
-func (o *Orchestrator) transferAdopted(ctx context.Context, src, tgt *PeerClient, name string, includeVolumes bool) error {
+func (o *Orchestrator) transferAdopted(ctx context.Context, src, tgt *PeerClient, name string, includeVolumes bool) (*api.SnapshotManifest, error) {
 	content, status, err := src.Compose(ctx, name)
 	if err != nil {
 		if status == 409 {
-			return fmt.Errorf("adopted stack %q: compose unreadable on source (%s)", name, err)
+			return nil, fmt.Errorf("adopted stack %q: compose unreadable on source (%s)", name, err)
 		}
-		return fmt.Errorf("adopted stack %q: %w", name, err)
+		return nil, fmt.Errorf("adopted stack %q: %w", name, err)
 	}
 	// Local capture of volumes needs a daemon backend; for
 	// remote sources the labelled compose is all we can
 	// capture over HTTP (volumes live on the source daemon).
 	// Local sources capture volumes in-process.
 	if includeVolumes && o.isSelf(src.Base) {
-		return o.captureAdoptedLocal(ctx, tgt, name, content)
+		if err := o.captureAdoptedLocal(ctx, tgt, name, content); err != nil {
+			return nil, err
+		}
+		return nil, nil
 	}
 	// Compose-only snapshot (remote adopted, or volumes off).
 	snap, err := buildComposeSnapshot(name, o.PeerID, []byte(content), nil)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return tgt.Import(ctx, name, bytes.NewReader(snap))
+	return tgt.ImportManifest(ctx, name, bytes.NewReader(snap))
 }
 
 // stripVolumes re-emits a snapshot archive without its
-// volumes/ entries and with a corrected manifest. The
-// archive is buffered (snapshot sizes are operator-scale;
-// the handler caps at 2GiB).
+// volumes/ entries and with a corrected manifest. It streams:
+// the only buffered piece is the manifest itself (small, the
+// first entry), everything else is copied entry-by-entry so
+// a multi-GB volume never lands in memory (2026-11-24: the
+// old io.ReadAll buffered the whole archive and hit the
+// 150s transfer timeout on the 3GB `big` stack).
 func stripVolumes(r io.Reader) (io.Reader, error) {
-	raw, err := io.ReadAll(io.LimitReader(r, 1<<31))
+	pr, pw := io.Pipe()
+	go func() {
+		defer func() { _ = pw.Close() }()
+		if err := filterVolumes(r, pw); err != nil {
+			_ = pw.CloseWithError(err)
+		}
+	}()
+	return pr, nil
+}
+
+// filterVolumes implements stripVolumes on the write side of
+// the pipe: read the source tar, rewrite the manifest
+// without volumes, copy every non-volumes entry verbatim.
+func filterVolumes(src io.Reader, dst io.Writer) error {
+	gz, err := gzip.NewReader(src)
 	if err != nil {
-		return nil, fmt.Errorf("strip volumes: %w", err)
+		return fmt.Errorf("strip volumes: %w", err)
 	}
-	gz, err := gzip.NewReader(bytes.NewReader(raw))
-	if err != nil {
-		return nil, fmt.Errorf("strip volumes: %w", err)
-	}
+	defer func() { _ = gz.Close() }()
 	tr := tar.NewReader(gz)
+
 	var manifest map[string]any
 	var files []string
-	var kept []struct {
-		hdr  *tar.Header
-		body []byte
+	// Manifest must be the first entry (Export guarantees
+	// this); read it before emitting anything.
+	hdr, err := tr.Next()
+	if err != nil {
+		return fmt.Errorf("strip volumes: %w", err)
+	}
+	if hdr.Name != "manifest.json" {
+		return fmt.Errorf("strip volumes: archive has no manifest")
+	}
+	raw, err := io.ReadAll(io.LimitReader(tr, 1<<20))
+	if err != nil {
+		return fmt.Errorf("strip volumes: %w", err)
+	}
+	if err := json.Unmarshal(raw, &manifest); err != nil {
+		return fmt.Errorf("strip volumes: bad manifest: %w", err)
+	}
+	// files = manifest's files minus volumes/*.
+	for _, f := range toStringSlice(manifest["files"]) {
+		if !strings.HasPrefix(f, "volumes/") {
+			files = append(files, f)
+		}
+	}
+	sort.Strings(files)
+	manifest["files"] = files
+	delete(manifest, "volumes")
+	mb, _ := json.Marshal(manifest)
+
+	gw := gzip.NewWriter(dst)
+	tw := tar.NewWriter(gw)
+	if err := writeTarEntry(tw, "manifest.json", mb); err != nil {
+		_ = tw.Close()
+		_ = gw.Close()
+		return err
 	}
 	for {
 		hdr, err := tr.Next()
@@ -501,54 +561,45 @@ func stripVolumes(r io.Reader) (io.Reader, error) {
 			break
 		}
 		if err != nil {
-			return nil, fmt.Errorf("strip volumes: %w", err)
-		}
-		body, _ := io.ReadAll(tr)
-		if hdr.Name == "manifest.json" {
-			if err := json.Unmarshal(body, &manifest); err != nil {
-				return nil, fmt.Errorf("strip volumes: bad manifest: %w", err)
-			}
-			continue
+			_ = tw.Close()
+			_ = gw.Close()
+			return fmt.Errorf("strip volumes: %w", err)
 		}
 		if strings.HasPrefix(hdr.Name, "volumes/") {
-			continue
+			continue // dropped; tar.Reader skips its body on Next
 		}
-		kept = append(kept, struct {
-			hdr  *tar.Header
-			body []byte
-		}{hdr, body})
-		files = append(files, hdr.Name)
-	}
-	if manifest == nil {
-		return nil, fmt.Errorf("strip volumes: archive has no manifest")
-	}
-	sort.Strings(files)
-	manifest["files"] = files
-	delete(manifest, "volumes")
-	mb, _ := json.Marshal(manifest)
-	var buf bytes.Buffer
-	gw := gzip.NewWriter(&buf)
-	tw := tar.NewWriter(gw)
-	if err := writeTarEntry(tw, "manifest.json", mb); err != nil {
-		return nil, err
-	}
-	for _, k := range kept {
-		nh := *k.hdr
-		nh.Size = int64(len(k.body))
-		if err := tw.WriteHeader(&nh); err != nil {
-			return nil, err
+		if err := tw.WriteHeader(hdr); err != nil {
+			_ = tw.Close()
+			_ = gw.Close()
+			return err
 		}
-		if _, err := tw.Write(k.body); err != nil {
-			return nil, err
+		if _, err := io.Copy(tw, tr); err != nil {
+			_ = tw.Close()
+			_ = gw.Close()
+			return fmt.Errorf("strip volumes: %w", err)
 		}
 	}
 	if err := tw.Close(); err != nil {
-		return nil, err
+		_ = gw.Close()
+		return err
 	}
-	if err := gw.Close(); err != nil {
-		return nil, err
+	return gw.Close()
+}
+
+// toStringSlice coerces a JSON-decoded []any into []string,
+// dropping non-strings.
+func toStringSlice(v any) []string {
+	arr, ok := v.([]any)
+	if !ok {
+		return nil
 	}
-	return bytes.NewReader(buf.Bytes()), nil
+	out := make([]string, 0, len(arr))
+	for _, e := range arr {
+		if s, ok := e.(string); ok {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 func writeTarEntry(tw *tar.Writer, name string, data []byte) error {

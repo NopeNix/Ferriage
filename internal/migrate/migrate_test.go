@@ -25,6 +25,9 @@ type fakePeer struct {
 	stopped  map[string]bool
 	downV    map[string]bool
 	healthy  bool
+	// importManifest, when non-nil, is returned as the import
+	// response body (a manifest with skipped volumes).
+	importManifest *api.SnapshotManifest
 }
 
 func newFakePeer() *fakePeer {
@@ -84,6 +87,10 @@ func (f *fakePeer) handler() http.Handler {
 		body, _ := readAll(r)
 		f.imported[name] = body
 		f.stacks[name] = &api.Stack{Name: name, Origin: "state", Services: []api.Service{}, RunningCount: 0, ContainerCount: 0}
+		if f.importManifest != nil {
+			_ = json.NewEncoder(w).Encode(f.importManifest)
+			return
+		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
 	})
 	mux.HandleFunc("POST /stacks/{name}/deploy", func(w http.ResponseWriter, r *http.Request) {
@@ -428,6 +435,49 @@ func TestStorePersistsAcrossOpen(t *testing.T) {
 	}
 	if !strings.Contains(string(data), `"id":"p1"`) {
 		t.Fatalf("jsonl missing job: %s", data)
+	}
+}
+
+// TestMigrateSurfacesSkippedVolumes: when the target's import
+// manifest reports skipped volumes (mounted but not captured),
+// the snapshot-transfer step detail must name them.
+func TestMigrateSurfacesSkippedVolumes(t *testing.T) {
+	src := newFakePeer()
+	src.stacks["big"] = &api.Stack{Name: "big", Origin: "state", RunningCount: 1, ContainerCount: 1}
+	tgt := newFakePeer()
+	tgt.importManifest = &api.SnapshotManifest{
+		FormatVersion: 1,
+		Stack:         "big",
+		CreatedAt:     "2026-11-24T00:00:00Z",
+		Files:         []string{"stack/compose.yaml"},
+		SkippedVolumes: []api.SkippedVolumeDesc{
+			{Name: "bigdata", Reason: "volume name is not archive-safe"},
+		},
+	}
+	o, store := testOrchestrator(t, src, tgt)
+	srcURL := sourceBase(t, o)
+	job := Job{
+		ID:         "t-skip",
+		Actor:      "dev",
+		Source:     srcURL,
+		Target:     "self",
+		Settings:   DefaultSettings(),
+		StackNames: []string{srcURL + "\x00big"},
+		Status:     StatusQueued,
+	}
+	_ = o.Run(context.Background(), job)
+	got, _ := store.Get("t-skip")
+	if got.Status != StatusDone {
+		t.Fatalf("status = %s (%+v)", got.Status, got.Results)
+	}
+	found := false
+	for _, s := range got.Results[0].Steps {
+		if s.Name == "snapshot-transfer" && strings.Contains(s.Detail, "bigdata") && strings.Contains(s.Detail, "archive-safe") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("snapshot-transfer detail missing skipped volume: %+v", got.Results[0].Steps)
 	}
 }
 

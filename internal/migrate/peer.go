@@ -5,8 +5,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/NopeNix/Ferriage/internal/api"
@@ -93,9 +96,31 @@ const (
 	// LongTimeout bounds deploy-like calls (health gate up
 	// to 120s + margin, same budget as the ADR 0022 proxy).
 	LongTimeout = 150 * time.Second
+	// TransferTimeout is the idle-progress watchdog for
+	// snapshot export/import: no bytes flowing for this long
+	// kills the transfer. A 3GB volume export legitimately
+	// takes minutes (capture phase emits no bytes at all
+	// until the first tar entry), so there is NO total
+	// timeout here (2026-11-24 live test: the old 150s total
+	// budget killed the `big` transfer).
+	TransferTimeout = 150 * time.Second
 	// ShortTimeout bounds metadata calls.
 	ShortTimeout = 30 * time.Second
 )
+
+// streaming transport for snapshot transfers: the header
+// timeout is generous because Export captures volumes
+// before emitting the first byte (a 3GB volume takes
+// minutes); after that, throughput is unbounded.
+func transferTransport() *http.Transport {
+	return &http.Transport{
+		ResponseHeaderTimeout: 10 * time.Minute,
+		IdleConnTimeout:       90 * time.Second,
+		DialContext:           (&net.Dialer{Timeout: 30 * time.Second}).DialContext,
+		TLSHandshakeTimeout:   30 * time.Second,
+		ExpectContinueTimeout: 30 * time.Second,
+	}
+}
 
 // MergeSyncedDir reports whether the peer's snapshot import
 // merges into an existing synced state dir (ADR 0025, the
@@ -183,44 +208,117 @@ func (c *PeerClient) Compose(ctx context.Context, name string) (string, int, err
 // Export streams one stack's snapshot (POST .../export).
 // The caller owns the response body; on non-200 the body is
 // already drained and errBody text returned.
+//
+// The transfer has no total timeout: a multi-GB volume
+// legitimately takes minutes. Instead an idle-progress
+// watchdog (TransferTimeout) kills the call when no bytes
+// flow for that long — a wedged peer dies, a slow peer
+// that keeps flowing does not (2026-11-24: the 150s total
+// budget killed the 3GB `big` transfer).
 func (c *PeerClient) Export(ctx context.Context, name string) (io.ReadCloser, error) {
-	callCtx, cancel := context.WithTimeout(ctx, LongTimeout)
-	req, err := http.NewRequestWithContext(callCtx, http.MethodPost, c.url("/stacks/"+name+"/export"), nil)
+	ctx, w := newTransferWatchdog(ctx, TransferTimeout)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.url("/stacks/"+name+"/export"), nil)
 	if err != nil {
-		cancel()
+		w.stop()
 		return nil, err
 	}
 	if c.Actor != "" {
 		req.Header.Set("X-Ferriage-Actor", c.Actor)
 	}
-	transport := http.DefaultTransport
-	if c.Client != nil && c.Client.Transport != nil {
-		transport = c.Client.Transport
-	}
-	client := &http.Client{Transport: transport, Timeout: LongTimeout}
+	client := &http.Client{Transport: transferTransport()}
 	resp, err := client.Do(req)
 	if err != nil {
-		cancel()
+		w.stop()
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
 		defer func() { _ = resp.Body.Close() }()
 		data, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-		cancel()
+		w.stop()
 		return nil, &peerError{Status: resp.StatusCode, Msg: errBody(data)}
 	}
-	return &cancelBody{ReadCloser: resp.Body, cancel: cancel}, nil
+	return &progressBody{ReadCloser: resp.Body, w: w}, nil
 }
 
-type cancelBody struct {
+// transferWatchdog tracks progress on a transfer stream.
+// A goroutine cancels the call's context when no bytes
+// flow for timeout — this fires even while a Read is
+// blocked (checking on Read return alone cannot).
+type transferWatchdog struct {
+	last    atomic.Int64 // UnixNano of last progress
+	timeout time.Duration
+	cancel  context.CancelFunc
+	done    chan struct{}
+	once    sync.Once
+}
+
+func newTransferWatchdog(ctx context.Context, timeout time.Duration) (context.Context, *transferWatchdog) {
+	ctx, cancel := context.WithCancel(ctx)
+	w := &transferWatchdog{timeout: timeout, cancel: cancel, done: make(chan struct{})}
+	w.last.Store(time.Now().UnixNano())
+	// Tick interval scales with the timeout (prod 150s → 5s
+	// ticks; tests use ms timeouts).
+	tick := 5 * time.Second
+	if timeout < 10*time.Second {
+		tick = timeout / 4
+	}
+	go func() {
+		t := time.NewTicker(tick)
+		defer t.Stop()
+		for {
+			select {
+			case <-w.done:
+				return
+			case <-t.C:
+				if time.Since(time.Unix(0, w.last.Load())) > w.timeout {
+					w.cancel()
+					return
+				}
+			}
+		}
+	}()
+	return ctx, w
+}
+
+func (w *transferWatchdog) touch() { w.last.Store(time.Now().UnixNano()) }
+
+func (w *transferWatchdog) stop() { w.once.Do(func() { close(w.done); w.cancel() }) }
+
+// progressBody wraps a transfer response body, touching
+// the watchdog on every successful read.
+type progressBody struct {
 	io.ReadCloser
-	cancel context.CancelFunc
+	w *transferWatchdog
 }
 
-func (b *cancelBody) Close() error {
+func (b *progressBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if n > 0 {
+		b.w.touch()
+	}
+	return n, err
+}
+
+func (b *progressBody) Close() error {
 	err := b.ReadCloser.Close()
-	b.cancel()
+	b.w.stop()
 	return err
+}
+
+// progressReader is the upload-side twin of progressBody:
+// it wraps the request body of an import so a source peer
+// that stops streaming kills the import instead of hanging.
+type progressReader struct {
+	io.Reader
+	w *transferWatchdog
+}
+
+func (b *progressReader) Read(p []byte) (int, error) {
+	n, err := b.Reader.Read(p)
+	if n > 0 {
+		b.w.touch()
+	}
+	return n, err
 }
 
 // Import posts a snapshot stream (POST .../import). A 409
@@ -234,17 +332,49 @@ func (e *conflictError) Error() string { return e.msg }
 // includeVolumes is encoded by the orchestrator, which
 // strips volume entries before calling.
 func (c *PeerClient) Import(ctx context.Context, name string, r io.Reader) error {
-	status, data, err := c.do(ctx, http.MethodPost, "/stacks/"+name+"/import", r, LongTimeout)
+	_, err := c.ImportManifest(ctx, name, r)
+	return err
+}
+
+// ImportManifest is Import plus the decoded manifest (nil on
+// older peers that answer an empty body). Like Export it has
+// no total timeout: the request body (a multi-GB archive)
+// is uploaded while the target restores it — the watchdog
+// is the transfer transport's idle timeouts, and a stalled
+// upload fails there.
+func (c *PeerClient) ImportManifest(ctx context.Context, name string, r io.Reader) (*api.SnapshotManifest, error) {
+	ctx, w := newTransferWatchdog(ctx, TransferTimeout)
+	defer w.stop()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.url("/stacks/"+name+"/import"),
+		&progressReader{Reader: r, w: w})
 	if err != nil {
-		return err
+		return nil, err
 	}
+	if c.Actor != "" {
+		req.Header.Set("X-Ferriage-Actor", c.Actor)
+	}
+	client := &http.Client{Transport: transferTransport()}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
+	if err != nil {
+		return nil, err
+	}
+	status := resp.StatusCode
 	if status == http.StatusOK {
-		return nil
+		var m api.SnapshotManifest
+		if len(data) > 0 && json.Unmarshal(data, &m) == nil {
+			return &m, nil
+		}
+		return nil, nil
 	}
 	if status == http.StatusConflict {
-		return &conflictError{msg: errBody(data)}
+		return nil, &conflictError{msg: errBody(data)}
 	}
-	return &peerError{Status: status, Msg: errBody(data)}
+	return nil, &peerError{Status: status, Msg: errBody(data)}
 }
 
 // Deploy runs the health-gated deploy (POST .../deploy).

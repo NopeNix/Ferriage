@@ -45,6 +45,47 @@ func (d *dockerBackend) VolumeRemove(ctx context.Context, volumeID string, force
 	return d.cli.VolumeRemove(ctx, volumeID, force)
 }
 
+// ListStackVolumes returns the daemon volume names mounted into
+// the stack's containers. This is the discovery path for bare
+// `docker volume create` volumes: they carry no compose project
+// label, so VolumeList can never see them — only the containers
+// that mount them know they belong to the stack (2026-11-24).
+func (d *dockerBackend) ListStackVolumes(ctx context.Context, stack string) ([]string, error) {
+	containers, err := d.cli.ContainerList(ctx, container.ListOptions{All: true})
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	seen := map[string]bool{}
+	// Pass 1: summaries carry labels, so project membership is
+	// free. Pass 2: inspect only the stack's containers to
+	// read their mounts.
+	var ids []string
+	for _, c := range containers {
+		if c.Labels["com.docker.compose.project"] != stack {
+			continue
+		}
+		ids = append(ids, c.ID)
+	}
+	for _, id := range ids {
+		details, err := d.cli.ContainerInspect(ctx, id)
+		if err != nil {
+			continue // container vanished mid-scan; mounts are best-effort
+		}
+		for _, m := range details.Mounts {
+			if m.Type != "volume" || m.Name == "" {
+				continue
+			}
+			if seen[m.Name] {
+				continue
+			}
+			seen[m.Name] = true
+			out = append(out, m.Name)
+		}
+	}
+	return out, nil
+}
+
 // VolumeCopyOut copies the contents of the volume's mountpoint to w
 // as a tar archive of volume-relative paths, via the daemon's
 // CopyFromContainer API (a throwaway container with the volume

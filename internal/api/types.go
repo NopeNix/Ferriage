@@ -146,15 +146,23 @@ type VolumeDesc struct {
 	Name string `json:"name"`
 }
 
+// SkippedVolumeDesc records a volume mounted into the stack
+// that snapshot export did NOT capture.
+type SkippedVolumeDesc struct {
+	Name   string `json:"name"`
+	Reason string `json:"reason"`
+}
+
 // SnapshotManifest is the manifest.json embedded in (and returned
 // by) snapshot export/import (ADR 0002).
 type SnapshotManifest struct {
-	FormatVersion int          `json:"format_version"`
-	Stack         string       `json:"stack"`
-	CreatedAt     string       `json:"created_at"`
-	CreatedBy     string       `json:"created_by,omitempty"`
-	Files         []string     `json:"files"`
-	Volumes       []VolumeDesc `json:"volumes,omitempty"`
+	FormatVersion  int                 `json:"format_version"`
+	Stack          string              `json:"stack"`
+	CreatedAt      string              `json:"created_at"`
+	CreatedBy      string              `json:"created_by,omitempty"`
+	Files          []string            `json:"files"`
+	Volumes        []VolumeDesc        `json:"volumes,omitempty"`
+	SkippedVolumes []SkippedVolumeDesc `json:"skipped_volumes,omitempty"`
 }
 
 // ErrorResponse is the uniform error body.

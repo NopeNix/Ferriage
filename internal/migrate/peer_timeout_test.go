@@ -53,3 +53,68 @@ func TestDeployUnhealthySurfacesGateDetail(t *testing.T) {
 		t.Fatalf("detail = %q, want the gate detail", detail)
 	}
 }
+
+// TestTransferWatchdogFiresOnStall: the idle-progress
+// watchdog must cancel a stalled transfer (2026-11-24:
+// transfers have no total timeout, so the watchdog is the
+// only killer of a wedged peer).
+func TestTransferWatchdogFiresOnStall(t *testing.T) {
+	ctx, w := newTransferWatchdog(context.Background(), 20*time.Millisecond)
+	defer w.stop()
+	// One byte flows, then nothing: the goroutine cancels.
+	pr := &progressReader{Reader: &stalledReader{chunks: []string{"x"}}, w: w}
+	n, err := pr.Read(make([]byte, 8))
+	if err != nil || n != 1 {
+		t.Fatalf("first read = %d, %v; want 1, nil", n, err)
+	}
+	select {
+	case <-ctx.Done():
+	case <-time.After(2 * time.Second):
+		t.Fatal("watchdog did not cancel a stalled transfer")
+	}
+}
+
+// TestTransferWatchdogAllowsSlowFlow: a slow-but-flowing
+// transfer must NOT be cancelled (the 3GB `big` case —
+// minutes of throughput, no total budget).
+func TestTransferWatchdogAllowsSlowFlow(t *testing.T) {
+	ctx, w := newTransferWatchdog(context.Background(), 60*time.Millisecond)
+	defer w.stop()
+	// Trickle: a byte every 20ms for ~200ms — never idle
+	// for 60ms, so the watchdog must stay quiet.
+	pr := &progressReader{Reader: &trickleReader{interval: 20 * time.Millisecond}, w: w}
+	buf := make([]byte, 8)
+	for i := 0; i < 10; i++ {
+		if _, err := pr.Read(buf); err != nil {
+			t.Fatalf("read %d: %v", i, err)
+		}
+	}
+	select {
+	case <-ctx.Done():
+		t.Fatal("watchdog fired on a slowly-flowing transfer")
+	default:
+	}
+}
+
+type stalledReader struct {
+	chunks []string
+	i      int
+}
+
+func (s *stalledReader) Read(p []byte) (int, error) {
+	if s.i < len(s.chunks) {
+		n := copy(p, s.chunks[s.i])
+		s.i++
+		return n, nil
+	}
+	return 0, nil
+}
+
+type trickleReader struct {
+	interval time.Duration
+}
+
+func (r *trickleReader) Read(p []byte) (int, error) {
+	time.Sleep(r.interval)
+	return copy(p, "x"), nil
+}

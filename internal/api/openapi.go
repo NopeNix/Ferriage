@@ -1192,6 +1192,14 @@ const Document = `{
           "name": { "type": "string" }
         }
       },
+      "SkippedVolumeDesc": {
+        "type": "object",
+        "required": ["name", "reason"],
+        "properties": {
+          "name": { "type": "string" },
+          "reason": { "type": "string" }
+        }
+      },
       "SnapshotManifest": {
         "type": "object",
         "required": ["format_version", "stack", "created_at", "files"],
@@ -1201,7 +1209,8 @@ const Document = `{
           "created_at": { "type": "string", "format": "date-time" },
           "created_by": { "type": "string" },
           "files": { "type": "array", "items": { "type": "string" } },
-          "volumes": { "type": "array", "items": { "$ref": "#/components/schemas/VolumeDesc" } }
+          "volumes": { "type": "array", "items": { "$ref": "#/components/schemas/VolumeDesc" } },
+          "skipped_volumes": { "type": "array", "items": { "$ref": "#/components/schemas/SkippedVolumeDesc" } }
         }
       },
       "LogLine": {

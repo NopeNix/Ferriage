@@ -21,6 +21,13 @@ import (
 type fakeBackend struct {
 	volumes map[string]string // name -> mountpoint
 	labels  map[string]string
+	// mounts are the volumes mounted into the stack's containers
+	// (ListStackVolumes); nil = stack has no containers.
+	mounts map[string][]string
+}
+
+func (f *fakeBackend) ListStackVolumes(ctx context.Context, stack string) ([]string, error) {
+	return f.mounts[stack], nil
 }
 
 func (f *fakeBackend) VolumeList(ctx context.Context, opts volume.ListOptions) (volume.ListResponse, error) {

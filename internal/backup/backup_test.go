@@ -23,6 +23,11 @@ import (
 // internal/snapshot's test fake).
 type fakeBackend struct {
 	volumes map[string]string
+	mounts  map[string][]string
+}
+
+func (f *fakeBackend) ListStackVolumes(ctx context.Context, stack string) ([]string, error) {
+	return f.mounts[stack], nil
 }
 
 func (f *fakeBackend) VolumeList(ctx context.Context, opts volume.ListOptions) (volume.ListResponse, error) {

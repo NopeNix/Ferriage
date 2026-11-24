@@ -83,6 +83,11 @@ export interface VolumeDesc {
   name: string;
 }
 
+export interface SkippedVolumeDesc {
+  name: string;
+  reason: string;
+}
+
 export interface SnapshotManifest {
   format_version: number;
   stack: string;
@@ -90,6 +95,7 @@ export interface SnapshotManifest {
   created_by?: string;
   files: string[];
   volumes?: VolumeDesc[];
+  skipped_volumes?: SkippedVolumeDesc[];
 }
 
 export interface SyncEntry {

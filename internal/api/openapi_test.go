@@ -61,6 +61,7 @@ func TestSchemasMatchGoStructs(t *testing.T) {
 		{"DeploySvc", reflect.TypeOf(DeploySvc{})},
 		{"DeployResult", reflect.TypeOf(DeployResponse{})},
 		{"VolumeDesc", reflect.TypeOf(VolumeDesc{})},
+		{"SkippedVolumeDesc", reflect.TypeOf(SkippedVolumeDesc{})},
 		{"SnapshotManifest", reflect.TypeOf(SnapshotManifest{})},
 		{"LogLine", reflect.TypeOf(LogLine{})},
 		{"Logs", reflect.TypeOf(LogsResponse{})},

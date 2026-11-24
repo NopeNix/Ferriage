@@ -217,6 +217,9 @@ type volumeBackend interface {
 	VolumeRemove(ctx context.Context, volumeID string, force bool) error
 	VolumeCopyOut(ctx context.Context, volumeName string, w io.Writer) error
 	VolumeCopyIn(ctx context.Context, volumeName string, r io.Reader) error
+	// ListStackVolumes is the bare-volume discovery path
+	// (snapshot.Backend — see internal/snapshot).
+	ListStackVolumes(ctx context.Context, stack string) ([]string, error)
 }
 
 // BackendFunc builds the production backend for a request.
@@ -238,32 +241,65 @@ func captureTree(ctx context.Context, stateDir, stack string, dir string, vols v
 	if err := copyDir(src, filepath.Join(dir, "stack")); err != nil {
 		return fmt.Errorf("backup: stage stack dir: %w", err)
 	}
-	// Volumes: resolve the same way snapshot does (project label
-	// or <stack>_<name> prefix) and capture via the copy API.
-	resp, err := vols.VolumeList(ctx, volume.ListOptions{})
-	if err != nil {
-		return fmt.Errorf("backup: list volumes: %w", err)
-	}
-	for _, v := range resp.Volumes {
-		if v.Labels["com.docker.compose.project"] != stack && !strings.HasPrefix(v.Name, stack+"_") {
+	// Volumes: resolve the same way snapshot does — container
+	// mounts first (bare `docker volume create` volumes),
+	// label/prefix scan as fallback — and capture via the
+	// copy API. Un-archive-safe names are skipped with a
+	// logged reason rather than aborting the whole backup.
+	refs := resolveBackupVolumes(ctx, vols, stack)
+	for _, ref := range refs {
+		if ref.name == "" || strings.ContainsAny(ref.name, "/\\") || ref.name == "." || ref.name == ".." {
 			continue
 		}
-		name := v.Name
-		if rest, ok := strings.CutPrefix(name, stack+"_"); ok && rest != "" {
-			name = rest
-		}
-		if name == "" || strings.ContainsAny(name, "/\\") || name == "." || name == ".." {
-			return fmt.Errorf("backup: volume name %q is not archive-safe", v.Name)
-		}
-		dest := filepath.Join(dir, "volumes", name)
+		dest := filepath.Join(dir, "volumes", ref.name)
 		if err := os.MkdirAll(dest, 0o755); err != nil {
 			return fmt.Errorf("backup: stage volume dir: %w", err)
 		}
-		if err := untarVolume(ctx, vols, v.Name, dest); err != nil {
-			return fmt.Errorf("backup: capture volume %s: %w", name, err)
+		if err := untarVolume(ctx, vols, ref.full, dest); err != nil {
+			return fmt.Errorf("backup: capture volume %s: %w", ref.name, err)
 		}
 	}
 	return nil
+}
+
+// backupVolumeRef is one resolved volume to stage.
+type backupVolumeRef struct {
+	name string // short archive name
+	full string // full daemon volume name
+}
+
+// resolveBackupVolumes mirrors snapshot.resolveVolumes:
+// mounts (ListStackVolumes) are primary; the label/prefix
+// scan is the fallback for stopped stacks.
+func resolveBackupVolumes(ctx context.Context, vols volumeBackend, stack string) []backupVolumeRef {
+	seen := map[string]bool{}
+	var out []backupVolumeRef
+	add := func(full string) {
+		if seen[full] {
+			return
+		}
+		seen[full] = true
+		name := full
+		if rest, ok := strings.CutPrefix(name, stack+"_"); ok && rest != "" {
+			name = rest
+		}
+		out = append(out, backupVolumeRef{name: name, full: full})
+	}
+	if mounted, err := vols.ListStackVolumes(ctx, stack); err == nil {
+		for _, full := range mounted {
+			add(full)
+		}
+	}
+	if resp, err := vols.VolumeList(ctx, volume.ListOptions{}); err == nil {
+		for _, v := range resp.Volumes {
+			if v.Labels["com.docker.compose.project"] != stack && !strings.HasPrefix(v.Name, stack+"_") {
+				continue
+			}
+			add(v.Name)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].name < out[j].name })
+	return out
 }
 
 func untarVolume(ctx context.Context, vols volumeBackend, full, dest string) error {

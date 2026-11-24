@@ -122,9 +122,10 @@ func (h *Handler) importSnapshot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer done()
-	// Snapshots are operator-sized; cap the body rather than
-	// buffering unbounded input.
-	r.Body = http.MaxBytesReader(w, r.Body, 1<<31)
+	// Restore streams (no whole-archive buffer), but the
+	// body still gets a generous cap so a hostile peer can't
+	// stream forever: 64GiB is far above any operator stack.
+	r.Body = http.MaxBytesReader(w, r.Body, 64<<30)
 	m, err := Restore(r.Context(), r.Body, h.StateDir, name, backend)
 	if err != nil {
 		writeErr(w, statusFor(err), err.Error())
@@ -166,12 +167,17 @@ func toManifest(m *Manifest) api.SnapshotManifest {
 	for _, v := range m.Volumes {
 		vols = append(vols, api.VolumeDesc{Name: v.Name})
 	}
+	var skipped []api.SkippedVolumeDesc
+	for _, v := range m.SkippedVolumes {
+		skipped = append(skipped, api.SkippedVolumeDesc{Name: v.Name, Reason: v.Reason})
+	}
 	return api.SnapshotManifest{
-		FormatVersion: m.FormatVersion,
-		Stack:         m.Stack,
-		CreatedAt:     m.CreatedAt.Format("2006-01-02T15:04:05Z07:00"),
-		CreatedBy:     m.CreatedBy,
-		Files:         m.Files,
-		Volumes:       vols,
+		FormatVersion:  m.FormatVersion,
+		Stack:          m.Stack,
+		CreatedAt:      m.CreatedAt.Format("2006-01-02T15:04:05Z07:00"),
+		CreatedBy:      m.CreatedBy,
+		Files:          m.Files,
+		Volumes:        vols,
+		SkippedVolumes: skipped,
 	}
 }

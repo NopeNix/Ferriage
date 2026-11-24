@@ -31,17 +31,28 @@ const manifestName = "manifest.json"
 
 // Manifest is the archive's manifest.json entry.
 type Manifest struct {
-	FormatVersion int       `json:"format_version"`
-	Stack         string    `json:"stack"`
-	CreatedAt     time.Time `json:"created_at"`
-	CreatedBy     string    `json:"created_by,omitempty"`
-	Files         []string  `json:"files"`
-	Volumes       []Voldesc `json:"volumes,omitempty"`
+	FormatVersion  int              `json:"format_version"`
+	Stack          string           `json:"stack"`
+	CreatedAt      time.Time        `json:"created_at"`
+	CreatedBy      string           `json:"created_by,omitempty"`
+	Files          []string         `json:"files"`
+	Volumes        []Voldesc        `json:"volumes,omitempty"`
+	SkippedVolumes []SkippedVoldesc `json:"skipped_volumes,omitempty"`
 }
 
 // Voldesc describes one captured volume.
 type Voldesc struct {
 	Name string `json:"name"`
+}
+
+// SkippedVoldesc records a volume mounted into the stack that
+// export did NOT capture (e.g. a bare `docker volume create`
+// volume with no compose project label and no <stack>_ prefix).
+// It is never silently dropped: the operator sees it in the
+// manifest and in the migrate step detail.
+type SkippedVoldesc struct {
+	Name   string `json:"name"`
+	Reason string `json:"reason"`
 }
 
 // Error is a snapshot failure (HTTP-mapped by the handler).
@@ -68,6 +79,13 @@ type Backend interface {
 	// not a helper shelling out to tar.
 	VolumeCopyOut(ctx context.Context, volumeName string, w io.Writer) error
 	VolumeCopyIn(ctx context.Context, volumeName string, r io.Reader) error
+	// ListStackVolumes returns the daemon volume names mounted into
+	// the stack's containers (bare `docker volume create` volumes
+	// included) — the discovery path for volumes that carry no
+	// compose project label. Names are full daemon volume names.
+	// It may return nil without error when the stack has no
+	// containers or the daemon does not support it.
+	ListStackVolumes(ctx context.Context, stack string) ([]string, error)
 }
 
 // volumeRef is the resolved export source of one named volume.
@@ -76,35 +94,62 @@ type volumeRef struct {
 	full string // full daemon volume name (<project>_<name>)
 }
 
-// resolveVolumes lists every named volume belonging to the stack:
-// accepted when either the compose project label matches or the name
-// carries the compose `<project>_<name>` prefix (restore-created
-// volumes have the prefix but no labels). A stack with no volumes
-// yields an empty list.
-func resolveVolumes(ctx context.Context, c Backend, stack string) ([]volumeRef, error) {
+// resolveVolumes lists every named volume belonging to the stack.
+//
+// Primary discovery is the stack's containers' mounts (ListStackVolumes):
+// a bare `docker volume create bigdata` mounted into a service has no
+// compose label and no <stack>_ prefix, so VolumeList alone can never
+// see it — that was the 2026-11-24 silent-drop incident. The
+// label/prefix scan is kept as a fallback for stopped stacks whose
+// containers are gone. Anything mounted but still not captured is
+// returned in skipped with a reason, never dropped silently.
+func resolveVolumes(ctx context.Context, c Backend, stack string) (out []volumeRef, skipped []SkippedVoldesc, err error) {
+	seen := map[string]bool{}
+	add := func(full string) {
+		if seen[full] {
+			return
+		}
+		seen[full] = true
+		name := full
+		if rest, ok := strings.CutPrefix(name, stack+"_"); ok && rest != "" {
+			name = rest
+		}
+		out = append(out, volumeRef{name: name, full: full})
+	}
+	// Primary: container mounts.
+	mounted, mErr := c.ListStackVolumes(ctx, stack)
+	if mErr != nil {
+		return nil, nil, fmt.Errorf("snapshot: list stack volumes: %w", mErr)
+	}
+	for _, full := range mounted {
+		add(full)
+	}
+	// Fallback: label/prefix scan (stopped stack, no containers).
 	resp, err := c.VolumeList(ctx, volume.ListOptions{})
 	if err != nil {
-		return nil, fmt.Errorf("snapshot: list volumes: %w", err)
+		return nil, nil, fmt.Errorf("snapshot: list volumes: %w", err)
 	}
-	var out []volumeRef
 	for _, v := range resp.Volumes {
 		if v.Labels["com.docker.compose.project"] != stack &&
 			!strings.HasPrefix(v.Name, stack+"_") {
 			continue
 		}
-		name := v.Name
-		// Compose names volumes <project>_<name>; the archive
-		// stores them by their short name.
-		if rest, ok := strings.CutPrefix(name, stack+"_"); ok && rest != "" {
-			name = rest
-		}
-		if name == "" || strings.ContainsAny(name, "/\\") || name == "." || name == ".." {
-			return nil, fmt.Errorf("snapshot: volume name %q is not archive-safe", v.Name)
-		}
-		out = append(out, volumeRef{name: name, full: v.Name})
+		add(v.Name)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].name < out[j].name })
-	return out, nil
+	// Validate names; anything we cannot archive safely is
+	// recorded as skipped instead of captured (never dropped
+	// silently).
+	var kept []volumeRef
+	for _, r := range out {
+		if r.name == "" || strings.ContainsAny(r.name, "/\\") || r.name == "." || r.name == ".." {
+			skipped = append(skipped, SkippedVoldesc{Name: r.full, Reason: "volume name is not archive-safe"})
+			continue
+		}
+		kept = append(kept, r)
+	}
+	sort.Slice(kept, func(i, j int) bool { return kept[i].name < kept[j].name })
+	sort.Slice(skipped, func(i, j int) bool { return skipped[i].Name < skipped[j].Name })
+	return kept, skipped, nil
 }
 
 // walkFiles lists regular files under dir, as slash paths relative to
@@ -179,7 +224,7 @@ func Export(ctx context.Context, w io.Writer, stateDir, stack, peerID string, vo
 	if st, err := os.Stat(stackDir); err != nil || !st.IsDir() {
 		return notFound("stack not found")
 	}
-	volRefs, err := resolveVolumes(ctx, vols, stack)
+	volRefs, skipped, err := resolveVolumes(ctx, vols, stack)
 	if err != nil {
 		return err
 	}
@@ -239,12 +284,13 @@ func Export(ctx context.Context, w io.Writer, stateDir, stack, peerID string, vo
 		desc = append(desc, Voldesc{Name: v.name})
 	}
 	manifest := Manifest{
-		FormatVersion: FormatVersion,
-		Stack:         stack,
-		CreatedAt:     time.Now().UTC(),
-		CreatedBy:     peerID,
-		Files:         names,
-		Volumes:       desc,
+		FormatVersion:  FormatVersion,
+		Stack:          stack,
+		CreatedAt:      time.Now().UTC(),
+		CreatedBy:      peerID,
+		Files:          names,
+		Volumes:        desc,
+		SkippedVolumes: skipped,
 	}
 	mb, err := json.Marshal(manifest)
 	if err != nil {
@@ -439,14 +485,15 @@ func Restore(ctx context.Context, r io.Reader, stateDir, stack string, vols Back
 	}
 	defer func() { _ = os.RemoveAll(tmpDir) }()
 
-	raw, err := io.ReadAll(io.LimitReader(r, 1<<31))
-	if err != nil {
-		return nil, badRequest("unreadable snapshot")
-	}
-	gz, err := gzip.NewReader(bytes.NewReader(raw))
+	// Stream the gzip directly: buffering the whole archive
+	// (old code) capped transfers at 2GiB and OOM'd on
+	// multi-GB volumes (2026-11-24: 3.2GB `big` archive
+	// failed at the volume entry).
+	gz, err := gzip.NewReader(r)
 	if err != nil {
 		return nil, badRequest("not a gzip snapshot")
 	}
+	defer func() { _ = gz.Close() }()
 	tw := tar.NewReader(gz)
 
 	var manifest *Manifest
