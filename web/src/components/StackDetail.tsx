@@ -2,6 +2,7 @@ import { useState } from "react";
 import { ArrowLeft, Download, Play, Rocket, Square, Upload, X } from "lucide-react";
 import { api } from "../api/client";
 import type { DeployResult, Stack } from "../api/types";
+import { AdoptDialog } from "./AdoptDialog";
 import { ComposeEditor } from "./ComposeEditor";
 import { ServicesTable } from "./ServicesTable";
 import { StatsPanel } from "./StatsPanel";
@@ -34,10 +35,12 @@ export function StackDetail({ stack, onBack, onChanged, host, peerUrl, fill }: S
   const [result, setResult] = useState<DeployResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [file, setFile] = useState<File | null>(null);
+  const [adoptOpen, setAdoptOpen] = useState(false);
   // Label-adopted stacks have no Ferriage state dir: the peer
   // answers file-backed actions with 409. Compose now reads
   // the labelled file (ADR 0022, read-only); Deploy/Export
-  // still gate until an import gives the stack a state dir.
+  // still gate until the stack is adopted into Ferriage
+  // state (ADR 0032) or a snapshot is imported.
   const adopted = stack.origin === "adopted";
   const remote = Boolean(peerUrl);
 
@@ -96,8 +99,9 @@ export function StackDetail({ stack, onBack, onChanged, host, peerUrl, fill }: S
           {stack.working_dir && <CardDescription className="truncate">working dir: {stack.working_dir}</CardDescription>}
           {adopted && (
             <CardDescription data-testid="adopted-note">
-              Adopted only — running under Docker labels, no Ferriage state dir. Deploy/export need an import first
-              (Import snapshot below). Compose is read-only from its label; logs, stats, and exec still work.
+              External stack — running under Docker labels, no Ferriage state dir. Import it into Ferriage to manage
+              it here (the original checkout stays untouched); or restore a Ferriage snapshot below. Compose is
+              read-only from its label; logs, stats, and exec still work.
             </CardDescription>
           )}
         </CardHeader>
@@ -141,6 +145,17 @@ export function StackDetail({ stack, onBack, onChanged, host, peerUrl, fill }: S
             >
               Import
             </Button>
+            {adopted && (
+              <Button
+                size="sm"
+                disabled={action !== null}
+                data-testid="adopt-btn"
+                onClick={() => setAdoptOpen(true)}
+                title="Copy this external stack into Ferriage state (checkout untouched)"
+              >
+                Import into Ferriage
+              </Button>
+            )}
             {remote && (
               <span className="text-xs text-muted-foreground">
                 Actions run on {host ?? peerUrl} via the mesh proxy.
@@ -199,6 +214,13 @@ export function StackDetail({ stack, onBack, onChanged, host, peerUrl, fill }: S
             </p>
           )}
         </CardContent>
+        <AdoptDialog
+          stack={stack.name}
+          peer={peerUrl}
+          open={adoptOpen}
+          onOpenChange={setAdoptOpen}
+          onAdopted={onChanged}
+        />
       </Card>
     </div>
   );

@@ -14,6 +14,8 @@
 // ferriage [--peer URL] [--json] remove <stack> [--volumes]
 // ferriage [--peer URL] export <stack> [-o file.tar.gz]
 // ferriage [--peer URL] import <stack> <file.tar.gz>
+// ferriage [--peer URL] [--json] adopt-plan <stack>   # inventory an external stack (ADR 0032)
+// ferriage [--peer URL] [--json] adopt <stack>       # promote it into Ferriage state
 // ferriage [--peer URL] [--json] logs <stack> <service> [--tail N]
 // ferriage [--peer URL] [--json] stats <stack>
 // ferriage [--peer URL] [--json] exec <stack> <service> -- <cmd...>
@@ -69,6 +71,8 @@ Usage:
   ferriage [--peer URL] [--json] remove <stack> [--volumes]
   ferriage [--peer URL] export <stack> [-o file.tar.gz]
   ferriage [--peer URL] import <stack> <file.tar.gz>
+  ferriage [--peer URL] [--json] adopt-plan <stack>
+  ferriage [--peer URL] [--json] adopt <stack>
   ferriage [--peer URL] [--json] logs <stack> <service> [--tail N]
   ferriage [--peer URL] [--json] stats <stack>
   ferriage [--peer URL] [--json] exec <stack> <service> -- <cmd...>
@@ -270,6 +274,41 @@ func run(args []string, stdout, stderr io.Writer) error {
 			return writeJSON(stdout, &resp)
 		}
 		_, _ = fmt.Fprintf(stdout, "imported %s (%d files, %d volumes)\n", resp.Stack, len(resp.Files), len(resp.Volumes))
+		return nil
+	case "adopt-plan":
+		if len(argv) < 1 {
+			return usageErr("adopt-plan needs a stack name")
+		}
+		var resp api.AdoptPlan
+		if err := c.get("/stacks/"+url.PathEscape(argv[0])+"/adopt-plan", &resp); err != nil {
+			return err
+		}
+		if opts.json {
+			return writeJSON(stdout, &resp)
+		}
+		_, _ = fmt.Fprintf(stdout, "%s: %d file(s), render_ok=%v\n", resp.Stack, len(resp.Files), resp.RenderOK)
+		for _, f := range resp.Files {
+			_, _ = fmt.Fprintf(stdout, "  %s %s\n", f.Action, f.Path)
+		}
+		for _, w := range resp.Warnings {
+			_, _ = fmt.Fprintf(stdout, "  warn: %s\n", w)
+		}
+		return nil
+	case "adopt":
+		if len(argv) < 1 {
+			return usageErr("adopt needs a stack name")
+		}
+		var resp api.AdoptStateResponse
+		if err := c.postJSON("/stacks/"+url.PathEscape(argv[0])+"/adopt-state", nil, &resp); err != nil {
+			return err
+		}
+		if opts.json {
+			return writeJSON(stdout, &resp)
+		}
+		_, _ = fmt.Fprintf(stdout, "adopted %s (%d files)\n", resp.Stack, len(resp.Files))
+		for _, w := range resp.Warnings {
+			_, _ = fmt.Fprintf(stdout, "  warn: %s\n", w)
+		}
 		return nil
 	case "logs":
 		if len(argv) < 2 {

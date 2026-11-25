@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/NopeNix/Ferriage/internal/adoptstate"
 	"github.com/NopeNix/Ferriage/internal/api"
 	"github.com/NopeNix/Ferriage/internal/audit"
 	"github.com/NopeNix/Ferriage/internal/backup"
@@ -114,6 +115,7 @@ func main() {
 	mux.Handle("/stacks", stacks.NewHandlerFor(stateDir))
 	mux.Handle("/", sync.NewHandlerWithPeersAndTracker(store, idn.ID(), peerCfg.Get, syncTracker))
 	snapshot.RegisterWith(mux, stateDir, idn.ID(), bus)
+	adoptstate.RegisterWith(mux, stateDir, bus)
 	// Notifications (ADR 0007, option A): Shoutrrr URLs from
 	// FERRIAGE_NOTIFY_URLS only; a nil/disabled notifier is a
 	// no-op, so handlers stay unconditional.

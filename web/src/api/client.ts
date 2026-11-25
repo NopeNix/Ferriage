@@ -1,4 +1,4 @@
-import type { Audit, BackupList, BackupResult, ComposeFile, DeployResult, Error as ApiError, ExecResult, Logs, MigrateAccepted, Migration, MigrationList, MigrationSettings, MigrationSummaryList, NotifyStatus, NotifyTest, OnboardResponse, Peer, PeerConfig, PeerMesh, PeerMeshStacks, PeerStats, RemoveResponse, ServiceAction, ServiceDetails, SnapshotManifest, Stacks, Stats, UpdateList, UpdatePolicyResponse, UpdateRun, UpdateStatus } from "./types";
+import type { AdoptPlan, AdoptStateResponse, Audit, BackupList, BackupResult, ComposeFile, DeployResult, Error as ApiError, ExecResult, Logs, MigrateAccepted, Migration, MigrationList, MigrationSettings, MigrationSummaryList, NotifyStatus, NotifyTest, OnboardResponse, Peer, PeerConfig, PeerMesh, PeerMeshStacks, PeerStats, RemoveResponse, ServiceAction, ServiceDetails, SnapshotManifest, Stacks, Stats, UpdateList, UpdatePolicyResponse, UpdateRun, UpdateStatus } from "./types";
 
 // The UI talks to the BFF at /api/*, which proxies to the peer.
 // The peer API is typed by the OpenAPI contract served at
@@ -296,6 +296,12 @@ export const api = {
     }
     return await res.blob();
   },
+  // Adopt into state (ADR 0032): inventory then promote an
+  // external stack. Plan is dry-run; state copies the files.
+  adoptPlan: (name: string, peer?: string) =>
+    request<AdoptPlan>("GET", stackPath(name, peer, "/adopt-plan")),
+  adoptState: (name: string, peer?: string) =>
+    request<AdoptStateResponse>("POST", stackPath(name, peer, "/adopt-state")),
   importStack: async (name: string, archive: Blob, peer?: string): Promise<SnapshotManifest> => {
     const session = await getSession();
     if (!session) throw new Error(`/stacks/${name}/import: 401 Unauthorized`);

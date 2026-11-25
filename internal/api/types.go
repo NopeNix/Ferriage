@@ -779,3 +779,42 @@ type MigrationSummaryStack struct {
 type MigrationSummaryListResponse struct {
 	Migrations []MigrationSummary `json:"migrations"`
 }
+
+// AdoptPlanFile is one file in an adopt inventory (ADR 0032).
+type AdoptPlanFile struct {
+	Path   string `json:"path"`
+	Bytes  int64  `json:"bytes,omitempty"`
+	Action string `json:"action"`
+	Reason string `json:"reason,omitempty"`
+}
+
+// AdoptPlanBind is one bind mount found in the rendered model.
+type AdoptPlanBind struct {
+	Service  string `json:"service"`
+	Source   string `json:"source"`
+	Portable bool   `json:"portable"`
+	Reason   string `json:"reason,omitempty"`
+}
+
+// AdoptPlan is the dry-run inventory for promoting an adopted
+// stack into Ferriage state (ADR 0032). Nothing is copied.
+type AdoptPlan struct {
+	Stack        string          `json:"stack"`
+	WorkingDir   string          `json:"working_dir,omitempty"`
+	ComposeFile  string          `json:"compose_file"`
+	Files        []AdoptPlanFile `json:"files"`
+	EnvFiles     []string        `json:"env_files,omitempty"`
+	SecretFiles  []string        `json:"secret_files,omitempty"`
+	BindMounts   []AdoptPlanBind `json:"bind_mounts,omitempty"`
+	NamedVolumes []string        `json:"named_volumes,omitempty"`
+	Warnings     []string        `json:"warnings,omitempty"`
+	RenderOK     bool            `json:"render_ok"`
+	RenderError  string          `json:"render_error,omitempty"`
+}
+
+// AdoptStateResponse is the body of POST /stacks/{name}/adopt-state.
+type AdoptStateResponse struct {
+	Stack    string   `json:"stack"`
+	Files    []string `json:"files"`
+	Warnings []string `json:"warnings,omitempty"`
+}

@@ -108,5 +108,5 @@ func (d *Dir) Origin(name string) string {
 // on an adopted stack. One wording across every handler so the UI
 // and CLI can match on it.
 func ErrAdopted(name string) string {
-	return "stack \"" + name + "\" is adopted only (no Ferriage state dir) — import it first (POST /stacks/{name}/import)"
+	return "stack \"" + name + "\" is adopted only (no Ferriage state dir) — adopt it into Ferriage first (POST /stacks/{name}/adopt-state) or import a snapshot (POST /stacks/{name}/import)"
 }

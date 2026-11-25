@@ -128,6 +128,39 @@ var tools = []tool{
 		},
 	},
 	{
+		Name:        "adopt_plan",
+		Description: "Dry-run inventory for promoting an external (label-adopted) stack into Ferriage state (ADR 0032): files, env files, bind mounts, named volumes, warnings. Copies nothing.",
+		ReadOnly:    true,
+		Properties: map[string]any{
+			"stack": map[string]any{"type": "string", "description": "Stack name"},
+		},
+		Required: []string{"stack"},
+		build: func(args map[string]any) (string, string, []byte, error) {
+			stack := stringArg(args, "stack")
+			if stack == "" {
+				return "", "", nil, fmt.Errorf("adopt_plan requires argument \"stack\"")
+			}
+			return "GET", "/stacks/" + url.PathEscape(stack) + "/adopt-plan", nil, nil
+		},
+	},
+	{
+		Name:        "adopt_stack",
+		Description: "Promote an external (label-adopted) stack into Ferriage state (ADR 0032): copies its checkout files into stacks/<name>/ so it becomes fully manageable. The original checkout, containers, and volumes are untouched.",
+		ReadOnly:    false,
+		Destructive: true,
+		Properties: map[string]any{
+			"stack": map[string]any{"type": "string", "description": "Stack name"},
+		},
+		Required: []string{"stack"},
+		build: func(args map[string]any) (string, string, []byte, error) {
+			stack := stringArg(args, "stack")
+			if stack == "" {
+				return "", "", nil, fmt.Errorf("adopt_stack requires argument \"stack\"")
+			}
+			return "POST", "/stacks/" + url.PathEscape(stack) + "/adopt-state", nil, nil
+		},
+	},
+	{
 		Name:        "get_logs",
 		Description: "Tail one container's logs (non-follow, bounded). Returns lines with timestamps and streams.",
 		ReadOnly:    true,

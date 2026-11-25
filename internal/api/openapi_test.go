@@ -107,6 +107,10 @@ func TestSchemasMatchGoStructs(t *testing.T) {
 		{"MigrationStack", reflect.TypeOf(MigrationStack{})},
 		{"Migration", reflect.TypeOf(Migration{})},
 		{"MigrationList", reflect.TypeOf(MigrationListResponse{})},
+		{"AdoptPlanFile", reflect.TypeOf(AdoptPlanFile{})},
+		{"AdoptPlanBind", reflect.TypeOf(AdoptPlanBind{})},
+		{"AdoptPlan", reflect.TypeOf(AdoptPlan{})},
+		{"AdoptStateResponse", reflect.TypeOf(AdoptStateResponse{})},
 	}
 	for _, tc := range cases {
 		s, ok := schemas[tc.name]

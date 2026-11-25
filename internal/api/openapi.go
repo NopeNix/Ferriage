@@ -24,6 +24,8 @@
 //	WS   /stacks/{name}/services/{svc}/console  live exec console (internal/console)
 //	POST /stacks/{name}/export       snapshot out (internal/snapshot)
 //	POST /stacks/{name}/import       snapshot in (internal/snapshot)
+//	GET  /stacks/{name}/adopt-plan     adopt inventory for an external stack (internal/adoptstate, ADR 0032)
+//	POST /stacks/{name}/adopt-state    promote an external stack into Ferriage state (internal/adoptstate, ADR 0032)
 //	POST /hosts/onboard              SSH onboarding (internal/onboard, ADR 0006)
 //	POST /hosts/remove               SSH host removal + mesh unlink (internal/onboard, ADR 0016)
 //	GET  /notify, POST /notify/test  redacted Shoutrrr status/test (internal/notify, ADR 0007)
@@ -474,6 +476,38 @@ const Document = `{
           },
           "400": { "$ref": "#/components/responses/BadRequest" },
           "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      }
+    },
+    "/stacks/{name}/adopt-plan": {
+      "get": {
+        "operationId": "adoptPlan",
+        "summary": "Dry-run inventory for promoting an adopted stack into Ferriage state (ADR 0032)",
+        "parameters": [{ "$ref": "#/components/parameters/StackName" }],
+        "responses": {
+          "200": {
+            "description": "Adopt inventory",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/AdoptPlan" } } }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" }
+        }
+      }
+    },
+    "/stacks/{name}/adopt-state": {
+      "post": {
+        "operationId": "adoptState",
+        "summary": "Promote an adopted stack into Ferriage state: copy its checkout files into stacks/<name>/ (ADR 0032)",
+        "parameters": [{ "$ref": "#/components/parameters/StackName" }],
+        "responses": {
+          "200": {
+            "description": "Adopted",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/AdoptStateResponse" } } }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" }
         }
       }
     },
@@ -1263,6 +1297,52 @@ const Document = `{
         "properties": {
           "name": { "type": "string" },
           "reason": { "type": "string" }
+        }
+      },
+      "AdoptPlanFile": {
+        "type": "object",
+        "required": ["path", "action"],
+        "properties": {
+          "path": { "type": "string" },
+          "bytes": { "type": "integer" },
+          "action": { "type": "string" },
+          "reason": { "type": "string" }
+        }
+      },
+      "AdoptPlanBind": {
+        "type": "object",
+        "required": ["service", "source", "portable"],
+        "properties": {
+          "service": { "type": "string" },
+          "source": { "type": "string" },
+          "portable": { "type": "boolean" },
+          "reason": { "type": "string" }
+        }
+      },
+      "AdoptPlan": {
+        "type": "object",
+        "required": ["stack", "compose_file", "files", "render_ok"],
+        "properties": {
+          "stack": { "type": "string" },
+          "working_dir": { "type": "string" },
+          "compose_file": { "type": "string" },
+          "files": { "type": "array", "items": { "$ref": "#/components/schemas/AdoptPlanFile" } },
+          "env_files": { "type": "array", "items": { "type": "string" } },
+          "secret_files": { "type": "array", "items": { "type": "string" } },
+          "bind_mounts": { "type": "array", "items": { "$ref": "#/components/schemas/AdoptPlanBind" } },
+          "named_volumes": { "type": "array", "items": { "type": "string" } },
+          "warnings": { "type": "array", "items": { "type": "string" } },
+          "render_ok": { "type": "boolean" },
+          "render_error": { "type": "string" }
+        }
+      },
+      "AdoptStateResponse": {
+        "type": "object",
+        "required": ["stack", "files"],
+        "properties": {
+          "stack": { "type": "string" },
+          "files": { "type": "array", "items": { "type": "string" } },
+          "warnings": { "type": "array", "items": { "type": "string" } }
         }
       },
       "SnapshotManifest": {

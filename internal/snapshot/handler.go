@@ -89,7 +89,7 @@ func (h *Handler) export(w http.ResponseWriter, r *http.Request) {
 	// ghosts (Export has no daemon access of its own).
 	if h.isAdopted(r.Context(), name) {
 		if missing, _ := ExportMissingDir(h.StateDir, name); missing {
-			writeErr(w, http.StatusConflict, "stack \""+name+"\" is adopted only (no Ferriage state dir) — import it first (POST /stacks/{name}/import)")
+			writeErr(w, http.StatusConflict, "stack \""+name+"\" is adopted only (no Ferriage state dir) — adopt it into Ferriage first (POST /stacks/{name}/adopt-state) or import a snapshot (POST /stacks/{name}/import)")
 			return
 		}
 	}
