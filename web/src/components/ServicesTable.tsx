@@ -58,6 +58,7 @@ export function ServicesTable({
   peer,
   onChanged,
   onUpdate,
+  containerCount,
 }: {
   stack: string;
   peer?: string;
@@ -66,6 +67,11 @@ export function ServicesTable({
   // recreate + health gate, ADR 0024); the row's
   // update icon triggers it.
   onUpdate?: () => void;
+  // Stack row's container count (ADR 0030): a disk-known
+  // stack with 0 containers is stopped — the backend
+  // truthfully answers [], and the UI must say so
+  // instead of a bare empty table.
+  containerCount?: number;
 }) {
   const [services, setServices] = useState<ServiceDetail[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -127,7 +133,13 @@ export function ServicesTable({
     return <p data-testid="services-loading" className="text-sm text-muted-foreground">Loading services…</p>;
   }
   if (services.length === 0) {
-    return <p data-testid="services-empty" className="text-sm text-muted-foreground">No services in this stack.</p>;
+    return containerCount === 0 ? (
+      <p data-testid="services-empty" className="text-sm text-muted-foreground">
+        No containers — the stack is stopped. Start it above to bring it up.
+      </p>
+    ) : (
+      <p data-testid="services-empty" className="text-sm text-muted-foreground">No services in this stack.</p>
+    );
   }
 
   return (

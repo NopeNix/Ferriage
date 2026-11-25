@@ -163,9 +163,10 @@ export function StackDetail({ stack, onBack, onChanged, host, peerUrl, fill }: S
                 stack={stack.name}
                 peer={peerUrl}
                 onChanged={onChanged}
+                containerCount={stack.container_count}
                 onUpdate={() => void run("deploy", () => api.deploy(stack.name, peerUrl))}
               />
-              <StatsPanel stack={stack.name} peer={peerUrl} />
+              <StatsPanel stack={stack.name} peer={peerUrl} containerCount={stack.container_count} />
             </TabsContent>
             <TabsContent value="compose" data-testid="tab-content-compose" className={fill ? "mt-0 flex min-h-0 flex-1 flex-col overflow-hidden" : undefined}>
               <ComposeEditor stack={stack.name} peer={peerUrl} onSaved={onChanged} fill={fill} />

@@ -111,4 +111,11 @@ describe("ServicesTable", () => {
     await waitFor(() => expect(screen.getByTestId("services-error")).toBeInTheDocument());
     expect(screen.getByTestId("services-error")).toHaveTextContent("404");
   });
+
+  it("stopped stack renders stopped wording, not a bare empty table", async () => {
+    mockFetch(() => ({ ok: true, status: 200, json: async () => ({ services: [] }) }));
+    render(<ServicesTable stack="web" onChanged={() => {}} containerCount={0} />);
+    await waitFor(() => expect(screen.getByTestId("services-empty")).toBeInTheDocument());
+    expect(screen.getByTestId("services-empty")).toHaveTextContent("No containers — the stack is stopped");
+  });
 });

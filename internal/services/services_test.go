@@ -5,6 +5,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -159,5 +161,49 @@ func TestListerErrorIs502(t *testing.T) {
 	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/stacks/demo/services", nil))
 	if rec.Code != http.StatusBadGateway {
 		t.Fatalf("lister error: %d", rec.Code)
+	}
+}
+
+// TestKnownStoppedStackIsEmptyNot404: a disk-known stack
+// with no daemon containers lists [] (ADR 0030); inspect
+// and per-service actions still 404 on the service, and
+// a true ghost still 404s on the stack.
+func TestKnownStoppedStackIsEmptyNot404(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "down"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "down", "compose.yaml"), []byte("services: {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h := &Handler{
+		Lister:    func(context.Context) ([]adopt.Stack, error) { return nil, nil },
+		NewClient: func() (Client, error) { return &fakeClient{}, nil },
+		StateDir:  root,
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /stacks/{name}/services", h.serveList)
+	mux.HandleFunc("GET /stacks/{name}/services/{svc}/inspect", h.serveInspect)
+	mux.HandleFunc("POST /stacks/{name}/services/{svc}/start", h.serveAction("start"))
+
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/stacks/down/services", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"services":[]`) {
+		t.Fatalf("known stopped list: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/stacks/down/services/app/inspect", nil))
+	if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), `service \"app\" not found`) {
+		t.Fatalf("inspect on stopped: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("POST", "/stacks/down/services/app/start", nil))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("action on stopped: %d", rec.Code)
+	}
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/stacks/ghost/services", nil))
+	if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), `stack \"ghost\" not found`) {
+		t.Fatalf("ghost: %d %s", rec.Code, rec.Body.String())
 	}
 }

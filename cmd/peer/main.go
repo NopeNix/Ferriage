@@ -123,12 +123,12 @@ func main() {
 		log.Printf("ferriage notify: %d channel(s) enabled (FERRIAGE_NOTIFY_URLS)", notifier.Channels())
 	}
 	deploy.RegisterWithPeer(mux, stateDir, idn.ID(), notifier, bus)
-	logs.Register(mux)
-	stats.Register(mux)
-	exec.Register(mux)
-	services.RegisterWith(mux, bus)
+	logs.RegisterWithStateDir(mux, stateDir)
+	stats.RegisterWithStateDir(mux, stateDir)
+	exec.RegisterWithStateDir(mux, stateDir)
+	services.RegisterWithStateDir(mux, stateDir, bus)
 	compose.RegisterWith(mux, stateDir, bus)
-	console.Register(mux)
+	console.RegisterWithStateDir(mux, stateDir)
 	onboardHandler := &onboard.Handler{StateDir: stateDir, SelfURL: selfURL, Notifier: notifier, Bus: bus, Config: peerCfg}
 	onboardHandler.RegisterHandler(mux)
 	peerconfig.RegisterWith(mux, peerCfg, bus)

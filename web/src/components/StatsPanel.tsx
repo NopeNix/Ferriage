@@ -9,11 +9,17 @@ const fmtBytes = (n: number): string => {
   return `${(n / (1024 * 1024)).toFixed(1)} MiB`;
 };
 
-export function StatsPanel({ stack, peer }: { stack: string; peer?: string }) {
+export function StatsPanel({ stack, peer, containerCount }: { stack: string; peer?: string; containerCount?: number }) {
+  // A stopped stack (containerCount === 0, ADR 0030) has
+  // no containers to sample: the backend truthfully
+  // answers [], so render the stopped message once and
+  // stop polling instead of "Collecting stats…".
+  const stopped = containerCount === 0;
   const [stats, setStats] = useState<ContainerStats[]>([]);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    if (stopped) return;
     let cancelled = false;
     const load = async () => {
       try {
@@ -32,8 +38,15 @@ export function StatsPanel({ stack, peer }: { stack: string; peer?: string }) {
       cancelled = true;
       clearInterval(id);
     };
-  }, [stack, peer]);
+  }, [stack, peer, stopped]);
 
+  if (stopped) {
+    return (
+      <p data-testid="stats-stopped" className="text-sm text-muted-foreground">
+        No stats — the stack is stopped.
+      </p>
+    );
+  }
   if (error && stats.length === 0) {
     return (
       <p data-testid="stats-error" className="text-sm text-destructive">

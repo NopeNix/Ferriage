@@ -50,3 +50,30 @@ func TestEnsureStackAndList(t *testing.T) {
 		t.Errorf("StackPath = %q", got)
 	}
 }
+
+func TestIsKnownStack(t *testing.T) {
+	root := t.TempDir()
+	mk := func(name string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Join(root, name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, name, "compose.yaml"), []byte("services: {}\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mk("web")
+	mk(".ferriage")
+	mk(".restore-123")
+	if err := os.MkdirAll(filepath.Join(root, "empty"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]bool{"web": true, "empty": false, "ghost": false, ".ferriage": false, ".restore-123": false} {
+		if got := IsKnownStack(root, name); got != want {
+			t.Errorf("IsKnownStack(%q) = %v, want %v", name, got, want)
+		}
+	}
+	if IsKnownStack("", "web") {
+		t.Errorf("empty stateDir must be unknown")
+	}
+}

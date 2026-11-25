@@ -20,6 +20,7 @@ import (
 	"github.com/NopeNix/Ferriage/internal/adopt"
 	"github.com/NopeNix/Ferriage/internal/api"
 	"github.com/NopeNix/Ferriage/internal/events"
+	"github.com/NopeNix/Ferriage/internal/state"
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/volume"
 )
@@ -39,6 +40,10 @@ type Client interface {
 type Handler struct {
 	Lister    func(context.Context) ([]adopt.Stack, error)
 	NewClient func() (Client, error)
+	// StateDir is the peer's stacks dir: a stack known
+	// from disk (ADR 0030) but with no daemon containers
+	// is a known stack with no services, not a 404.
+	StateDir string
 	// Events publishes a stacks-topic invalidation after a
 	// successful lifecycle action (ADR 0013); nil = off.
 	Bus interface{ Publish(events.Topic) }
@@ -51,6 +56,12 @@ func Register(mux *http.ServeMux) {
 
 // RegisterWith wires the service routes with an event bus.
 func RegisterWith(mux *http.ServeMux, bus interface{ Publish(events.Topic) }) {
+	RegisterWithStateDir(mux, "", bus)
+}
+
+// RegisterWithStateDir wires the service routes with the
+// peer's state dir (ADR 0030 known-stack knowledge).
+func RegisterWithStateDir(mux *http.ServeMux, stateDir string, bus interface{ Publish(events.Topic) }) {
 	h := &Handler{
 		Lister: func(ctx context.Context) ([]adopt.Stack, error) {
 			c, err := adopt.NewClient()
@@ -61,6 +72,7 @@ func RegisterWith(mux *http.ServeMux, bus interface{ Publish(events.Topic) }) {
 			return adopt.List(ctx, c)
 		},
 		NewClient: func() (Client, error) { return adopt.NewClient() },
+		StateDir:  stateDir,
 		Bus:       bus,
 	}
 	mux.HandleFunc("GET /stacks/{name}/services", h.serveList)
@@ -80,6 +92,12 @@ func (h *Handler) stackServices(ctx context.Context, stackName string) ([]adopt.
 		if s.Name == stackName {
 			return s.Services, true, nil
 		}
+	}
+	// ADR 0030: a disk-known stack with no containers is
+	// found with zero services — list/inspect callers then
+	// answer their honest empty/404-service, not 404-stack.
+	if state.IsKnownStack(h.StateDir, stackName) {
+		return []adopt.Service{}, true, nil
 	}
 	return nil, false, nil
 }

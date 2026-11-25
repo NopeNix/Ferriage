@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 )
 
 // Dir is the stacks directory. Its subdirectory names are the stack names;
@@ -48,6 +49,31 @@ func (d *Dir) List() ([]string, error) {
 // StackPath returns the path of the named stack's directory.
 func (d *Dir) StackPath(name string) string {
 	return filepath.Join(d.Root, name)
+}
+
+// IsInfraDir reports whether a state-dir entry is peer
+// infrastructure, never a stack: dot-prefixed dirs such
+// as .ferriage (identity, ledger, markers) and .restore-*
+// temp dirs left by a torn restore (ADR 0030).
+func IsInfraDir(name string) bool {
+	return strings.HasPrefix(name, ".")
+}
+
+// IsKnownStack is the single definition of "Ferriage
+// knows this stack from disk" (ADR 0030): a state-dir
+// entry named name that is not infra and holds
+// compose.yaml. Every handler that must know whether a
+// stack exists without a daemon container — GET /stacks
+// merge, services, stats, logs/exec/console resolve —
+// asks this, so the definition cannot drift between them.
+func IsKnownStack(stateDir, name string) bool {
+	if stateDir == "" || IsInfraDir(name) {
+		return false
+	}
+	if _, err := os.Stat(filepath.Join(stateDir, name, "compose.yaml")); err != nil {
+		return false
+	}
+	return true
 }
 
 // EnsureStack creates the named stack's directory if it does not exist.

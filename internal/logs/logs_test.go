@@ -6,6 +6,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -127,5 +129,26 @@ func TestHandlerBadTailAndNotFound(t *testing.T) {
 	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/stacks/s/services/app/logs", nil))
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"message":"hi"`) {
 		t.Fatalf("ok case: status %d body %s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestResolveKnownStoppedWording: a disk-known stack with
+// no containers resolves to "stopped", not "not found".
+func TestResolveKnownStoppedWording(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "web"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "web", "compose.yaml"), []byte("services: {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	list := func(context.Context) ([]adopt.Stack, error) { return nil, nil }
+	_, err := resolveKnown(context.Background(), list, root, "web", "app")
+	if err == nil || !strings.Contains(err.Error(), "is stopped") {
+		t.Fatalf("known stopped err = %v, want stopped wording", err)
+	}
+	_, err = resolveKnown(context.Background(), list, root, "ghost", "app")
+	if err == nil || !strings.Contains(err.Error(), `service "app" not found`) {
+		t.Fatalf("ghost err = %v, want service-not-found", err)
 	}
 }

@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"path/filepath"
 	"sort"
-	"strings"
 
 	"github.com/NopeNix/Ferriage/internal/adopt"
 	"github.com/NopeNix/Ferriage/internal/api"
@@ -108,7 +107,7 @@ func mergeStateDirs(daemon []adopt.Stack, stateDir string) []api.Stack {
 		if d, err := state.New(stateDir); err == nil {
 			if names, err := d.List(); err == nil {
 				for _, name := range names {
-					if isInfraDir(name) || d.Origin(name) != state.OriginState {
+					if !state.IsKnownStack(stateDir, name) {
 						continue
 					}
 					onDisk[name] = true
@@ -152,10 +151,6 @@ func mergeStateDirs(daemon []adopt.Stack, stateDir string) []api.Stack {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
-}
-
-func isInfraDir(name string) bool {
-	return strings.HasPrefix(name, ".")
 }
 
 func writeError(w http.ResponseWriter, err error) {

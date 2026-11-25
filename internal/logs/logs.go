@@ -18,6 +18,7 @@ import (
 
 	"github.com/NopeNix/Ferriage/internal/adopt"
 	"github.com/NopeNix/Ferriage/internal/api"
+	"github.com/NopeNix/Ferriage/internal/state"
 	"github.com/containerd/errdefs"
 	"github.com/docker/docker/api/types/container"
 )
@@ -138,8 +139,12 @@ func Tail(ctx context.Context, c Client, id string, opts Opts) ([]Line, bool, er
 	return got, false, nil
 }
 
-// resolve picks a container ID for a stack+service via adoption.
-func resolve(ctx context.Context, list func(context.Context) ([]adopt.Stack, error), stackName, svc string) (string, error) {
+// resolveKnown picks a container ID for a stack+service
+// via adoption. ADR 0030: a disk-known stack with no
+// containers stops the "not found" wording at the stack
+// level — there is no container to resolve, so the
+// service cannot be reached.
+func resolveKnown(ctx context.Context, list func(context.Context) ([]adopt.Stack, error), stateDir, stackName, svc string) (string, error) {
 	stacks, err := list(ctx)
 	if err != nil {
 		return "", err
@@ -154,6 +159,9 @@ func resolve(ctx context.Context, list func(context.Context) ([]adopt.Stack, err
 			}
 		}
 	}
+	if state.IsKnownStack(stateDir, stackName) {
+		return "", fmt.Errorf("stack %q is stopped (no containers)", stackName)
+	}
 	return "", fmt.Errorf("service %q not found in stack %q", svc, stackName)
 }
 
@@ -161,10 +169,17 @@ func resolve(ctx context.Context, list func(context.Context) ([]adopt.Stack, err
 type Handler struct {
 	Lister    func(context.Context) ([]adopt.Stack, error)
 	NewClient func() (Client, error)
+	StateDir  string
 }
 
 // Register wires the logs route onto the peer mux.
 func Register(mux *http.ServeMux) {
+	RegisterWithStateDir(mux, "")
+}
+
+// RegisterWithStateDir wires the logs route with the
+// peer's state dir (ADR 0030 known-stack knowledge).
+func RegisterWithStateDir(mux *http.ServeMux, stateDir string) {
 	h := &Handler{
 		Lister: func(ctx context.Context) ([]adopt.Stack, error) {
 			c, err := adopt.NewClient()
@@ -175,6 +190,7 @@ func Register(mux *http.ServeMux) {
 			return adopt.List(ctx, c)
 		},
 		NewClient: func() (Client, error) { return adopt.NewClient() },
+		StateDir:  stateDir,
 	}
 	mux.HandleFunc("GET /stacks/{name}/services/{svc}/logs", h.serve)
 }
@@ -194,7 +210,7 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		tail = n
 	}
-	id, err := resolve(r.Context(), h.Lister, name, svc)
+	id, err := resolveKnown(r.Context(), h.Lister, h.StateDir, name, svc)
 	if err != nil {
 		writeErr(w, http.StatusNotFound, err.Error())
 		return

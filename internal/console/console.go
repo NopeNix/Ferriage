@@ -22,6 +22,7 @@ import (
 	"sync"
 
 	"github.com/NopeNix/Ferriage/internal/adopt"
+	"github.com/NopeNix/Ferriage/internal/state"
 	"github.com/containerd/errdefs"
 	"github.com/docker/docker/api/types"
 	"github.com/docker/docker/api/types/container"
@@ -48,10 +49,17 @@ type Handler struct {
 	Lister    func(context.Context) ([]adopt.Stack, error)
 	NewClient func() (Client, error)
 	Done      chan struct{}
+	StateDir  string
 }
 
 // Register wires the console route onto the peer mux.
 func Register(mux *http.ServeMux) {
+	RegisterWithStateDir(mux, "")
+}
+
+// RegisterWithStateDir wires the console route with the
+// peer's state dir (ADR 0030 known-stack knowledge).
+func RegisterWithStateDir(mux *http.ServeMux, stateDir string) {
 	h := &Handler{
 		Done: make(chan struct{}),
 		Lister: func(ctx context.Context) ([]adopt.Stack, error) {
@@ -63,6 +71,7 @@ func Register(mux *http.ServeMux) {
 			return adopt.List(ctx, c)
 		},
 		NewClient: func() (Client, error) { return adopt.NewClient() },
+		StateDir:  stateDir,
 	}
 	mux.HandleFunc("GET /stacks/{name}/services/{svc}/console", h.serve)
 }
@@ -100,7 +109,7 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	id, err := resolve(r.Context(), h.Lister, name, svc)
+	id, err := resolveKnown(r.Context(), h.Lister, h.StateDir, name, svc)
 	if err != nil {
 		_ = writeFrame(brw, 0x1, []byte(errorFrame(err.Error())))
 		_ = conn.Close()
@@ -241,7 +250,9 @@ func validName(s string) bool {
 	return true
 }
 
-func resolve(ctx context.Context, list func(context.Context) ([]adopt.Stack, error), stackName, svc string) (string, error) {
+// resolveKnown picks a container ID for a stack+service
+// via adoption (ADR 0030).
+func resolveKnown(ctx context.Context, list func(context.Context) ([]adopt.Stack, error), stateDir, stackName, svc string) (string, error) {
 	stacks, err := list(ctx)
 	if err != nil {
 		return "", err
@@ -255,6 +266,9 @@ func resolve(ctx context.Context, list func(context.Context) ([]adopt.Stack, err
 				return sv.Container, nil
 			}
 		}
+	}
+	if state.IsKnownStack(stateDir, stackName) {
+		return "", fmt.Errorf("stack %q is stopped (no containers)", stackName)
 	}
 	return "", fmt.Errorf("service %q not found in stack %q", svc, stackName)
 }

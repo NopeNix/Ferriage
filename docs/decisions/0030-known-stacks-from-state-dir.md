@@ -38,6 +38,24 @@ Live proof: dev/DinD peers held `big`, `migtest`,
 - `deleteLocalState` clears the stack's
   `stacks.json` entry (the old code removed only
   `stacks.json.tmp` and leaked the marker).
+- **AMENDED session 068**: "known stack" is one
+  shared definition, `state.IsKnownStack(stateDir,
+  name)` (non-dot dir + `compose.yaml`), asked by
+  every handler instead of ad-hoc daemon scans:
+  - `GET …/services` and `GET …/stats` answer `[]`
+    for a known stack with no containers (was 404 —
+    broke StackDetail for every stopped stack).
+  - `logs`/`exec`/`console` `resolveKnown` answers
+    `stack "X" is stopped (no containers)` for a
+    known stack; a true ghost keeps the
+    service-not-found 404.
+  - Inspect/per-service actions keep 404 on the
+    *service* (correct: no such container).
+  - UI: `ServicesTable`/`StatsPanel` get
+    `containerCount` from the row; 0 renders honest
+    stopped wording and `StatsPanel` stops polling.
+  - Future handlers must ask `IsKnownStack`, never
+    reimplement it.
 
 ## Consequences
 

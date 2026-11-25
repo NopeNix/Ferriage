@@ -12,6 +12,7 @@ import (
 
 	"github.com/NopeNix/Ferriage/internal/adopt"
 	"github.com/NopeNix/Ferriage/internal/api"
+	"github.com/NopeNix/Ferriage/internal/state"
 	"github.com/containerd/errdefs"
 	"github.com/docker/docker/api/types/container"
 )
@@ -111,10 +112,20 @@ func Collect(ctx context.Context, c Client, containers []string) ([]Snapshot, er
 type Handler struct {
 	Lister    func(context.Context) ([]adopt.Stack, error)
 	NewClient func() (Client, error)
+	// StateDir is the peer's stacks dir: a disk-known
+	// stack with no containers answers an empty stats
+	// list, not 404 (ADR 0030).
+	StateDir string
 }
 
 // Register wires the stats route onto the peer mux.
 func Register(mux *http.ServeMux) {
+	RegisterWithStateDir(mux, "")
+}
+
+// RegisterWithStateDir wires the stats route with the
+// peer's state dir (ADR 0030 known-stack knowledge).
+func RegisterWithStateDir(mux *http.ServeMux, stateDir string) {
 	h := &Handler{
 		Lister: func(ctx context.Context) ([]adopt.Stack, error) {
 			c, err := adopt.NewClient()
@@ -125,6 +136,7 @@ func Register(mux *http.ServeMux) {
 			return adopt.List(ctx, c)
 		},
 		NewClient: func() (Client, error) { return adopt.NewClient() },
+		StateDir:  stateDir,
 	}
 	mux.HandleFunc("GET /stacks/{name}/stats", h.serve)
 }
@@ -150,6 +162,11 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request) {
 		for _, sv := range s.Services {
 			containers = append(containers, sv.Container)
 		}
+	}
+	// ADR 0030: disk-known but container-less is found
+	// with zero containers — answer [], not 404.
+	if !found && state.IsKnownStack(h.StateDir, name) {
+		found = true
 	}
 	if !found {
 		writeErr(w, http.StatusNotFound, fmt.Sprintf("stack %q not found", name))

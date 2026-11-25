@@ -6,6 +6,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -95,5 +97,31 @@ func TestHandler404AndOK(t *testing.T) {
 	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/stacks/s/stats", nil))
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"cpu_percent":50`) {
 		t.Fatalf("ok: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestHandlerKnownStoppedStackIsEmptyNot404: a disk-known
+// stack with no daemon containers answers [] (ADR 0030).
+func TestHandlerKnownStoppedStackIsEmptyNot404(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "down"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "down", "compose.yaml"), []byte("services: {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h := &Handler{
+		Lister: func(context.Context) ([]adopt.Stack, error) { return nil, nil },
+		NewClient: func() (Client, error) {
+			return &fakeStatsClient{byID: map[string]container.StatsResponse{}}, nil
+		},
+		StateDir: root,
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /stacks/{name}/stats", h.serve)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/stacks/down/stats", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"stats":[]`) {
+		t.Fatalf("known stopped: %d %s", rec.Code, rec.Body.String())
 	}
 }
