@@ -5,6 +5,22 @@ slug: migrate-verify-preflight
 topics: [migrate, verify, pull, preflight, adr-0031]
 ---
 
+## Close-out (post-commit)
+
+- **All four test peers upgraded** to the 070 binary
+  in the same session (operator ask): `CGO_ENABLED=0`
+  build → `.test-peers-bin/` → `docker restart`
+  P1–P4. All answer `/healthz` ok + `verify_render`
+  in `/openapi.json`; `GET /peer/mesh` shows all
+  four `reachable=true`. (Peers report `commit:
+  unknown` — pre-existing static-binary stamp, not
+  staleness.)
+- Terminal state verified at wrap: working tree
+  clean at commit `d949997`, dev stack healthy
+  (`wip-069` on :18080/:8435), P1–P4 healthy,
+  nothing pushed/tagged/released.
+- Nothing else open from this session.
+
 ## Decision (built, operator-signed 069 spec)
 
 Option B verification preflight shipped (ADR 0031):
