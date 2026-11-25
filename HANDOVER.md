@@ -5,18 +5,20 @@
 > `.openhands/memory/`. Read order: this file → memory index →
 > `AGENTS.md`.
 
-**Updated:** 2026-11-25, session 070 wrap (**ADR 0031
-done — migrate verify preflight**: `verify-render` +
-`verify-pull` on the target after import, both
-default ON; failure fails the stack and blocks
-cleanup; PullImages no longer dead; layer 1 6/0,
-web 166, DinD live proof both fail modes +
-success; dev stack on `wip-069` at :8435)
-**Next session (operator, 2026-11-25):** ROADMAP
-Phase 5.2 #6 (Settings → Defaults). Baselines from
-session 060 still pending sign-off; MigrateDialog
-changed — capture fresh baselines at sign-off.
-Detail: `handover/2026-11-25-070-migrate-verify-preflight.md`.
+**Updated:** 2026-11-25, session 071 wrap (**ADR 0032
+done — adopt into state**: external label-adopted stacks
+promote via `GET adopt-plan` inventory +
+`POST adopt-state` copy; checkout/containers/volumes
+untouched; UI Import-into-Ferriage dialog, CLI+MCP
+twins, mesh proxy; layer 1 6/0, CDP proof; dev stack
+at `08c3f85` on :8435)
+**Next session (operator, 2026-11-25):** test the
+adopt dialog on `ferriage-nbg.sec.nopenix.de` against
+`seed-legacy2` (`/home/user/seed-legacy2/`, nginx :18081,
+external checkout, untouched). Then ROADMAP Phase 5.2
+#6 (Settings → Defaults). Baselines from session 060
+still pending sign-off; MigrateDialog changed.
+Detail: `handover/2026-11-25-071-adopt-into-state.md`.
 **Where the work is:** Phases 0–2 done. Phase 1 (milestone, 1.1–1.6):
 peer+`/healthz`, state dir + adopt by labels, ADR 0001 manifest
 file-sync + identity, ADR 0002 snapshot export/import, health-gated
@@ -367,6 +369,18 @@ Layer 1 6/0; live proof stop→marker→restart-survives→start→clear
 + mesh-proxy stop on test-p4; dev stack + DinD peers redeployed at
 `9fc4a87`/`359bdb6`. PNG diff 2.20% (fix is the delta).
 
+**Session 071 — adopt into state (ADR 0032):** external
+(label-adopted) stacks now promote to Ferriage-managed:
+`/stacks/{name}/adopt-plan` inventories the checkout
+(files, env, binds, volumes, secrets — nothing silently
+dropped) and `adopt-state` copies it verbatim into
+`stacks/<name>/`; containers/volumes/checkout untouched.
+UI dialog + CLI (`adopt-plan`/`adopt`) + MCP twins +
+mesh proxy. Proof: ephemeral peer extlegacy
+(adopt→origin state→deploy healthy) + dev CDP shots
+(tests/proof-071/); dev rebuilt at `08c3f85` (:8435).
+Seeds: `/home/user/seed-legacy{,2}/` external checkouts
+for operator testing. Layer 1 **6/0**.
 - [070 — migrate verify preflight](handover/2026-11-25-070-migrate-verify-preflight.md) — ADR 0031: render+pull preflight on target after import, both default ON, fail blocks cleanup; PullImages live; layer 1 6/0, web 166, DinD proof (bad image + bad YAML + success), dev stack at `wip-069`
 - [065 — stacks stop/remove/start](handover/2026-11-24-065-stack-remove.md) — ADR 0029 `DELETE /stacks/{name}?volumes=` (compose down [-v], tombstones, dir gone); bar Migrate/Start/Stop/Remove with stopped/running + migrating exclusion; layer 1 6/0, web 160, dev stack redeployed; full routine 63/5 all pre-existing on HEAD
 - [062 wrap — P1 playground cleanup](handover/2026-11-24-062-cleanup-p1-playground.md) — P1=data+web 2/2 live, P2–P4 empty (containers+volumes+dirs); compose down is no-op on seeded containers
