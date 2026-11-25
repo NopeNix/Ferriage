@@ -9,8 +9,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/NopeNix/Ferriage/internal/api"
+	"github.com/NopeNix/Ferriage/internal/state"
 )
 
 // fakePeer is a minimal in-memory peer: stacks, compose,
@@ -365,6 +367,39 @@ func TestMigratePreserveStopped(t *testing.T) {
 	}
 	if _, ok := tgt.imported["db"]; !ok {
 		t.Errorf("import missing")
+	}
+	// Local target = reporting peer: the stopped-by marker
+	// must be carried onto the target's peer-local store
+	// (ADR 0030), so the 0/0 row is badged "stopped".
+	if got := state.NewStoppedStore(o.StateDir).StoppedBy("db"); got == "" {
+		t.Errorf("preserve-stopped local target has no stopped_by marker")
+	}
+}
+
+func TestDeleteLocalStateClearsStoppedMarker(t *testing.T) {
+	dir := t.TempDir()
+	stateDir := filepath.Join(dir, "stacks")
+	store, err := Open(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := &Orchestrator{Store: store, StateDir: stateDir, PeerID: "test-peer"}
+	stackDir := filepath.Join(stateDir, "web")
+	if err := os.MkdirAll(stackDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stackDir, "compose.yaml"), []byte("services: {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_ = state.NewStoppedStore(stateDir).SetStopped("web", time.Date(2026, 11, 25, 6, 0, 0, 0, time.UTC))
+	if err := o.deleteLocalState("web"); err != nil {
+		t.Fatalf("deleteLocalState: %v", err)
+	}
+	if _, err := os.Stat(stackDir); !os.IsNotExist(err) {
+		t.Errorf("state dir still exists")
+	}
+	if got := state.NewStoppedStore(stateDir).StoppedBy("web"); got != "" {
+		t.Errorf("stopped marker leaked after state-dir delete: %q (old code removed stacks.json.tmp only)", got)
 	}
 }
 

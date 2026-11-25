@@ -5,6 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"path/filepath"
+	"sort"
+	"strings"
 
 	"github.com/NopeNix/Ferriage/internal/adopt"
 	"github.com/NopeNix/Ferriage/internal/api"
@@ -51,6 +54,17 @@ func (defaultLister) List(ctx context.Context) ([]adopt.Stack, error) {
 }
 
 // NewHandlerWithLister allows tests to inject a fake lister.
+//
+// ADR 0030: the list is the daemon view merged with the
+// on-disk state dirs. A stack whose containers are gone
+// (compose down, never deployed, or restore/import-only
+// after a preserve-stopped migration) has no labels to
+// adopt, but its compose.yaml is the source of truth —
+// served here as a synthetic 0/0 "state" row. Without it
+// a migrated stopped stack is invisible to the UI and
+// undeployable. Daemon errors stay 502 even when the
+// state dirs are readable: the peer has no daemon, so
+// counts/health would be lies.
 func NewHandlerWithLister(l Lister, stateDir string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		stacks, err := l.List(r.Context())
@@ -58,68 +72,90 @@ func NewHandlerWithLister(l Lister, stateDir string) http.Handler {
 			writeError(w, err)
 			return
 		}
-		origins := map[string]string{}
-		var stoppedStore *state.StoppedStore
-		if stateDir != "" {
-			if d, err := state.New(stateDir); err == nil {
-				for _, s := range stacks {
-					origins[s.Name] = d.Origin(s.Name)
-				}
-			}
-			stoppedStore = state.NewStoppedStore(stateDir)
-		}
+		out := mergeStateDirs(stacks, stateDir)
 		w.Header().Set("Content-Type", "application/json")
-		out := make([]api.Stack, 0, len(stacks))
-		for _, s := range stacks {
-			origin := origins[s.Name]
-			if origin == "" {
-				origin = state.OriginAdopted
-			}
-			st := toAPIStack(s, origin)
-			if stoppedStore != nil {
-				st.StoppedBy = stoppedStore.StoppedBy(s.Name)
-			}
-			out = append(out, st)
-		}
 		_ = json.NewEncoder(w).Encode(Response{Stacks: out})
 	})
 }
 
-// LocalStacks lists this peer's adopted stacks through
-// the default Docker-label lister, with origin computed
-// against stateDir (same mapping as GET /stacks). The
-// mesh stacks aggregate (ADR 0021) serves its self row
-// through this so self never needs an HTTP round-trip.
+// LocalStacks lists this peer's stacks through the same
+// merge as GET /stacks (ADR 0030): daemon labels plus
+// on-disk state dirs. Used for the mesh stacks self row
+// (ADR 0021) so self never needs an HTTP round-trip.
 func LocalStacks(stateDir string) func() []api.Stack {
 	return func() []api.Stack {
 		stacks, err := defaultLister{}.List(context.Background())
 		if err != nil {
 			return []api.Stack{}
 		}
-		origins := map[string]string{}
-		var stoppedStore *state.StoppedStore
-		if stateDir != "" {
-			if d, err := state.New(stateDir); err == nil {
-				for _, s := range stacks {
-					origins[s.Name] = d.Origin(s.Name)
+		return mergeStateDirs(stacks, stateDir)
+	}
+}
+
+// mergeStateDirs overlays the daemon list with the
+// state dirs (ADR 0030) and returns the sorted merged
+// list. Peer-infrastructure entries are excluded: any
+// dot-prefixed dir (.ferriage — identity/ledger/stopped
+// markers) and .restore-* temp dirs left by a torn
+// restore. Only dirs holding compose.yaml are state
+// stacks — an empty/missing dir is not a stack.
+func mergeStateDirs(daemon []adopt.Stack, stateDir string) []api.Stack {
+	seen := map[string]bool{}
+	origins := map[string]string{}
+	onDisk := map[string]bool{}
+	var stoppedStore *state.StoppedStore
+	if stateDir != "" {
+		if d, err := state.New(stateDir); err == nil {
+			if names, err := d.List(); err == nil {
+				for _, name := range names {
+					if isInfraDir(name) || d.Origin(name) != state.OriginState {
+						continue
+					}
+					onDisk[name] = true
+					origins[name] = state.OriginState
 				}
 			}
-			stoppedStore = state.NewStoppedStore(stateDir)
-		}
-		out := make([]api.Stack, 0, len(stacks))
-		for _, s := range stacks {
-			origin := origins[s.Name]
-			if origin == "" {
-				origin = state.OriginAdopted
+			for _, s := range daemon {
+				origins[s.Name] = d.Origin(s.Name)
 			}
-			st := toAPIStack(s, origin)
-			if stoppedStore != nil {
-				st.StoppedBy = stoppedStore.StoppedBy(s.Name)
-			}
-			out = append(out, st)
 		}
-		return out
+		stoppedStore = state.NewStoppedStore(stateDir)
 	}
+	out := make([]api.Stack, 0, len(daemon)+len(onDisk))
+	for _, s := range daemon {
+		seen[s.Name] = true
+		origin := origins[s.Name]
+		if origin == "" {
+			origin = state.OriginAdopted
+		}
+		st := toAPIStack(s, origin)
+		if stoppedStore != nil {
+			st.StoppedBy = stoppedStore.StoppedBy(s.Name)
+		}
+		out = append(out, st)
+	}
+	for name := range onDisk {
+		if seen[name] {
+			continue
+		}
+		st := api.Stack{
+			Name:        name,
+			Origin:      state.OriginState,
+			ComposeFile: filepath.Join(stateDir, name, "compose.yaml"),
+			WorkingDir:  filepath.Join(stateDir, name),
+			Services:    []api.Service{},
+		}
+		if stoppedStore != nil {
+			st.StoppedBy = stoppedStore.StoppedBy(name)
+		}
+		out = append(out, st)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+func isInfraDir(name string) bool {
+	return strings.HasPrefix(name, ".")
 }
 
 func writeError(w http.ResponseWriter, err error) {

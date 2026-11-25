@@ -9,8 +9,10 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/NopeNix/Ferriage/internal/adopt"
+	"github.com/NopeNix/Ferriage/internal/state"
 )
 
 func TestReturnsStacks(t *testing.T) {
@@ -76,5 +78,80 @@ func TestOriginMarksAdoptedVsState(t *testing.T) {
 	}
 	if by["labelonly"] != "adopted" {
 		t.Errorf("labelonly origin = %q, want adopted", by["labelonly"])
+	}
+}
+
+// TestStoppedStateDirStackIsListedWithoutContainers (ADR 0030):
+// a stack with compose.yaml but no containers (compose down,
+// never deployed, or import-only after a preserve-stopped
+// migration) must appear as a 0/0 "state" row — otherwise a
+// migrated stopped stack is invisible to the UI.
+func TestStoppedStateDirStackIsListedWithoutContainers(t *testing.T) {
+	stateDir := t.TempDir()
+	for _, name := range []string{"down-stack", "live-stack"} {
+		if err := os.MkdirAll(filepath.Join(stateDir, name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(stateDir, name, "compose.yaml"), []byte("services: {}\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Infra dirs must never surface as stacks.
+	if err := os.MkdirAll(filepath.Join(stateDir, ".ferriage"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(stateDir, ".restore-123"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stateDir, ".restore-123", "compose.yaml"), []byte("services: {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(stateDir, "empty-dir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_ = state.NewStoppedStore(stateDir).SetStopped("down-stack", time.Date(2026, 11, 25, 6, 0, 0, 0, time.UTC))
+	h := NewHandlerWithLister(listerFunc(func(context.Context) ([]adopt.Stack, error) {
+		return []adopt.Stack{{Name: "live-stack", ContainerCount: 2, RunningCount: 2, ComposeFile: "/x/live-stack/compose.yaml", WorkingDir: "/x/live-stack"}}, nil
+	}), stateDir)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/stacks", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d", rec.Code)
+	}
+	var got Response
+	if err := json.NewDecoder(rec.Body).Decode(&got); err != nil {
+		t.Fatal(err)
+	}
+	type row struct {
+		origin           string
+		running, total   int
+		stopped          string
+		services         int
+		compose, workdir string
+	}
+	by := map[string]row{}
+	var names []string
+	for _, s := range got.Stacks {
+		names = append(names, s.Name)
+		by[s.Name] = row{s.Origin, s.RunningCount, s.ContainerCount, s.StoppedBy, len(s.Services), s.ComposeFile, s.WorkingDir}
+	}
+	if len(names) != 2 {
+		t.Fatalf("stacks = %+v, want [down-stack live-stack]", got.Stacks)
+	}
+	if names[0] != "down-stack" { // sorted
+		t.Errorf("names = %v, want sorted", names)
+	}
+	d := by["down-stack"]
+	if d.origin != "state" || d.running != 0 || d.total != 0 || d.services != 0 {
+		t.Errorf("down-stack row = %+v, want state 0/0 no services", d)
+	}
+	if d.stopped != "2026-11-25T06:00:00Z" {
+		t.Errorf("down-stack stopped_by = %q", d.stopped)
+	}
+	if d.compose != filepath.Join(stateDir, "down-stack", "compose.yaml") || d.workdir != filepath.Join(stateDir, "down-stack") {
+		t.Errorf("down-stack paths = %q / %q", d.compose, d.workdir)
+	}
+	if by["live-stack"].running != 2 || by["live-stack"].total != 2 {
+		t.Errorf("live-stack counts = %+v", by["live-stack"])
 	}
 }

@@ -5,18 +5,18 @@
 > `.openhands/memory/`. Read order: this file → memory index →
 > `AGENTS.md`.
 
-**Updated:** 2026-11-24, session 065 wrap (**ADR 0029 —
-stacks stop/remove/start**: selection bar Migrate/Start/
-Stop/Remove with stopped/running + migrating exclusion,
-`DELETE /stacks/{name}?volumes=` + state-dir delete +
-ledger tombstone; layer 1 6/0, web 160, dev stack on
-new binary; nothing pushed)
+**Updated:** 2026-11-25, session 067 (**ADR 0030 — known
+stacks from state dir**: `GET /stacks` merges on-disk
+dirs as synthetic 0/0 state rows, so stopped/down/
+import-only migrated stacks stay visible; preserve-stopped
+local marker + stale-marker fix; layer 1 6/0, DinD
+live-proved; dev redeploy done; nothing pushed)
 **Next session (operator, 2026-11-24):** ROADMAP Phase
 5.2 #6 (Settings → Defaults: per-peer update defaults +
 backup restore UI). Baselines from session 060 still
 pending sign-off; new selection-bar/modal baselines
-not captured yet.
-Detail: `handover/2026-11-24-065-stack-remove.md`.
+not captured yet. Watch: 0/0 synced rows density in UI.
+Detail: `handover/2026-11-25-067-known-stacks-from-state-dir.md`.
 **Where the work is:** Phases 0–2 done. Phase 1 (milestone, 1.1–1.6):
 peer+`/healthz`, state dir + adopt by labels, ADR 0001 manifest
 file-sync + identity, ADR 0002 snapshot export/import, health-gated

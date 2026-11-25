@@ -18,6 +18,7 @@ import (
 
 	"github.com/NopeNix/Ferriage/internal/api"
 	"github.com/NopeNix/Ferriage/internal/identity"
+	"github.com/NopeNix/Ferriage/internal/state"
 	"github.com/NopeNix/Ferriage/internal/sync"
 )
 
@@ -398,6 +399,15 @@ func (o *Orchestrator) runStack(ctx context.Context, job Job, item Item, save fu
 			}
 			healthy, startDetail = h, d
 		} else {
+			// Import only (ADR 0030): carry the stopped-by
+			// marker onto a local target so the 0/0 row is
+			// badged "stopped by Ferriage". Peer-local only —
+			// a remote target's peer sets its own marker via
+			// its /stop path; we cannot write its disk, and
+			// the marker must never sync.
+			if o.isSelf(tgt.Base) {
+				_ = state.NewStoppedStore(o.StateDir).SetStopped(item.Stack, time.Now().UTC())
+			}
 			step("start-target", true, "preserved stopped state (import only)")
 		}
 	}
@@ -522,8 +532,10 @@ func (o *Orchestrator) deleteLocalState(name string) error {
 	if err := os.RemoveAll(dir); err != nil {
 		return fmt.Errorf("delete state dir: %w", err)
 	}
-	// Clear the stopped marker (peer-local, ADR 0024).
-	_ = os.Remove(filepath.Join(o.StateDir, identity.DirName, "stacks.json.tmp"))
+	// Clear this stack's stopped marker (peer-local, ADR 0024).
+	// The old code removed only stacks.json.tmp, leaving the
+	// live entry behind — a stale marker for a gone stack.
+	_ = state.NewStoppedStore(o.StateDir).SetStopped(name, time.Time{})
 	return nil
 }
 
