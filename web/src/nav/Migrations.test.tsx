@@ -29,7 +29,8 @@ const JOB = {
     source_action: "move-stop",
     remove_source_only_if_healthy: true,
     start_mode: "preserve",
-    pull_images: false,
+    pull_images: true,
+    verify_render: true,
     backup_source_first: false,
     notify: true,
   },
@@ -41,6 +42,8 @@ const JOB = {
       steps: [
         { name: "resolve-source", ok: true, detail: "origin=state running=1/1", at: "2026-11-23T10:00:01Z" },
         { name: "snapshot-transfer", ok: true, at: "2026-11-23T10:01:00Z" },
+        { name: "verify-render", ok: true, at: "2026-11-23T10:01:30Z" },
+        { name: "verify-pull", ok: true, at: "2026-11-23T10:01:45Z" },
         { name: "start-target", ok: true, detail: "healthy", at: "2026-11-23T10:02:00Z" },
       ],
     },
@@ -85,6 +88,10 @@ describe("Migrations", () => {
     expect(screen.getByTestId("migration-settings")).toHaveTextContent("move-stop");
     expect(screen.getByTestId("migration-settings")).toHaveTextContent("preserve");
 
+    // Overview shows the verify switches as "yes".
+    expect(screen.getByTestId("migration-settings")).toHaveTextContent("Verify render");
+    expect(screen.getByTestId("migration-settings")).toHaveTextContent("Pull images");
+
     // Radix Tabs in jsdom need a keyboard event to activate
     // (session 031 lesson, same as PeerList.test).
     const tabs = document.body.querySelectorAll('[role="tab"]');
@@ -97,6 +104,43 @@ describe("Migrations", () => {
     fireEvent.click(tabs[2]);
     await waitFor(() => expect(screen.getByTestId("migration-steps")).toBeInTheDocument());
     expect(screen.getByTestId("migration-steps")).toHaveTextContent("snapshot-transfer");
+    // ADR 0031 verify preflight steps render in order.
+    expect(screen.getByTestId("migration-steps")).toHaveTextContent("verify-render");
+    expect(screen.getByTestId("migration-steps")).toHaveTextContent("verify-pull");
+  });
+
+  it("renders a failed verify step with its error detail", async () => {
+    const failed = {
+      ...JOB,
+      status: "failed",
+      stacks: [
+        {
+          stack: "web",
+          peer: "http://peer-b:8080",
+          status: "failed",
+          steps: [
+            { name: "snapshot-transfer", ok: true, at: "2026-11-23T10:01:00Z" },
+            { name: "verify-pull", ok: false, detail: "502 error pulling image: manifest unknown", at: "2026-11-23T10:01:45Z" },
+          ],
+        },
+      ],
+    };
+    migrationsMock.mockResolvedValue({ migrations: [failed] });
+    migrationsSummaryMock.mockResolvedValue({ migrations: [{ ...SUMMARY, status: "failed", stacks: failed.stacks.map((s) => ({ stack: s.stack, peer: s.peer })) }] });
+    migrationMock.mockResolvedValue(failed);
+    render(<Migrations />);
+    await waitFor(() => expect(screen.getByTestId("migrations-rows")).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId("migrations-rows").querySelector("tbody tr")!);
+    await waitFor(() => expect(screen.getByTestId("migration-detail-sheet")).toBeInTheDocument());
+
+    const tabs = document.body.querySelectorAll('[role="tab"]');
+    fireEvent.keyDown(tabs[1], { key: "ArrowRight", code: "ArrowRight" });
+    fireEvent.click(tabs[2]);
+    await waitFor(() => expect(screen.getByTestId("migration-steps")).toBeInTheDocument());
+
+    const steps = screen.getByTestId("migration-steps");
+    expect(steps).toHaveTextContent("verify-pull");
+    expect(steps).toHaveTextContent("manifest unknown");
   });
 
   it("renders a running step with a determinate progress bar", async () => {

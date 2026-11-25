@@ -148,7 +148,29 @@ func DownV(ctx context.Context, stackDir string, cfg Config) error {
 	return nil
 }
 
-// Pull runs `docker compose pull` (ADR 0025 pull_images).
+// Render runs `docker compose config --format json`
+// (ADR 0031 verify_render): the Compose file is parsed
+// and interpolated end-to-end (env, extends, anchors)
+// without creating or starting anything. Mirrors
+// internal/update's renderCompose shape; only the
+// exit status matters here, so the JSON is discarded.
+func Render(ctx context.Context, stackDir string, cfg Config) error {
+	if cfg.Compose == "" {
+		cfg.Compose = "docker"
+	}
+	var stderr bytes.Buffer
+	cmd := composeCmd(cfg.Compose, stackDir, "config", "--format", "json")
+	cmd.Dir = stackDir
+	cmd.Stdout = &bytes.Buffer{}
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return internal(fmt.Sprintf("docker compose config: %v: %s", err, errText(stderr.Bytes())))
+	}
+	return nil
+}
+
+// Pull runs `docker compose pull` (ADR 0025 pull_images,
+// made live by ADR 0031 as the verify-pull preflight).
 func Pull(ctx context.Context, stackDir string, cfg Config) error {
 	if cfg.Compose == "" {
 		cfg.Compose = "docker"

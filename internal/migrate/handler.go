@@ -255,6 +255,7 @@ func toAPISettings(s Settings) api.MigrationSettings {
 		RemoveSourceOnlyIfHealthy: s.RemoveSourceOnlyIfHealthy,
 		StartMode:                 s.StartMode,
 		PullImages:                s.PullImages,
+		VerifyRender:              s.VerifyRender,
 		BackupSourceFirst:         s.BackupSourceFirst,
 		Notify:                    s.Notify,
 		OverwriteVolumes:          s.OverwriteVolumes,

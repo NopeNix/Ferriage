@@ -24,6 +24,8 @@ func TestStackProxyGuards(t *testing.T) {
 		{"GET", "/peer/mesh/stacks/web/compose", 400},
 		{"GET", "/peer/mesh/stacks/web/compose?peer=http://evil:8080", 404},
 		{"POST", "/peer/mesh/stacks/web/deploy?peer=http://evil:8080", 404},
+		{"POST", "/peer/mesh/stacks/web/render?peer=http://evil:8080", 404},
+		{"POST", "/peer/mesh/stacks/web/pull?peer=http://evil:8080", 404},
 		{"GET", "/peer/mesh/stacks/web/services/app/logs?peer=http://evil:8080", 404},
 	} {
 		rec := httptest.NewRecorder()
@@ -105,6 +107,8 @@ func TestRewritePath(t *testing.T) {
 		"/peer/mesh/stacks/web/services/app/console":       "/stacks/web/services/app/console",
 		"/peer/mesh/stacks/web/services/app/exec":          "/stacks/web/services/app/exec",
 		"/peer/mesh/stacks/web/deploy":                     "/stacks/web/deploy",
+		"/peer/mesh/stacks/web/render":                     "/stacks/web/render",
+		"/peer/mesh/stacks/web/pull":                       "/stacks/web/pull",
 		"/peer/mesh/stacks/web/export":                     "/stacks/web/export",
 		"/peer/mesh/stacks/web/import":                     "/stacks/web/import",
 		"/peer/mesh/stacks/web/stats":                      "/stacks/web/stats",

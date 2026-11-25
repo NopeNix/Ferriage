@@ -492,6 +492,36 @@ func (c *PeerClient) Deploy(ctx context.Context, name string) (healthy bool, det
 	return false, errBody(data), nil
 }
 
+// Render verifies the stack's Compose file renders
+// (POST .../render, ADR 0031 verify_render). The
+// orchestrator calls it on the TARGET after import: a
+// render failure proves the stack cannot start there,
+// without starting anything.
+func (c *PeerClient) Render(ctx context.Context, name string) error {
+	status, data, err := c.do(ctx, http.MethodPost, "/stacks/"+name+"/render", nil, LongTimeout)
+	if err != nil {
+		return err
+	}
+	if status != http.StatusOK {
+		return &peerError{Status: status, Msg: errBody(data)}
+	}
+	return nil
+}
+
+// Pull pulls the stack's images (POST .../pull, ADR
+// 0031 verify-pull). A missing/private image fails
+// here — before deploy would surface it.
+func (c *PeerClient) Pull(ctx context.Context, name string) error {
+	status, data, err := c.do(ctx, http.MethodPost, "/stacks/"+name+"/pull", nil, LongTimeout)
+	if err != nil {
+		return err
+	}
+	if status != http.StatusOK {
+		return &peerError{Status: status, Msg: errBody(data)}
+	}
+	return nil
+}
+
 // Stop runs compose stop (POST .../stop).
 func (c *PeerClient) Stop(ctx context.Context, name string) error {
 	status, data, err := c.do(ctx, http.MethodPost, "/stacks/"+name+"/stop", nil, LongTimeout)

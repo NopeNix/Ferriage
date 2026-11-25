@@ -380,6 +380,32 @@ const Document = `{
         }
       }
     },
+    "/stacks/{name}/render": {
+      "post": {
+        "operationId": "renderStack",
+        "summary": "Verify a stack's Compose file renders on this host (ADR 0031 verify preflight — config only, starts nothing)",
+        "parameters": [{ "$ref": "#/components/parameters/StackName" }],
+        "responses": {
+          "200": { "description": "Rendered", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ServiceAction" } } } },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "502": { "$ref": "#/components/responses/UpstreamError" }
+        }
+      }
+    },
+    "/stacks/{name}/pull": {
+      "post": {
+        "operationId": "pullStack",
+        "summary": "Pull a stack's images on this host (ADR 0031 verify preflight — download only, starts nothing)",
+        "parameters": [{ "$ref": "#/components/parameters/StackName" }],
+        "responses": {
+          "200": { "description": "Pulled", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ServiceAction" } } } },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "502": { "$ref": "#/components/responses/UpstreamError" }
+        }
+      }
+    },
     "/stacks/{name}": {
       "delete": {
         "operationId": "removeStack",
@@ -1829,6 +1855,7 @@ const Document = `{
           "remove_source_only_if_healthy": { "type": "boolean" },
           "start_mode": { "type": "string" },
           "pull_images": { "type": "boolean" },
+          "verify_render": { "type": "boolean" },
           "backup_source_first": { "type": "boolean" },
           "notify": { "type": "boolean" },
           "overwrite_volumes": { "type": "boolean" }

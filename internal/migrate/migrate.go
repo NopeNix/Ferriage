@@ -70,8 +70,14 @@ type Settings struct {
 	RemoveSourceOnlyIfHealthy bool   `json:"remove_source_only_if_healthy"`
 	StartMode                 string `json:"start_mode"`
 	PullImages                bool   `json:"pull_images"`
-	BackupSourceFirst         bool   `json:"backup_source_first"`
-	Notify                    bool   `json:"notify"`
+	// VerifyRender (ADR 0031): render-check the Compose
+	// file on the target after import, before any
+	// start. Default on — bad YAML/env/extends is
+	// caught at migrate time, not when the operator
+	// presses Start later.
+	VerifyRender      bool `json:"verify_render"`
+	BackupSourceFirst bool `json:"backup_source_first"`
+	Notify            bool `json:"notify"`
 	// OverwriteVolumes (ADR 0026): replace an existing
 	// target volume of the same name instead of refusing.
 	// Destructive; the modal requires an explicit
@@ -87,7 +93,8 @@ func DefaultSettings() Settings {
 		SourceAction:              SourceMoveStop,
 		RemoveSourceOnlyIfHealthy: true,
 		StartMode:                 StartPreserve,
-		PullImages:                false,
+		PullImages:                true,
+		VerifyRender:              true,
 		BackupSourceFirst:         false,
 		Notify:                    true,
 	}

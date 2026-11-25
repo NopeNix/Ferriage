@@ -367,7 +367,37 @@ func (o *Orchestrator) runStack(ctx context.Context, job Job, item Item, save fu
 		st.ProgressPct = 100
 	})
 
-	// 6. Start on target per start_mode.
+	// 6. Verify preflight on the target (ADR 0031):
+	// prove the stack CAN start — Compose renders and
+	// every image pulls — without starting anything.
+	// Runs after import (the files must be there) and
+	// before start-target, and it runs even when
+	// start_mode leaves the stack stopped: that is the
+	// point. A failure fails the stack and blocks
+	// cleanup via remove_source_only_if_healthy, same
+	// as an unhealthy deploy.
+	if job.Settings.VerifyRender {
+		stepRunning("verify-render")
+		if err := tgt.Render(ctx, item.Stack); err != nil {
+			replaceRunning("verify-render", false, err.Error())
+			return fail(err.Error())
+		}
+		replaceRunning("verify-render", true, "")
+	} else {
+		step("verify-render", true, "skipped (verify_render=off)")
+	}
+	if job.Settings.PullImages {
+		stepRunning("verify-pull")
+		if err := tgt.Pull(ctx, item.Stack); err != nil {
+			replaceRunning("verify-pull", false, err.Error())
+			return fail(err.Error())
+		}
+		replaceRunning("verify-pull", true, "")
+	} else {
+		step("verify-pull", true, "skipped (pull_images=off)")
+	}
+
+	// 7. Start on target per start_mode.
 	healthy := true
 	startDetail := ""
 	switch job.Settings.StartMode {
@@ -413,7 +443,7 @@ func (o *Orchestrator) runStack(ctx context.Context, job Job, item Item, save fu
 	}
 	_ = startDetail
 
-	// 7. Source cleanup per source_action. A failed health
+	// 8. Source cleanup per source_action. A failed health
 	// gate blocks cleanup when remove_source_only_if_healthy.
 	cleanup := job.Settings.SourceAction != SourceCopy
 	if cleanup && job.Settings.RemoveSourceOnlyIfHealthy && !healthy {

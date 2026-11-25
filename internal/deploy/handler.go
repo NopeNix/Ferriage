@@ -38,6 +38,8 @@ func RegisterWithPeer(mux *http.ServeMux, stateDir, peerID string, n *notify.Not
 	mux.HandleFunc("POST /stacks/{name}/start", h.start)
 	mux.HandleFunc("POST /stacks/{name}/stop", h.stop)
 	mux.HandleFunc("POST /stacks/{name}/down-v", h.downV)
+	mux.HandleFunc("POST /stacks/{name}/render", h.render)
+	mux.HandleFunc("POST /stacks/{name}/pull", h.pull)
 	mux.HandleFunc("DELETE /stacks/{name}", h.remove)
 }
 
@@ -182,6 +184,48 @@ func (h *Handler) downV(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"service": name,
 		"action":  "down-v",
+		"ok":      true,
+	})
+}
+
+// render verifies a stack's Compose file renders
+// (POST /stacks/{name}/render, ADR 0031 verify_render):
+// `docker compose config --format json` only — no
+// containers, no images, no side effects.
+func (h *Handler) render(w http.ResponseWriter, r *http.Request) {
+	name, stackDir, _, ok := h.stackCompose(r, w)
+	if !ok {
+		return
+	}
+	if err := Render(r.Context(), stackDir, h.Cfg); err != nil {
+		writeErr(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"service": name,
+		"action":  "render",
+		"ok":      true,
+	})
+}
+
+// pull pulls a stack's images (POST
+// /stacks/{name}/pull, ADR 0031 verify-pull): downloads
+// every image for the stack — starts nothing. A missing
+// or private image fails here, before any deploy.
+func (h *Handler) pull(w http.ResponseWriter, r *http.Request) {
+	name, stackDir, _, ok := h.stackCompose(r, w)
+	if !ok {
+		return
+	}
+	if err := Pull(r.Context(), stackDir, h.Cfg); err != nil {
+		writeErr(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"service": name,
+		"action":  "pull",
 		"ok":      true,
 	})
 }

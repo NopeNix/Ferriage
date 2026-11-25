@@ -26,6 +26,13 @@ type fakePeer struct {
 	stopped  map[string]bool
 	downV    map[string]bool
 	healthy  bool
+	// renderCalls/pullCalls record verify-preflight
+	// invocations (ADR 0031); renderErr/pullErr make
+	// them fail with the given status+body.
+	renderCalls int
+	pullCalls   int
+	renderErr   string
+	pullErr     string
 	// importManifest, when non-nil, is returned as the import
 	// response body (a manifest with skipped volumes).
 	importManifest *api.SnapshotManifest
@@ -103,6 +110,26 @@ func (f *fakePeer) handler() http.Handler {
 		}
 		w.WriteHeader(http.StatusBadGateway)
 		_ = json.NewEncoder(w).Encode(api.DeployResponse{Stack: name, Services: []api.DeploySvc{}, Healthy: false, Detail: "health gate timed out"})
+	})
+	mux.HandleFunc("POST /stacks/{name}/render", func(w http.ResponseWriter, r *http.Request) {
+		name := r.PathValue("name")
+		f.renderCalls++
+		if f.renderErr != "" {
+			w.WriteHeader(http.StatusBadGateway)
+			_ = json.NewEncoder(w).Encode(api.ErrorResponse{Error: f.renderErr})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(api.ServiceActionResponse{Service: name, Action: "render", OK: true})
+	})
+	mux.HandleFunc("POST /stacks/{name}/pull", func(w http.ResponseWriter, r *http.Request) {
+		name := r.PathValue("name")
+		f.pullCalls++
+		if f.pullErr != "" {
+			w.WriteHeader(http.StatusBadGateway)
+			_ = json.NewEncoder(w).Encode(api.ErrorResponse{Error: f.pullErr})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(api.ServiceActionResponse{Service: name, Action: "pull", OK: true})
 	})
 	mux.HandleFunc("POST /stacks/{name}/stop", func(w http.ResponseWriter, r *http.Request) {
 		name := r.PathValue("name")
@@ -542,5 +569,257 @@ func TestMigrateOverwriteVolumesPlumbsToImport(t *testing.T) {
 	}
 	if strings.Contains(urls[1], "overwrite") || headers[1] != "" {
 		t.Fatalf("clean import leaked overwrite flags: %v / %q", urls[1], headers[1])
+	}
+}
+
+// TestVerifyPreflightMatrix exercises ADR 0031 end-to-end
+// through the orchestrator: render×pull on/off ×
+// start_mode (preserve running / preserve stopped /
+// always / never) × success, render-fail, pull-fail.
+//
+// The invariants that matter:
+//   - verify steps are recorded in order render → pull;
+//   - a switch off records a skipped step and NEVER
+//     calls the endpoint;
+//   - a failed verify fails the stack, deploys nothing,
+//     and never cleans up the source — for BOTH
+//     move-stop (stop would be the cleanup) and
+//     move-full (down-v would be the cleanup);
+//   - verify runs even when start_mode leaves the stack
+//     stopped (preserve-stopped / never).
+func TestVerifyPreflightMatrix(t *testing.T) {
+	modes := []struct {
+		name    string
+		running int
+		mode    string
+		deploy  bool
+	}{
+		{"preserve-running", 1, StartPreserve, true},
+		{"preserve-stopped", 0, StartPreserve, false},
+		{"always-stopped", 0, StartAlways, true},
+		{"never-running", 1, StartNever, false},
+	}
+	for _, m := range modes {
+		for _, sr := range []string{SourceMoveStop, SourceMoveFull} {
+			t.Run(m.name+"/"+sr+"/ok", func(t *testing.T) {
+				src := newFakePeer()
+				src.stacks["web"] = &api.Stack{Name: "web", Origin: "state", RunningCount: m.running, ContainerCount: 1}
+				tgt := newFakePeer()
+				o, store := testOrchestrator(t, src, tgt)
+				srcURL := sourceBase(t, o)
+				s := DefaultSettings()
+				s.StartMode, s.SourceAction = m.mode, sr
+				job := Job{ID: "v-ok", Actor: "dev", Source: srcURL, Target: "self",
+					Settings: s, StackNames: []string{srcURL + "\x00web"}, Status: StatusQueued}
+				_ = o.Run(context.Background(), job)
+				got, _ := store.Get("v-ok")
+				if got.Status != StatusDone {
+					t.Fatalf("status = %s (%+v)", got.Status, got.Results)
+				}
+				if tgt.renderCalls != 1 || tgt.pullCalls != 1 {
+					t.Errorf("verify calls render=%d pull=%d, want 1/1", tgt.renderCalls, tgt.pullCalls)
+				}
+				if tgt.deployed["web"] != m.deploy {
+					t.Errorf("deployed = %v, want %v", tgt.deployed["web"], m.deploy)
+				}
+				var names []string
+				for _, st := range got.Results[0].Steps {
+					names = append(names, st.Name)
+				}
+				want := []string{"resolve-source", "preflight-target"}
+				if m.running > 0 {
+					want = append(want, "stop-source")
+				}
+				want = append(want, "snapshot-transfer", "verify-render", "verify-pull", "start-target", "cleanup-source")
+				if len(names) != len(want) {
+					t.Fatalf("steps = %v, want %v", names, want)
+				}
+				for i := range want {
+					if names[i] != want[i] {
+						t.Fatalf("steps = %v, want %v", names, want)
+					}
+				}
+				if sr == SourceMoveFull && !src.downV["web"] {
+					t.Errorf("move-full: source not down-v'd on success")
+				}
+			})
+		}
+	}
+}
+
+// Both switches off: no endpoint calls, skipped steps,
+// migration proceeds exactly as before ADR 0031.
+func TestVerifyPreflightOff(t *testing.T) {
+	src := newFakePeer()
+	src.stacks["web"] = &api.Stack{Name: "web", Origin: "state", RunningCount: 1, ContainerCount: 1}
+	tgt := newFakePeer()
+	o, store := testOrchestrator(t, src, tgt)
+	srcURL := sourceBase(t, o)
+	s := DefaultSettings()
+	s.VerifyRender, s.PullImages = false, false
+	job := Job{ID: "v-off", Actor: "dev", Source: srcURL, Target: "self",
+		Settings: s, StackNames: []string{srcURL + "\x00web"}, Status: StatusQueued}
+	_ = o.Run(context.Background(), job)
+	got, _ := store.Get("v-off")
+	if got.Status != StatusDone {
+		t.Fatalf("status = %s (%+v)", got.Status, got.Results)
+	}
+	if tgt.renderCalls != 0 || tgt.pullCalls != 0 {
+		t.Errorf("verify calls with both off: render=%d pull=%d, want 0/0", tgt.renderCalls, tgt.pullCalls)
+	}
+	for _, name := range []string{"verify-render", "verify-pull"} {
+		found := false
+		for _, st := range got.Results[0].Steps {
+			if st.Name == name {
+				found = true
+				if !st.OK || !strings.Contains(st.Detail, "skipped") {
+					t.Errorf("%s step = %+v, want ok skipped", name, st)
+				}
+			}
+		}
+		if !found {
+			t.Errorf("%s step missing: %+v", name, got.Results[0].Steps)
+		}
+	}
+	if !tgt.deployed["web"] {
+		t.Errorf("deploy must still run with verify off")
+	}
+}
+
+// One switch off, the other on: only the on-switch calls.
+func TestVerifyPreflightOneOn(t *testing.T) {
+	for _, c := range []struct {
+		name             string
+		renderOn, pullOn bool
+	}{
+		{"render-only", true, false},
+		{"pull-only", false, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			src := newFakePeer()
+			src.stacks["web"] = &api.Stack{Name: "web", Origin: "state", RunningCount: 1, ContainerCount: 1}
+			tgt := newFakePeer()
+			o, store := testOrchestrator(t, src, tgt)
+			srcURL := sourceBase(t, o)
+			s := DefaultSettings()
+			s.VerifyRender, s.PullImages = c.renderOn, c.pullOn
+			job := Job{ID: "v-one", Actor: "dev", Source: srcURL, Target: "self",
+				Settings: s, StackNames: []string{srcURL + "\x00web"}, Status: StatusQueued}
+			_ = o.Run(context.Background(), job)
+			got, _ := store.Get("v-one")
+			if got.Status != StatusDone {
+				t.Fatalf("status = %s (%+v)", got.Status, got.Results)
+			}
+			if (tgt.renderCalls == 1) != c.renderOn || (tgt.pullCalls == 1) != c.pullOn {
+				t.Errorf("render=%d pull=%d, want render-on=%v pull-on=%v", tgt.renderCalls, tgt.pullCalls, c.renderOn, c.pullOn)
+			}
+		})
+	}
+}
+
+// Failed verify: stack failed, nothing deployed, source
+// NOT cleaned — for move-stop AND move-full. Render
+// failure must also short-circuit pull (order matters:
+// the cheap check runs first).
+func TestVerifyPreflightFailuresBlockCleanup(t *testing.T) {
+	for _, sr := range []string{SourceMoveStop, SourceMoveFull} {
+		t.Run(sr+"/render-fail", func(t *testing.T) {
+			src := newFakePeer()
+			src.stacks["web"] = &api.Stack{Name: "web", Origin: "state", RunningCount: 1, ContainerCount: 1}
+			tgt := newFakePeer()
+			tgt.renderErr = "502 docker compose config: invalid compose"
+			o, store := testOrchestrator(t, src, tgt)
+			srcURL := sourceBase(t, o)
+			s := DefaultSettings()
+			s.SourceAction = sr
+			job := Job{ID: "v-rf", Actor: "dev", Source: srcURL, Target: "self",
+				Settings: s, StackNames: []string{srcURL + "\x00web"}, Status: StatusQueued}
+			_ = o.Run(context.Background(), job)
+			got, _ := store.Get("v-rf")
+			if got.Status != StatusFailed || got.Results[0].Status != StatusFailed {
+				t.Fatalf("job/stack = %s/%s, want failed/failed (%+v)", got.Status, got.Results[0].Status, got.Results)
+			}
+			if tgt.pullCalls != 0 {
+				t.Errorf("render fail must short-circuit pull, got %d pulls", tgt.pullCalls)
+			}
+			if tgt.deployed["web"] {
+				t.Errorf("nothing may deploy after a failed verify")
+			}
+			if src.downV["web"] {
+				t.Errorf("move-full cleanup ran despite failed verify")
+			}
+			// Note: stop-before-snapshot DID stop the
+			// source pre-snapshot (step 4) — that is
+			// capture, not cleanup. The cleanup step
+			// must be absent entirely.
+			for _, st := range got.Results[0].Steps {
+				if st.Name == "cleanup-source" || st.Name == "start-target" {
+					t.Errorf("fail stack must not reach %s: %+v", st.Name, got.Results[0].Steps)
+				}
+			}
+			found := false
+			for _, st := range got.Results[0].Steps {
+				if st.Name == "verify-render" && !st.OK && strings.Contains(st.Detail, "invalid compose") {
+					found = true
+				}
+			}
+			if !found {
+				t.Errorf("verify-render failure step missing: %+v", got.Results[0].Steps)
+			}
+		})
+		t.Run(sr+"/pull-fail", func(t *testing.T) {
+			src := newFakePeer()
+			src.stacks["web"] = &api.Stack{Name: "web", Origin: "state", RunningCount: 1, ContainerCount: 1}
+			tgt := newFakePeer()
+			tgt.pullErr = "502 error pulling image: manifest unknown"
+			o, store := testOrchestrator(t, src, tgt)
+			srcURL := sourceBase(t, o)
+			s := DefaultSettings()
+			s.SourceAction = sr
+			job := Job{ID: "v-pf", Actor: "dev", Source: srcURL, Target: "self",
+				Settings: s, StackNames: []string{srcURL + "\x00web"}, Status: StatusQueued}
+			_ = o.Run(context.Background(), job)
+			got, _ := store.Get("v-pf")
+			if got.Status != StatusFailed || got.Results[0].Status != StatusFailed {
+				t.Fatalf("job/stack = %s/%s, want failed/failed", got.Status, got.Results[0].Status)
+			}
+			if tgt.renderCalls != 1 {
+				t.Errorf("render must run before pull, got %d", tgt.renderCalls)
+			}
+			if tgt.deployed["web"] || src.downV["web"] {
+				t.Errorf("pull fail: deployed=%v downV=%v, want both false", tgt.deployed["web"], src.downV["web"])
+			}
+			found := false
+			for _, st := range got.Results[0].Steps {
+				if st.Name == "verify-pull" && !st.OK && strings.Contains(st.Detail, "manifest unknown") {
+					found = true
+				}
+				if st.Name == "cleanup-source" {
+					t.Errorf("cleanup ran despite failed pull: %+v", got.Results[0].Steps)
+				}
+			}
+			if !found {
+				t.Errorf("verify-pull failure step missing: %+v", got.Results[0].Steps)
+			}
+		})
+	}
+}
+
+// DefaultSettings must be the operator-signed defaults:
+// both verify switches ON.
+func TestDefaultSettingsVerifyOn(t *testing.T) {
+	s := DefaultSettings()
+	if !s.VerifyRender || !s.PullImages {
+		t.Errorf("DefaultSettings verify_render=%v pull_images=%v, want true/true", s.VerifyRender, s.PullImages)
+	}
+}
+
+// toAPISettings round-trips the two switches.
+func TestToAPISettingsCarriesVerify(t *testing.T) {
+	in := DefaultSettings()
+	in.VerifyRender, in.PullImages = false, false
+	out := toAPISettings(in)
+	if out.VerifyRender || out.PullImages {
+		t.Errorf("toAPISettings dropped the switches: %+v", out)
 	}
 }

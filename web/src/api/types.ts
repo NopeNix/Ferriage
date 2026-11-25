@@ -299,6 +299,7 @@ export interface MigrationSettings {
   remove_source_only_if_healthy: boolean;
   start_mode: string;
   pull_images: boolean;
+  verify_render?: boolean;
   backup_source_first: boolean;
   notify: boolean;
   overwrite_volumes?: boolean;

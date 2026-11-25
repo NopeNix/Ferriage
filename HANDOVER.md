@@ -5,18 +5,18 @@
 > `.openhands/memory/`. Read order: this file → memory index →
 > `AGENTS.md`.
 
-**Updated:** 2026-11-25, session 069 wrap (**plan only —
-migrate verify preflight**: next session builds B
-(render + pull, default ON, two modal switches) so a
-migration proves the target *can start the stack*
-without starting anything; full spec + test matrix in
-`handover/2026-11-25-069-migrate-verify-next.md`)
-**Next session (operator, 2026-11-25):** build that
-verify preflight (session 069 spec). Then ROADMAP
+**Updated:** 2026-11-25, session 070 wrap (**ADR 0031
+done — migrate verify preflight**: `verify-render` +
+`verify-pull` on the target after import, both
+default ON; failure fails the stack and blocks
+cleanup; PullImages no longer dead; layer 1 6/0,
+web 166, DinD live proof both fail modes +
+success; dev stack on `wip-069` at :8435)
+**Next session (operator, 2026-11-25):** ROADMAP
 Phase 5.2 #6 (Settings → Defaults). Baselines from
-session 060 still pending sign-off; new selection-bar/
-modal baselines not captured yet.
-Detail: `handover/2026-11-25-069-migrate-verify-next.md`.
+session 060 still pending sign-off; MigrateDialog
+changed — capture fresh baselines at sign-off.
+Detail: `handover/2026-11-25-070-migrate-verify-preflight.md`.
 **Where the work is:** Phases 0–2 done. Phase 1 (milestone, 1.1–1.6):
 peer+`/healthz`, state dir + adopt by labels, ADR 0001 manifest
 file-sync + identity, ADR 0002 snapshot export/import, health-gated
@@ -367,6 +367,7 @@ Layer 1 6/0; live proof stop→marker→restart-survives→start→clear
 + mesh-proxy stop on test-p4; dev stack + DinD peers redeployed at
 `9fc4a87`/`359bdb6`. PNG diff 2.20% (fix is the delta).
 
+- [070 — migrate verify preflight](handover/2026-11-25-070-migrate-verify-preflight.md) — ADR 0031: render+pull preflight on target after import, both default ON, fail blocks cleanup; PullImages live; layer 1 6/0, web 166, DinD proof (bad image + bad YAML + success), dev stack at `wip-069`
 - [065 — stacks stop/remove/start](handover/2026-11-24-065-stack-remove.md) — ADR 0029 `DELETE /stacks/{name}?volumes=` (compose down [-v], tombstones, dir gone); bar Migrate/Start/Stop/Remove with stopped/running + migrating exclusion; layer 1 6/0, web 160, dev stack redeployed; full routine 63/5 all pre-existing on HEAD
 - [062 wrap — P1 playground cleanup](handover/2026-11-24-062-cleanup-p1-playground.md) — P1=data+web 2/2 live, P2–P4 empty (containers+volumes+dirs); compose down is no-op on seeded containers
 - [062 — original volume name + overwrite switch](handover/2026-11-24-062-original-volume-name.md) — ADR 0026: `Voldesc.Full`, restore under original daemon name; `overwrite_volumes` modal switch (off, destructive confirm); live refuse/overwrite proof (probe stack); layer 1 6/0, uncommitted

@@ -691,8 +691,11 @@ type MigrationSettings struct {
 	RemoveSourceOnlyIfHealthy bool   `json:"remove_source_only_if_healthy"`
 	StartMode                 string `json:"start_mode"`
 	PullImages                bool   `json:"pull_images"`
-	BackupSourceFirst         bool   `json:"backup_source_first"`
-	Notify                    bool   `json:"notify"`
+	// VerifyRender (ADR 0031): render-check the
+	// Compose file on the target after import.
+	VerifyRender      bool `json:"verify_render"`
+	BackupSourceFirst bool `json:"backup_source_first"`
+	Notify            bool `json:"notify"`
 	// OverwriteVolumes (ADR 0026) replaces an existing
 	// target volume of the same name instead of refusing.
 	// Destructive; the modal requires an explicit

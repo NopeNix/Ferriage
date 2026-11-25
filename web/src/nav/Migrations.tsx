@@ -152,6 +152,7 @@ function settingsFacts(s: MigrationSettings): Array<[string, string]> {
     ["Source action", s.source_action],
     ["Remove source only if healthy", s.remove_source_only_if_healthy ? "yes" : "no"],
     ["Start mode", s.start_mode],
+    ["Verify render", s.verify_render ? "yes" : "no"],
     ["Pull images", s.pull_images ? "yes" : "no"],
     ["Backup source first", s.backup_source_first ? "yes" : "no"],
     ["Notify", s.notify ? "yes" : "no"],

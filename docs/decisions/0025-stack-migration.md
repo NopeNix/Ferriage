@@ -70,7 +70,7 @@ The modal collects one settings object for the whole batch:
 | `source_action` | `copy` \| `move-stop` \| `move-full` | **`move-stop`**: copy keeps source untouched; move-stop stops it, keeps state+volumes; move-full `down -v` + state-dir delete + sync tombstone. Move-full needs a second explicit confirm in the modal (the `-v` destroys source volumes) |
 | `remove_source_only_if_healthy` | bool | `true` — failed target health gate leaves the source up |
 | `start_mode` | `preserve` \| `always` \| `never` | **`preserve`**: running source → health-gated deploy on target; stopped source (ADR 0024 `stopped_by`) → import only, stays stopped |
-| `pull_images` | bool | `false` — matches current deploy (`up -d`, no forced pull) |
+| `pull_images` | bool | `true` (ADR 0031; was `false` here — dead until 0031 made it live) — verify-pull preflight downloads every image on the target before any start |
 | `backup_source_first` | bool | `false` — snapshot source (ADR 0002 file copy under `.ferriage/snapshots/`) before any source mutation |
 | `notify` | bool | `true` — Shoutrrr `migrate.ok`/`migrate.failed` on settle |
 

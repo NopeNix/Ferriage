@@ -33,7 +33,8 @@ const DEFAULTS: MigrationSettings = {
   source_action: "move-stop",
   remove_source_only_if_healthy: true,
   start_mode: "preserve",
-  pull_images: false,
+  pull_images: true,
+  verify_render: true,
   backup_source_first: false,
   notify: true,
   overwrite_volumes: false,
@@ -243,8 +244,15 @@ export function MigrateDialog({
               ))}
             </div>
             <Check
-              label="Pull images before start"
-              hint="Off matches normal deploy (up -d, no forced pull)."
+              label="Check the compose file renders on the target"
+              hint="Renders only; catches bad YAML / env / extends. Starts nothing."
+              checked={settings.verify_render === true}
+              onChange={(v) => set({ verify_render: v })}
+              testId="migrate-verify-render"
+            />
+            <Check
+              label="Pull images on the target"
+              hint="Downloads every image; catches missing/private images. Starts nothing."
               checked={settings.pull_images}
               onChange={(v) => set({ pull_images: v })}
               testId="migrate-pull-images"
