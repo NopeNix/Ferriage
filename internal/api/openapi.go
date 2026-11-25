@@ -12,6 +12,7 @@
 //	GET  /healthz                    liveness (internal/health)
 //	GET  /peer                       peer identity (internal/sync)
 //	GET  /peer/mesh                  mesh aggregation: self + configured peers (internal/meshread, ADR 0015)
+//	POST /peer/mesh/expand           mesh transitive hop with known-set in body (internal/meshread, ADR 0033)
 //	GET  /peer/mesh/stacks           mesh stacks: self + per-peer stack lists (internal/meshread, ADR 0021)
 //	GET  /peer/stats                 peer host performance snapshot (internal/peerstats, ADR 0014)
 //	GET|PUT /peer/config             mutable sync-peer list, file-backed (internal/peerconfig, ADR 0016)
@@ -88,6 +89,26 @@ const Document = `{
             "content": {
               "application/json": {
                 "schema": { "$ref": "#/components/schemas/Peer" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/peer/mesh/expand": {
+      "post": {
+        "operationId": "expandPeerMesh",
+        "summary": "Transitive mesh hop with known-set in body (ADR 0033): the caller-known peer_ids (URLs also accepted) seed the remote peer's dedupe; Depth is the remaining transitive budget",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/PeerMeshExpandRequest" } } }
+        },
+        "responses": {
+          "200": {
+            "description": "Mesh view limited to genuinely unknown peers",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/PeerMesh" }
               }
             }
           }
@@ -1746,6 +1767,14 @@ const Document = `{
           "topic": { "type": "string", "enum": ["stacks", "audit", "backup", "update", "notify", "peerstats"] },
           "rev": { "type": "integer" },
           "ts": { "type": "string", "format": "date-time" }
+        }
+      },
+      "PeerMeshExpandRequest": {
+        "type": "object",
+        "required": ["depth"],
+        "properties": {
+          "depth": { "type": "integer", "minimum": 0, "maximum": 10 },
+          "known": { "type": "array", "items": { "type": "string" } }
         }
       },
       "PeerMesh": {

@@ -95,6 +95,136 @@ services:
     networks: [deploy_default]
     entrypoint: ["/bin/sh", "/entry.sh"]
 
+  p5:
+    image: docker:dind
+    container_name: ferriage-test-p5
+    privileged: true
+    hostname: test-p5
+    command: --host=unix:///var/run/docker.sock --data-root=/var/lib/docker --tls=false
+    volumes:
+      - test-p5-state:/stacks
+      - test-p5-docker:/var/lib/docker
+      - test-p5-sock:/var/run
+    networks: [deploy_default]
+    entrypoint: ["/bin/sh", "/entry.sh"]
+
+  p6:
+    image: docker:dind
+    container_name: ferriage-test-p6
+    privileged: true
+    hostname: test-p6
+    command: --host=unix:///var/run/docker.sock --data-root=/var/lib/docker --tls=false
+    volumes:
+      - test-p6-state:/stacks
+      - test-p6-docker:/var/lib/docker
+      - test-p6-sock:/var/run
+    networks: [deploy_default]
+    entrypoint: ["/bin/sh", "/entry.sh"]
+
+  p7:
+    image: docker:dind
+    container_name: ferriage-test-p7
+    privileged: true
+    hostname: test-p7
+    command: --host=unix:///var/run/docker.sock --data-root=/var/lib/docker --tls=false
+    volumes:
+      - test-p7-state:/stacks
+      - test-p7-docker:/var/lib/docker
+      - test-p7-sock:/var/run
+    networks: [deploy_default]
+    entrypoint: ["/bin/sh", "/entry.sh"]
+
+  p8:
+    image: docker:dind
+    container_name: ferriage-test-p8
+    privileged: true
+    hostname: test-p8
+    command: --host=unix:///var/run/docker.sock --data-root=/var/lib/docker --tls=false
+    volumes:
+      - test-p8-state:/stacks
+      - test-p8-docker:/var/lib/docker
+      - test-p8-sock:/var/run
+    networks: [deploy_default]
+    entrypoint: ["/bin/sh", "/entry.sh"]
+
+  p9:
+    image: docker:dind
+    container_name: ferriage-test-p9
+    privileged: true
+    hostname: test-p9
+    command: --host=unix:///var/run/docker.sock --data-root=/var/lib/docker --tls=false
+    volumes:
+      - test-p9-state:/stacks
+      - test-p9-docker:/var/lib/docker
+      - test-p9-sock:/var/run
+    networks: [deploy_default]
+    entrypoint: ["/bin/sh", "/entry.sh"]
+
+  p10:
+    image: docker:dind
+    container_name: ferriage-test-p10
+    privileged: true
+    hostname: test-p10
+    command: --host=unix:///var/run/docker.sock --data-root=/var/lib/docker --tls=false
+    volumes:
+      - test-p10-state:/stacks
+      - test-p10-docker:/var/lib/docker
+      - test-p10-sock:/var/run
+    networks: [deploy_default]
+    entrypoint: ["/bin/sh", "/entry.sh"]
+
+  p11:
+    image: docker:dind
+    container_name: ferriage-test-p11
+    privileged: true
+    hostname: test-p11
+    command: --host=unix:///var/run/docker.sock --data-root=/var/lib/docker --tls=false
+    volumes:
+      - test-p11-state:/stacks
+      - test-p11-docker:/var/lib/docker
+      - test-p11-sock:/var/run
+    networks: [deploy_default]
+    entrypoint: ["/bin/sh", "/entry.sh"]
+
+  p12:
+    image: docker:dind
+    container_name: ferriage-test-p12
+    privileged: true
+    hostname: test-p12
+    command: --host=unix:///var/run/docker.sock --data-root=/var/lib/docker --tls=false
+    volumes:
+      - test-p12-state:/stacks
+      - test-p12-docker:/var/lib/docker
+      - test-p12-sock:/var/run
+    networks: [deploy_default]
+    entrypoint: ["/bin/sh", "/entry.sh"]
+
+  p13:
+    image: docker:dind
+    container_name: ferriage-test-p13
+    privileged: true
+    hostname: test-p13
+    command: --host=unix:///var/run/docker.sock --data-root=/var/lib/docker --tls=false
+    volumes:
+      - test-p13-state:/stacks
+      - test-p13-docker:/var/lib/docker
+      - test-p13-sock:/var/run
+    networks: [deploy_default]
+    entrypoint: ["/bin/sh", "/entry.sh"]
+
+  p14:
+    image: docker:dind
+    container_name: ferriage-test-p14
+    privileged: true
+    hostname: test-p14
+    command: --host=unix:///var/run/docker.sock --data-root=/var/lib/docker --tls=false
+    volumes:
+      - test-p14-state:/stacks
+      - test-p14-docker:/var/lib/docker
+      - test-p14-sock:/var/run
+    networks: [deploy_default]
+    entrypoint: ["/bin/sh", "/entry.sh"]
+
 volumes:
   test-p1-state:
   test-p1-docker:
@@ -108,6 +238,37 @@ volumes:
   test-p4-state:
   test-p4-docker:
   test-p4-sock:
+
+  test-p5-state:
+  test-p5-docker:
+  test-p5-sock:
+  test-p6-state:
+  test-p6-docker:
+  test-p6-sock:
+  test-p7-state:
+  test-p7-docker:
+  test-p7-sock:
+  test-p8-state:
+  test-p8-docker:
+  test-p8-sock:
+  test-p9-state:
+  test-p9-docker:
+  test-p9-sock:
+  test-p10-state:
+  test-p10-docker:
+  test-p10-sock:
+  test-p11-state:
+  test-p11-docker:
+  test-p11-sock:
+  test-p12-state:
+  test-p12-docker:
+  test-p12-sock:
+  test-p13-state:
+  test-p13-docker:
+  test-p13-sock:
+  test-p14-state:
+  test-p14-docker:
+  test-p14-sock:
 
 networks:
   deploy_default:

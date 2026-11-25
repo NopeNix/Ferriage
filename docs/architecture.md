@@ -17,6 +17,13 @@ sync code (see `AGENTS.md` §3, mesh-first contract).
 - Component choice (per CONCEPT): **Iroh** (Rust, QUIC + NAT
   traversal) — `iroh-docs` for CRDT state sync, `iroh-gossip` for
   peer discovery, `iroh-blobs` for volume snapshot transfer.
+- **API style** (ADR 0033): payload data goes in the request
+  body; GET query strings carry routing only (path ids +
+  the mesh-proxy `?peer=` routing key). Endpoints that
+  carry data are POST — including read-only POSTs such as
+  `POST /peer/mesh/expand`, which travel over the
+  peer↔peer wire and carry the caller's known peer set.
+  New read-only POSTs must be audit-exempted.
 
 ## State
 

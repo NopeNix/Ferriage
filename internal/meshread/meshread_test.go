@@ -83,9 +83,11 @@ func (f *fakeFetcher) GetStats(ctx context.Context, base string) (*api.PeerStats
 	return &api.PeerStatsResponse{Latest: api.PeerStatsSample{Hostname: p.hostname, UptimeSec: p.uptime}}, nil
 }
 
-// GetMesh mimics a peer's /peer/mesh: self + its direct mesh peers.
-func (f *fakeFetcher) GetMesh(ctx context.Context, base string, depth int) (*api.PeerMeshResponse, error) {
-	f.record(fmt.Sprintf("%s/mesh?depth=%d", base, depth))
+// GetMesh mimics a peer's /peer/mesh: self + its direct mesh
+// peers. With a known set it filters out peers already known to
+// the caller (peer_id or URL match), mirroring the server's dedupe.
+func (f *fakeFetcher) GetMesh(ctx context.Context, base string, depth int, known []string) (*api.PeerMeshResponse, error) {
+	f.record(fmt.Sprintf("%s/mesh?depth=%d&known=%d", base, depth, len(known)))
 	p := f.peers[base]
 	if p == nil || p.peerErr != nil {
 		// Dead peer or /peer failure → mesh view unavailable.
@@ -102,8 +104,20 @@ func (f *fakeFetcher) GetMesh(ctx context.Context, base string, depth int) (*api
 		if url == "" {
 			continue
 		}
-		// Mark reachable only if that target exists in the fake map.
 		rp := f.peers[url]
+		// Known-set filter: the caller already knows
+		// this peer (peer_id or URL match) — do not
+		// re-report it.
+		skip := false
+		for _, k := range known {
+			if k == url || (rp != nil && k == rp.peerID) {
+				skip = true
+				break
+			}
+		}
+		if skip {
+			continue
+		}
 		row := api.PeerMeshPeer{URL: url, Reachable: rp != nil}
 		if rp != nil {
 			row.PeerID = rp.peerID
@@ -437,7 +451,8 @@ func TestTransitivePassesRemainingDepthToRemote(t *testing.T) {
 	agg := &Aggregator{Self: Self{PeerID: "peer-a"}, Peers: []string{"http://b:8080"}, Fetch: f, MaxDepth: 3, MaxPeers: 64}
 	_ = agg.Aggregate(context.Background())
 	for _, probed := range f.probed {
-		if strings.HasPrefix(probed, "http://b:8080/mesh") && probed != "http://b:8080/mesh?depth=2" {
+		// Now: depth=2 with caller-known peer ids attached.
+		if strings.HasPrefix(probed, "http://b:8080/mesh") && !strings.HasPrefix(probed, "http://b:8080/mesh?depth=2") {
 			t.Fatalf("B mesh probed as %q, want depth=2 (remaining budget)", probed)
 		}
 	}
@@ -667,6 +682,104 @@ func TestStacksHandlerSelfSkippedNotProbed(t *testing.T) {
 	for _, p := range f.probed {
 		if strings.HasPrefix(p, "http://a:8080") {
 			t.Fatalf("self URL was probed: %v", f.probed)
+		}
+	}
+}
+
+func TestExpandHandlerBodyKnownSet(t *testing.T) {
+	// POST /peer/mesh/expand with a known-set body must
+	// seed the dedupe: a preknown peer is not re-probed.
+	f := &fakeFetcher{peers: map[string]*fakePeer{
+		"http://b:8080": {peerID: "peer-b", sizes: []int64{1}, syncPeers: []string{"http://c:8080"}, meshPeers: []string{"http://c:8080"}},
+		"http://c:8080": {peerID: "peer-c", sizes: []int64{1}, syncPeers: []string{}, meshPeers: []string{}},
+	}}
+	mux := http.NewServeMux()
+	RegisterWith(mux, &Aggregator{
+		Self:  Self{PeerID: "peer-a", Version: "dev", Commit: "x"},
+		Peers: []string{"http://b:8080"},
+		Fetch: f,
+	})
+	body, _ := json.Marshal(api.PeerMeshExpandRequest{Depth: 3, Known: []string{"peer-c", "http://c:8080"}})
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/peer/mesh/expand", strings.NewReader(string(body))))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expand status = %d, want 200", rec.Code)
+	}
+	var resp api.PeerMeshResponse
+	if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	for _, p := range resp.Peers {
+		if p.URL == "http://c:8080" || p.PeerID == "peer-c" {
+			t.Fatalf("preknown peer must not be discovered: %+v", resp.Peers)
+		}
+	}
+}
+
+func TestExpandHandlerDepthCap(t *testing.T) {
+	// Chain A->B->C->D with expand depth=1: C is
+	// discovered (1 hop), D is not (2 hops).
+	f := &fakeFetcher{peers: map[string]*fakePeer{
+		"http://b:8080": {peerID: "peer-b", sizes: []int64{1}, syncPeers: []string{"http://c:8080"}, meshPeers: []string{"http://c:8080"}},
+		"http://c:8080": {peerID: "peer-c", sizes: []int64{1}, syncPeers: []string{"http://d:8080"}, meshPeers: []string{"http://d:8080"}},
+		"http://d:8080": {peerID: "peer-d", sizes: []int64{1}, syncPeers: []string{}, meshPeers: []string{}},
+	}}
+	mux := http.NewServeMux()
+	RegisterWith(mux, &Aggregator{
+		Self:  Self{PeerID: "peer-a", Version: "dev", Commit: "x"},
+		Peers: []string{"http://b:8080"},
+		Fetch: f,
+	})
+	body, _ := json.Marshal(api.PeerMeshExpandRequest{Depth: 1})
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/peer/mesh/expand", strings.NewReader(string(body))))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expand status = %d, want 200", rec.Code)
+	}
+	var resp api.PeerMeshResponse
+	if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	urls := map[string]bool{}
+	for _, p := range resp.Peers {
+		urls[p.URL] = true
+	}
+	if !urls["http://c:8080"] {
+		t.Fatalf("depth=1 expand should discover C: %+v", resp.Peers)
+	}
+	if urls["http://d:8080"] {
+		t.Fatalf("depth=1 expand must NOT discover D (2 hops): %+v", resp.Peers)
+	}
+}
+
+func TestExpandHandlerBadBody(t *testing.T) {
+	mux := http.NewServeMux()
+	RegisterWith(mux, &Aggregator{Self: Self{PeerID: "peer-a"}})
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/peer/mesh/expand", strings.NewReader("{invalid")))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("bad body status = %d, want 400", rec.Code)
+	}
+}
+
+func TestTransitiveKnownSetSkipsRediscovery(t *testing.T) {
+	// A->B; B knows C. If the caller supplies C in
+	// Aggregate.Known, C must not be discovered.
+	f := &fakeFetcher{peers: map[string]*fakePeer{
+		"http://b:8080": {peerID: "peer-b", sizes: []int64{1}, syncPeers: []string{"http://c:8080"}, meshPeers: []string{"http://c:8080"}},
+		"http://c:8080": {peerID: "peer-c", sizes: []int64{1}},
+	}}
+	agg := &Aggregator{
+		Self:     Self{PeerID: "peer-a"},
+		Peers:    []string{"http://b:8080"},
+		Fetch:    f,
+		Known:    []string{"peer-c"},
+		MaxDepth: 3,
+	}
+	resp := agg.Aggregate(context.Background())
+	for _, p := range resp.Peers {
+		if p.PeerID == "peer-c" {
+			t.Fatalf("preknown C must not be rediscovered: %+v", resp.Peers)
 		}
 	}
 }

@@ -5,20 +5,27 @@
 > `.openhands/memory/`. Read order: this file → memory index →
 > `AGENTS.md`.
 
-**Updated:** 2026-11-25, session 071 wrap (**ADR 0032
-done — adopt into state**: external label-adopted stacks
-promote via `GET adopt-plan` inventory +
-`POST adopt-state` copy; checkout/containers/volumes
-untouched; UI Import-into-Ferriage dialog, CLI+MCP
-twins, mesh proxy; layer 1 6/0, CDP proof; dev stack
-at `08c3f85` on :8435)
-**Next session (operator, 2026-11-25):** test the
-adopt dialog on `ferriage-nbg.sec.nopenix.de` against
+**Updated:** 2026-11-25, session 072 wrap (**ADR 0033
+done — mesh expand moves to POST with known-set**:
+`POST /peer/mesh/expand` `{depth, known:[peer_ids]}`
+in BODY; remote peer seeds dedupe, only walks to
+genuinely unknown peers; parallel BFS frontier +
+early-exit on empty discovery; full mesh 42s→2.3s
+at 14 peers; read-only POST, audit-exempt; HTTP-gap
+rule into AGENTS/CONCEPT/architecture/security;
+layer 1 6/0, CDP proof; dev stack at `d86035c` on
+:8435, public URL fronts it)
+**Next session (operator, 2026-11-25):** migrate
+remaining GET-with-payload surfaces to POST per
+ADR 0033 (`/peer/stats/range`, svc logs, audit
+others; BFF body passthrough). Then test the adopt
+dialog on `ferriage-nbg.sec.nopenix.de` against
 `seed-legacy2` (`/home/user/seed-legacy2/`, nginx :18081,
-external checkout, untouched). Then ROADMAP Phase 5.2
-#6 (Settings → Defaults). Baselines from session 060
-still pending sign-off; MigrateDialog changed.
-Detail: `handover/2026-11-25-071-adopt-into-state.md`.
+external checkout, untouched) if not done. ROADMAP
+Phase 5.2 #6 (Settings → Defaults). Baselines from
+session 060 still pending sign-off; MigrateDialog
+changed.
+Detail: `handover/2026-11-25-072-mesh-expand-post.md`.
 **Where the work is:** Phases 0–2 done. Phase 1 (milestone, 1.1–1.6):
 peer+`/healthz`, state dir + adopt by labels, ADR 0001 manifest
 file-sync + identity, ADR 0002 snapshot export/import, health-gated
@@ -369,6 +376,16 @@ Layer 1 6/0; live proof stop→marker→restart-survives→start→clear
 + mesh-proxy stop on test-p4; dev stack + DinD peers redeployed at
 `9fc4a87`/`359bdb6`. PNG diff 2.20% (fix is the delta).
 
+**Session 072 — mesh expand POST (ADR 0033):**
+transitive walk 42s→2.3s at 14 peers —
+`POST /peer/mesh/expand` `{depth, known:[peer_ids]}`
+in body, remote peer seeds dedupe and only walks to
+genuinely unknown peers; parallel BFS frontier +
+early-exit on empty discovery + post-probe known
+check; read-only POST audit-exempt; GET kept. Rule
+"payload data in body, query = routing only" into
+AGENTS/CONCEPT/architecture/security. Layer 1 6/0;
+dev at `d86035c` (:8435), CDP proof 14 online.
 **Session 071 — adopt into state (ADR 0032):** external
 (label-adopted) stacks now promote to Ferriage-managed:
 `/stacks/{name}/adopt-plan` inventories the checkout

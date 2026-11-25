@@ -153,6 +153,9 @@ In short: **harden the gate, trust the room.**
 - **Mesh sync**: outbound-only connections (NAT-safe, mTLS/Noise-style
   keypairs, no inbound ports). State sync is file-based — the stacks
   dir replicates; volumes move as snapshots (see Backup/Export).
+- **API style** (ADR 0033): request data lives in the BODY
+  (POST); query strings carry routing only. Read-only POSTs
+  are legitimate — mutation is what matters, not the method.
 - **Deploy engine philosophy**: imperative, health-gated cutovers
   over declarative reconciliation.
 - **OIDC**: one canonical host per instance; the IdP (any OIDC provider)

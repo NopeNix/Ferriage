@@ -13,7 +13,7 @@ Docker daemon**:
 
 | File | What |
 |---|---|
-| `scripts/test-peers.yml` | 4 `docker:dind` services (`p1`–`p4`), each `--privileged`, own `/var/lib/docker` volume, own `/var/run` socket volume, `hostname: test-pN`, on the `deploy_default` network (so the dev peer resolves them as `ferriage-test-pN:8080`) |
+| `scripts/test-peers.yml` | 14 `docker:dind` services (`p1`–`p14`), each `--privileged`, own `/var/lib/docker` volume, own `/var/run` socket volume, `hostname: test-pN`, on the `deploy_default` network (so the dev peer resolves them as `ferriage-test-pN:8080`) |
 | `scripts/test-peers-entry.sh` | Entrypoint run inside each DinD container: clears a stale `docker.pid`, starts `dockerd` on the unix socket, waits for it, `exec`s the Ferriage peer binary |
 | `scripts/test-peers.sh` | The operator entry point (below). Also extracts the peer binary from `nopenix/ferriage` into `.test-peers-bin/` (gitignored) and bind-mounts it over `/opt/ferriage` — the DinD image carries no Ferriage binary |
 
@@ -38,7 +38,7 @@ Bring-up (the script does all of it):
 1. Extracts `ferriage-peer` from `nopenix/ferriage:skeleton`
    to `.test-peers-bin/` (refreshed if missing; delete the
    dir to force a refresh).
-2. `up -d` the 4 DinD services (overlay adds the entrypoint
+2. `up -d` the 14 DinD services (overlay adds the entrypoint
    bind-mount + `FERRIAGE_*` env; the peer pulls from
    `http://peer:8080`, the deploy peer).
 3. Waits for each peer's `/healthz` (up to 120s — first
@@ -48,14 +48,15 @@ Bring-up (the script does all of it):
    and health states, all adopted by compose labels):
    `web` (nginx+redis) on p1, `data` (mariadb+worker) on
    p2, `cache` (redis + one exited) on p3, `tools`
-   (alpine sleeper) on p4. Idempotent — already-running
+   (alpine sleeper) on p4, `api` (nginx) on p5, `queue`
+   (redis) on p6, `svc7`–`svc14` (alpine workers) on p7–p14. Idempotent — already-running
    containers are left alone; retries while the daemon
    warms up. Images pull once per daemon. Each stack also gets a real `compose.yaml` at `/stacks/<project>/` inside the
    daemon with config_files/working_dir labels pointing at it (adopted compose reads,
    ADR 0022, need a file to show) — the rows resolve as `state` origin on their
    peer; the local `deploy`/`scripts` rows cover the adopted (read-only) path.
 5. `PUT /peer/config` on the dev peer (`:18080`) listing
-   the 4 test peers — live, no restart (ADR 0016).
+   the 14 test peers — live, no restart (ADR 0016).
 
 ## What you get
 
@@ -91,7 +92,7 @@ Bring-up (the script does all of it):
   Dev box only, never prod.
 - **Images per daemon**: each DinD caches its own images
   (`nginx`/`redis`/`mariadb`/`alpine` pull once per peer on
-  first run). Disk cost is ~1GB across 4 volumes; `--wipe`
+  first run). Disk cost is ~1GB across 14 volumes; `--wipe`
   reclaims it.
 - **`.test-peers-bin/`** holds the extracted peer binary
   (gitignored). It is the `:skeleton` build from the last

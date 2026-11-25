@@ -21,6 +21,12 @@ Everything reachable without authentication is treated as hostile.
   canonicalize at the edge (OIDC sessions bind to the entering host).
 - **Coexist with the user's existing reverse proxy** — no built-in
   proxy, no port hunger (never 80/443), label-based routing only.
+- **Payload data in the body, never in a GET query string**
+  (ADR 0033): TLS protects the wire, not the logs —
+  query strings land in access logs, proxy logs, and browser
+  history. Data goes in the POST body; query strings keep
+  routing only. Read-only POSTs are fine (e.g.
+  `POST /peer/mesh/expand`) provided they are audit-exempt.
 
 ## Zone 2 — after login: trusted operators
 

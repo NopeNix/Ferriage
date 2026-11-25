@@ -16,6 +16,7 @@ package meshread
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -56,13 +57,19 @@ type Self struct {
 type Fetcher interface {
 	GetPeer(ctx context.Context, base string) (*api.PeerResponse, error)
 	GetManifest(ctx context.Context, base string) (*manifest, error)
-	// GetMesh fetches one peer's /peer/mesh view. depth
-	// bounds the transitive walk the REMOTE peer performs
-	// (?depth=N): callers pass the remaining budget so a
-	// chain A→B→C→D never costs the full depth at every
-	// hop. depth < 0 means "no limit expressed" (legacy
-	// peers); the remote's own default applies.
-	GetMesh(ctx context.Context, base string, depth int) (*api.PeerMeshResponse, error)
+	// GetMesh fetches one peer's mesh view. depth bounds
+	// the transitive walk the REMOTE peer performs:
+	// callers pass the remaining budget so a chain
+	// A→B→C→D never costs the full depth at every hop.
+	// depth < 0 means "no limit expressed" (legacy
+	// peers); the remote's own default applies. known
+	// is the caller-known peer set (stable peer_ids;
+	// URLs also accepted for back-compat, matched
+	// against remote peers' URL fields): the remote
+	// peer seeds its dedupe with it and only walks to
+	// GENUINELY unknown peers (ADR 0033). Empty =
+	// legacy behavior.
+	GetMesh(ctx context.Context, base string, depth int, known []string) (*api.PeerMeshResponse, error)
 	// GetStats reads the peer's own performance sample
 	// (hostname, uptime — the sampler's cheapest data).
 	GetStats(ctx context.Context, base string) (*api.PeerStatsResponse, error)
@@ -129,14 +136,38 @@ func (f *HTTPFetcher) GetPeer(ctx context.Context, base string) (*api.PeerRespon
 	return &p, nil
 }
 
-// GetMesh fetches GET {base}/peer/mesh?depth=N for
-// transitive discovery (ADR 0017). depth is the remaining
-// transitive budget for the REMOTE peer: 0 = direct only,
-// negative = omit the parameter (legacy peers apply their
-// own default). Callers ignore errors (fallback to direct
-// row).
-func (f *HTTPFetcher) GetMesh(ctx context.Context, base string, depth int) (*api.PeerMeshResponse, error) {
-	u := strings.TrimSuffix(base, "/") + "/peer/mesh"
+// GetMesh fetches the transitive mesh hop for
+// transitive discovery (ADR 0017). With a known set
+// it POSTs to /peer/mesh/expand (ADR 0033) with the
+// payload in the request body — the known peer_ids
+// seed the remote peer's dedupe so it only walks to
+// genuinely unknown peers. Legacy peers without
+// /peer/mesh/expand (404/405) fall through to the
+// GET /peer/mesh?depth=N form. Callers ignore
+// errors (fallback to direct row).
+func (f *HTTPFetcher) GetMesh(ctx context.Context, base string, depth int, known []string) (*api.PeerMeshResponse, error) {
+	base = strings.TrimSuffix(base, "/")
+	if len(known) > 0 || depth >= 0 {
+		payload, _ := json.Marshal(api.PeerMeshExpandRequest{Depth: depth, Known: known})
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/peer/mesh/expand", bytes.NewReader(payload))
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		if resp, err := f.Client.Do(req); err == nil && resp.StatusCode == http.StatusOK {
+			defer func() { _ = resp.Body.Close() }()
+			var m api.PeerMeshResponse
+			if err := json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(&m); err != nil {
+				return nil, fmt.Errorf("mesh %s: decode: %w", base, err)
+			}
+			return &m, nil
+		} else if err == nil {
+			_ = resp.Body.Close()
+			// Non-200 on expand (legacy 404/405 or
+			// other): fall through to GET form.
+		}
+	}
+	u := base + "/peer/mesh"
 	if depth >= 0 {
 		u += "?depth=" + strconv.Itoa(depth)
 	}
@@ -257,6 +288,11 @@ type Aggregator struct {
 	// fan-out).
 	MaxDepth int
 	MaxPeers int
+	// Known is an optional caller-supplied known peer
+	// set (ADR 0033): peer_ids, length-bounded, merged
+	// into the dedupe before the BFS starts. URL
+	// entries also match (URL field of remote peers).
+	Known []string
 }
 
 // Aggregate probes every configured peer and returns the
@@ -377,6 +413,9 @@ func (a *Aggregator) Aggregate(ctx context.Context) api.PeerMeshResponse {
 			frontier = append(frontier, p.URL)
 		}
 	}
+	for _, k := range boundedKnown(a.Known) {
+		discovered[k] = true
+	}
 	totalPeers := 1 + len(out.Peers) // self + direct
 	pendingTotal := len(frontier)    // peers we still need to query
 	deliveredCount := len(out.Peers) // peers delivered so far
@@ -390,13 +429,31 @@ func (a *Aggregator) Aggregate(ctx context.Context) api.PeerMeshResponse {
 	// a full depth-3 mesh of its own, and a mesh of N
 	// peers costs O(N^depth) requests (mesh
 	// amplification).
+	knownOut := knownSet(out.Peers)
+	_ = knownOut
 	for depth := 0; depth < maxDepth && len(frontier) > 0; depth++ {
+		// Parallel frontier (ADR 0033): the 14-peer
+		// mesh waits ~14 sequential mesh roundtrips
+		// when the frontier is fetched sequentially.
+		// Fetch concurrently; results land by index.
+		known := knownSet(out.Peers)
+		known = appendKnown(known, a.Known)
+		results := make([]*api.PeerMeshResponse, len(frontier))
+		var fwg sync.WaitGroup
+		for i, url := range frontier {
+			fwg.Add(1)
+			go func(i int, url string) {
+				defer fwg.Done()
+				results[i] = fetchMesh(ctx, fetch, url, timeout, maxDepth-depth-1, append([]string{}, known...))
+			}(i, url)
+		}
+		fwg.Wait()
 		var nextFrontier []string
-		for _, url := range frontier {
+		newInLevel := false
+		for _, remoteMesh := range results {
 			if totalPeers >= maxPeers {
 				break
 			}
-			remoteMesh := fetchMesh(ctx, fetch, url, timeout, maxDepth-depth-1)
 			if remoteMesh == nil {
 				continue // peer may not support transitive yet; keep row as-is
 			}
@@ -416,22 +473,33 @@ func (a *Aggregator) Aggregate(ctx context.Context) api.PeerMeshResponse {
 				if totalPeers > maxPeers {
 					break
 				}
-				// Probe the discovered peer (per-peer tolerance).
 				row := probe(ctx, fetch, cand, timeout, nowFn)
+				// Post-probe known check (ADR 0033):
+				// a candidate URL is new but its
+				// stable peer_id may already be
+				// known (caller supplied peer_ids).
+				if (row.PeerID != "" && knownIn(known, row.PeerID)) || (row.URL != "" && knownIn(known, row.URL)) {
+					continue
+				}
 				row.LoadStatus = &api.PeerLoadStatus{
 					Depth:        depth + 1,
 					DeliveredAt:  nowFn().UTC().Format(time.RFC3339),
 					TotalKnown:   totalPeers,
-					PendingCount: len(frontier) - 1, // rough: remaining frontier
+					PendingCount: len(frontier) - 1,
 				}
 				depthByURL[cand] = depth + 1
 				out.Peers = append(out.Peers, row)
+				newInLevel = true
 				if row.Reachable {
 					nextFrontier = append(nextFrontier, cand)
 				}
 			}
 		}
 		frontier = nextFrontier
+		if !newInLevel {
+			break // nothing genuinely new this level —
+			// deeper levels can only rediscover it
+		}
 	}
 	// Stamp direct rows too (depth 0).
 	for i := range out.Peers {
@@ -670,14 +738,67 @@ func errorKind(err error) string {
 // support, or be unreachable — the caller keeps the row).
 // depth is the remaining transitive budget for the remote
 // peer (see GetMesh).
-func fetchMesh(ctx context.Context, fetch Fetcher, base string, timeout time.Duration, depth int) *api.PeerMeshResponse {
+func fetchMesh(ctx context.Context, fetch Fetcher, base string, timeout time.Duration, depth int, known []string) *api.PeerMeshResponse {
 	mctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	m, err := fetch.GetMesh(mctx, base, depth)
+	m, err := fetch.GetMesh(mctx, base, depth, known)
 	if err != nil {
 		return nil
 	}
 	return m
+}
+
+// knownSet builds the caller-known peer set for the
+// transitive hop (ADR 0033): stable peer_ids plus
+// every URL already in the response, so remote peers
+// seed their dedupe and only walk to genuinely
+// unknown peers.
+func knownSet(peers []api.PeerMeshPeer) []string {
+	out := make([]string, 0, len(peers)*2)
+	for _, p := range peers {
+		if p.PeerID != "" {
+			out = append(out, p.PeerID)
+		}
+		if p.URL != "" {
+			out = append(out, p.URL)
+		}
+	}
+	return out
+}
+
+// knownIn reports whether key is in the known set.
+func knownIn(known []string, key string) bool {
+	for _, k := range known {
+		if k == key {
+			return true
+		}
+	}
+	return false
+}
+
+func appendKnown(dst, extra []string) []string {
+	out := make([]string, 0, len(dst)+len(extra))
+	out = append(out, dst...)
+	out = append(out, extra...)
+	return out
+}
+
+// boundedKnown length-bounds a caller-supplied
+// Known set (a wire DoS guard: unknown lists are
+// capped so a huge body cannot make the aggregator
+// probe forever).
+func boundedKnown(in []string) []string {
+	const capKnown = 256
+	if len(in) > capKnown {
+		in = in[:capKnown]
+	}
+	out := make([]string, 0, len(in))
+	for _, s := range in {
+		if s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 // RangeHandler serves GET /peer/stats/range (ADR 0020):
@@ -809,7 +930,21 @@ func writeRangeErr(w http.ResponseWriter, kind, msg string) {
 	_ = json.NewEncoder(w).Encode(map[string]string{"error": msg, "error_kind": kind})
 }
 
-// Handler serves GET /peer/mesh (ADR 0015).
+// parseDepth bounds the transitive walk for one
+// request (ADR 0017): explicit budget or the
+// direct-only sentinel (-1).
+func parseDepth(s string) int {
+	if n, err := strconv.Atoi(strings.TrimSpace(s)); err == nil && n >= 0 && n <= 10 {
+		if n == 0 {
+			return -1
+		}
+		return n
+	}
+	return -1
+}
+
+// Handler serves GET /peer/mesh + POST
+// /peer/mesh/expand (ADR 0015/0033).
 type Handler struct {
 	Aggregator *Aggregator
 }
@@ -819,6 +954,7 @@ type Handler struct {
 func RegisterWith(mux *http.ServeMux, agg *Aggregator) {
 	h := &Handler{Aggregator: agg}
 	mux.HandleFunc("GET /peer/mesh", h.serve)
+	mux.HandleFunc("POST /peer/mesh/expand", h.serveExpand)
 }
 
 func (h *Handler) serve(w http.ResponseWriter, r *http.Request) {
@@ -833,23 +969,39 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request) {
 		// direct-only paint) rather than failing.
 		agg := h.Aggregator
 		if d := r.URL.Query().Get("depth"); d != "" {
-			if n, err := strconv.Atoi(strings.TrimSpace(d)); err == nil && n >= 0 && n <= 10 {
-				cp := *agg
-				if n == 0 {
-					// Direct-only: negative sentinel
-					// (0 means "default" in Aggregate,
-					// which would run the full walk).
-					cp.MaxDepth = -1
-				} else {
-					cp.MaxDepth = n
-				}
-				agg = &cp
-			} else {
-				cp := *agg
-				cp.MaxDepth = -1
-				agg = &cp
-			}
+			cp := *agg
+			cp.MaxDepth = parseDepth(d)
+			agg = &cp
 		}
+		resp = agg.Aggregate(r.Context())
+	}
+	if resp.Self.SyncPeers == nil {
+		resp.Self.SyncPeers = []string{}
+	}
+	if resp.Peers == nil {
+		resp.Peers = []api.PeerMeshPeer{}
+	}
+	_ = json.NewEncoder(w).Encode(resp)
+}
+
+// serveExpand serves POST /peer/mesh/expand (ADR
+// 0033): the transitive hop with the caller-known
+// set in the request BODY. Read-only like GET
+// /peer/mesh — it never mutates mesh state; the
+// audit middleware exempts it (metrics of this
+// endpoint must not pollute the operator audit log).
+func (h *Handler) serveExpand(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	var resp api.PeerMeshResponse
+	if h.Aggregator != nil {
+		var req api.PeerMeshExpandRequest
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+			http.Error(w, `{"error":"invalid expand request"}`, http.StatusBadRequest)
+			return
+		}
+		agg := *h.Aggregator
+		agg.MaxDepth = parseDepth(strconv.Itoa(req.Depth))
+		agg.Known = req.Known
 		resp = agg.Aggregate(r.Context())
 	}
 	if resp.Self.SyncPeers == nil {

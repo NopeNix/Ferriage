@@ -127,6 +127,14 @@ func classify(r *http.Request) (Action, string, bool) {
 	if r.Method == http.MethodGet || r.Method == http.MethodHead || r.Method == http.MethodOptions {
 		return "", "", false
 	}
+	if p == "/peer/mesh/expand" {
+		// Read-only mesh hop with the known-set in
+		// the request body (ADR 0033): POST in form,
+		// GET in nature — it changes no durable state,
+		// so it is not audited (same category as the
+		// /update/{name}/check exemption below).
+		return "", "", false
+	}
 	switch {
 	case p == "/hosts/onboard":
 		// The onboard target (address) lives in the request

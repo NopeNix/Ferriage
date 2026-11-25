@@ -84,6 +84,15 @@ The load-bearing rule of the whole project (see `CONCEPT.md`):
 - **Wire/format compatibility is sacred.** State-sync format, snapshot
   format, and node identity changes need a migration note and a
   decided ADR (see `docs/decisions/`) before implementation.
+- **Payload data in the body, never in a GET query string**
+  (ADR 0033). Query strings are for routing only (path ids, and
+  the mesh-proxy's `?peer=` — a peer URL is a routing key, not
+  payload data); any input that is data — bearer tokens, CSRF,
+  ids, filter values, known sets — goes in the request BODY
+  and the endpoint is POST. Read-only POSTs are legitimate
+  (e.g. `POST /peer/mesh/expand`): "read-only" is about
+  mutation, not HTTP method. New POST-reads must be
+  audit-exempted like `/peer/mesh/expand` and `/update/check`.
 - **Adopt, don't rewrite.** Discover existing stacks by Docker labels.
   Never force a rewrite of what already runs.
 

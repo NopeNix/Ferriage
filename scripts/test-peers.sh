@@ -42,7 +42,7 @@ cd "$REPO_ROOT"
 
 ENTRY="$REPO_ROOT/scripts/test-peers-entry.sh"
 COMPOSE="docker compose -f scripts/test-peers.yml"
-PEERS=(p1 p2 p3 p4)
+PEERS=(p1 p2 p3 p4 p5 p6 p7 p8 p9 p10 p11 p12 p13 p14)
 DEV_PEER_URL="http://127.0.0.1:18080"
 
 mode="${1:-up}"
@@ -226,6 +226,19 @@ docker exec ferriage-test-p3 docker run -d --name cache-replica \
 # p4: tools — single alpine sleeper
 seed_compose ferriage-test-p4 tools sh -c 'printf "  runner:\n    image: alpine:3.20\n    command: [\"sleep\", \"infinity\"]\n"'
 seed_stack ferriage-test-p4 tools runner alpine:3.20 sleep infinity
+
+# p5: api — nginx alone
+seed_compose ferriage-test-p5 api sh -c 'printf "  web:\n    image: nginx:alpine\n    command: [\"nginx\", \"-g\", \"daemon off;\"]\n"'
+seed_stack ferriage-test-p5 api web nginx:alpine nginx -g "daemon off;"
+# p6: queue — redis alone
+seed_compose ferriage-test-p6 queue sh -c 'printf "  broker:\n    image: redis:alpine\n    command: [\"redis-server\"]\n"'
+seed_stack ferriage-test-p6 queue broker redis:alpine redis-server
+# p7..p14: lightweight alpine workers, distinct project names
+for n in 7 8 9 10 11 12 13 14; do
+  proj="svc$n"
+  seed_compose "ferriage-test-p$n" "$proj" sh -c "printf \"  worker:\n    image: alpine:3.20\n    command: ['sh','-c','while true; do sleep 30; done']\n\""
+  seed_stack "ferriage-test-p$n" "$proj" worker alpine:3.20 sh -c "while true; do sleep 30; done"
+done
 echo "test stacks seeded"
 
 # ---- wire the mesh ----
@@ -233,9 +246,9 @@ echo "test stacks seeded"
 # The deploy peer must list the test peers: PUT /peer/config
 # (ADR 0016, live — no restart).
 if curl -fsS "$DEV_PEER_URL/healthz" >/dev/null 2>&1; then
-  peers_json='["http://ferriage-test-p1:8080","http://ferriage-test-p2:8080","http://ferriage-test-p3:8080","http://ferriage-test-p4:8080"]'
+  peers_json='["http://ferriage-test-p1:8080","http://ferriage-test-p2:8080","http://ferriage-test-p3:8080","http://ferriage-test-p4:8080","http://ferriage-test-p5:8080","http://ferriage-test-p6:8080","http://ferriage-test-p7:8080","http://ferriage-test-p8:8080","http://ferriage-test-p9:8080","http://ferriage-test-p10:8080","http://ferriage-test-p11:8080","http://ferriage-test-p12:8080","http://ferriage-test-p13:8080","http://ferriage-test-p14:8080"]'
   curl -fsS -X PUT "$DEV_PEER_URL/peer/config" -H 'content-type: application/json' -d "{\"sync_peers\":$peers_json}" >/dev/null
-  echo "dev peer mesh config updated (4 test peers)"
+  echo "dev peer mesh config updated (14 test peers)"
 else
   echo "dev peer not up at $DEV_PEER_URL — skipped mesh wiring (run PUT /peer/config yourself)"
 fi

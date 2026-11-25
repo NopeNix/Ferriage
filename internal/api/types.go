@@ -598,6 +598,25 @@ type PeerMeshResponse struct {
 	Peers []PeerMeshPeer `json:"peers"`
 }
 
+// PeerMeshExpandRequest is the body of POST
+// /peer/mesh/expand (ADR 0033). The transitive mesh
+// walk carries its payload in the request BODY, not
+// the query string: Known is the caller-known peer set
+// (stable peer_ids; URLs also accepted for back-compat,
+// matched against remote peers' URL fields), so the
+// remote peer can seed its own dedupe and only walk
+// to GENUINELY unknown peers. Depth is the remaining
+// transitive budget for the remote peer (same
+// semantics as the legacy ?depth= on GET /peer/mesh).
+// GET /peer/mesh stays for back-compat (old peers,
+// CLI probes); the mesh walk's transitive hop prefers
+// this endpoint whenever the caller can supply the
+// known set.
+type PeerMeshExpandRequest struct {
+	Depth int      `json:"depth"`
+	Known []string `json:"known,omitempty"`
+}
+
 // MeshStacksSelf is the reporting peer's own stack list
 // for GET /peer/mesh/stacks (ADR 0021) — always served
 // locally, never probed over HTTP (mirrors the ADR 0020
