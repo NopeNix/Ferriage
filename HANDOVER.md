@@ -5,18 +5,18 @@
 > `.openhands/memory/`. Read order: this file → memory index →
 > `AGENTS.md`.
 
-**Updated:** 2026-11-25, session 068 (**ADR 0030 amended —
-known-stack detail**: `state.IsKnownStack` single definition;
-services/stats answer `[]` for container-less known stacks,
-logs/exec/console stopped wording, UI honest stopped
-panels; layer 1 6/0, zz68 live-proved; dev redeploy done;
-nothing pushed)
-**Next session (operator, 2026-11-24):** ROADMAP Phase
-5.2 #6 (Settings → Defaults: per-peer update defaults +
-backup restore UI). Baselines from session 060 still
-pending sign-off; new selection-bar/modal baselines
-not captured yet. Watch: 0/0 synced rows density in UI.
-Detail: `handover/2026-11-25-068-known-stack-detail.md`.
+**Updated:** 2026-11-25, session 069 wrap (**plan only —
+migrate verify preflight**: next session builds B
+(render + pull, default ON, two modal switches) so a
+migration proves the target *can start the stack*
+without starting anything; full spec + test matrix in
+`handover/2026-11-25-069-migrate-verify-next.md`)
+**Next session (operator, 2026-11-25):** build that
+verify preflight (session 069 spec). Then ROADMAP
+Phase 5.2 #6 (Settings → Defaults). Baselines from
+session 060 still pending sign-off; new selection-bar/
+modal baselines not captured yet.
+Detail: `handover/2026-11-25-069-migrate-verify-next.md`.
 **Where the work is:** Phases 0–2 done. Phase 1 (milestone, 1.1–1.6):
 peer+`/healthz`, state dir + adopt by labels, ADR 0001 manifest
 file-sync + identity, ADR 0002 snapshot export/import, health-gated
