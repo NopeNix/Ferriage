@@ -134,6 +134,40 @@ export interface OnboardResponse {
   error?: string;
 }
 
+export interface AdoptPlanFile {
+  path: string;
+  bytes?: number;
+  action: string;
+  reason?: string;
+}
+
+export interface AdoptPlanBind {
+  service: string;
+  source: string;
+  portable: boolean;
+  reason?: string;
+}
+
+export interface AdoptPlan {
+  stack: string;
+  working_dir?: string;
+  compose_file: string;
+  files: AdoptPlanFile[];
+  env_files?: string[];
+  secret_files?: string[];
+  bind_mounts?: AdoptPlanBind[];
+  named_volumes?: string[];
+  warnings?: string[];
+  render_ok: boolean;
+  render_error?: string;
+}
+
+export interface AdoptStateResponse {
+  stack: string;
+  files: string[];
+  warnings?: string[];
+}
+
 export interface AuditEntry {
   ts: string;
   actor: string;
