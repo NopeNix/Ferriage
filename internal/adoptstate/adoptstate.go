@@ -256,14 +256,22 @@ func isEnvFile(rel string) bool {
 // The output is used for classification only, never persisted.
 func renderModel(ctx context.Context, dir string, composeFile string) (map[string]any, string, error) {
 	// -f with the labelled file keeps multi-file/-p semantics
-	// identical to the operator's own invocation.
+	// identical to the operator's own invocation. When the
+	// labelled path is not on this filesystem (host-root
+	// mount), pass just the basename — Dir is the resolved dir.
+	f := composeFile
+	if _, err := os.Stat(f); err != nil && dir != "" {
+		f = filepath.Base(composeFile)
+	}
 	args := []string{"compose"}
-	if composeFile != "" {
-		args = append(args, "-f", composeFile)
+	if f != "" {
+		args = append(args, "-f", f)
 	}
 	args = append(args, "config", "--format", "json")
 	cmd := exec.CommandContext(ctx, "docker", args...)
-	cmd.Dir = dir
+	if dir != "" {
+		cmd.Dir = dir
+	}
 	var out, errb bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &errb
