@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/NopeNix/Ferriage/internal/api"
+	"github.com/NopeNix/Ferriage/internal/carrier"
 	"github.com/NopeNix/Ferriage/internal/identity"
 	"github.com/NopeNix/Ferriage/internal/state"
 	"github.com/NopeNix/Ferriage/internal/sync"
@@ -39,6 +40,19 @@ type Orchestrator struct {
 		Notify(context.Context, string, string, string)
 	}
 	Peers func() []string // live peer list (SSRF guard)
+	// Carrier, when set, is the QUIC transport for bare
+	// peer_id bases (WP-2/ADR 0034). Nil = HTTP only.
+	Carrier *carrier.Client
+}
+
+// clientFor returns the PeerOps for one base: self and
+// URL bases ride PeerClient (HTTP); bare peer_id bases
+// ride the carrier when one is wired.
+func (o *Orchestrator) clientFor(base, actor string) PeerOps {
+	if base != "" && base != "self" && o.Carrier != nil && carrier.IsPeerID(base) {
+		return &carrierPeerOps{&CarrierPeerClient{Base: base, Carrier: o.Carrier, Actor: actor}}
+	}
+	return o.client(base, actor)
 }
 
 func (o *Orchestrator) client(base, actor string) *PeerClient {
@@ -217,12 +231,12 @@ func (o *Orchestrator) runStack(ctx context.Context, job Job, item Item, save fu
 		return res
 	}
 
-	src := o.client(item.Peer, job.Actor)
+	src := o.clientFor(item.Peer, job.Actor)
 	tgtBase := job.Target
 	if tgtBase == "self" {
 		tgtBase = ""
 	}
-	tgt := o.client(tgtBase, job.Actor)
+	tgt := o.clientFor(tgtBase, job.Actor)
 
 	// 1. Resolve the source stack (origin + running state).
 	srcStack, found, err := src.FindStack(ctx, item.Stack)
@@ -435,7 +449,7 @@ func (o *Orchestrator) runStack(ctx context.Context, job Job, item Item, save fu
 			// a remote target's peer sets its own marker via
 			// its /stop path; we cannot write its disk, and
 			// the marker must never sync.
-			if o.isSelf(tgt.Base) {
+			if o.isSelf(peerBaseOf(tgt)) {
 				_ = state.NewStoppedStore(o.StateDir).SetStopped(item.Stack, time.Now().UTC())
 			}
 			step("start-target", true, "preserved stopped state (import only)")
@@ -464,7 +478,21 @@ func (o *Orchestrator) runStack(ctx context.Context, job Job, item Item, save fu
 	return res
 }
 
-func (o *Orchestrator) stopStack(ctx context.Context, src *PeerClient, name, origin string) error {
+// peerBaseOf returns the base an ops client was built
+// for (used for the self check). HTTP clients carry
+// Base; carrier clients carry Base too.
+func peerBaseOf(ops PeerOps) string {
+	switch v := ops.(type) {
+	case *PeerClient:
+		return v.Base
+	case *carrierPeerOps:
+		return v.Base
+	default:
+		return ""
+	}
+}
+
+func (o *Orchestrator) stopStack(ctx context.Context, src PeerOps, name, origin string) error {
 	if origin == "adopted" {
 		// Adopted stacks have no state dir: compose stop 409s.
 		// Stop per-service through the daemon lifecycle.
@@ -482,7 +510,7 @@ func (o *Orchestrator) stopStack(ctx context.Context, src *PeerClient, name, ori
 	return src.Stop(ctx, name)
 }
 
-func (o *Orchestrator) cleanupSource(ctx context.Context, src *PeerClient, name, origin, action string) error {
+func (o *Orchestrator) cleanupSource(ctx context.Context, src PeerOps, name, origin, action string) error {
 	switch action {
 	case SourceMoveStop:
 		// Already stopped in step 4 when stop_before_snapshot
@@ -510,7 +538,7 @@ func (o *Orchestrator) cleanupSource(ctx context.Context, src *PeerClient, name,
 		if err := src.DownV(ctx, name); err != nil {
 			return err
 		}
-		if o.isSelf(src.Base) {
+		if o.isSelf(peerBaseOf(src)) {
 			// Local source: delete the dir + tombstone here.
 			return o.deleteLocalState(name)
 		}
@@ -584,7 +612,7 @@ func (o *Orchestrator) localLedger() (*sync.Ledger, *sync.Store, error) {
 // the reporting peer's own state (.ferriage/snapshots/),
 // as a rollback net. Remote sources are exported over HTTP;
 // local sources export in-process via the same endpoint.
-func (o *Orchestrator) backupSource(ctx context.Context, src *PeerClient, name, origin string) error {
+func (o *Orchestrator) backupSource(ctx context.Context, src PeerOps, name, origin string) error {
 	dir := filepath.Join(o.StateDir, identity.DirName, "snapshots", name)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
@@ -626,7 +654,7 @@ type transferProgress struct {
 // onProgress, when non-nil, is called with (entry payload
 // bytes seen so far, manifest total) as the snapshot
 // streams — and once at the end with the final counts.
-func (o *Orchestrator) transfer(ctx context.Context, src, tgt *PeerClient, name, origin string, includeVolumes, overwriteVolumes bool, onProgress func(got, total int64)) (*api.SnapshotManifest, *transferProgress, error) {
+func (o *Orchestrator) transfer(ctx context.Context, src, tgt PeerOps, name, origin string, includeVolumes, overwriteVolumes bool, onProgress func(got, total int64)) (*api.SnapshotManifest, *transferProgress, error) {
 	// Adopted stacks cannot be exported (409) — build the
 	// snapshot from the labelled compose + volumes instead.
 	if origin == "adopted" {
@@ -751,7 +779,7 @@ func countEntryPayload(r io.Reader, total int64, cb func(got, total int64)) (*en
 // labelled compose as stack/compose.yaml plus volumes
 // resolved from the daemon (label/prefix). Volumes stream
 // through the same helper-container mechanism as Export.
-func (o *Orchestrator) transferAdopted(ctx context.Context, src, tgt *PeerClient, name string, includeVolumes, overwriteVolumes bool) (*api.SnapshotManifest, error) {
+func (o *Orchestrator) transferAdopted(ctx context.Context, src, tgt PeerOps, name string, includeVolumes, overwriteVolumes bool) (*api.SnapshotManifest, error) {
 	content, status, err := src.Compose(ctx, name)
 	if err != nil {
 		if status == 409 {
@@ -763,7 +791,7 @@ func (o *Orchestrator) transferAdopted(ctx context.Context, src, tgt *PeerClient
 	// remote sources the labelled compose is all we can
 	// capture over HTTP (volumes live on the source daemon).
 	// Local sources capture volumes in-process.
-	if includeVolumes && o.isSelf(src.Base) {
+	if includeVolumes && o.isSelf(peerBaseOf(src)) {
 		if err := o.captureAdoptedLocal(ctx, tgt, name, content); err != nil {
 			return nil, err
 		}

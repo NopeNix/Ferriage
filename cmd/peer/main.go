@@ -17,6 +17,7 @@ import (
 	"github.com/NopeNix/Ferriage/internal/api"
 	"github.com/NopeNix/Ferriage/internal/audit"
 	"github.com/NopeNix/Ferriage/internal/backup"
+	"github.com/NopeNix/Ferriage/internal/carrier"
 	"github.com/NopeNix/Ferriage/internal/compose"
 	"github.com/NopeNix/Ferriage/internal/console"
 	"github.com/NopeNix/Ferriage/internal/deploy"
@@ -200,8 +201,15 @@ func main() {
 	// peer list (e.g. FERRIAGE_PEER=http://peer:8080 on a
 	// peer named "peer") instead of recursing into itself.
 	meshClient := meshread.NewHTTPClient(30 * time.Second)
+	// QUIC carrier (ADR 0034, WP-2): bare peer_id entries
+	// ride the ferriage-iroh sidecar; URL entries keep
+	// riding meshClient. No sidecar = the carrier client
+	// fails per-peer (offline rows), the peer runs as
+	// before on HTTP alone.
+	quic := &carrier.Client{}
 	meshAgg := meshread.New(idn.ID(), peerCfg, selfURL)
 	meshAgg.Fetch = &meshread.HTTPFetcher{Client: meshClient}
+	meshAgg.SetCarrier(quic)
 	meshAgg.SyncStatus = syncTracker.Snapshot
 	meshread.RegisterWith(mux, meshAgg)
 
@@ -248,6 +256,7 @@ func main() {
 		PeerID:   idn.ID(),
 		SelfURL:  selfURL,
 		HTTP:     meshClient,
+		Carrier:  quic,
 		Bus:      busAdapter{bus},
 		Notifier: migrateNotifier{notifier},
 		Peers:    peerCfg.Get,
@@ -273,14 +282,35 @@ func main() {
 	mcp.Register(mux, mux, auditStore)
 	log.Printf("ferriage mcp: POST /mcp (MCP Streamable HTTP, %s)", mcp.ProtocolVersion)
 
+	// The mux is served twice (ADR 0034): TCP for the
+	// operator API (UI/BFF/CLI — unchanged), and a
+	// Unix socket for the sidecar's incoming QUIC
+	// streams. Same handler, same audit middleware, two
+	// substrates.
+	handler := audit.Middleware(auditStore, mux)
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           audit.Middleware(auditStore, mux),
+		Handler:           handler,
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
+
+	// The sidecar reaches this peer's mux through the
+	// Unix socket. Disabled only when explicitly asked
+	// (FERRIAGE_IROH_SERVE_DISABLE=1 — pure-HTTP hosts);
+	// when the sidecar is absent the socket simply has
+	// no client and failures are per-peer errors.
+	if os.Getenv("FERRIAGE_IROH_SERVE_DISABLE") != "1" {
+		go func() {
+			sock := carrier.PeerHTTPPath()
+			log.Printf("ferriage carrier: mux on unix %s (QUIC via ferriage-iroh)", sock)
+			if err := carrier.ServeMuxOnUnix(ctx, handler, sock); err != nil {
+				log.Printf("ferriage carrier: unix serve stopped: %v", err)
+			}
+		}()
+	}
 
 	if sampler != nil && os.Getenv("FERRIAGE_PEER_STATS_DISABLE") != "1" {
 		go sampler.Loop(ctx)
@@ -292,8 +322,13 @@ func main() {
 	// The sync loop reads the live peer list per tick
 	// (ADR 0016): a peer added via PUT /peer/config
 	// joins the mesh with no restart, one removed
-	// stops being probed on the next tick.
-	fetch := &sync.HTTPFetcher{Client: meshClient}
+	// stops being probed on the next tick. Entries are
+	// classified per call (WP-2): URLs ride HTTP,
+	// peer_ids ride the QUIC carrier.
+	fetch := &sync.PerPeerFetcher{
+		HTTP:    &sync.HTTPFetcher{Client: meshClient},
+		Carrier: &sync.CarrierFetcher{Carrier: quic},
+	}
 	go sync.LoopWithTracker(ctx, store, ledger, fetch, peerCfg, syncInterval, bus, syncTracker)
 
 	go updateMgr.Loop(ctx)

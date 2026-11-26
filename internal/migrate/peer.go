@@ -592,3 +592,33 @@ func (c *PeerClient) ServiceDownV(ctx context.Context, name, svc string) error {
 	}
 	return nil
 }
+
+// PeerOps is the method set the orchestrator calls on a
+// source or target peer (HTTP or carrier). The
+// orchestrator keeps *PeerClient for URL bases and
+// wraps carrier bases in a carrierPeerOps; a single
+// type alias would be wrong because the two clients
+// have different transports.
+type PeerOps interface {
+	MergeSyncedDir(ctx context.Context) (bool, error)
+	Stacks(ctx context.Context) ([]api.Stack, error)
+	FindStack(ctx context.Context, name string) (*api.Stack, bool, error)
+	Compose(ctx context.Context, name string) (string, int, error)
+	Export(ctx context.Context, name string) (io.ReadCloser, int64, error)
+	Import(ctx context.Context, name string, r io.Reader) error
+	ImportManifest(ctx context.Context, name string, r io.Reader, overwriteVolumes bool, onProgress ...func(int64)) (*api.SnapshotManifest, error)
+	Deploy(ctx context.Context, name string) (healthy bool, detail string, err error)
+	Render(ctx context.Context, name string) error
+	Pull(ctx context.Context, name string) error
+	Stop(ctx context.Context, name string) error
+	DownV(ctx context.Context, name string) error
+	ListServices(ctx context.Context, name string) ([]string, error)
+	ServiceStop(ctx context.Context, name, svc string) error
+	ServiceDownV(ctx context.Context, name, svc string) error
+}
+
+// carrierPeerOps adapts CarrierPeerClient onto PeerOps.
+type carrierPeerOps struct{ *CarrierPeerClient }
+
+var _ PeerOps = (*PeerClient)(nil)
+var _ PeerOps = (*carrierPeerOps)(nil)

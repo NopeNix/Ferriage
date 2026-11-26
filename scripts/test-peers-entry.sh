@@ -17,6 +17,7 @@ set -eu
 # (the peer image is not what runs here — only its static
 # binary, next to the daemon).
 PEER_BIN=/opt/ferriage/ferriage-peer
+IROH_BIN=/opt/ferriage/ferriage-iroh
 
 # A resumed container may carry a stale pid file from the
 # previous run (the /var/run volume is persistent) — dockerd
@@ -40,6 +41,20 @@ if [ ! -S /var/run/docker.sock ]; then
     echo "dockerd did not create /var/run/docker.sock" >&2
     cat /var/log/dockerd.log >&2
     exit 1
+fi
+
+# WP-2: the iroh sidecar runs next to the peer (ADR 0034 —
+# same container, PID sharing is deliberate). It binds as
+# the peer's own keypair and serves QUIC to the peer's mux
+# over the peer.sock Unix socket. Set FERRIAGE_PEER_STATS_DISABLE
+# etc. via compose environment, same as the peer.
+mkdir -p /run/ferriage
+if [ "${FERRIAGE_IROH_DISABLE:-}" != "1" ] && [ -x "$IROH_BIN" ]; then
+    FERRIAGE_IROH_IDENTITY=/stacks/.ferriage/identity.json \
+    FERRIAGE_IROH_SOCKET=/run/ferriage/iroh.sock \
+    FERRIAGE_PEER_HTTP_SOCK=/run/ferriage/peer.sock \
+    "$IROH_BIN" >>/var/log/ferriage-iroh.log 2>&1 &
+    echo "ferriage-iroh sidecar started (pid $!)"
 fi
 
 # The peer image's entrypoint is ferriage-peer; we are

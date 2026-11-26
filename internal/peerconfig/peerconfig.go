@@ -27,6 +27,7 @@ import (
 	"strings"
 	"sync/atomic"
 
+	"github.com/NopeNix/Ferriage/internal/carrier"
 	"github.com/NopeNix/Ferriage/internal/identity"
 )
 
@@ -159,24 +160,40 @@ func (p *Provider) Remove(peerURL string) (bool, error) {
 }
 
 // Validate checks and normalizes a sync-peer list for
-// Set (ADR 0016): each entry must be an http(s) URL with
-// a host; entries are trimmed and trailing-slash
-// normalized; duplicates are rejected; the peer's own
-// URL is rejected; the list is capped at MaxPeers.
+// Set (ADR 0016, extended WP-2/ADR 0034): each entry is
+// either an http(s) URL with a host (operator override /
+// legacy HTTP) or a bare peer_id (64 hex chars — the
+// target's endpoint id, dialed QUIC by the sidecar).
+// Entries are trimmed; duplicates are rejected; the
+// peer's own entry (its URL or its own peer_id) is
+// rejected; the list is capped at MaxPeers.
+//
+// The provider does not know its own peer_id — the
+// self-check for IDs is done by the caller (cmd/peer
+// validates the seed/env list against the loaded
+// identity before installing it).
 func Validate(peers []string, selfURL string) ([]string, error) {
 	out := make([]string, 0, len(peers))
 	seen := map[string]bool{}
 	for _, raw := range peers {
 		u := normalize(raw)
 		if u == "" {
-			return nil, fmt.Errorf("peer URL is empty")
+			return nil, fmt.Errorf("peer is empty")
+		}
+		if carrier.IsPeerID(u) {
+			if seen[u] {
+				return nil, fmt.Errorf("duplicate peer %q", u)
+			}
+			seen[u] = true
+			out = append(out, u)
+			continue
 		}
 		parsed, err := url.Parse(u)
 		if err != nil {
 			return nil, fmt.Errorf("peer URL %q: %v", raw, err)
 		}
 		if parsed.Scheme != "http" && parsed.Scheme != "https" {
-			return nil, fmt.Errorf("peer URL %q: scheme must be http or https", raw)
+			return nil, fmt.Errorf("peer URL %q: scheme must be http or https (or a bare 64-hex peer id)", raw)
 		}
 		if parsed.Host == "" {
 			return nil, fmt.Errorf("peer URL %q: missing host", raw)

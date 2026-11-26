@@ -32,6 +32,7 @@ import (
 	"time"
 
 	"github.com/NopeNix/Ferriage/internal/api"
+	"github.com/NopeNix/Ferriage/internal/carrier"
 	"github.com/NopeNix/Ferriage/internal/version"
 )
 
@@ -89,6 +90,49 @@ type manifest struct {
 		Size int64 `json:"size"`
 	} `json:"entries"`
 }
+
+// CarrierFetcher is the QUIC dial-by-id carrier
+// (ADR 0034, WP-2): the same Fetcher contract as
+// HTTPFetcher, substrate switched. Entries that are not
+// bare peer_ids are answered as per-peer errors
+// (offline rows), never dialed as URLs.
+type CarrierFetcher struct {
+	Carrier interface {
+		RoundTrip(ctx context.Context, peerID string, req []byte) ([]byte, error)
+	}
+}
+
+// carrierRoundTrip performs one buffered HTTP call
+// over the sidecar and returns the replayed response.
+func (f *CarrierFetcher) carrierRoundTrip(ctx context.Context, base, method, target string, body []byte) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, method, "http://peer.invalid"+target, nil)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := carrier.WriteHTTPRequest(req, body)
+	if err != nil {
+		return nil, err
+	}
+	rawResp, err := f.Carrier.RoundTrip(ctx, base, raw)
+	if err != nil {
+		return nil, err
+	}
+	return carrier.ParseHTTPResponse(rawResp)
+}
+
+// SetCarrier is the WP-2 wiring hook (cmd/peer): installs
+// the sidecar carrier fetcher on the aggregator. URL
+// entries keep riding HTTPFetcher; peer_id entries ride
+// the carrier. The aggregator's Fetch stays the
+// fetcher for peer_id entries.
+
+func (a *Aggregator) SetCarrier(c *carrier.Client) {
+	a.CarrierFetch = &CarrierFetcher{Carrier: c}
+}
+
+// CarrierFetch, when set, receives peer_id entries;
+// the default Fetch receives URL entries. Nil = URLs
+// only (legacy behavior).
 
 // HTTPFetcher is the plain-HTTP carrier (same as ADR 0001).
 // Callers SHOULD share one Client/Transport across fetchers:
@@ -256,6 +300,117 @@ func (f *HTTPFetcher) GetManifest(ctx context.Context, base string) (*manifest, 
 	return &m, nil
 }
 
+// The five Fetcher methods on CarrierFetcher mirror
+// HTTPFetcher's, over the carrierRoundTrip. A
+// non-peer-id base is a per-peer error (offline row).
+
+func (f *CarrierFetcher) carrierCheck(base string) error {
+	if !carrier.IsPeerID(base) {
+		return fmt.Errorf("peer %s: not a peer id", base)
+	}
+	return nil
+}
+
+func (f *CarrierFetcher) GetPeer(ctx context.Context, base string) (*api.PeerResponse, error) {
+	if err := f.carrierCheck(base); err != nil {
+		return nil, err
+	}
+	resp, err := f.carrierRoundTrip(ctx, base, http.MethodGet, "/peer", nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("peer %s: %s", base, resp.Status)
+	}
+	var p api.PeerResponse
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&p); err != nil {
+		return nil, fmt.Errorf("peer %s: decode: %w", base, err)
+	}
+	return &p, nil
+}
+
+func (f *CarrierFetcher) GetMesh(ctx context.Context, base string, depth int, known []string) (*api.PeerMeshResponse, error) {
+	if err := f.carrierCheck(base); err != nil {
+		return nil, err
+	}
+	// POST /peer/mesh/expand with the known set in
+	// the body (ADR 0033), same bytes the HTTP carrier
+	// sends. Legacy GET fallback is pointless here: a
+	// carrier peer is by definition a current binary.
+	payload, _ := json.Marshal(api.PeerMeshExpandRequest{Depth: depth, Known: known})
+	resp, err := f.carrierRoundTrip(ctx, base, http.MethodPost, "/peer/mesh/expand", payload)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("mesh %s: %s", base, resp.Status)
+	}
+	var m api.PeerMeshResponse
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(&m); err != nil {
+		return nil, fmt.Errorf("mesh %s: decode: %w", base, err)
+	}
+	return &m, nil
+}
+
+func (f *CarrierFetcher) GetStats(ctx context.Context, base string) (*api.PeerStatsResponse, error) {
+	if err := f.carrierCheck(base); err != nil {
+		return nil, err
+	}
+	resp, err := f.carrierRoundTrip(ctx, base, http.MethodGet, "/peer/stats", nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("stats %s: %s", base, resp.Status)
+	}
+	var s api.PeerStatsResponse
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(&s); err != nil {
+		return nil, fmt.Errorf("stats %s: decode: %w", base, err)
+	}
+	return &s, nil
+}
+
+func (f *CarrierFetcher) GetStacks(ctx context.Context, base string) (*api.StacksResponse, error) {
+	if err := f.carrierCheck(base); err != nil {
+		return nil, err
+	}
+	resp, err := f.carrierRoundTrip(ctx, base, http.MethodGet, "/stacks", nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("stacks %s: %s", base, resp.Status)
+	}
+	var s api.StacksResponse
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 32<<20)).Decode(&s); err != nil {
+		return nil, fmt.Errorf("stacks %s: decode: %w", base, err)
+	}
+	return &s, nil
+}
+
+func (f *CarrierFetcher) GetManifest(ctx context.Context, base string) (*manifest, error) {
+	if err := f.carrierCheck(base); err != nil {
+		return nil, err
+	}
+	resp, err := f.carrierRoundTrip(ctx, base, http.MethodGet, "/sync/manifest", nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("manifest %s: %s", base, resp.Status)
+	}
+	var m manifest
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 32<<20)).Decode(&m); err != nil {
+		return nil, fmt.Errorf("manifest %s: decode: %w", base, err)
+	}
+	return &m, nil
+}
+
 // PeerList resolves the current sync-peer list (ADR
 // 0016: the peerconfig Provider, so GET /peer/mesh
 // reflects a PUT /peer/config on the next request).
@@ -269,6 +424,16 @@ type Aggregator struct {
 	Self  Self
 	Peers any // []string or PeerList (ADR 0016 live config)
 	Fetch Fetcher
+	// CarrierFetch, when set, receives bare peer_id
+	// entries (WP-2/ADR 0034); Fetch receives URL
+	// entries. Nil = URLs only (legacy behavior).
+	CarrierFetch interface {
+		GetPeer(ctx context.Context, base string) (*api.PeerResponse, error)
+		GetManifest(ctx context.Context, base string) (*manifest, error)
+		GetMesh(ctx context.Context, base string, depth int, known []string) (*api.PeerMeshResponse, error)
+		GetStats(ctx context.Context, base string) (*api.PeerStatsResponse, error)
+		GetStacks(ctx context.Context, base string) (*api.StacksResponse, error)
+	}
 	// SyncStatus supplies the reporting peer's sync health
 	// for the self row (ADR 0018). Nil = omitted.
 	SyncStatus func() *api.SyncStatus
@@ -369,7 +534,7 @@ func (a *Aggregator) Aggregate(ctx context.Context) api.PeerMeshResponse {
 		wg.Add(1)
 		go func(i int, url string) {
 			defer wg.Done()
-			out.Peers[i] = probe(ctx, fetch, url, timeout, nowFn)
+			out.Peers[i] = probe(ctx, a.fetcherFor(url, fetch), url, timeout, nowFn)
 		}(i, url)
 	}
 	wg.Wait()
@@ -444,7 +609,7 @@ func (a *Aggregator) Aggregate(ctx context.Context) api.PeerMeshResponse {
 			fwg.Add(1)
 			go func(i int, url string) {
 				defer fwg.Done()
-				results[i] = fetchMesh(ctx, fetch, url, timeout, maxDepth-depth-1, append([]string{}, known...))
+				results[i] = fetchMesh(ctx, a.fetcherFor(url, fetch), url, timeout, maxDepth-depth-1, append([]string{}, known...))
 			}(i, url)
 		}
 		fwg.Wait()
@@ -473,7 +638,7 @@ func (a *Aggregator) Aggregate(ctx context.Context) api.PeerMeshResponse {
 				if totalPeers > maxPeers {
 					break
 				}
-				row := probe(ctx, fetch, cand, timeout, nowFn)
+				row := probe(ctx, a.fetcherFor(cand, fetch), cand, timeout, nowFn)
 				// Post-probe known check (ADR 0033):
 				// a candidate URL is new but its
 				// stable peer_id may already be
@@ -512,6 +677,17 @@ func (a *Aggregator) Aggregate(ctx context.Context) api.PeerMeshResponse {
 		}
 	}
 	return out
+}
+
+// fetcherFor routes one peer entry to its carrier
+// (WP-2): bare peer_ids go to CarrierFetch when the
+// sidecar is wired; URLs (and anything else) stay on
+// the default HTTP fetcher.
+func (a *Aggregator) fetcherFor(base string, def Fetcher) Fetcher {
+	if a.CarrierFetch != nil && carrier.IsPeerID(base) {
+		return a.CarrierFetch
+	}
+	return def
 }
 
 // probe fetches one peer's /peer and /sync/manifest under
@@ -664,7 +840,7 @@ func (h *StacksHandler) serve(w http.ResponseWriter, r *http.Request) {
 			pctx, cancel := context.WithTimeout(ctx, timeout)
 			defer cancel()
 			start := time.Now()
-			s, err := fetch.GetStacks(pctx, url)
+			s, err := agg.fetcherFor(url, fetch).GetStacks(pctx, url)
 			if err != nil {
 				row.Error = err.Error()
 				row.ErrorKind = errorKind(err)
@@ -676,14 +852,14 @@ func (h *StacksHandler) serve(w http.ResponseWriter, r *http.Request) {
 			// PeerID from /peer (cheap, same budget);
 			// failure degrades identity only — the
 			// stacks themselves already arrived.
-			if p, perr := fetch.GetPeer(pctx, url); perr == nil && p != nil {
+			if p, perr := agg.fetcherFor(url, fetch).GetPeer(pctx, url); perr == nil && p != nil {
 				row.PeerID = p.PeerID
 			}
 			// Hostname via the sampler snapshot the
 			// /peer/mesh probe already fetches
 			// (best-effort; missing stats never
 			// degrades the row).
-			if st, serr := fetch.GetStats(pctx, url); serr == nil && st != nil {
+			if st, serr := agg.fetcherFor(url, fetch).GetStats(pctx, url); serr == nil && st != nil {
 				row.Hostname = st.Latest.Hostname
 			}
 			row.Stacks = s.Stacks

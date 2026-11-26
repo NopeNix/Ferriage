@@ -5,21 +5,34 @@
 > `.openhands/memory/`. Read order: this file → memory index →
 > `AGENTS.md`.
 
-**Updated:** 2026-11-26, session 074 (**WP-1 POST
-hygiene shipped**: `POST /peer/stats/range` +
-`POST /stacks/{name}/services/{svc}/logs` with
-audit-exempt classify(), GET kept for back-compat,
-mesh-proxy logs twin, BFF passthrough, UI/CLI on
-POST, OpenAPI + types regen; layer 1 6/0; dev
-rebuilt `3605b1d-wp1b` :8435 — POST range + POST
-logs live, audit clean, Peers page 16 peers in CDP)
-**Next session:** **WP-2 (sidecar carrier)** per
-`docs/work-packages/WP-2-sidecar-carrier.md`
-(ADR 0034 Rust `ferriage-iroh`, dial by endpoint
-id/QUIC over localhost IPC). Then adopt-dialog
-test vs `seed-legacy2` if it didn't happen; ROADMAP
-Phase 5.2 #6; session-060 baselines still pending.
-Detail: `handover/2026-11-26-074-wp1-post-hygiene.md`.
+**Updated:** 2026-11-26, session 075 (**WP-2 sidecar
+carrier shipped**: `iroh/` Rust `ferriage-iroh`
+(iroh 1.0.0) on localhost Unix IPC `dial`/`status`;
+endpoint id = the peer's `.ferriage/identity`
+keypair; Go `internal/carrier` classifies peer entries
+(URL→HTTP, 64-hex→QUIC) and routes sync + meshread per
+entry; peerconfig accepts peer_ids; migrate `PeerOps`
+router with a buffered carrier client; Dockerfile rust
+stage (240MB image), entrypoint runs sidecar + peer in
+one container; mux served on TCP and `peer.sock` Unix —
+same handler, both substrates; hermetic bootstrap via
+`FERRIAGE_IROH_ADDR` + `FERRIAGE_IROH_BIND_ADDR`,
+production default = N0 preset (public relays/DNS), dev
+sidecar at `euc1-1.relay.n0.iroh.link`; layer 1 6/0;
+DinD proof both directions + dead-peer offline row; dev
+rebuilt `a36e2f7-wp2` :8435 — mesh aggregate live, test
+peers still on HTTP override)
+**Next session:** **WP-3 (docs store)** per
+`docs/work-packages/WP-3-docs-store.md`. Before WP-3:
+close the WP-2 named gaps — self-skip for own peer_id
+in peer lists; meshread range-proxy + stack-proxy over
+carrier peers (probe path rides carrier today, proxy
+doesn't); migrate chunked-stream relay (buffered
+64MB-cap over carrier today); WS console over QUIC.
+Then adopt-dialog test vs `seed-legacy2` if it didn't
+happen; ROADMAP Phase 5.2 #6; session-060 baselines
+still pending.
+Detail: `handover/2026-11-26-075-wp2-sidecar-carrier.md`.
 **Where the work is:** Phases 0–2 done. Phase 1 (milestone, 1.1–1.6):
 peer+`/healthz`, state dir + adopt by labels, ADR 0001 manifest
 file-sync + identity, ADR 0002 snapshot export/import, health-gated

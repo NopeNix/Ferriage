@@ -24,7 +24,7 @@ func hexEncode(b [32]byte) string { return hex.EncodeToString(b[:]) }
 // compose into a temp state dir and exporting from there —
 // the exact same code path as a state export, so adopted
 // and state captures can never drift apart.
-func (o *Orchestrator) captureAdoptedLocal(ctx context.Context, tgt *PeerClient, name, compose string) error {
+func (o *Orchestrator) captureAdoptedLocal(ctx context.Context, tgt PeerOps, name, compose string) error {
 	// Materialise compose.yaml in a temp stack dir under
 	// the state dir, export it, then remove the temp dir.
 	// The temp dir name is hidden from the sync walker

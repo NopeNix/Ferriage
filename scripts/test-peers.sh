@@ -70,8 +70,10 @@ overlay() {
     cid="$(docker create nopenix/ferriage:skeleton 2>/dev/null || docker create nopenix/ferriage:latest)"
     docker cp "$cid:/usr/local/bin/ferriage-peer" "$bindir/ferriage-peer"
     docker cp "$cid:/usr/local/bin/ferriage" "$bindir/ferriage" 2>/dev/null || true
+    docker cp "$cid:/usr/local/bin/ferriage-iroh" "$bindir/ferriage-iroh" 2>/dev/null || true
     docker rm "$cid" >/dev/null
     chmod +x "$bindir/ferriage-peer"
+    [ -f "$bindir/ferriage-iroh" ] && chmod +x "$bindir/ferriage-iroh" || true
   fi
   {
     echo "services:"

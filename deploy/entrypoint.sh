@@ -1,0 +1,41 @@
+#!/bin/sh
+# Ferriage peer container entrypoint (WP-2, ADR 0034).
+#
+# One container runs two processes (ADR 0034 consequence:
+# the sidecar runs next to the peer in the SAME container
+# — PID sharing is deliberate to keep identity + liveness
+# coupling one unit):
+#
+#   * ferriage-iroh (Rust sidecar): the QUIC carrier.
+#     Binds the endpoint as the peer's own keypair
+#     (.ferriage/identity.json, whose public key IS the
+#     peer_id), serves incoming QUIC streams by relaying
+#     them to the peer's mux over the peer.sock Unix
+#     socket, and answers the peer's dial-by-id IPC over
+#     iroh.sock.
+#   * ferriage-peer (Go): the mux on TCP :8080 (operator
+#     API) AND on the peer.sock Unix socket (the sidecar
+#     reaches the same handler through the carrier).
+#
+# The peer is PID 1 (exec'd last); the sidecar is its
+# child. A dead sidecar degrades mesh carrier ops to
+# per-peer errors — the peer keeps serving its operator
+# API (mesh independence, CONCEPT req. 9).
+set -eu
+
+mkdir -p /run/ferriage
+
+# Start the sidecar in the background (identity file
+# path may not exist on first boot — the peer creates
+# it; the sidecar retries via the peer's identity when
+# present, else generates an ephemeral keypair and the
+# peer's own identity becomes the endpoint id on the
+# next restart — see cmd/peer: identity is loaded
+# before the mux serves, and the sidecar reads the same
+# file).
+if [ "${FERRIAGE_IROH_DISABLE:-}" != "1" ]; then
+    ferriage-iroh >>/var/log/ferriage-iroh.log 2>&1 &
+    echo "ferriage-iroh sidecar started (pid $!)"
+fi
+
+exec ferriage-peer

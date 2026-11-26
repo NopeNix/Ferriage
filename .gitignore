@@ -41,3 +41,6 @@ tests/baselines/*.new.png
 test-results/
 playwright-report/
 .test-peers-bin/
+
+# Rust sidecar (WP-2): build artifacts
+iroh/target/
