@@ -46,7 +46,7 @@ use anyhow::{Context, Result};
 use base64::Engine as _;
 use iroh::{endpoint::presets, Endpoint, EndpointAddr, RelayMap, RelayMode, RelayUrl, SecretKey, Watcher};
 use serde::{Deserialize, Serialize};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixListener;
 
 const ALPN: &[u8] = b"ferriage/1";
@@ -270,32 +270,57 @@ async fn main() -> Result<()> {
 }
 
 async fn handle_client(stream: tokio::net::UnixStream, endpoint: Endpoint) {
-    let (mut rd, mut wr) = stream.into_split();
-    let mut line = String::new();
-    let mut buf = [0u8; 4096];
+    let (rd, mut wr) = stream.into_split();
+    // BufReader: the line reader must not swallow
+    // binary frame bytes that follow a dial-stream
+    // head line on the same connection (WP-2 gap 3).
+    let mut rd = tokio::io::BufReader::new(rd);
+    let mut line = Vec::new();
     loop {
         line.clear();
-        let mut done = false;
-        while !done {
-            match rd.read(&mut buf).await {
-                Ok(0) => done = true,
-                Ok(n) => {
-                    line.push_str(&String::from_utf8_lossy(&buf[..n]));
-                    if line.contains('\n') {
-                        done = true;
-                    }
-                }
-                Err(_) => return,
-            }
+        match rd.read_until(b'\n', &mut line).await {
+            Ok(0) => return,
+            Ok(_) => {}
+            Err(_) => return,
         }
-        let raw = line.lines().next().unwrap_or("");
-        if raw.trim().is_empty() {
+        if line.iter().all(|b| b.is_ascii_whitespace()) {
             continue;
         }
-        let resp: Response = match serde_json::from_str::<Request>(raw) {
-            Ok(req) => serve_request(req, &endpoint).await,
-            Err(e) => Response { id: 0, ok: false, response: None, peer_id: None, version: None, error: Some(format!("bad request: {e}")) },
+        let req: Request = match serde_json::from_slice(&line) {
+            Ok(r) => r,
+            Err(e) => {
+                let resp = Response { id: 0, ok: false, response: None, peer_id: None, version: None, error: Some(format!("bad request: {e}")) };
+                let out = serde_json::to_string(&resp).unwrap_or_else(|_| r#"{"id":0,"ok":false,"error":"encode"}"#.into());
+                if wr.write_all(out.as_bytes()).await.is_err() || wr.write_all(b"\n").await.is_err() {
+                    return;
+                }
+                let _ = wr.flush().await;
+                continue;
+            }
         };
+        // dial-stream (WP-2 gap 3): after the head
+        // line the connection carries binary frames —
+        // one stream per connection, then close. Takes
+        // both halves; the error line (if any) can no
+        // longer be written after a move... so serve
+        // the validation here and only stream on success.
+        if req.op == "dial-stream" {
+            let id = req.id;
+            match parse_stream_head(&req) {
+                Ok((peer, head)) => {
+                    let _ = serve_stream(rd, wr, &endpoint, peer, head).await;
+                }
+                Err(e) => {
+                    let resp = err_resp(id, &format!("{e:#}"));
+                    let out = serde_json::to_string(&resp).unwrap_or_else(|_| r#"{"id":0,"ok":false,"error":"encode"}"#.into());
+                    let _ = wr.write_all(out.as_bytes()).await;
+                    let _ = wr.write_all(b"\n").await;
+                    let _ = wr.flush().await;
+                }
+            }
+            return;
+        }
+        let resp: Response = serve_request(req, &endpoint).await;
         let out = serde_json::to_string(&resp).unwrap_or_else(|_| r#"{"id":0,"ok":false,"error":"encode"}"#.into());
         if wr.write_all(out.as_bytes()).await.is_err() || wr.write_all(b"\n").await.is_err() {
             return;
@@ -354,20 +379,119 @@ async fn serve_request(req: Request, endpoint: &Endpoint) -> Response {
     }
 }
 
-async fn dial(endpoint: &Endpoint, id: iroh::EndpointId, req: &[u8]) -> Result<Vec<u8>> {
-    // EndpointAddr::new(id) carries NO direct addresses:
-    // a connection then needs an address-lookup hit
-    // (DNS/pkarr) or a relay. In hermetic test meshes
-    // neither exists, so the dial fails. The sidecar
-    // therefore keeps a small cache of observed
-    // EndpointAddr values, keyed by id: an entry appears
-    // whenever a peer's address becomes known — a
-    // successful dial (the address we dialed with), an
-    // accepted connection (the remote's address), or
-    // an injected address (FERRIAGE_IROH_ADDR, see the
-    // peer-id → SocketAddr bootstrap below). Cache
-    // misses fall back to the id-only address
-    // (production relays / DNS still work).
+/// Dial-stream IPC frame format (WP-2 gap 3): after
+/// the JSON head line, one IPC connection carries
+/// binary frames in each direction: u32 BE length
+/// (<= 16 MiB) | length bytes | 1 flag byte.
+/// Flag 0x01 = EOF for that direction. The request
+/// side and the response side are independent —
+/// a full-duplex transfer flows frame by frame.
+const FRAME_MAX: usize = 16 * 1024 * 1024;
+const FRAME_CHUNK: usize = 64 * 1024;
+const FLAG_EOF: u8 = 0x01;
+
+async fn write_frame<W: AsyncWriteExt + Unpin>(w: &mut W, payload: &[u8], eof: bool) -> Result<()> {
+    let mut hdr = [0u8; 5];
+    hdr[..4].copy_from_slice(&(payload.len() as u32).to_be_bytes());
+    hdr[4] = if eof { FLAG_EOF } else { 0 };
+    w.write_all(&hdr).await?;
+    if !payload.is_empty() {
+        w.write_all(payload).await?;
+    }
+    Ok(())
+}
+
+async fn read_frame<R: AsyncReadExt + Unpin>(r: &mut R) -> Result<(Vec<u8>, bool)> {
+    let mut hdr = [0u8; 5];
+    r.read_exact(&mut hdr).await?;
+    let n = u32::from_be_bytes(hdr[..4].try_into().unwrap()) as usize;
+    if n > FRAME_MAX {
+        return Err(anyhow::anyhow!("frame too large ({n})"));
+    }
+    let mut payload = vec![0u8; n];
+    if n > 0 {
+        r.read_exact(&mut payload).await?;
+    }
+    Ok((payload, hdr[4] & FLAG_EOF != 0))
+}
+
+/// parse_stream_head validates a dial-stream head
+/// line before any byte moves: peer id + base64 head.
+fn parse_stream_head(req: &Request) -> Result<(iroh::EndpointId, Vec<u8>)> {
+    let peer_id = req.peer_id.as_deref().unwrap_or("").trim().to_string();
+    if peer_id.is_empty() {
+        return Err(anyhow::anyhow!("missing peer_id"));
+    }
+    let head_b64 = match req.request.as_deref() {
+        Some(r) if !r.is_empty() => r.to_string(),
+        _ => return Err(anyhow::anyhow!("missing request")),
+    };
+    let head = base64::engine::general_purpose::STANDARD.decode(&head_b64)
+        .context("bad request encoding")?;
+    let id: iroh::EndpointId = peer_id.parse().context("bad peer_id")?;
+    Ok((id, head))
+}
+
+/// serve_stream runs one dial-stream IPC operation:
+/// dial, send the head on a QUIC uni stream, pump
+/// request frames to it and response frames back —
+/// until both directions EOF or either side dies.
+async fn serve_stream(
+    mut rd: tokio::io::BufReader<tokio::net::unix::OwnedReadHalf>,
+    mut wr: tokio::net::unix::OwnedWriteHalf,
+    endpoint: &Endpoint,
+    id: iroh::EndpointId,
+    head: Vec<u8>,
+) -> Result<()> {
+    tracing::info!(peer = %id, "dial-stream op received");
+
+    let conn = connect_to(endpoint, id).await?;
+    let mut send = conn.open_uni().await.context("open uni stream")?;
+    send.write_all(&head).await.context("write head")?;
+
+    // Request pump: IPC frames -> QUIC request stream.
+    let req_pump = async move {
+        loop {
+            match read_frame(&mut rd).await {
+                Ok((payload, eof)) => {
+                    if !payload.is_empty() && send.write_all(&payload).await.is_err() {
+                        return;
+                    }
+                    if eof {
+                        let _ = send.finish();
+                        return;
+                    }
+                }
+                Err(_) => return,
+            }
+        }
+    };
+    let mut recv = conn.accept_uni().await.context("accept response stream")?;
+    // Response pump: QUIC response stream -> IPC frames.
+    let resp_pump = async move {
+        let mut buf = [0u8; FRAME_CHUNK];
+        loop {
+            match recv.read(&mut buf).await {
+                Ok(None) => break,
+                Ok(Some(n)) => {
+                    if write_frame(&mut wr, &buf[..n], false).await.is_err() {
+                        return;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+        let _ = write_frame(&mut wr, &[], true).await;
+    };
+    let (a, b) = tokio::join!(req_pump, resp_pump);
+    let _ = (a, b);
+    tracing::info!(peer = %id, "dial-stream op done");
+    Ok(())
+}
+
+/// connect_to dials one peer by id (cache-aware,
+/// 15s cap). Shared by dial and dial-stream.
+async fn connect_to(endpoint: &Endpoint, id: iroh::EndpointId) -> Result<iroh::endpoint::Connection> {
     let addr = match endpoint_addr_of(endpoint, id).await {
         Some(a) => a,
         None => EndpointAddr::new(id),
@@ -379,13 +503,16 @@ async fn dial(endpoint: &Endpoint, id: iroh::EndpointId, req: &[u8]) -> Result<V
         Ok(Ok(c)) => c,
         Ok(Err(e)) => return Err(anyhow::anyhow!("connect: {e:#}")),
         Err(_) => {
-            // Timeout: surface the dial error text (not a bare
-            // timeout) — it names the failing address class.
             return Err(anyhow::anyhow!("connect: TimeoutError {{ timeout: {:?} }}", DIAL_TIMEOUT));
         }
     };
     tracing::info!(peer = %id, "connected");
     remember(addr_for_cache, &conn).await;
+    Ok(conn)
+}
+
+async fn dial(endpoint: &Endpoint, id: iroh::EndpointId, req: &[u8]) -> Result<Vec<u8>> {
+    let conn = connect_to(endpoint, id).await?;
     tracing::info!(peer = %id, "opening uni stream");
     let mut send = conn.open_uni().await.context("open uni stream")?;
     send.write_all(req).await.context("write request")?;
@@ -419,87 +546,168 @@ async fn accept_loop(endpoint: Endpoint) {
                     Err(e) => { tracing::info!(peer = %conn.remote_id(), err = format!("{e}"), "accept_uni failed"); break; }
                 };
                 tracing::info!(peer = %conn.remote_id(), "request stream accepted");
-                let req = match recv.read_to_end(usize::MAX).await {
-                    Ok(r) => { tracing::info!(peer = %conn.remote_id(), n = r.len(), "request read"); r }
-                    Err(e) => { tracing::info!(peer = %conn.remote_id(), err = format!("{e}"), "request read failed"); break; }
-                };
-                if req.is_empty() {
-                    continue;
-                }
-                let resp = crate::go_handler(&req).await;
-                let mut send = match conn.open_uni().await {
-                    Ok(s) => s,
-                    Err(_) => break,
-                };
-                if send.write_all(&resp).await.is_err() {
-                    break;
-                }
-                let _ = send.finish();
+                // Stream the request to the Go mux
+                // and the response back, byte by byte —
+                // never buffered whole (WP-2 gap 3).
+                // The buffered dial op sees the same
+                // bytes and the same result; its
+                // buffering lives at the IPC layer.
+                let remote = conn.remote_id();
+                let conn2 = conn.clone();
+                tokio::spawn(async move {
+                    stream_into_mux(recv, conn2, remote).await;
+                });
             }
         });
     }
 }
 
-/// The Go peer's mux answers in-process: the sidecar has
-/// no handler of its own in v1 — the peer's mux is bound
-/// to a Unix socket the sidecar calls per stream (the
-/// same-localhost trust model as the peer↔peer HTTP net,
-/// ADR 0034). `FERRIAGE_PEER_HTTP_SOCK` names that
-/// socket (peer side addr ":8080" style is NOT used —
-/// unix only, no TCP, no auth).
-async fn go_handler(req: &[u8]) -> Vec<u8> {
+/// stream_into_mux pipes one accepted QUIC request
+/// stream to the Go mux (peer.sock) and the response
+/// back on a fresh uni stream. Head first (capped),
+/// then raw bytes both ways until EOF on either side.
+/// Non-Upgrade requests get `Connection: close` so
+/// the far-side response ends at a real EOF (the
+/// keep-alive server would otherwise hold it open).
+async fn stream_into_mux(mut recv: iroh::endpoint::RecvStream, conn: iroh::endpoint::Connection, remote: iroh::EndpointId) {
+    // Read until the head ends (cap 64 KiB).
+    let mut head = Vec::new();
+    let mut buf = [0u8; 8192];
+    let head_end = loop {
+        if head.len() > 64 * 1024 {
+            tracing::info!(peer = %remote, "request head too large");
+            return;
+        }
+        match recv.read(&mut buf).await {
+            Ok(None) => break None,
+            Ok(Some(n)) => {
+                head.extend_from_slice(&buf[..n]);
+                if let Some(pos) = head.windows(4).position(|w| w == b"\r\n\r\n") {
+                    break Some(pos + 4);
+                }
+            }
+            Err(e) => { tracing::info!(peer = %remote, err = format!("{e}"), "request read failed"); return; }
+        }
+    };
+    let head_end = match head_end {
+        Some(e) => e,
+        None => {
+            // Empty request: close without a response.
+            tracing::info!(peer = %remote, "empty request stream");
+            return;
+        }
+    };
+    inject_connection_close(&mut head, head_end);
+
     let sock = std::env::var("FERRIAGE_PEER_HTTP_SOCK").unwrap_or_else(|_| "/run/ferriage/peer.sock".into());
     let mut stream = match tokio::net::UnixStream::connect(&sock).await {
         Ok(s) => s,
         Err(e) => {
-            tracing::info!(err = format!("{e}"), "go_handler connect failed");
-            return format!("HTTP/1.1 502 Bad Gateway\r\nContent-Length: {}\r\n\r\n{}", 24usize, "carrier: peer unreachable").into_bytes();
+            tracing::info!(err = format!("{e}"), "peer.sock connect failed");
+            // No connection to answer on: the caller
+            // sees a truncated response and errors.
+            return;
         }
     };
-    if stream.write_all(req).await.is_err() {
-        return b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 24\r\n\r\ncarrier: peer unreachable".to_vec();
+    let (mut rd, mut wr) = stream.into_split();
+    if wr.write_all(&head).await.is_err() {
+        return;
     }
-    // The peer's mux answers Content-Length-framed
-    // responses (json.Encoder over http.Server adds the
-    // length for small bodies); read exactly one
-    // response body, then close. Reading to EOF would
-    // hang: the peer keeps the keep-alive connection
-    // open.
-    let mut out = Vec::new();
-    let mut buf = [0u8; 8192];
-    let mut header_end: Option<usize> = None;
-    let mut content_length: Option<usize> = None;
-    loop {
-        match stream.read(&mut buf).await {
-            Ok(0) => break,
-            Ok(n) => {
-                out.extend_from_slice(&buf[..n]);
-                if header_end.is_none() {
-                    // find \r\n\r\n
-                    if let Some(pos) = out.windows(4).position(|w| w == b"\r\n\r\n") {
-                        header_end = Some(pos + 4);
-                        // parse Content-Length
-                        let head = String::from_utf8_lossy(&out[..pos]).into_owned();
-                        for line in head.lines() {
-                            if let Some((k, v)) = line.split_once(':') {
-                                if k.trim().eq_ignore_ascii_case("content-length") {
-                                    content_length = v.trim().parse().ok();
-                                }
-                            }
-                        }
-                    }
-                }
-                if let (Some(he), Some(cl)) = (header_end, content_length) {
-                    if out.len() >= he + cl {
+    // Request pump: QUIC -> peer.sock until the
+    // QUIC stream ends. The pump RETURNS wr to this
+    // task: dropping the write half half-closes
+    // peer.sock, and Go's http.Server cancels the
+    // request context on client half-close — which
+    // killed slow ctx-using handlers mid-flight (the
+    // /stacks Docker list died exactly this way; the
+    // WP-2 buffered go_handler never half-closed
+    // until the response was done). wr is dropped
+    // only after the response below is fully read.
+    let pump = tokio::spawn(async move {
+        let mut wr = wr;
+        let mut buf = [0u8; FRAME_CHUNK];
+        loop {
+            match recv.read(&mut buf).await {
+                Ok(None) => break,
+                Ok(Some(n)) => {
+                    if wr.write_all(&buf[..n]).await.is_err() {
                         break;
                     }
                 }
+                Err(_) => break,
             }
-            Err(e) => { tracing::info!(err = format!("{e}"), "go_handler read failed"); break; }
+        }
+        wr
+    });
+    // Response pump runs on this task: peer.sock ->
+    // a fresh QUIC uni stream. Open it promptly — the
+    // dialer waits on it after writing the request.
+    let mut send = match conn.open_uni().await {
+        Ok(s) => s,
+        Err(e) => { tracing::info!(peer = %remote, err = format!("{e}"), "open response stream failed"); return; }
+    };
+    loop {
+        match rd.read(&mut buf).await {
+            Ok(0) => break,
+            Ok(n) => {
+                if send.write_all(&buf[..n]).await.is_err() {
+                    // Pump may still be uploading;
+                    // await it so its wr drops here,
+                    // after the response.
+                    let _ = pump.await;
+                    return;
+                }
+            }
+            Err(e) => { tracing::info!(peer = %remote, err = format!("{e}"), "response read failed"); break; }
         }
     }
-    tracing::info!(n = out.len(), header_end = ?header_end, content_length = ?content_length, "go_handler done");
-    out
+    let _ = send.finish();
+    // Hold the socket write side open until now:
+    // dropping it half-closes peer.sock, which is
+    // safe only once the response is fully read.
+    let _wr = pump.await;
+    tracing::info!(peer = %remote, "streamed response done");
+}
+
+/// inject_connection_close makes the far-side response
+/// end at a real EOF: for non-Upgrade requests, a
+/// `Connection: close` header replaces any existing
+/// Connection header or is inserted before the final
+/// CRLF of the head. Upgrade requests (WS console) are
+/// untouched — the session ends on close anyway.
+/// `head` may carry body bytes past head_end; only
+/// the head region is examined.
+fn inject_connection_close(head: &mut Vec<u8>, head_end: usize) {
+    let text = String::from_utf8_lossy(&head[..head_end]).into_owned();
+    let mut upgrade = false;
+    let mut conn_line: Option<(usize, usize)> = None;
+    let mut pos = 0usize;
+    for line in text.split_inclusive('\n') {
+        let start = pos;
+        let end = pos + line.len();
+        let trimmed = line.trim_end_matches(['\r', '\n']);
+        if let Some((k, v)) = trimmed.split_once(':') {
+            if k.trim().eq_ignore_ascii_case("connection") {
+                if v.to_lowercase().contains("upgrade") {
+                    upgrade = true;
+                }
+                conn_line = Some((start, end));
+            }
+        }
+        pos = end;
+    }
+    if upgrade {
+        return;
+    }
+    if let Some((start, end)) = conn_line {
+        let crlf = if text[start..end].ends_with("\r\n") { "\r\n" } else { "\n" };
+        head.splice(start..end, format!("Connection: close{crlf}").into_bytes());
+    } else {
+        // Insert before the head's final CRLF (the
+        // blank line that ends the headers).
+        let at = head_end - 2;
+        head.splice(at..at, b"Connection: close\r\n".to_vec());
+    }
 }
 
 fn load_secret(identity_path: &str) -> Result<SecretKey> {

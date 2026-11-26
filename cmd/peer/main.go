@@ -306,9 +306,10 @@ func main() {
 	if os.Getenv("FERRIAGE_IROH_SERVE_DISABLE") != "1" {
 		go func() {
 			sock := carrier.PeerHTTPPath()
-			log.Printf("ferriage carrier: mux on unix %s (QUIC via ferriage-iroh)", sock)
 			if err := carrier.ServeMuxOnUnix(ctx, handler, sock); err != nil {
 				log.Printf("ferriage carrier: unix serve stopped: %v", err)
+			} else {
+				log.Printf("ferriage carrier: mux on unix %s (QUIC via ferriage-iroh)", sock)
 			}
 		}()
 	}

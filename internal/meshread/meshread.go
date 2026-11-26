@@ -99,6 +99,7 @@ type manifest struct {
 type CarrierFetcher struct {
 	Carrier interface {
 		RoundTrip(ctx context.Context, peerID string, req []byte) ([]byte, error)
+		RoundTripStream(ctx context.Context, req *carrier.StreamRequest) (*carrier.StreamResponse, error)
 	}
 }
 
@@ -695,6 +696,81 @@ func (a *Aggregator) fetcherFor(base string, def Fetcher) Fetcher {
 	return def
 }
 
+// peerCall is one peer-routed HTTP call under the
+// meshread per-peer budget — the shared tail of the
+// range proxy and the stack proxy (WP-2 gap 2). URL
+// entries ride a plain HTTP client; bare peer_ids ride
+// the sidecar carrier (buffered RoundTrip, same bytes
+// the far peer's mux serves). Headers are copied
+// verbatim minus hop-by-hop ones; the returned status
+// and body are the owning peer's, verbatim, so an
+// honest 409 stays a 409. Callers close resp.Body.
+func (a *Aggregator) peerCall(ctx context.Context, peer, method, path string, body io.Reader, headers http.Header, timeout time.Duration) (*http.Response, error) {
+	if a.CarrierFetch != nil && carrier.IsPeerID(peer) {
+		return a.carrierCall(ctx, peer, method, path, body, headers, timeout)
+	}
+	target := strings.TrimSuffix(peer, "/") + path
+	req, err := http.NewRequestWithContext(ctx, method, target, body)
+	if err != nil {
+		return nil, err
+	}
+	for k, vs := range headers {
+		lk := strings.ToLower(k)
+		if lk == "connection" || lk == "keep-alive" || lk == "transfer-encoding" || lk == "content-length" {
+			continue
+		}
+		for _, v := range vs {
+			req.Header.Add(k, v)
+		}
+	}
+	client := NewHTTPClient(timeout)
+	return client.Do(req)
+}
+
+// carrierCall is peerCall's QUIC twin: the request is
+// rendered as raw HTTP/1.1 bytes and RoundTripped
+// through the sidecar; the response is replayed into a
+// *http.Response. Bodies are fully buffered — the
+// range/stack proxy payloads are mesh-table sized;
+// multi-GB snapshot streams ride migrate's
+// RoundTripStream (WP-2 gap 3), not this path.
+func (a *Aggregator) carrierCall(ctx context.Context, peer, method, path string, body io.Reader, headers http.Header, timeout time.Duration) (*http.Response, error) {
+	var bodyBytes []byte
+	if body != nil {
+		var err error
+		bodyBytes, err = io.ReadAll(io.LimitReader(body, 64<<20))
+		if err != nil {
+			return nil, err
+		}
+	}
+	req, err := http.NewRequestWithContext(ctx, method, "http://peer.invalid"+path, nil)
+	if err != nil {
+		return nil, err
+	}
+	for k, vs := range headers {
+		lk := strings.ToLower(k)
+		if lk == "connection" || lk == "keep-alive" || lk == "transfer-encoding" || lk == "content-length" {
+			continue
+		}
+		for _, v := range vs {
+			req.Header.Add(k, v)
+		}
+	}
+	raw, err := carrier.WriteHTTPRequest(req, bodyBytes)
+	if err != nil {
+		return nil, err
+	}
+	cf, ok := a.CarrierFetch.(*CarrierFetcher)
+	if !ok {
+		return nil, fmt.Errorf("peer %s: carrier not wired", peer)
+	}
+	rawResp, err := cf.Carrier.RoundTrip(ctx, peer, raw)
+	if err != nil {
+		return nil, err
+	}
+	return carrier.ParseHTTPResponse(rawResp)
+}
+
 // probe fetches one peer's /peer and /sync/manifest under
 // a per-peer timeout. Any failure becomes a
 // reachable:false row — never an error for the caller.
@@ -1127,15 +1203,9 @@ func proxyStatsRangePost(w http.ResponseWriter, r *http.Request, agg *Aggregator
 	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
 	payload, _ := json.Marshal(body)
-	base := strings.TrimSuffix(peer, "/") + "/peer/stats/range"
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base, bytes.NewReader(payload))
-	if err != nil {
-		writeRangeErr(w, "http", err.Error())
-		return
-	}
-	req.Header.Set("Content-Type", "application/json")
-	client := NewHTTPClient(timeout)
-	resp, err := client.Do(req)
+	headers := http.Header{}
+	headers.Set("Content-Type", "application/json")
+	resp, err := agg.peerCall(ctx, peer, http.MethodPost, "/peer/stats/range", bytes.NewReader(payload), headers, timeout)
 	if err != nil {
 		writeRangeErr(w, errorKind(err), fmt.Sprintf("stats proxy %s: %v", peer, err))
 		return
@@ -1191,7 +1261,7 @@ func proxyStatsRange(w http.ResponseWriter, r *http.Request, agg *Aggregator, pe
 	// range endpoint (ADR 0019). Old peers that only
 	// have the ring still answer range queries (their
 	// handler filters the ring).
-	base := strings.TrimSuffix(peer, "/") + "/peer/stats"
+	path := "/peer/stats"
 	params := map[string]string{}
 	if v := q.Get("since"); v != "" {
 		params["since"] = v
@@ -1202,22 +1272,15 @@ func proxyStatsRange(w http.ResponseWriter, r *http.Request, agg *Aggregator, pe
 	if v := q.Get("step"); v != "" {
 		params["step"] = v
 	}
-	url := base
 	if len(params) > 0 {
 		vals := make([]string, 0, len(params))
 		for k, v := range params {
 			vals = append(vals, k+"="+v)
 		}
 		sort.Strings(vals)
-		url += "?" + strings.Join(vals, "&")
+		path += "?" + strings.Join(vals, "&")
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		writeRangeErr(w, "http", err.Error())
-		return
-	}
-	client := NewHTTPClient(timeout)
-	resp, err := client.Do(req)
+	resp, err := agg.peerCall(ctx, peer, http.MethodGet, path, nil, nil, timeout)
 	if err != nil {
 		writeRangeErr(w, errorKind(err), fmt.Sprintf("stats proxy %s: %v", peer, err))
 		return
@@ -1421,10 +1484,11 @@ func (h *StackProxyHandler) serve(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"peer not in this peer's mesh config"}`, http.StatusNotFound)
 		return
 	}
-	target := strings.TrimSuffix(peer, "/") + rewritePath(r.URL.Path)
+	path := rewritePath(r.URL.Path)
 	if qs := r.URL.RawQuery; qs != "" {
-		target += "?" + qs
+		path += "?" + qs
 	}
+	target := strings.TrimSuffix(peer, "/") + path
 	// Mutations (start/stop/restart) get a longer budget:
 	// a daemon stop can wait out the container's stop
 	// grace (10s default) before answering, which blows
@@ -1440,35 +1504,19 @@ func (h *StackProxyHandler) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, r.Method, target, r.Body)
-	if err != nil {
-		writeRangeErr(w, "http", err.Error())
-		return
-	}
-	// Forward the audit actor (BFF-set, ADR 0008) so the
-	// owning peer records the real operator identity, and
-	// hop-by-hop headers are not forwarded.
-	for k, vs := range r.Header {
-		lk := strings.ToLower(k)
-		if lk == "connection" || lk == "keep-alive" || lk == "transfer-encoding" || lk == "content-length" {
-			continue
-		}
-		for _, v := range vs {
-			req.Header.Add(k, v)
-		}
-	}
-	req.ContentLength = r.ContentLength
 	// The console is a WebSocket upgrade: the BFF raw pipe
 	// (ADR 0005) delivers the upgrade head here, and the
 	// proxy hijacks and pipes bytes both ways to the owning
 	// peer — a second raw pipe. Plain HTTP proxy only for
 	// the rest of the family.
 	if r.Header.Get("Upgrade") != "" {
-		h.serveWS(w, r, peer, target)
+		h.serveWS(w, r, peer, target, ctx)
 		return
 	}
-	client := NewHTTPClient(timeout)
-	resp, err := client.Do(req)
+	// Forward the audit actor (BFF-set, ADR 0008) so the
+	// owning peer records the real operator identity;
+	// hop-by-hop headers are dropped by peerCall.
+	resp, err := h.Aggregator.peerCall(ctx, peer, r.Method, path, r.Body, r.Header, timeout)
 	if err != nil {
 		writeRangeErr(w, errorKind(err), fmt.Sprintf("stack proxy %s: %v", peer, err))
 		return
@@ -1495,7 +1543,17 @@ func (h *StackProxyHandler) serve(w http.ResponseWriter, r *http.Request) {
 // verbatim by the pipe — we never terminate WS here.
 // A dead peer gets an HTTP 502 (error_kind classified)
 // before any hijack, so the browser sees a clean error.
-func (h *StackProxyHandler) serveWS(w http.ResponseWriter, r *http.Request, peer, target string) {
+//
+// URL peers keep the raw TCP dial. Bare peer_id peers
+// ride the sidecar's stream relay (WP-2 gap 3): the
+// upgrade head + headers go over dial-stream, and the
+// hijacked client connection is piped to the relay's
+// body — one QUIC stream per console session.
+func (h *StackProxyHandler) serveWS(w http.ResponseWriter, r *http.Request, peer, target string, ctx context.Context) {
+	if carrier.IsPeerID(peer) {
+		h.serveWSQuic(w, r, peer, ctx)
+		return
+	}
 	u, err := url.Parse(target)
 	if err != nil {
 		writeRangeErr(w, "http", err.Error())
@@ -1603,6 +1661,92 @@ func (h *StackProxyHandler) serveWS(w http.ResponseWriter, r *http.Request, peer
 	<-done
 	_ = conn.Close()
 	_ = up.Close()
+}
+
+// serveWSQuic pipes a WebSocket upgrade to a bare
+// peer_id peer over the sidecar's stream relay (WP-2
+// gap 3). Same shape as serveWS, substrate switched:
+// the upgrade head goes through RoundTripStream with
+// the client's headers (Sec-WebSocket-Key, upgrade,
+// audit actor); a non-101 answer is relayed verbatim
+// as this hop's response; a 101 is replayed to the
+// hijacked client, then bytes pipe both ways — client
+// ⇄ stream body, with the relay's framed EOF as the
+// stream's half-close.
+func (h *StackProxyHandler) serveWSQuic(w http.ResponseWriter, r *http.Request, peer string, ctx context.Context) {
+	agg := h.Aggregator
+	cf, ok := agg.CarrierFetch.(*CarrierFetcher)
+	if !ok || cf.Carrier == nil {
+		writeRangeErr(w, "http", "carrier not wired")
+		return
+	}
+	// The console path on the owner: rewrite the proxy
+	// path to the owner's /stacks/... form (same
+	// rewrite the TCP branch does via target).
+	path := rewritePath(r.URL.Path)
+	if qs := r.URL.RawQuery; qs != "" {
+		path += "?" + qs
+	}
+	timeout := agg.Timeout
+	if timeout <= 0 {
+		timeout = Timeout
+	}
+	sctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	stream, err := cf.Carrier.RoundTripStream(sctx, &carrier.StreamRequest{
+		PeerID:  peer,
+		Method:  r.Method,
+		Path:    path,
+		Headers: map[string][]string(r.Header),
+	})
+	if err != nil {
+		writeRangeErr(w, errorKind(err), fmt.Sprintf("stack proxy %s: %v", peer, err))
+		return
+	}
+	defer func() { _ = stream.Body.Close() }()
+	if stream.Status != http.StatusSwitchingProtocols {
+		body, _ := io.ReadAll(io.LimitReader(stream.Body, 1<<20))
+		w.Header().Set("Content-Type", stream.Header.Get("Content-Type"))
+		w.WriteHeader(stream.Status)
+		_, _ = w.Write(body)
+		return
+	}
+	hj, ok := w.(http.Hijacker)
+	if !ok {
+		writeRangeErr(w, "http", "hijack unavailable")
+		return
+	}
+	conn, brw, err := hj.Hijack()
+	if err != nil {
+		return
+	}
+	// Relay the owner's 101 head, then pipe both ways.
+	_, _ = brw.WriteString("HTTP/1.1 101 Switching Protocols\r\n")
+	for k, vs := range stream.Header {
+		for _, v := range vs {
+			_, _ = brw.WriteString(k + ": " + v + "\r\n")
+		}
+	}
+	_, _ = brw.WriteString("\r\n")
+	_ = brw.Flush()
+	// sync.Once guards close(done) — the same crash
+	// class as serveWS (close of closed channel).
+	var once sync.Once
+	done := make(chan struct{})
+	go func() {
+		_, _ = io.Copy(conn, stream.Body)
+		_ = conn.Close()
+		_ = stream.Body.Close()
+		once.Do(func() { close(done) })
+	}()
+	go func() {
+		_, _ = io.Copy(stream.Body, brw.Reader)
+		_ = stream.Body.Close()
+		once.Do(func() { close(done) })
+	}()
+	<-done
+	_ = conn.Close()
+	_ = stream.Body.Close()
 }
 
 func (h *StackProxyHandler) resolvePeer(r *http.Request) (string, bool) {

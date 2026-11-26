@@ -16,19 +16,11 @@ import (
 
 // CarrierPeerClient is the QUIC twin of PeerClient for
 // bare peer_id bases (WP-2/ADR 0034). It implements the
-// same method set the orchestrator calls, over buffered
-// carrier round trips: statuses and bodies are the same
-// JSON the HTTP path returns, because the far peer's mux
-// is the same handler.
-//
-// Bound (named, not hidden): the buffered carrier path
-// holds a whole snapshot transfer in memory. The sync
-// and mesh tables are small; a multi-GB volume migrate
-// over carrier therefore needs the chunked stream relay
-// (carrier.RoundTripStream's incremental-frame form),
-// which is the next step if WP-2's proof shows it is
-// needed — the method shapes here do not change when
-// the relay lands.
+// same method set the orchestrator calls: metadata over
+// buffered carrier round trips, snapshot transfers over
+// the dial-stream relay (WP-2 gap 3) — statuses and
+// bodies are the same JSON the HTTP path returns,
+// because the far peer's mux is the same handler.
 //
 // Self is a base of "" (the reporting peer's own routes,
 // no carrier involved — the ADR 0020 self rule).
@@ -153,21 +145,42 @@ func (c *CarrierPeerClient) Compose(ctx context.Context, name string) (string, i
 	return resp.Content, status, nil
 }
 
-// Export returns the whole snapshot archive (buffered —
-// see the bound in the type comment).
+// Export streams one stack's snapshot over the
+// dial-stream relay (WP-2 gap 3) — the QUIC twin of
+// PeerClient.Export, with the same semantics: no
+// total timeout, idle-progress watchdog (TransferTimeout),
+// manifest-total peek with replay. The caller owns
+// the response body.
 func (c *CarrierPeerClient) Export(ctx context.Context, name string) (io.ReadCloser, int64, error) {
-	status, data, err := c.do(ctx, http.MethodPost, "/stacks/"+name+"/export", nil, TransferTimeout)
+	ctx, w := newTransferWatchdog(ctx, TransferTimeout)
+	headers := map[string][]string{}
+	if c.Actor != "" {
+		headers["X-Ferriage-Actor"] = []string{c.Actor}
+	}
+	stream, err := c.Carrier.RoundTripStream(ctx, &carrier.StreamRequest{
+		PeerID:  c.Base,
+		Method:  http.MethodPost,
+		Path:    "/stacks/" + name + "/export",
+		Headers: headers,
+		Body:    bytes.NewReader(nil), // empty: EOF-framed immediately
+	})
 	if err != nil {
+		w.stop()
 		return nil, 0, err
 	}
-	if status != http.StatusOK {
-		return nil, 0, &peerError{Status: status, Msg: errBody(data)}
+	if stream.Status != http.StatusOK {
+		defer func() { _ = stream.Body.Close() }()
+		data, _ := io.ReadAll(io.LimitReader(stream.Body, 1<<20))
+		w.stop()
+		return nil, 0, &peerError{Status: stream.Status, Msg: errBody(data)}
 	}
-	peek, total, peekErr := peekManifestTotal(bytes.NewReader(data))
+	body := &progressBody{ReadCloser: stream.Body, w: w}
+	peek, total, peekErr := peekManifestTotal(body)
 	if peekErr != nil {
+		_ = body.Close()
 		return nil, 0, peekErr
 	}
-	return io.NopCloser(io.MultiReader(bytes.NewReader(peek), bytes.NewReader(data[len(peek):]))), total, nil
+	return &replayedBody{Reader: io.MultiReader(bytes.NewReader(peek), body), rc: body}, total, nil
 }
 
 func (c *CarrierPeerClient) Import(ctx context.Context, name string, r io.Reader) error {
@@ -175,58 +188,57 @@ func (c *CarrierPeerClient) Import(ctx context.Context, name string, r io.Reader
 	return err
 }
 
+// ImportManifest is Import plus the decoded manifest (nil
+// on older peers that answer an empty body). Like
+// Export it has no total timeout: the request body (a
+// multi-GB archive) is uploaded while the target
+// restores it — the watchdog is the idle timeout, and
+// a stalled upload fails there. Mirrors
+// PeerClient.ImportManifest.
 func (c *CarrierPeerClient) ImportManifest(ctx context.Context, name string, r io.Reader, overwriteVolumes bool, onProgress ...func(int64)) (*api.SnapshotManifest, error) {
-	body, err := io.ReadAll(r)
-	if err != nil {
-		return nil, err
+	var cb func(int64)
+	if len(onProgress) > 0 {
+		cb = onProgress[0]
 	}
-	if len(onProgress) > 0 && onProgress[0] != nil {
-		onProgress[0](int64(len(body)))
-	}
+	ctx, w := newTransferWatchdog(ctx, TransferTimeout)
+	defer w.stop()
 	path := "/stacks/" + name + "/import"
 	if overwriteVolumes {
 		path += "?overwrite_volumes=true"
 	}
-	ctx2, cancel := context.WithTimeout(ctx, TransferTimeout)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx2, http.MethodPost, "http://peer.invalid"+path, bytes.NewReader(body))
-	if err != nil {
-		return nil, err
-	}
+	headers := map[string][]string{}
 	if c.Actor != "" {
-		req.Header.Set("X-Ferriage-Actor", c.Actor)
+		headers["X-Ferriage-Actor"] = []string{c.Actor}
 	}
 	if overwriteVolumes {
-		req.Header.Set("x-overwrite-volumes", "true")
+		headers["x-overwrite-volumes"] = []string{"true"}
 	}
-	raw, err := carrier.WriteHTTPRequest(req, body)
+	stream, err := c.Carrier.RoundTripStream(ctx, &carrier.StreamRequest{
+		PeerID:  c.Base,
+		Method:  http.MethodPost,
+		Path:    path,
+		Headers: headers,
+		Body:    &progressReader{Reader: r, w: w, onProgress: cb},
+	})
 	if err != nil {
 		return nil, err
 	}
-	rawResp, err := c.Carrier.RoundTrip(ctx2, c.Base, raw)
+	defer func() { _ = stream.Body.Close() }()
+	data, err := io.ReadAll(io.LimitReader(stream.Body, 32<<20))
 	if err != nil {
 		return nil, err
 	}
-	resp, err := carrier.ParseHTTPResponse(rawResp)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
-	if err != nil {
-		return nil, err
-	}
-	if resp.StatusCode == http.StatusOK {
+	if stream.Status == http.StatusOK {
 		var m api.SnapshotManifest
 		if len(data) > 0 && json.Unmarshal(data, &m) == nil {
 			return &m, nil
 		}
 		return nil, nil
 	}
-	if resp.StatusCode == http.StatusConflict {
+	if stream.Status == http.StatusConflict {
 		return nil, &conflictError{msg: errBody(data)}
 	}
-	return nil, &peerError{Status: resp.StatusCode, Msg: errBody(data)}
+	return nil, &peerError{Status: stream.Status, Msg: errBody(data)}
 }
 
 func (c *CarrierPeerClient) Deploy(ctx context.Context, name string) (healthy bool, detail string, err error) {
