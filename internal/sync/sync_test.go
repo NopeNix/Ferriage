@@ -170,3 +170,42 @@ func TestNewerLWW(t *testing.T) {
 		t.Fatal("sha tie-break wrong")
 	}
 }
+
+type errFetcher struct{ calls *[]string }
+
+func (f errFetcher) GetManifest(_ context.Context, base string) (*Manifest, error) {
+	*f.calls = append(*f.calls, base)
+	return nil, notFound("no such peer")
+}
+func (f errFetcher) GetBlob(_ context.Context, _, _ string) ([]byte, error) {
+	return nil, notFound("no such blob")
+}
+
+func TestSyncOnceSkipsOwnPeerID(t *testing.T) {
+	// A peer_id list containing our own endpoint id
+	// must not be dialed — and must not count toward
+	// "every peer failed".
+	root := t.TempDir()
+	store := New(root, "peer-self")
+	ledger, err := LoadLedger(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var calls []string
+	fetch := errFetcher{calls: &calls}
+	if _, _, err := SyncOnceDetailed(context.Background(), store, ledger, fetch, []string{"peer-self"}); err != nil {
+		t.Fatalf("self-only round returned error: %v", err)
+	}
+	if len(calls) != 0 {
+		t.Fatalf("self was dialed: %v", calls)
+	}
+	// A dead peer + self: the dead peer fails (error),
+	// self stays a no-op — the round still errors only
+	// because the dead one did, and self was not dialed.
+	if _, _, err := SyncOnceDetailed(context.Background(), store, ledger, fetch, []string{"peer-self", "http://dead:8080"}); err == nil {
+		t.Fatal("dead-peer round: expected error")
+	}
+	if len(calls) != 1 || calls[0] != "http://dead:8080" {
+		t.Fatalf("dialed = %v, want only the dead peer", calls)
+	}
+}

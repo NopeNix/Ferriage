@@ -78,7 +78,7 @@ func main() {
 	// exists. The provider fans out to the sync loop and
 	// meshread as a live list, so PUT /peer/config needs
 	// no restart.
-	peerCfg, err := peerconfig.New(stateDir, splitPeers(os.Getenv("FERRIAGE_PEER")), "")
+	peerCfg, err := peerconfig.New(stateDir, splitPeers(os.Getenv("FERRIAGE_PEER")), "", idn.ID())
 	if err != nil {
 		log.Fatalf("peer config: %v", err)
 	}
@@ -266,6 +266,7 @@ func main() {
 		Store:        migrateStore,
 		Peers:        peerCfg.Get,
 		SelfURL:      selfURL,
+		SelfID:       idn.ID(),
 		Bus:          busAdapter{bus},
 	})
 	if os.Getenv("FERRIAGE_PEER_STATS_DISABLE") == "1" {

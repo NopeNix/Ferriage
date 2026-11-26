@@ -17,6 +17,47 @@ func writeSeed(t *testing.T, dir, body string) {
 	}
 }
 
+const selfID = "aaaaaaaabbbbbbbbccccccccddddddddeeeeeeeeffffffff0000000011111111"
+
+func TestSelfPeerIDRejectedOnSet(t *testing.T) {
+	p, err := New(t.TempDir(), []string{"http://b:8080"}, "http://self:8080", selfID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Set([]string{selfID}); err == nil {
+		t.Fatal("Set with own peer_id: expected validation error")
+	}
+	if got := p.Get(); len(got) != 1 || got[0] != "http://b:8080" {
+		t.Fatalf("live list changed after failed Set: %v", got)
+	}
+	other := "1111111122222222333333334444444455555555666666667777777788888888"
+	if _, err := p.Set([]string{other}); err != nil {
+		t.Fatalf("Set with a different peer_id: %v", err)
+	}
+}
+
+func TestSelfPeerIDDroppedFromSeedAndFile(t *testing.T) {
+	// Stale seeds and hand-edited files may contain our
+	// own id — it is dropped at load, never installed.
+	p, err := New(t.TempDir(), []string{selfID, "http://b:8080"}, "", selfID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := p.Get(); len(got) != 1 || got[0] != "http://b:8080" {
+		t.Fatalf("seed with self dropped = %v, want [http://b:8080]", got)
+	}
+
+	dir := t.TempDir()
+	writeSeed(t, dir, `{"sync_peers":["`+selfID+`","http://c:8080"]}`)
+	p2, err := New(dir, nil, "", selfID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := p2.Get(); len(got) != 1 || got[0] != "http://c:8080" {
+		t.Fatalf("file with self dropped = %v, want [http://c:8080]", got)
+	}
+}
+
 func TestEnvSeedsWhenFileAbsent(t *testing.T) {
 	pDir := t.TempDir()
 	p, err := New(pDir, []string{"http://b:8080"}, "http://self:8080")

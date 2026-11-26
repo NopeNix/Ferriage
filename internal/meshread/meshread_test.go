@@ -921,3 +921,54 @@ func TestTransitiveKnownSetSkipsRediscovery(t *testing.T) {
 		}
 	}
 }
+
+const hexID = "aaaaaaaabbbbbbbbccccccccddddddddeeeeeeeeffffffff0000000011111111"
+
+func TestSelfPeerIDSkippedNotProbed(t *testing.T) {
+	// A peer list containing our own endpoint id must
+	// be dropped, not probed (it would self-dial QUIC).
+	f := &fakeFetcher{peers: map[string]*fakePeer{
+		hexID:           {peerID: "peer-a", sizes: []int64{1}},
+		"http://b:8080": {peerID: "peer-b", sizes: []int64{1}},
+	}}
+	agg := &Aggregator{
+		Self:  Self{PeerID: hexID},
+		Peers: []string{hexID, "http://b:8080"},
+		Fetch: f,
+	}
+	resp := agg.Aggregate(context.Background())
+	for _, probed := range f.probed {
+		if strings.HasPrefix(probed, hexID+"/") {
+			t.Fatalf("self must not be probed, got %q", probed)
+		}
+	}
+	if len(resp.Peers) != 1 || resp.Peers[0].URL != "http://b:8080" {
+		t.Fatalf("peers = %v, want only B", resp.Peers)
+	}
+	if len(resp.Self.SyncPeers) != 1 || resp.Self.SyncPeers[0] != "http://b:8080" {
+		t.Fatalf("self sync_peers = %v, want [B] (self removed)", resp.Self.SyncPeers)
+	}
+}
+
+func TestRangeHandlerSelfPeerIDServesLocally(t *testing.T) {
+	agg := &Aggregator{Self: Self{PeerID: hexID}}
+	h := &RangeHandler{
+		Aggregator: agg,
+		Self: func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"latest":{},"history":[]}`))
+		},
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /peer/stats/range", h.serve)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/peer/stats/range?peer="+hexID+"&since=123", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("self peer_id range: got %d, want 200 (local serve)", rec.Code)
+	}
+	rec2 := httptest.NewRecorder()
+	mux.ServeHTTP(rec2, httptest.NewRequest("GET", "/peer/stats/range?peer="+hexID, nil))
+	if rec2.Code == http.StatusNotFound {
+		t.Fatal("self peer_id range got 404 — must serve locally, not proxy/404")
+	}
+}

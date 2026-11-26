@@ -54,25 +54,32 @@ type Provider struct {
 	path   string
 	source string
 	cur    atomic.Pointer[[]string]
-	// selfURL is this peer's own URL (for PUT validation
-	// and the config-drop guard).
+	// selfURL and selfID are this peer's own URL and
+	// peer_id (for PUT validation and the self-drop
+	// guard). selfID is "" when unknown — the URL
+	// self-check still applies.
 	selfURL string
+	selfID  string
 }
 
 // New loads the config for stateDir. envPeers is the
 // parsed FERRIAGE_PEER value (bootstrap seed); selfURL is
-// this peer's own URL. A missing file means env seeds the
-// in-memory list and Source() reports "env" until the
-// first Set writes the file. An invalid file is fatal
-// (same rule as identity/ledger load): fail loud, never
-// silently fall back to env.
-func New(stateDir string, envPeers []string, selfURL string) (*Provider, error) {
+// this peer's own URL; selfID is this peer's own peer_id
+// (64-hex, "" when unknown). A missing file means env
+// seeds the in-memory list and Source() reports "env"
+// until the first Set writes the file. An invalid file is
+// fatal (same rule as identity/ledger load): fail loud,
+// never silently fall back to env.
+func New(stateDir string, envPeers []string, selfURL string, selfID ...string) (*Provider, error) {
 	p := &Provider{path: filepath.Join(stateDir, identity.DirName, "peer.json"), selfURL: selfURL}
+	if len(selfID) > 0 {
+		p.selfID = selfID[0]
+	}
 	data, err := os.ReadFile(p.path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			p.source = SourceEnv
-			l := clone(envPeers)
+			l := p.dropSelf(clone(envPeers))
 			p.cur.Store(&l)
 			return p, nil
 		}
@@ -86,9 +93,34 @@ func New(stateDir string, envPeers []string, selfURL string) (*Provider, error) 
 		f.SyncPeers = []string{}
 	}
 	p.source = SourceFile
-	l := clone(f.SyncPeers)
+	l := p.dropSelf(clone(f.SyncPeers))
 	p.cur.Store(&l)
 	return p, nil
+}
+
+// dropSelf removes this peer's own entries (its URL or
+// its peer_id) from a loaded list. A self entry can only
+// arrive via a stale seed or hand-edited file; it is
+// never a real peer, and dialing it would self-sync.
+func (p *Provider) dropSelf(in []string) []string {
+	out := make([]string, 0, len(in))
+	for _, u := range in {
+		if p.isSelf(u) {
+			continue
+		}
+		out = append(out, u)
+	}
+	return out
+}
+
+func (p *Provider) isSelf(u string) bool {
+	if p.selfURL != "" && u == normalize(p.selfURL) {
+		return true
+	}
+	if p.selfID != "" && u == p.selfID {
+		return true
+	}
+	return false
 }
 
 // Get returns a clone of the live sync-peer list.
@@ -108,7 +140,7 @@ func (p *Provider) Source() string { return p.source }
 // sync-peer list. Any validation or save failure leaves
 // the live list untouched. Returns the installed list.
 func (p *Provider) Set(peers []string) ([]string, error) {
-	norm, err := Validate(peers, p.selfURL)
+	norm, err := Validate(peers, p.selfURL, p.selfID)
 	if err != nil {
 		return nil, err
 	}
@@ -165,14 +197,14 @@ func (p *Provider) Remove(peerURL string) (bool, error) {
 // legacy HTTP) or a bare peer_id (64 hex chars — the
 // target's endpoint id, dialed QUIC by the sidecar).
 // Entries are trimmed; duplicates are rejected; the
-// peer's own entry (its URL or its own peer_id) is
-// rejected; the list is capped at MaxPeers.
-//
-// The provider does not know its own peer_id — the
-// self-check for IDs is done by the caller (cmd/peer
-// validates the seed/env list against the loaded
-// identity before installing it).
-func Validate(peers []string, selfURL string) ([]string, error) {
+// peer's own entry (its URL, or its own peer_id when
+// selfID is given) is rejected; the list is capped at
+// MaxPeers.
+func Validate(peers []string, selfURL string, selfID ...string) ([]string, error) {
+	ownID := ""
+	if len(selfID) > 0 {
+		ownID = selfID[0]
+	}
 	out := make([]string, 0, len(peers))
 	seen := map[string]bool{}
 	for _, raw := range peers {
@@ -181,6 +213,9 @@ func Validate(peers []string, selfURL string) ([]string, error) {
 			return nil, fmt.Errorf("peer is empty")
 		}
 		if carrier.IsPeerID(u) {
+			if ownID != "" && u == ownID {
+				return nil, fmt.Errorf("peer %q is this peer itself", raw)
+			}
 			if seen[u] {
 				return nil, fmt.Errorf("duplicate peer %q", u)
 			}

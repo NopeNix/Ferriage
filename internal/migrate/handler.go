@@ -26,8 +26,10 @@ type Handler struct {
 	// Peers is the live sync-peer list (peerconfig.Provider).
 	Peers func() []string
 	// SelfURL is this peer's own base URL ("" = self by
-	// empty base in PeerClient).
+	// empty base in PeerClient). SelfID is this peer's
+	// own peer_id ("" when unknown).
 	SelfURL string
+	SelfID  string
 	Bus     interface{ Publish(string) }
 }
 
@@ -92,7 +94,7 @@ func (h *Handler) start(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	peers := h.peerList()
-	if err := Validate(req.Items, req.Target, peers, h.SelfURL); err != nil {
+	if err := Validate(req.Items, req.Target, peers, h.SelfURL, h.SelfID); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}

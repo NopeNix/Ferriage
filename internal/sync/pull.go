@@ -315,8 +315,18 @@ func SyncOnceDetailed(ctx context.Context, store *Store, ledger *Ledger, fetch F
 	var stats RoundStats
 	var errs []error
 	perPeer := map[string]PeerOutcome{}
+	dialed := 0
 	for _, base := range peers {
 		start := time.Now()
+		// Self-skip (WP-2): a peer_id list containing our
+		// own endpoint id would dial ourselves over QUIC
+		// and self-sync. Own entry is a no-op success —
+		// it never counts toward "every peer failed".
+		if store != nil && store.PeerID != "" && base == store.PeerID {
+			perPeer[base] = PeerOutcome{Dur: time.Since(start)}
+			continue
+		}
+		dialed++
 		m, err := fetch.GetManifest(ctx, base)
 		if err != nil {
 			wrapped := fmt.Errorf("sync: peer %s: %w", base, err)
@@ -333,7 +343,9 @@ func SyncOnceDetailed(ctx context.Context, store *Store, ledger *Ledger, fetch F
 		}
 		perPeer[base] = PeerOutcome{Dur: time.Since(start)}
 	}
-	if len(errs) == len(peers) && len(errs) > 0 {
+	// The round errors only when every peer we actually
+	// dialed failed (self entries are no-op successes).
+	if len(errs) == dialed && len(errs) > 0 {
 		return stats, perPeer, errs[0]
 	}
 	return stats, perPeer, nil

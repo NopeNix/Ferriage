@@ -68,7 +68,18 @@ func (o *Orchestrator) client(base, actor string) *PeerClient {
 
 // isSelf reports whether base resolves to the reporting peer.
 func (o *Orchestrator) isSelf(base string) bool {
-	return base == "" || base == "self" || (o.SelfURL != "" && base == o.SelfURL)
+	if base == "" || base == "self" {
+		return true
+	}
+	if o.SelfURL != "" && base == o.SelfURL {
+		return true
+	}
+	// Own peer_id (WP-2): dialing it would self-migrate
+	// over QUIC.
+	if o.PeerID != "" && base == o.PeerID {
+		return true
+	}
+	return false
 }
 
 // Run executes the whole job sequentially, persisting every

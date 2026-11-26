@@ -511,11 +511,13 @@ func (a *Aggregator) Aggregate(ctx context.Context) api.PeerMeshResponse {
 	// FERRIAGE_PEER=http://peer:8080 on a peer named
 	// "peer") would otherwise be probed — and its
 	// /peer/mesh re-enters this handler, recursing until
-	// every hop times out.
-	if a.SelfURL != "" {
-		filtered := syncPeers[:0]
+	// every hop times out. A bare peer_id equal to our
+	// own endpoint id self-dials over QUIC — same guard.
+	out.Self.SyncPeers = append([]string{}, syncPeers...)
+	if a.SelfURL != "" || a.Self.PeerID != "" {
+		filtered := make([]string, 0, len(syncPeers))
 		for _, u := range syncPeers {
-			if u != a.SelfURL {
+			if (a.SelfURL == "" || u != a.SelfURL) && u != a.Self.PeerID {
 				filtered = append(filtered, u)
 			}
 		}
@@ -568,6 +570,9 @@ func (a *Aggregator) Aggregate(ctx context.Context) api.PeerMeshResponse {
 	discovered := map[string]bool{}
 	if a.SelfURL != "" {
 		discovered[a.SelfURL] = true
+	}
+	if a.Self.PeerID != "" {
+		discovered[a.Self.PeerID] = true
 	}
 	for _, p := range out.Peers {
 		discovered[p.URL] = true
@@ -807,11 +812,12 @@ func (h *StacksHandler) serve(w http.ResponseWriter, r *http.Request) {
 		Peers: []api.MeshStacksPeer{},
 	}
 	syncPeers := agg.PeerListURLs()
-	// Drop self (stale seed) — never probe ourselves.
-	if agg.SelfURL != "" {
-		filtered := syncPeers[:0]
+	// Drop self (stale seed / own peer_id) — never probe
+	// ourselves.
+	if agg.SelfURL != "" || agg.Self.PeerID != "" {
+		filtered := make([]string, 0, len(syncPeers))
 		for _, u := range syncPeers {
-			if u != agg.SelfURL {
+			if (agg.SelfURL == "" || u != agg.SelfURL) && u != agg.Self.PeerID {
 				filtered = append(filtered, u)
 			}
 		}
@@ -1024,7 +1030,7 @@ func (h *RangeHandler) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Self: serve locally, never proxy to ourselves.
-	if agg.SelfURL != "" && peer == agg.SelfURL {
+	if (agg.SelfURL != "" && peer == agg.SelfURL) || (agg.Self.PeerID != "" && peer == agg.Self.PeerID) {
 		if h.Self == nil {
 			http.Error(w, `{"error":"self stats range not wired"}`, http.StatusNotFound)
 			return
@@ -1084,7 +1090,7 @@ func (h *RangeHandler) servePost(w http.ResponseWriter, r *http.Request) {
 		h.SelfPost(w, r2)
 		return
 	}
-	if agg.SelfURL != "" && peer == agg.SelfURL {
+	if (agg.SelfURL != "" && peer == agg.SelfURL) || (agg.Self.PeerID != "" && peer == agg.Self.PeerID) {
 		if h.SelfPost == nil {
 			http.Error(w, `{"error":"self stats range not wired"}`, http.StatusNotFound)
 			return

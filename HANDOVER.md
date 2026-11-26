@@ -5,7 +5,24 @@
 > `.openhands/memory/`. Read order: this file → memory index →
 > `AGENTS.md`.
 
-**Updated:** 2026-11-26, session 075 (**WP-2 sidecar
+**Updated:** 2026-11-26, session 076 (**WP-2 gaps 1+4
+closed**: self-skip for own peer_id at peerconfig /
+sync / meshread / migrate; `test-peers.sh` builds
+the local tag + extracts the binary, never pulls
+`:skeleton`; layer 1 6/0; host-proved on a fresh
+binary — PUT own id rejected, mesh shows no self
+row, range by own id serves locally)
+**Next session:** **WP-2 gap 2** (Go-only): meshread
+range-proxy + stack-proxy over carrier peers via one
+`doPeerCall` helper (URL→HTTP, peer_id→RoundTrip);
+then **gap 3** (migrate chunked-stream `dial-stream`
+relay, Rust+Go; also enables WS console over QUIC);
+then **WP-3 (docs store)** per
+`docs/work-packages/WP-3-docs-store.md`. Adopt-dialog
+test vs `seed-legacy2` if it didn't happen; ROADMAP
+Phase 5.2 #6; session-060 baselines still pending.
+Detail: `handover/2026-11-26-076-wp2-gaps-1-4.md`.
+**Previous:** session 075 (**WP-2 sidecar
 carrier shipped**: `iroh/` Rust `ferriage-iroh`
 (iroh 1.0.0) on localhost Unix IPC `dial`/`status`;
 endpoint id = the peer's `.ferriage/identity`
@@ -414,6 +431,7 @@ mesh proxy. Proof: ephemeral peer extlegacy
 (tests/proof-071/); dev rebuilt at `08c3f85` (:8435).
 Seeds: `/home/user/seed-legacy{,2}/` external checkouts
 for operator testing. Layer 1 **6/0**.
+- [076 — WP-2 gaps 1+4](handover/2026-11-26-076-wp2-gaps-1-4.md) — self-skip own peer_id at peerconfig/sync/meshread/migrate; test-peers.sh builds local tag; layer 1 6/0; host proof on fresh binary :18091
 - [070 — migrate verify preflight](handover/2026-11-25-070-migrate-verify-preflight.md) — ADR 0031: render+pull preflight on target after import, both default ON, fail blocks cleanup; PullImages live; layer 1 6/0, web 166, DinD proof (bad image + bad YAML + success), dev stack at `wip-069`
 - [065 — stacks stop/remove/start](handover/2026-11-24-065-stack-remove.md) — ADR 0029 `DELETE /stacks/{name}?volumes=` (compose down [-v], tombstones, dir gone); bar Migrate/Start/Stop/Remove with stopped/running + migrating exclusion; layer 1 6/0, web 160, dev stack redeployed; full routine 63/5 all pre-existing on HEAD
 - [062 wrap — P1 playground cleanup](handover/2026-11-24-062-cleanup-p1-playground.md) — P1=data+web 2/2 live, P2–P4 empty (containers+volumes+dirs); compose down is no-op on seeded containers

@@ -272,7 +272,14 @@ func NewID() string {
 func Now() string { return time.Now().UTC().Format(time.RFC3339) }
 
 // Validate checks a migrate request before a job exists.
-func Validate(items []Item, target string, peers []string, selfURL string) error {
+// selfID is the reporting peer's own peer_id ("" when
+// unknown): a peer_id equal to it is self, never a
+// remote source or target (WP-2).
+func Validate(items []Item, target string, peers []string, selfURL string, selfID ...string) error {
+	ownID := ""
+	if len(selfID) > 0 {
+		ownID = selfID[0]
+	}
 	if len(items) == 0 {
 		return fmt.Errorf("at least one stack is required")
 	}
@@ -287,11 +294,11 @@ func Validate(items []Item, target string, peers []string, selfURL string) error
 			return fmt.Errorf("duplicate stack %q", name)
 		}
 		seen[key] = true
-		if it.Peer != "" && !contains(peers, it.Peer) {
+		if it.Peer != "" && it.Peer != "self" && it.Peer != selfURL && (ownID == "" || it.Peer != ownID) && !contains(peers, it.Peer) {
 			return fmt.Errorf("source peer %q is not in this peer's mesh config", it.Peer)
 		}
 		// Target must be self or a configured peer.
-		if target != "" && target != selfURL && !contains(peers, target) {
+		if target != "" && target != "self" && target != selfURL && (ownID == "" || target != ownID) && !contains(peers, target) {
 			return fmt.Errorf("target peer %q is not in this peer's mesh config", target)
 		}
 	}

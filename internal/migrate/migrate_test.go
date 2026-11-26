@@ -467,6 +467,24 @@ func TestValidate(t *testing.T) {
 	}
 }
 
+func TestValidateSelfPeerIDIsSelf(t *testing.T) {
+	// Own peer_id as source or target is self, never a
+	// remote peer (WP-2) — it must pass without being
+	// in the peer list.
+	const selfID = "aaaaaaaabbbbbbbbccccccccddddddddeeeeeeeeffffffff0000000011111111"
+	peers := []string{"http://b:8080"}
+	if err := Validate([]Item{{Stack: "web", Peer: selfID}}, "", peers, "", selfID); err != nil {
+		t.Errorf("own peer_id source must pass as self: %v", err)
+	}
+	if err := Validate([]Item{{Stack: "web"}}, selfID, peers, "", selfID); err != nil {
+		t.Errorf("own peer_id target must pass as self: %v", err)
+	}
+	o := &Orchestrator{PeerID: selfID, SelfURL: "http://a:8080"}
+	if !o.isSelf(selfID) || !o.isSelf("http://a:8080") || o.isSelf("http://b:8080") {
+		t.Error("isSelf misclassifies peer_id / SelfURL / remote")
+	}
+}
+
 // sourceBase extracts the source peer URL the orchestrator
 // was wired with in testOrchestrator — it is stored in the
 // Peers func; instead we recompute it from the httptest

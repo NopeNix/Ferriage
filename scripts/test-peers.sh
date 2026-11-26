@@ -65,9 +65,14 @@ overlay() {
   local bindir="$REPO_ROOT/.test-peers-bin"
   mkdir -p "$bindir"
   if [ ! -x "$bindir/ferriage-peer" ]; then
-    docker pull nopenix/ferriage:skeleton >/dev/null 2>&1 || docker pull nopenix/ferriage:latest >/dev/null
+    # Build the peer image from the local tree (the same
+    # tag the dev stack uses) and extract from it — the
+    # test fleet runs THIS checkout's binary, never a
+    # stale registry tag.
+    local tag="${FERRIAGE_TAG:-skeleton}"
+    docker build -f "$REPO_ROOT/deploy/Dockerfile" -t "nopenix/ferriage:$tag" "$REPO_ROOT" >/dev/null
     local cid
-    cid="$(docker create nopenix/ferriage:skeleton 2>/dev/null || docker create nopenix/ferriage:latest)"
+    cid="$(docker create "nopenix/ferriage:$tag")"
     docker cp "$cid:/usr/local/bin/ferriage-peer" "$bindir/ferriage-peer"
     docker cp "$cid:/usr/local/bin/ferriage" "$bindir/ferriage" 2>/dev/null || true
     docker cp "$cid:/usr/local/bin/ferriage-iroh" "$bindir/ferriage-iroh" 2>/dev/null || true
