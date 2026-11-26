@@ -559,3 +559,24 @@ narratives, anything re-discoverable with `ls`/`grep`.
    is a separate Phase 4 decision.
 3. ~~State-sync mechanism: git-style vs file-sync~~ — decided
    2026-11-20: manifest-based file sync (ADR 0001).
+
+## Phase 6 — Iroh substrate (decided 2026-11-25)
+
+The mesh's committed substrate: a Rust `ferriage-iroh`
+sidecar per host (ADR 0034). WP specs in
+`docs/work-packages/` — each session-proof (input
+snapshot + decision + scope fence + laddering + proof),
+sequenced **WP-1 → WP-5** with hard gates (WP-2
+blocked by WP-1; WP-3/4 carry the ADR 0012 tombstone
+rule verbatim).
+
+- [ ] **WP-1** POST hygiene — close remaining
+  GET-with-data → POST+body (ADR 0033; 1 session)
+- [ ] **WP-2** Sidecar carrier — dial by endpoint
+  id through IPC (ADR 0034; 2–3 sessions)
+- [ ] **WP-3** Docs + blobs store — manifest →
+  iroh-doc (ADR 0035; 3–4 sessions)
+- [ ] **WP-4** Gossip discovery — mesh self-assembles
+  (ADR 0036; 2 sessions)
+- [ ] **WP-5** Blobs snapshots — volume transfer
+  delta-only (ADR 0037; 2 sessions)
