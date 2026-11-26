@@ -79,3 +79,5 @@
 | 2026-11-25 | [070-migrate-verify-preflight](log/2026-11-25-070-migrate-verify-preflight.md) | migrate | ADR 0031 built: render+pull preflight default ON, fail blocks cleanup; orchestrator-is-reporting-peer skew lesson; layer 1 6/0, web 166, DinD proof both fail modes |
 | 2026-11-25 | [071-adopt-into-state](log/2026-11-25-071-adopt-into-state.md) | adopt | ADR 0032: adopt-plan inventory + adopt-state promote (checkout/containers/volumes untouched); UI dialog, CLI+MCP twins, mesh proxy; types.ts regen trap; layer 1 6/0, CDP proof, dev at 08c3f85 |
 | 2026-11-25 | [072-mesh-expand-post](log/2026-11-25-072-mesh-expand-post.md) | mesh | ADR 0033: POST /peer/mesh/expand with known-set in body + parallel BFS + early-exit (full mesh 42s→2.3s at 14 peers); audit-exempt read-only POST; GET-payload→POST rule into AGENTS/CONCEPT/architecture/security |
+| 2026-11-25 | [073-iroh-plan](log/2026-11-25-073-iroh-plan.md) | iroh | ADR 0034 Rust sidecar (ferriage-iroh, localhost IPC); POST hygiene first, Iroh second; 5 session-proof WPs (WP-2..WP-5) + ROADMAP Phase 6 |
+

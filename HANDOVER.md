@@ -5,27 +5,24 @@
 > `.openhands/memory/`. Read order: this file → memory index →
 > `AGENTS.md`.
 
-**Updated:** 2026-11-25, session 072 wrap (**ADR 0033
-done — mesh expand moves to POST with known-set**:
-`POST /peer/mesh/expand` `{depth, known:[peer_ids]}`
-in BODY; remote peer seeds dedupe, only walks to
-genuinely unknown peers; parallel BFS frontier +
-early-exit on empty discovery; full mesh 42s→2.3s
-at 14 peers; read-only POST, audit-exempt; HTTP-gap
-rule into AGENTS/CONCEPT/architecture/security;
-layer 1 6/0, CDP proof; dev stack at `d86035c` on
-:8435, public URL fronts it)
-**Next session (operator, 2026-11-25):** migrate
-remaining GET-with-payload surfaces to POST per
-ADR 0033 (`/peer/stats/range`, svc logs, audit
-others; BFF body passthrough). Then test the adopt
-dialog on `ferriage-nbg.sec.nopenix.de` against
-`seed-legacy2` (`/home/user/seed-legacy2/`, nginx :18081,
-external checkout, untouched) if not done. ROADMAP
-Phase 5.2 #6 (Settings → Defaults). Baselines from
-session 060 still pending sign-off; MigrateDialog
-changed.
-Detail: `handover/2026-11-25-072-mesh-expand-post.md`.
+**Updated:** 2026-11-25, session 073 wrap (**Iroh
+substrate plan committed**: ADR 0034 — Rust
+`ferriage-iroh` sidecar (localhost IPC, dial by
+endpoint id / QUIC); order decision — POST hygiene
+first, Iroh second; 5 session-proof WPs in
+`docs/work-packages/` (WP-1→WP-5, hard gates in-spec:
+WP-2 blocked by WP-1, WP-3/4 restate ADR 0012
+tombstones verbatim) + ROADMAP Phase 6; dev stack
+unchanged at `d86035c` on :8435, live instance
+intact)
+**Next session (operator, 2026-11-25):** implement
+**WP-1 (POST hygiene)** per
+`docs/work-packages/WP-1-post-hygiene.md` (verify
+the GET-with-data surfaces, audit-exempt each
+read, BFF body passthrough). Then adopt-dialog
+test vs `seed-legacy2` if it didn't happen; ROADMAP
+Phase 5.2 #6; session-060 baselines still pending.
+Detail: `handover/2026-11-25-073-iroh-plan.md`.
 **Where the work is:** Phases 0–2 done. Phase 1 (milestone, 1.1–1.6):
 peer+`/healthz`, state dir + adopt by labels, ADR 0001 manifest
 file-sync + identity, ADR 0002 snapshot export/import, health-gated
@@ -376,6 +373,15 @@ Layer 1 6/0; live proof stop→marker→restart-survives→start→clear
 + mesh-proxy stop on test-p4; dev stack + DinD peers redeployed at
 `9fc4a87`/`359bdb6`. PNG diff 2.20% (fix is the delta).
 
+**Session 073 — Iroh substrate plan (ADR 0034):**
+operator decision — full Iroh, Rust `ferriage-iroh`
+sidecar (localhost IPC, dial by endpoint id over
+QUIC); order: POST hygiene (WP-1) first, Iroh
+second; `docs/work-packages/` holds 5 session-proof
+WPs (WP-1→WP-5, hard gates in-spec: WP-2 blocked by
+WP-1; WP-3/4 restate ADR 0012 tombstones verbatim)
++ ROADMAP Phase 6 (3–4 sessions × WP-3, 2–3 × WP-2,
+etc.); dev unchanged at `d86035c`.
 **Session 072 — mesh expand POST (ADR 0033):**
 transitive walk 42s→2.3s at 14 peers —
 `POST /peer/mesh/expand` `{depth, known:[peer_ids]}`
