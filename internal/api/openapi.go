@@ -18,7 +18,8 @@
 //	GET|PUT /peer/config             mutable sync-peer list, file-backed (internal/peerconfig, ADR 0016)
 //	GET  /stacks                     adopted stacks (internal/stacks)
 //	POST /stacks/{name}/deploy       deploy + health gate (internal/deploy)
-//	GET  /stacks/{name}/services/{svc}/logs  tails (internal/logs)
+//	GET|POST /stacks/{name}/services/{svc}/logs  tails; POST carries the window in the body (ADR 0033) (internal/logs)
+//	POST /peer/stats/range    mesh range proxy, filter in body (ADR 0033)
 //	GET  /stacks/{name}/stats        live stats (internal/stats)
 //	POST /stacks/{name}/services/{svc}/exec  one-shot exec (internal/exec)
 //	GET|PUT /stacks/{name}/compose   compose file CRUD (internal/compose)
@@ -279,7 +280,7 @@ const Document = `{
     "/peer/stats/range": {
       "get": {
         "operationId": "getPeerStatsRange",
-        "summary": "Mesh stats range proxy (ADR 0020): the reporting peer proxies a stored-history range query to one configured mesh peer's store over plain HTTP. Data stays on the producing peer — no stats sync. Self queries (peer == self) are served locally.",
+        "summary": "Mesh stats range proxy (ADR 0020): the reporting peer proxies a stored-history range query to one configured mesh peer's store over plain HTTP. Data stays on the producing peer — no stats sync. Self queries (peer == self) are served locally. Kept for back-compat; POST below is the primary form (ADR 0033).",
         "parameters": [
           { "name": "peer", "in": "query", "required": true, "schema": { "type": "string" } },
           { "name": "since", "in": "query", "schema": { "type": "string" } },
@@ -295,6 +296,34 @@ const Document = `{
               }
             }
           },
+          "404": { "description": "peer not in this peer's mesh config" },
+          "502": { "description": "remote peer unreachable (error_kind classified, never 500)" }
+        }
+      },
+      "post": {
+        "operationId": "getPeerStatsRangePost",
+        "summary": "Mesh stats range proxy with the range filter in the request body (ADR 0033). Read-only and audit-exempt. The peer routing key stays in the query string (?peer=).",
+        "parameters": [
+          { "name": "peer", "in": "query", "required": true, "schema": { "type": "string" } }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/PeerStatsRangeRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Proxied PeerStats from the remote peer's store",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/PeerStats" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "404": { "description": "peer not in this peer's mesh config" },
           "502": { "description": "remote peer unreachable (error_kind classified, never 500)" }
         }
@@ -607,7 +636,7 @@ const Document = `{
     "/stacks/{name}/services/{svc}/logs": {
       "get": {
         "operationId": "getServiceLogs",
-        "summary": "Tail of one container's logs (non-follow, bounded)",
+        "summary": "Tail of one container's logs (non-follow, bounded). Kept for back-compat; POST below is the primary form (ADR 0033).",
         "parameters": [
           { "$ref": "#/components/parameters/StackName" },
           { "$ref": "#/components/parameters/ServiceName" },
@@ -623,6 +652,35 @@ const Document = `{
               }
             }
           },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "502": { "$ref": "#/components/responses/UpstreamError" }
+        }
+      },
+      "post": {
+        "operationId": "getServiceLogsPost",
+        "summary": "Tail of one container's logs with the tail window in the request body (ADR 0033). Read-only and audit-exempt.",
+        "parameters": [
+          { "$ref": "#/components/parameters/StackName" },
+          { "$ref": "#/components/parameters/ServiceName" }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/LogsRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Log lines",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Logs" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "404": { "$ref": "#/components/responses/NotFound" },
           "502": { "$ref": "#/components/responses/UpstreamError" }
         }
@@ -1775,6 +1833,21 @@ const Document = `{
         "properties": {
           "depth": { "type": "integer", "minimum": 0, "maximum": 10 },
           "known": { "type": "array", "items": { "type": "string" } }
+        }
+      },
+      "PeerStatsRangeRequest": {
+        "type": "object",
+        "properties": {
+          "since": { "type": "string" },
+          "until": { "type": "string" },
+          "step": { "type": "integer" }
+        }
+      },
+      "LogsRequest": {
+        "type": "object",
+        "properties": {
+          "tail": { "type": "integer", "minimum": 1, "maximum": 10000, "default": 200 },
+          "since": { "type": "string" }
         }
       },
       "PeerMesh": {

@@ -89,6 +89,8 @@ func TestSchemasMatchGoStructs(t *testing.T) {
 		{"BackupResult", reflect.TypeOf(BackupResult{})},
 		{"EventEnvelope", reflect.TypeOf(EventEnvelope{})},
 		{"PeerMeshExpandRequest", reflect.TypeOf(PeerMeshExpandRequest{})},
+		{"PeerStatsRangeRequest", reflect.TypeOf(PeerStatsRangeRequest{})},
+		{"LogsRequest", reflect.TypeOf(LogsRequest{})},
 		{"PeerMesh", reflect.TypeOf(PeerMeshResponse{})},
 		{"PeerMeshSelf", reflect.TypeOf(PeerMeshSelf{})},
 		{"PeerMeshPeer", reflect.TypeOf(PeerMeshPeer{})},

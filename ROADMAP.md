@@ -570,8 +570,8 @@ sequenced **WP-1 → WP-5** with hard gates (WP-2
 blocked by WP-1; WP-3/4 carry the ADR 0012 tombstone
 rule verbatim).
 
-- [ ] **WP-1** POST hygiene — close remaining
-  GET-with-data → POST+body (ADR 0033; 1 session)
+- [x] **WP-1** POST hygiene — close remaining
+  GET-with-data → POST+body (ADR 0033; 1 session) ✓ 2026-11-26 (session 074)
 - [ ] **WP-2** Sidecar carrier — dial by endpoint
   id through IPC (ADR 0034; 2–3 sessions)
 - [ ] **WP-3** Docs + blobs store — manifest →

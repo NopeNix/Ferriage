@@ -135,6 +135,14 @@ func classify(r *http.Request) (Action, string, bool) {
 		// /update/{name}/check exemption below).
 		return "", "", false
 	}
+	if p == "/peer/stats/range" || strings.HasSuffix(p, "/logs") && (strings.HasPrefix(p, "/stacks/") || strings.Contains(p, "/peer/mesh/stacks/")) {
+		// Read-only payload-in-body reads (ADR 0033):
+		// POST in form, GET in nature — neither
+		// changes durable state. The mesh stack proxy
+		// (ADR 0022) forwards the same reads under
+		// /peer/mesh/stacks/... on the reporting peer.
+		return "", "", false
+	}
 	switch {
 	case p == "/hosts/onboard":
 		// The onboard target (address) lives in the request

@@ -326,8 +326,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 			}
 		}
 		var resp api.LogsResponse
-		path := "/stacks/" + url.PathEscape(argv[0]) + "/services/" + url.PathEscape(argv[1]) + "/logs?tail=" + strconv.Itoa(tail)
-		if err := c.get(path, &resp); err != nil {
+		path := "/stacks/" + url.PathEscape(argv[0]) + "/services/" + url.PathEscape(argv[1]) + "/logs"
+		if err := c.postJSON(path, jsonBytes(api.LogsRequest{Tail: tail}), &resp); err != nil {
 			return err
 		}
 		if opts.json {

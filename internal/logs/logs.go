@@ -193,6 +193,7 @@ func RegisterWithStateDir(mux *http.ServeMux, stateDir string) {
 		StateDir:  stateDir,
 	}
 	mux.HandleFunc("GET /stacks/{name}/services/{svc}/logs", h.serve)
+	mux.HandleFunc("POST /stacks/{name}/services/{svc}/logs", h.servePost)
 }
 
 func (h *Handler) serve(w http.ResponseWriter, r *http.Request) {
@@ -210,6 +211,35 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		tail = n
 	}
+	h.writeTail(w, r, name, svc, tail, r.URL.Query().Get("since"))
+}
+
+// servePost serves POST /stacks/{name}/services/{svc}/logs
+// (ADR 0033): the tail window (tail/since) rides in the
+// request body. Read-only — the audit middleware exempts it.
+func (h *Handler) servePost(w http.ResponseWriter, r *http.Request) {
+	name, svc := r.PathValue("name"), r.PathValue("svc")
+	if !validName(name) || !validName(svc) {
+		writeErr(w, http.StatusBadRequest, "bad stack or service name")
+		return
+	}
+	var req api.LogsRequest
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid logs request")
+		return
+	}
+	tail := req.Tail
+	if tail == 0 {
+		tail = 200
+	}
+	if tail < 1 || tail > 10000 {
+		writeErr(w, http.StatusBadRequest, "tail must be 1..10000")
+		return
+	}
+	h.writeTail(w, r, name, svc, tail, req.Since)
+}
+
+func (h *Handler) writeTail(w http.ResponseWriter, r *http.Request, name, svc string, tail int, since string) {
 	id, err := resolveKnown(r.Context(), h.Lister, h.StateDir, name, svc)
 	if err != nil {
 		writeErr(w, http.StatusNotFound, err.Error())
@@ -225,7 +255,7 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request) {
 			_ = closer.Close()
 		}
 	}()
-	lines, truncated, err := Tail(r.Context(), c, id, Opts{Tail: tail, Since: r.URL.Query().Get("since")})
+	lines, truncated, err := Tail(r.Context(), c, id, Opts{Tail: tail, Since: since})
 	if err != nil {
 		if errdefs.IsNotFound(err) {
 			writeErr(w, http.StatusNotFound, "container not found")

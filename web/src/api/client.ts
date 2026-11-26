@@ -115,28 +115,42 @@ export const api = {
   // Peer-local stats history range (ADR 0019): the
   // reporting peer's own stored samples. Mesh rows carry
   // a bounded `stats_history` already; this is for the
-  // detail view's longer windows.
-  peerStatsRange: (since?: string, until?: string, step?: number) => {
-    const q = new URLSearchParams();
-    if (since) q.set("since", since);
-    if (until) q.set("until", until);
-    if (step !== undefined) q.set("step", String(step));
-    const qs = q.toString();
-    return request<PeerStats>("GET", `/peer/stats${qs ? `?${qs}` : ""}`);
+  // detail view's longer windows. POST carries the filter
+  // in the body (ADR 0033).
+  peerStatsRange: async (since?: string, until?: string, step?: number) => {
+    const session = await getSession();
+    if (!session) throw new Error(`/peer/stats/range: 401 Unauthorized`);
+    const res = await fetch(`/api/peer/stats/range`, {
+      method: "POST",
+      headers: { "x-csrf-token": session.csrf, "content-type": "application/json" },
+      body: JSON.stringify({ since, until, step }),
+    });
+    if (!res.ok) {
+      const body = (await res.json().catch(() => null)) as ApiError | null;
+      throw new Error(`/peer/stats/range: ${res.status} ${body?.error ?? res.statusText}`);
+    }
+    return (await res.json()) as PeerStats;
   },
   // Mesh stats range proxy (ADR 0020): the reporting peer
   // fetches a range from one configured peer's own store
   // over the mesh. The UI never calls the remote peer
   // directly; `peer` must be a configured mesh peer URL
   // (or server-side self). Errors surface as 404/502 with
-  // the mesh error_kind.
-  peerStatsRangeProxy: (peer: string, since?: string, until?: string, step?: number) => {
-    const q = new URLSearchParams();
-    q.set("peer", peer);
-    if (since) q.set("since", since);
-    if (until) q.set("until", until);
-    if (step !== undefined) q.set("step", String(step));
-    return request<PeerStats>("GET", `/peer/stats/range?${q.toString()}`);
+  // the mesh error_kind. POST carries the filter in the
+  // body (ADR 0033); peer stays a ?peer= routing key.
+  peerStatsRangeProxy: async (peer: string, since?: string, until?: string, step?: number) => {
+    const session = await getSession();
+    if (!session) throw new Error(`/peer/stats/range: 401 Unauthorized`);
+    const res = await fetch(`/api/peer/stats/range?peer=${encodeURIComponent(peer)}`, {
+      method: "POST",
+      headers: { "x-csrf-token": session.csrf, "content-type": "application/json" },
+      body: JSON.stringify({ since, until, step }),
+    });
+    if (!res.ok) {
+      const body = (await res.json().catch(() => null)) as ApiError | null;
+      throw new Error(`/peer/stats/range: ${res.status} ${body?.error ?? res.statusText}`);
+    }
+    return (await res.json()) as PeerStats;
   },
   // Mutable peer config (ADR 0016): live sync-peer list,
   // file-backed; PUT is validated then swapped live.
@@ -236,8 +250,21 @@ export const api = {
     }
     return (await res.json()) as ServiceAction;
   },
-  logs: (name: string, svc: string, tail = 200, peer?: string) =>
-    request<Logs>("GET", `${stackPath(name, peer, `/services/${enc(svc)}/logs`)}?tail=${tail}`),
+  // POST carries the tail window in the body (ADR 0033).
+  logs: async (name: string, svc: string, tail = 200, peer?: string): Promise<Logs> => {
+    const session = await getSession();
+    if (!session) throw new Error(`logs: 401 Unauthorized`);
+    const res = await fetch(`/api${stackPath(name, peer, `/services/${enc(svc)}/logs`)}`, {
+      method: "POST",
+      headers: { "x-csrf-token": session.csrf, "content-type": "application/json" },
+      body: JSON.stringify({ tail }),
+    });
+    if (!res.ok) {
+      const body = (await res.json().catch(() => null)) as ApiError | null;
+      throw new Error(`logs: ${res.status} ${body?.error ?? res.statusText}`);
+    }
+    return (await res.json()) as Logs;
+  },
   stats: (name: string, peer?: string) => request<Stats>("GET", stackPath(name, peer, "/stats")),
   services: (name: string, peer?: string) =>
     request<ServiceDetails>("GET", stackPath(name, peer, "/services")),

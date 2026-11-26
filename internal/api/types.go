@@ -508,6 +508,27 @@ type PeerStatsResponse struct {
 	History []PeerStatsSample `json:"history"`
 }
 
+// PeerStatsRangeRequest is the body of POST
+// /peer/stats/range (ADR 0033). The stored-history range
+// filter travels in the request BODY, not the query
+// string. Since/Until accept RFC 3339 or unix seconds;
+// empty means unbounded. Step is the minimum resolution
+// in seconds.
+type PeerStatsRangeRequest struct {
+	Since string `json:"since,omitempty"`
+	Until string `json:"until,omitempty"`
+	Step  int64  `json:"step,omitempty"`
+}
+
+// LogsRequest is the body of POST
+// /stacks/{name}/services/{svc}/logs (ADR 0033). The
+// log tail window travels in the request BODY, not the
+// query string.
+type LogsRequest struct {
+	Tail  int    `json:"tail,omitempty"`
+	Since string `json:"since,omitempty"`
+}
+
 // PeerMeshSelf is the reporting peer's own identity plus the
 // configured sync-peer list (ADR 0015). SyncPeers is the
 // verbatim FERRIAGE_PEER config — the only mesh topology

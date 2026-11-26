@@ -277,6 +277,11 @@ export interface Logs {
   truncated: boolean;
 }
 
+export interface LogsRequest {
+  tail?: number;
+  since?: string;
+}
+
 export interface McpDescription {
   server: Record<string, unknown>;
   protocol: string;
@@ -493,6 +498,11 @@ export interface PeerMesh {
   peers: PeerMeshPeer[];
 }
 
+export interface PeerMeshExpandRequest {
+  depth: number;
+  known?: string[];
+}
+
 export interface PeerMeshStacks {
   self: MeshStacksSelf;
   peers: MeshStacksPeer[];
@@ -501,6 +511,12 @@ export interface PeerMeshStacks {
 export interface PeerStats {
   latest: PeerStatsSample;
   history: PeerStatsSample[];
+}
+
+export interface PeerStatsRangeRequest {
+  since?: string;
+  until?: string;
+  step?: number;
 }
 
 export interface RemoveRequest {

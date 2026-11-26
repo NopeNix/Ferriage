@@ -99,7 +99,7 @@ async function proxyApi(req, res) {
     upstream = await fetch(url, {
       method: req.method,
       headers: proxiedHeaders(req),
-      body: req.method === "GET" || req.method === "HEAD" ? undefined : req,
+      body: req.method === "GET" || req.method === "HEAD" ? undefined : req, // POST-reads (ADR 0033) carry the body in JSON
       duplex: "half",
     });
   } catch {

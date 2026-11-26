@@ -80,4 +80,5 @@
 | 2026-11-25 | [071-adopt-into-state](log/2026-11-25-071-adopt-into-state.md) | adopt | ADR 0032: adopt-plan inventory + adopt-state promote (checkout/containers/volumes untouched); UI dialog, CLI+MCP twins, mesh proxy; types.ts regen trap; layer 1 6/0, CDP proof, dev at 08c3f85 |
 | 2026-11-25 | [072-mesh-expand-post](log/2026-11-25-072-mesh-expand-post.md) | mesh | ADR 0033: POST /peer/mesh/expand with known-set in body + parallel BFS + early-exit (full mesh 42s→2.3s at 14 peers); audit-exempt read-only POST; GET-payload→POST rule into AGENTS/CONCEPT/architecture/security |
 | 2026-11-25 | [073-iroh-plan](log/2026-11-25-073-iroh-plan.md) | iroh | ADR 0034 Rust sidecar (ferriage-iroh, localhost IPC); POST hygiene first, Iroh second; 5 session-proof WPs (WP-2..WP-5) + ROADMAP Phase 6 |
+| 2026-11-26 | [074-wp1-post-hygiene](log/2026-11-26-074-wp1-post-hygiene.md) | wp1 | POST /peer/stats/range + POST logs (ADR 0033); audit-exempt incl. /peer/mesh/stacks/ proxy form; POST /peer/stats/range lives in meshread only (mux panic otherwise); layer 1 6/0, dev at 3605b1d-wp1b :8435 |
 

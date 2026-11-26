@@ -23,6 +23,7 @@ package peerstats
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"os"
 	"strconv"
@@ -465,6 +466,10 @@ type Handler struct {
 func RegisterWith(mux *http.ServeMux, sampler *Sampler) {
 	h := &Handler{Sampler: sampler}
 	mux.HandleFunc("GET /peer/stats", h.serve)
+	// No POST /peer/stats/range here: that path belongs
+	// to the meshread RangeHandler, which serves self
+	// bodies via ServeRangePost (same shape as the GET
+	// /peer/stats range delegation to ServeRange).
 }
 
 // Register wires the route with a fresh sampler (no bus).
@@ -482,6 +487,10 @@ func (h *Handler) ServeRange(w http.ResponseWriter, r *http.Request) {
 	since := parseUnix(q.Get("since"))
 	until := parseUnix(q.Get("until"))
 	step, _ := strconv.ParseInt(q.Get("step"), 10, 64)
+	h.writeRange(w, since, until, step)
+}
+
+func (h *Handler) writeRange(w http.ResponseWriter, since, until, step int64) {
 	rows, err := h.Sampler.Range(since, until, step, 0)
 	if err != nil {
 		rows, _ = h.Sampler.Range(0, 0, 0, 0)
@@ -491,6 +500,25 @@ func (h *Handler) ServeRange(w http.ResponseWriter, r *http.Request) {
 		resp.Latest = rows[len(rows)-1]
 	}
 	_ = json.NewEncoder(w).Encode(resp)
+}
+
+// ServeRangePost serves POST /peer/stats/range (ADR
+// 0033): the same range filter carried in the request
+// body. Read-only like GET — the audit middleware
+// exempts it so range reads never pollute the log.
+func (h *Handler) ServeRangePost(w http.ResponseWriter, r *http.Request) {
+	if h.Sampler == nil {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(api.PeerStatsResponse{History: []api.PeerStatsSample{}})
+		return
+	}
+	var req api.PeerStatsRangeRequest
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+		http.Error(w, `{"error":"invalid range request"}`, http.StatusBadRequest)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	h.writeRange(w, parseUnix(req.Since), parseUnix(req.Until), req.Step)
 }
 
 func (h *Handler) serve(w http.ResponseWriter, r *http.Request) {

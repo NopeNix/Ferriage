@@ -221,10 +221,10 @@ func main() {
 	peerstats.RegisterWith(mux, sampler)
 	// Mesh stats range proxy (ADR 0020): the reporting
 	// peer proxies stored-history range queries to its
-	// configured mesh peers; self queries hit ServeRange
-	// above (no recursion, no stats sync).
+	// configured mesh peers; self queries hit ServeRange /
+	// ServeRangePost above (no recursion, no stats sync).
 	statsHandler := &peerstats.Handler{Sampler: sampler}
-	meshread.RegisterRange(mux, meshAgg, statsHandler.ServeRange)
+	meshread.RegisterRange(mux, meshAgg, statsHandler.ServeRange, statsHandler.ServeRangePost)
 	// Mesh stacks aggregate (ADR 0021): self stacks come
 	// from the same local lister as GET /stacks (never
 	// probed over HTTP); peers are fanned out concurrently.

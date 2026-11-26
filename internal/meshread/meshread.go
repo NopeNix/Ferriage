@@ -801,26 +801,38 @@ func boundedKnown(in []string) []string {
 	return out
 }
 
-// RangeHandler serves GET /peer/stats/range (ADR 0020):
-// the REPORTING peer proxies a stored-history range
-// query to one of its configured mesh peers. The UI
-// never calls a remote peer directly; the data stays
-// on the producing peer (no stats sync). Self queries
-// (peer == SelfURL) are served by the Self func instead
-// of being proxied (no recursion).
+// RangeHandler serves GET /peer/stats/range (ADR 0020)
+// and POST /peer/stats/range (ADR 0033): the REPORTING
+// peer proxies a stored-history range query to one of
+// its configured mesh peers. The UI never calls a remote
+// peer directly; the data stays on the producing peer (no
+// stats sync). Self queries (peer == SelfURL) are served
+// by the Self func instead of being proxied (no
+// recursion). The POST form carries the range filter in
+// the request body (since/until/step) while peer stays a
+// ?peer= routing key; GET is kept for back-compat and
+// both forms feed the same serve logic.
 type RangeHandler struct {
 	Aggregator *Aggregator
-	// Self serves a range for the reporting peer itself.
-	// Nil = not wired (self queries 404).
+	// Self serves a range for the reporting peer itself
+	// (GET /peer/stats range via query). Nil = not wired
+	// (self queries 404).
 	Self func(w http.ResponseWriter, r *http.Request)
+	// SelfPost serves a range for the reporting peer
+	// itself from a POST body (ADR 0033). Nil = not wired.
+	SelfPost func(w http.ResponseWriter, r *http.Request)
 }
 
-// RegisterRange wires GET /peer/stats/range (cmd/peer
-// calls it after RegisterWith, with the sampler's
-// self-range handler).
-func RegisterRange(mux *http.ServeMux, agg *Aggregator, self func(w http.ResponseWriter, r *http.Request)) {
+// RegisterRange wires GET + POST /peer/stats/range
+// (cmd/peer calls it after RegisterWith, with the
+// sampler's self-range handlers).
+func RegisterRange(mux *http.ServeMux, agg *Aggregator, self func(w http.ResponseWriter, r *http.Request), selfPost ...func(w http.ResponseWriter, r *http.Request)) {
 	h := &RangeHandler{Aggregator: agg, Self: self}
+	if len(selfPost) > 0 {
+		h.SelfPost = selfPost[0]
+	}
 	mux.HandleFunc("GET /peer/stats/range", h.serve)
+	mux.HandleFunc("POST /peer/stats/range", h.servePost)
 }
 
 func (h *RangeHandler) serve(w http.ResponseWriter, r *http.Request) {
@@ -859,6 +871,125 @@ func (h *RangeHandler) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	proxyStatsRange(w, r, agg, peer)
+}
+
+// servePost serves POST /peer/stats/range (ADR 0033):
+// the range filter (since/until/step) rides in the
+// request body; peer stays a ?peer= routing key. Self
+// queries are served from the decoded body locally;
+// remote queries proxy a POST to the owning peer's
+// POST /peer/stats/range, falling back to the legacy
+// GET form on 404/405 (ADR 0033 back-compat).
+func (h *RangeHandler) servePost(w http.ResponseWriter, r *http.Request) {
+	agg := h.Aggregator
+	if agg == nil {
+		http.Error(w, `{"error":"not wired"}`, http.StatusNotFound)
+		return
+	}
+	var req api.PeerStatsRangeRequest
+	if r.Body != nil {
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+			http.Error(w, `{"error":"invalid range request"}`, http.StatusBadRequest)
+			return
+		}
+	}
+	peer := strings.TrimSpace(r.URL.Query().Get("peer"))
+	if peer == "" {
+		// No routing key: the caller wants this peer's
+		// own stored history (self default, like the
+		// UI's peerStatsRange).
+		if h.SelfPost == nil {
+			http.Error(w, `{"error":"self stats range not wired"}`, http.StatusNotFound)
+			return
+		}
+		body, _ := json.Marshal(req)
+		r2 := r.Clone(r.Context())
+		r2.Body = io.NopCloser(bytes.NewReader(body))
+		h.SelfPost(w, r2)
+		return
+	}
+	if agg.SelfURL != "" && peer == agg.SelfURL {
+		if h.SelfPost == nil {
+			http.Error(w, `{"error":"self stats range not wired"}`, http.StatusNotFound)
+			return
+		}
+		body, _ := json.Marshal(req)
+		r2 := r.Clone(r.Context())
+		r2.Body = io.NopCloser(bytes.NewReader(body))
+		h.SelfPost(w, r2)
+		return
+	}
+	found := false
+	for _, u := range agg.PeerListURLs() {
+		if u == peer {
+			found = true
+			break
+		}
+	}
+	if !found {
+		http.Error(w, `{"error":"peer not in this peer's mesh config"}`, http.StatusNotFound)
+		return
+	}
+	proxyStatsRangePost(w, r, agg, peer, req)
+}
+
+// proxyStatsRangePost forwards a POST range request to
+// the remote peer's POST /peer/stats/range. An older
+// peer without that endpoint (404/405) falls through to
+// the legacy GET form (ADR 0033 back-compat).
+func proxyStatsRangePost(w http.ResponseWriter, r *http.Request, agg *Aggregator, peer string, body api.PeerStatsRangeRequest) {
+	timeout := agg.Timeout
+	if timeout <= 0 {
+		timeout = Timeout
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), timeout)
+	defer cancel()
+	payload, _ := json.Marshal(body)
+	base := strings.TrimSuffix(peer, "/") + "/peer/stats/range"
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base, bytes.NewReader(payload))
+	if err != nil {
+		writeRangeErr(w, "http", err.Error())
+		return
+	}
+	req.Header.Set("Content-Type", "application/json")
+	client := NewHTTPClient(timeout)
+	resp, err := client.Do(req)
+	if err != nil {
+		writeRangeErr(w, errorKind(err), fmt.Sprintf("stats proxy %s: %v", peer, err))
+		return
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed {
+		_ = resp.Body.Close()
+		// Legacy peer without the POST form: answer
+		// from the GET range protocol (body as query).
+		legacy := r.Clone(ctx)
+		q := legacy.URL.Query()
+		if body.Since != "" {
+			q.Set("since", body.Since)
+		}
+		if body.Until != "" {
+			q.Set("until", body.Until)
+		}
+		if body.Step != 0 {
+			q.Set("step", strconv.FormatInt(body.Step, 10))
+		}
+		legacy.URL.RawQuery = q.Encode()
+		proxyStatsRange(w, legacy, agg, peer)
+		return
+	}
+	if resp.StatusCode != http.StatusOK {
+		writeRangeErr(w, "http", fmt.Sprintf("stats proxy %s: %s", peer, resp.Status))
+		return
+	}
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
+	if err != nil {
+		writeRangeErr(w, "", err.Error())
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = w.Write(respBody)
 }
 
 // proxyStatsRange forwards the range query to the
@@ -1090,6 +1221,7 @@ func RegisterStackProxy(mux *http.ServeMux, agg *Aggregator) {
 	mux.HandleFunc("POST /peer/mesh/stacks/{name}/services/{svc}/restart", h.serve)
 	mux.HandleFunc("POST /peer/mesh/stacks/{name}/services/{svc}/down-v", h.serve)
 	mux.HandleFunc("GET /peer/mesh/stacks/{name}/services/{svc}/logs", h.serve)
+	mux.HandleFunc("POST /peer/mesh/stacks/{name}/services/{svc}/logs", h.serve)
 	mux.HandleFunc("POST /peer/mesh/stacks/{name}/services/{svc}/exec", h.serve)
 	mux.HandleFunc("GET /peer/mesh/stacks/{name}/services/{svc}/console", h.serve)
 }

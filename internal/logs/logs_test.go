@@ -112,6 +112,7 @@ func TestHandlerBadTailAndNotFound(t *testing.T) {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /stacks/{name}/services/{svc}/logs", h.serve)
+	mux.HandleFunc("POST /stacks/{name}/services/{svc}/logs", h.servePost)
 
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/stacks/s/services/app/logs?tail=0", nil))
@@ -129,6 +130,30 @@ func TestHandlerBadTailAndNotFound(t *testing.T) {
 	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/stacks/s/services/app/logs", nil))
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"message":"hi"`) {
 		t.Fatalf("ok case: status %d body %s", rec.Code, rec.Body.String())
+	}
+
+	// POST form (ADR 0033): the window rides in the body.
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("POST", "/stacks/s/services/app/logs", strings.NewReader(`{"tail":50}`)))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"message":"hi"`) {
+		t.Fatalf("POST ok case: status %d body %s", rec.Code, rec.Body.String())
+	}
+
+	// POST form keeps the same validation.
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("POST", "/stacks/s/services/app/logs", strings.NewReader(`{"tail":0}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST default tail: status %d", rec.Code)
+	}
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("POST", "/stacks/s/services/app/logs", strings.NewReader(`{"tail":10001}`)))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("POST tail=10001: status %d", rec.Code)
+	}
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("POST", "/stacks/s/services/app/logs", strings.NewReader(`not json`)))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("POST bad json: status %d", rec.Code)
 	}
 }
 

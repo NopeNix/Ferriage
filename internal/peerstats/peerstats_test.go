@@ -1,12 +1,14 @@
 package peerstats
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -192,6 +194,7 @@ func TestHandlerRangeQuery(t *testing.T) {
 	}
 	mux := http.NewServeMux()
 	RegisterWith(mux, s)
+	mux.HandleFunc("POST /peer/stats/range", (&Handler{Sampler: s}).ServeRangePost)
 
 	// No store: range degrades to the ring, filtered.
 	url := "/peer/stats?since=" + base.Add(10*time.Second).UTC().Format(time.RFC3339) +
@@ -223,5 +226,30 @@ func TestHandlerRangeQuery(t *testing.T) {
 		if rec.Code != http.StatusOK {
 			t.Fatalf("%s: code %d, want 200", bad, rec.Code)
 		}
+	}
+
+	// POST form (ADR 0033): the filter rides in the body.
+	rec = httptest.NewRecorder()
+	payload, _ := json.Marshal(api.PeerStatsRangeRequest{
+		Since: base.Add(10 * time.Second).UTC().Format(time.RFC3339),
+		Until: base.Add(30 * time.Second).UTC().Format(time.RFC3339),
+	})
+	mux.ServeHTTP(rec, httptest.NewRequest("POST", "/peer/stats/range", bytes.NewReader(payload)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST code: %d", rec.Code)
+	}
+	body = api.PeerStatsResponse{}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body.History) != 5 {
+		t.Fatalf("POST range: got %d samples, want 5", len(body.History))
+	}
+
+	// POST with a malformed body is 400, never 500.
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("POST", "/peer/stats/range", strings.NewReader(`not json`)))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("POST bad json: code %d, want 400", rec.Code)
 	}
 }

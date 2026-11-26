@@ -5,24 +5,21 @@
 > `.openhands/memory/`. Read order: this file → memory index →
 > `AGENTS.md`.
 
-**Updated:** 2026-11-25, session 073 wrap (**Iroh
-substrate plan committed**: ADR 0034 — Rust
-`ferriage-iroh` sidecar (localhost IPC, dial by
-endpoint id / QUIC); order decision — POST hygiene
-first, Iroh second; 5 session-proof WPs in
-`docs/work-packages/` (WP-1→WP-5, hard gates in-spec:
-WP-2 blocked by WP-1, WP-3/4 restate ADR 0012
-tombstones verbatim) + ROADMAP Phase 6; dev stack
-unchanged at `d86035c` on :8435, live instance
-intact)
-**Next session (operator, 2026-11-25):** implement
-**WP-1 (POST hygiene)** per
-`docs/work-packages/WP-1-post-hygiene.md` (verify
-the GET-with-data surfaces, audit-exempt each
-read, BFF body passthrough). Then adopt-dialog
+**Updated:** 2026-11-26, session 074 (**WP-1 POST
+hygiene shipped**: `POST /peer/stats/range` +
+`POST /stacks/{name}/services/{svc}/logs` with
+audit-exempt classify(), GET kept for back-compat,
+mesh-proxy logs twin, BFF passthrough, UI/CLI on
+POST, OpenAPI + types regen; layer 1 6/0; dev
+rebuilt `3605b1d-wp1b` :8435 — POST range + POST
+logs live, audit clean, Peers page 16 peers in CDP)
+**Next session:** **WP-2 (sidecar carrier)** per
+`docs/work-packages/WP-2-sidecar-carrier.md`
+(ADR 0034 Rust `ferriage-iroh`, dial by endpoint
+id/QUIC over localhost IPC). Then adopt-dialog
 test vs `seed-legacy2` if it didn't happen; ROADMAP
 Phase 5.2 #6; session-060 baselines still pending.
-Detail: `handover/2026-11-25-073-iroh-plan.md`.
+Detail: `handover/2026-11-26-074-wp1-post-hygiene.md`.
 **Where the work is:** Phases 0–2 done. Phase 1 (milestone, 1.1–1.6):
 peer+`/healthz`, state dir + adopt by labels, ADR 0001 manifest
 file-sync + identity, ADR 0002 snapshot export/import, health-gated

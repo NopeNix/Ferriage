@@ -575,6 +575,144 @@ func TestRangeHandlerProxiesToRemote(t *testing.T) {
 	}
 }
 
+// POST form (ADR 0033): the range filter rides in the
+// body; peer stays a routing key. Remote proxies POST to
+// the owner; legacy owners without the endpoint fall
+// back to GET.
+func TestRangeHandlerPostProxiesBody(t *testing.T) {
+	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/peer/stats/range" {
+			t.Errorf("want POST /peer/stats/range, got %s %s", r.Method, r.URL.Path)
+		}
+		var body api.PeerStatsRangeRequest
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode body: %v", err)
+		}
+		if body.Since != "2026-11-23T00:00:00Z" || body.Step != 300 {
+			t.Errorf("body filter not forwarded: %+v", body)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"latest":{},"history":[{"ts":"2026-11-23T01:00:00Z"}]}`))
+	}))
+	defer remote.Close()
+
+	agg := &Aggregator{Peers: []string{remote.URL}, SelfURL: "http://a:8080"}
+	h := &RangeHandler{Aggregator: agg}
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /peer/stats/range", h.servePost)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("POST", "/peer/stats/range?peer="+remote.URL, strings.NewReader(`{"since":"2026-11-23T00:00:00Z","step":300}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST proxy: got %d want 200", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), "01:00:00") {
+		t.Fatalf("body not forwarded verbatim: %s", rec.Body.String())
+	}
+}
+
+func TestRangeHandlerPostSelfServesLocally(t *testing.T) {
+	agg := &Aggregator{SelfURL: "http://a:8080"}
+	var gotSince string
+	h := &RangeHandler{
+		Aggregator: agg,
+		SelfPost: func(w http.ResponseWriter, r *http.Request) {
+			var body api.PeerStatsRangeRequest
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			gotSince = body.Since
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"latest":{},"history":[]}`))
+		},
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /peer/stats/range", h.servePost)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("POST", "/peer/stats/range?peer=http://a:8080", strings.NewReader(`{"since":"2026-11-23T00:00:00Z"}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("self: got %d want 200", rec.Code)
+	}
+	if gotSince != "2026-11-23T00:00:00Z" {
+		t.Fatalf("self got since %q", gotSince)
+	}
+}
+
+func TestRangeHandlerPostLegacyFallback(t *testing.T) {
+	// A legacy owner without POST /peer/stats/range (404)
+	// is answered through the GET range protocol.
+	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/peer/stats/range" {
+			http.Error(w, `{"error":"not found"}`, http.StatusNotFound)
+			return
+		}
+		if r.Method != http.MethodGet || r.URL.Path != "/peer/stats" {
+			t.Errorf("legacy: want GET /peer/stats, got %s %s", r.Method, r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"latest":{},"history":[]}`))
+	}))
+	defer remote.Close()
+
+	agg := &Aggregator{Peers: []string{remote.URL}, SelfURL: "http://a:8080"}
+	h := &RangeHandler{Aggregator: agg}
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /peer/stats/range", h.servePost)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("POST", "/peer/stats/range?peer="+remote.URL, strings.NewReader(`{"since":"123"}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("legacy fallback: got %d want 200", rec.Code)
+	}
+}
+
+func TestRangeHandlerGuardsPost(t *testing.T) {
+	// The POST form keeps the SSRF guard: unconfigured
+	// peers never reach the network.
+	agg := &Aggregator{Peers: []string{"http://b:8080"}, SelfURL: "http://a:8080"}
+	h := &RangeHandler{Aggregator: agg}
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /peer/stats/range", h.servePost)
+	for _, tc := range []string{
+		"/peer/stats/range?peer=http://evil:8080",
+		"/peer/stats/range?peer=http://a:8080", // self, no SelfPost wired
+	} {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest("POST", tc, strings.NewReader(`{}`)))
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("%s: got %d want 404", tc, rec.Code)
+		}
+	}
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("POST", "/peer/stats/range", strings.NewReader(`{}`)))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("missing peer, unwired self: got %d want 404", rec.Code)
+	}
+}
+
+// The POST form's self default: no ?peer= means "this
+// peer's own history" (the UI's peerStatsRange shape).
+func TestRangeHandlerPostSelfDefault(t *testing.T) {
+	agg := &Aggregator{SelfURL: "http://a:8080"}
+	var gotSince string
+	h := &RangeHandler{
+		Aggregator: agg,
+		SelfPost: func(w http.ResponseWriter, r *http.Request) {
+			var body api.PeerStatsRangeRequest
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			gotSince = body.Since
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"latest":{},"history":[]}`))
+		},
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /peer/stats/range", h.servePost)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("POST", "/peer/stats/range", strings.NewReader(`{"since":"2024-01-01T00:00:00Z"}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("got %d want 200", rec.Code)
+	}
+	if gotSince != "2024-01-01T00:00:00Z" {
+		t.Fatalf("self default got since %q", gotSince)
+	}
+}
+
 func TestRangeHandlerDeadPeerIs502(t *testing.T) {
 	// Configured but dead: 502 with classification, never 500.
 	agg := &Aggregator{Peers: []string{"http://127.0.0.1:1"}, SelfURL: "http://a:8080", Timeout: time.Second}
