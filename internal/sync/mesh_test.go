@@ -2,19 +2,24 @@ package sync_test
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sort"
 	"testing"
 	"time"
 
+	"github.com/NopeNix/Ferriage/internal/carrier"
 	"github.com/NopeNix/Ferriage/internal/sync"
 )
 
-// meshPeer is one live HTTP peer in a multi-peer test mesh: a sync
-// store served over httptest, its own ledger, and a fetch client.
-// Mirrors how cmd/peer wires one instance.
+// meshPeer is one live peer in a multi-peer test
+// mesh: a sync store over its own doc head (the
+// WP-3 substrate — /sync/manifest is retired),
+// its own ledger, and a doc fetcher. Mirrors
+// how cmd/peer wires one instance.
 type meshPeer struct {
 	id     string
 	root   string
@@ -22,6 +27,71 @@ type meshPeer struct {
 	ledger *sync.Ledger
 	srv    *httptest.Server
 	url    string
+	// head is the fake doc head; serving reads
+	// from it, pulls write back into it.
+	head []syncDocEntry
+}
+
+// syncDocEntry aliases carrier.DocEntry for the
+// fake doc head (tests are in sync_test and cannot
+// see sync's unexported fakeBackend).
+type syncDocEntry = carrier.DocEntry
+
+// docFetcher is the in-test doc+blobs fetcher:
+// manifests come from the serving peer's fake
+// doc head, blobs from its fake blob map — the
+// same contract as the production CarrierFetcher
+// (doc_entries + doc_export), without a sidecar.
+type docFetcher struct {
+	store *sync.Store
+	peers map[string]*meshPeer
+}
+
+func (f *docFetcher) GetManifest(ctx context.Context, base string) (*sync.Manifest, error) {
+	p, ok := f.peers[base]
+	if !ok || p == nil {
+		return nil, fmt.Errorf("peer %s not found", base)
+	}
+	// Build from the fake doc head exactly like
+	// the production projection: skip deletion
+	// markers, LWW from head clock, origin =
+	// doc author.
+	var entries []sync.Entry
+	for _, e := range p.head {
+		if e.IsEmpty {
+			continue
+		}
+		entries = append(entries, sync.Entry{
+			Path:      e.Path,
+			SHA256:    e.Hash,
+			Size:      e.Size,
+			UpdatedAt: time.UnixMicro(e.UpdatedAtUs).UTC(),
+			PeerID:    e.Author,
+			OriginID:  e.Author,
+		})
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].Path < entries[j].Path })
+	if entries == nil {
+		entries = []sync.Entry{}
+	}
+	return &sync.Manifest{PeerID: base, GeneratedAt: time.Now().UTC(), Entries: entries}, nil
+}
+
+func (f *docFetcher) GetBlob(ctx context.Context, base, path string) ([]byte, error) {
+	p, ok := f.peers[base]
+	if !ok || p == nil {
+		return nil, fmt.Errorf("peer %s not found", base)
+	}
+	for _, e := range p.head {
+		if e.Path == path && !e.IsEmpty {
+			data, err := os.ReadFile(filepath.Join(p.root, filepath.FromSlash(path)))
+			if err != nil {
+				return nil, err
+			}
+			return data, nil
+		}
+	}
+	return nil, fmt.Errorf("blob %s not found", path)
 }
 
 func newMeshPeer(t *testing.T, id string) *meshPeer {
@@ -33,6 +103,11 @@ func newMeshPeer(t *testing.T, id string) *meshPeer {
 		t.Fatal(err)
 	}
 	st.SetOrigins(led.Origins())
+	// The fake doc head lives server-side; the
+	// httptest mux only serves /peer now (WP-3).
+	// Manifest/blob reads route through the
+	// mesh fetcher's doc path (HTTPFetcher is
+	// retired for peer_ids — see syncFrom).
 	srv := httptest.NewServer(sync.NewHandler(st, id))
 	t.Cleanup(srv.Close)
 	return &meshPeer{id: id, root: root, store: st, ledger: led, srv: srv, url: srv.URL}
@@ -56,6 +131,63 @@ func (p *meshPeer) write(t *testing.T, path, data string) {
 	if err := os.Chtimes(full, time.Now(), time.Now().Add(time.Second)); err != nil {
 		t.Fatal(err)
 	}
+	// WP-3: publish the write into this peer's
+	// fake doc head (the production loop publishes
+	// disk->doc each tick; the test syncs it
+	// explicitly before pulling).
+	p.publishLocal(t)
+}
+
+// publishLocal mirrors Publisher.PublishOnce
+// against the fake doc head: new/changed files
+// become head entries owned by this peer,
+// ledger-known removals become markers.
+// Author is the true writer: a locally written
+// file is owned by this peer; a pulled file
+// keeps its original author (a copy never
+// becomes an original — ADR 0012).
+func (p *meshPeer) publishLocal(t *testing.T) {
+	t.Helper()
+	m, err := p.store.BuildManifest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	byPath := map[string]int{}
+	for i, e := range p.head {
+		byPath[e.Path] = i
+	}
+	for _, e := range m.Entries {
+		now := e.MTime.UTC().UnixMicro()
+		author := e.OriginID
+		if author == "" {
+			author = p.id
+		}
+		if i, ok := byPath[e.Path]; ok {
+			p.head[i] = syncDocEntry{Path: e.Path, Author: author, Hash: e.SHA256, Size: e.Size, UpdatedAtUs: now}
+		} else {
+			p.head = append(p.head, syncDocEntry{Path: e.Path, Author: author, Hash: e.SHA256, Size: e.Size, UpdatedAtUs: now})
+			byPath[e.Path] = len(p.head) - 1
+		}
+	}
+	// Ledger-known deletes -> deletion markers in
+	// the doc head (the doc-side tombstone).
+	for path, le := range p.ledger.Entries {
+		if le.Deleted {
+			continue
+		}
+		present := false
+		for _, e := range m.Entries {
+			if e.Path == path {
+				present = true
+				break
+			}
+		}
+		if !present {
+			if i, ok := byPath[path]; ok {
+				p.head[i] = syncDocEntry{Path: path, Author: le.OriginID, IsEmpty: true, UpdatedAtUs: le.UpdatedAt.UTC().UnixMicro()}
+			}
+		}
+	}
 }
 
 func (p *meshPeer) remove(t *testing.T, path string) {
@@ -76,15 +208,41 @@ func (p *meshPeer) read(t *testing.T, path string) (string, bool) {
 
 func (p *meshPeer) syncFrom(t *testing.T, from ...*meshPeer) {
 	t.Helper()
-	urls := make([]string, 0, len(from))
+	// WP-3: peers pull from each other's doc
+	// heads via the doc fetcher (peer id as the
+	// base — the production loop passes peer ids
+	// for QUIC entries).
+	//
+	// Production order (PublishWithTracker tick):
+	// publish disk->doc, then pull. After a pull
+	// that changed the ledger (e.g. a file that
+	// was pulled becomes ledger-known), the NEXT
+	// publish must see the new ledger — which is
+	// why publish runs at the START of each
+	// syncFrom (the production loop runs it at
+	// the start of each tick too). The trailing
+	// publish brings freshly-pulled disk files
+	// into this peer's head before the next
+	// peer pulls from us.
+	p.publishLocal(t)
+	peers := make(map[string]*meshPeer)
 	for _, f := range from {
-		urls = append(urls, f.url)
+		peers[f.id] = f
 	}
-	fetch := &sync.HTTPFetcher{Client: p.srv.Client()}
-	if _, err := sync.SyncOnce(context.Background(), p.store, p.ledger, fetch, urls); err != nil {
-		t.Fatalf("%s sync from %v: %v", p.id, urls, err)
+	fetch := &docFetcher{store: p.store, peers: peers}
+	ids := make([]string, 0, len(from))
+	for _, f := range from {
+		ids = append(ids, f.id)
+	}
+	if _, err := sync.SyncOnce(context.Background(), p.store, p.ledger, fetch, ids); err != nil {
+		t.Fatalf("%s sync from %v: %v", p.id, ids, err)
 	}
 	p.store.SetOrigins(p.ledger.Origins())
+	// Pulled files join this peer's doc head
+	// (author stays the true writer — the
+	// doc's copy is a copy; origin semantics
+	// are carried in the manifest).
+	p.publishLocal(t)
 }
 
 func (p *meshPeer) mustHave(t *testing.T, path, want string) {
@@ -290,6 +448,13 @@ func TestThreePeerDeletePropagatesToAll(t *testing.T) {
 
 	time.Sleep(20 * time.Millisecond)
 	a.remove(t, "web/compose.yaml")
+	// WP-3: the doc head is the manifest. HTTP
+	// derived it live per request; the doc only
+	// moves on publish ticks — so the origin
+	// must publish its local delete before any
+	// peer pulls from it (the production loop
+	// does publish-then-pull each tick).
+	a.publishLocal(t)
 	b.syncFrom(t, a)
 	// C pulls from both configured sources: B has already
 	// deleted it locally, so B's manifest completes the

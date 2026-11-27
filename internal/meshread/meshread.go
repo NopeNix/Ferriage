@@ -3,8 +3,9 @@
 //
 // One endpoint answers "who is in this mesh": the reporting
 // peer's own identity plus one row per configured sync peer
-// (FERRIAGE_PEER), each probed for /peer + /sync/manifest
-// under a bounded per-peer timeout. Per-peer tolerance
+// (FERRIAGE_PEER), each probed for /peer + the doc head
+// (WP-3 — the doc head is the manifest) under a bounded
+// per-peer timeout. Per-peer tolerance
 // (ADR 0012, mesh independence): a dead peer becomes a
 // reachable:false row carrying a human-readable error —
 // the endpoint never 500s on mesh state, and a single-peer
@@ -79,10 +80,10 @@ type Fetcher interface {
 	GetStacks(ctx context.Context, base string) (*api.StacksResponse, error)
 }
 
-// manifest is the minimal /sync/manifest shape the
-// aggregator needs. It intentionally does not import
-// internal/sync: the mesh read layer observes the wire,
-// it does not reconcile.
+// manifest is the minimal doc-head shape the
+// aggregator needs (WP-3). It intentionally does not
+// import internal/sync: the mesh read layer observes
+// the wire, it does not reconcile.
 type manifest struct {
 	PeerID      string    `json:"peer_id"`
 	GeneratedAt time.Time `json:"generated_at"`
@@ -100,6 +101,9 @@ type CarrierFetcher struct {
 	Carrier interface {
 		RoundTrip(ctx context.Context, peerID string, req []byte) ([]byte, error)
 		RoundTripStream(ctx context.Context, req *carrier.StreamRequest) (*carrier.StreamResponse, error)
+		// DocEntries returns the sidecar's doc head
+		// (WP-3): the manifest for peer-id entries.
+		DocEntries(ctx context.Context) ([]carrier.DocEntry, error)
 	}
 }
 
@@ -280,25 +284,15 @@ func (f *HTTPFetcher) GetStacks(ctx context.Context, base string) (*api.StacksRe
 	return &s, nil
 }
 
-// GetManifest fetches GET {base}/sync/manifest.
+// GetManifest is retired for URL entries (WP-3,
+// ADR 0035): /sync/manifest no longer exists, so
+// a URL peer that never upgraded cannot be
+// probed for its manifest — the attempt is a
+// per-peer error (offline row), never a client
+// retry. URL entries pre-WP-3 are unsupported;
+// peer-id entries ride the doc (CarrierFetcher).
 func (f *HTTPFetcher) GetManifest(ctx context.Context, base string) (*manifest, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(base, "/")+"/sync/manifest", nil)
-	if err != nil {
-		return nil, err
-	}
-	resp, err := f.Client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("manifest %s: %s", base, resp.Status)
-	}
-	var m manifest
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 32<<20)).Decode(&m); err != nil {
-		return nil, fmt.Errorf("manifest %s: decode: %w", base, err)
-	}
-	return &m, nil
+	return nil, fmt.Errorf("manifest %s: HTTP /sync/manifest retired (WP-3); use peer-id + doc", base)
 }
 
 // The five Fetcher methods on CarrierFetcher mirror
@@ -393,23 +387,46 @@ func (f *CarrierFetcher) GetStacks(ctx context.Context, base string) (*api.Stack
 	return &s, nil
 }
 
+// GetManifest returns the doc head as the
+// minimal manifest shape (WP-3, ADR 0035): the
+// doc head is the manifest, Entry count + total
+// bytes are the same fields the UI renders.
 func (f *CarrierFetcher) GetManifest(ctx context.Context, base string) (*manifest, error) {
 	if err := f.carrierCheck(base); err != nil {
 		return nil, err
 	}
-	resp, err := f.carrierRoundTrip(ctx, base, http.MethodGet, "/sync/manifest", nil)
+	de, err := f.Carrier.DocEntries(ctx)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("manifest %s: %w", base, err)
 	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("manifest %s: %s", base, resp.Status)
+	m := &manifest{PeerID: base, GeneratedAt: time.Now()}
+	// The head is keyed by (author,path), so the
+	// same path can appear once per holder. The
+	// mesh read contract wants one row per path,
+	// with a deletion marker winning by the same
+	// LWW order as the sync projection.
+	byPath := map[string]carrier.DocEntry{}
+	for _, e := range de {
+		if cur, ok := byPath[e.Path]; !ok || e.UpdatedAtUs > cur.UpdatedAtUs ||
+			(e.UpdatedAtUs == cur.UpdatedAtUs && e.Author > cur.Author) ||
+			(e.UpdatedAtUs == cur.UpdatedAtUs && e.Author == cur.Author && e.Hash > cur.Hash) {
+			byPath[e.Path] = e
+		}
 	}
-	var m manifest
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 32<<20)).Decode(&m); err != nil {
-		return nil, fmt.Errorf("manifest %s: decode: %w", base, err)
+	for _, e := range byPath {
+		if e.IsEmpty {
+			continue
+		}
+		m.Entries = append(m.Entries, struct {
+			Size int64 `json:"size"`
+		}{Size: e.Size})
 	}
-	return &m, nil
+	if m.Entries == nil {
+		m.Entries = []struct {
+			Size int64 `json:"size"`
+		}{}
+	}
+	return m, nil
 }
 
 // PeerList resolves the current sync-peer list (ADR
@@ -771,8 +788,8 @@ func (a *Aggregator) carrierCall(ctx context.Context, peer, method, path string,
 	return carrier.ParseHTTPResponse(rawResp)
 }
 
-// probe fetches one peer's /peer and /sync/manifest under
-// a per-peer timeout. Any failure becomes a
+// probe fetches one peer's /peer and doc head
+// under a per-peer timeout. Any failure becomes a
 // reachable:false row — never an error for the caller.
 func probe(ctx context.Context, fetch Fetcher, base string, timeout time.Duration, nowFn func() time.Time) api.PeerMeshPeer {
 	row := api.PeerMeshPeer{URL: base}

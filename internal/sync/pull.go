@@ -2,11 +2,12 @@ package sync
 
 import (
 	"context"
-	"encoding/json"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"github.com/NopeNix/Ferriage/internal/events"
-	"io"
+	"lukechampine.com/blake3"
 	"net"
 	"net/http"
 	"net/url"
@@ -22,58 +23,23 @@ type Fetcher interface {
 	GetBlob(ctx context.Context, base, path string) ([]byte, error)
 }
 
-// HTTPFetcher is the plain-HTTP carrier of ADR 0001 (Phase 1).
-// Share one Client across the sync loop and the mesh
-// aggregator (see meshread.NewHTTPClient): a fresh
-// transport per round opens a new TCP connection per
-// request, which piles up TIME_WAITs (1000+ sockets) and
-// CPU under mesh fan-out.
+// HTTPFetcher is the retired HTTP carrier of ADR 0001
+// (Phase 1, WP-3/ADR 0035). /sync/manifest and
+// /sync/blob no longer exist; a URL peer that never
+// upgraded answers with a per-peer error (offline
+// row), never a client retry. Retained so the
+// Fetcher interface and per-entry classification
+// (carrier.Classify) keep working during cutover.
 type HTTPFetcher struct {
 	Client *http.Client
 }
 
 func (f *HTTPFetcher) GetManifest(ctx context.Context, base string) (*Manifest, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(base, "/")+"/sync/manifest", nil)
-	if err != nil {
-		return nil, err
-	}
-	resp, err := f.Client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("sync: manifest %s: %s", base, resp.Status)
-	}
-	var m Manifest
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 32<<20)).Decode(&m); err != nil {
-		return nil, fmt.Errorf("sync: decode manifest: %w", err)
-	}
-	return &m, nil
+	return nil, fmt.Errorf("sync: manifest %s: HTTP /sync/manifest retired (WP-3/ADR 0035); use peer-id + doc", base)
 }
 
 func (f *HTTPFetcher) GetBlob(ctx context.Context, base, path string) ([]byte, error) {
-	u := strings.TrimSuffix(base, "/") + "/sync/blob?path=" + url.QueryEscape(path)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
-	if err != nil {
-		return nil, err
-	}
-	resp, err := f.Client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("sync: blob %s: %s", path, resp.Status)
-	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, MaxBlobBytes+1))
-	if err != nil {
-		return nil, err
-	}
-	if len(data) > MaxBlobBytes {
-		return nil, fmt.Errorf("sync: blob %s exceeds size cap", path)
-	}
-	return data, nil
+	return nil, fmt.Errorf("sync: blob %s: HTTP /sync/blob retired (WP-3/ADR 0035); use peer-id + doc", path)
 }
 
 // newer reports whether remote entry r should replace local entry l
@@ -278,7 +244,26 @@ func pullOne(ctx context.Context, store *Store, fetch Fetcher, base string, r En
 	if err != nil {
 		return err
 	}
-	if err := store.AtomicWrite(r.Path, data, r.SHA256); err != nil {
+	// WP-3: verify the downloaded bytes against
+	// Entry.BlobHash (the blake3 content address
+	// the blob store addressed them by) — a real
+	// content gate, not a trust assumption. The
+	// sha256 the ledger records is then derived
+	// from the bytes, never from the carrier
+	// manifest (whose SHA256 may hold the blake3
+	// placeholder when the serving peer had no
+	// local copy to hash).
+	sum := sha256.Sum256(data)
+	want := hex.EncodeToString(sum[:])
+	if r.BlobHash != "" {
+		got := blake3.Sum256(data)
+		if hex.EncodeToString(got[:]) != r.BlobHash {
+			return &Error{Code: "hash_mismatch", Msg: "blake3 mismatch"}
+		}
+	} else if want != r.SHA256 {
+		return &Error{Code: "hash_mismatch", Msg: "sha256 mismatch"}
+	}
+	if err := store.AtomicWrite(r.Path, data, want); err != nil {
 		return err
 	}
 	if abs, err := store.Resolve(r.Path); err == nil {

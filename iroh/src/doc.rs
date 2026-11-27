@@ -1,0 +1,462 @@
+//! Doc + blobs substrate (WP-3, ADR 0035).
+//!
+//! The iroh-doc/blobs store: one doc per state dir,
+//! file contents are blobs, the doc holds hashes.
+//! The Go peer drives it over the same localhost
+//! Unix IPC as the carrier (JSON lines); the doc
+//! protocol itself syncs over QUIC via Iroh's
+//! own Router (blobs/docs/gossip ALPNs) — the
+//! Go side never speaks the doc wire.
+//!
+//! Design (probed 2026-11-26 against iroh-docs
+//! 0.101 / iroh-blobs 0.103 / iroh 1.0.0):
+//!
+//! * `Docs::persistent(dir).spawn(endpoint,
+//!   blobs, gossip)` + `DocsApi::create/import`
+//!   + `Doc::{set_bytes, del, get_many, share,
+//!   start_sync, import_file, export_file}`.
+//! * One shared `Router` registers the three
+//!   ALPN handlers (blobs/docs/gossip) on the
+//!   endpoint — without it, sync never converges
+//!   (probed: 0 entries in 10s vs <1s with).
+//! * Author == endpoint identity:
+//!   `Author::from(secret_key)` so `AuthorId =
+//!   peer_id`; the namespace secret is
+//!   `NamespaceSecret::from_bytes(peer seed)` so
+//!   the doc id is also the peer id — zero extra
+//!   secrets, and origin metadata is intrinsic
+//!   (`entry.author() == peer_id` for local
+//!   writes). `author_default()` is random and
+//!   does NOT satisfy this — not used.
+//! * The shared doc handle and the author are
+//!   built ONCE in `main` (a second
+//!   `Docs::persistent` on the same dir is a
+//!   second actor — reads go stale). Here we
+//!   only hold the open `Doc` across IPC ops.
+//!
+//! IPC ops (same JSON-lines envelope as the
+//! carrier):
+//!   doc_entries() -> {entries:[{path, author,
+//!     hash, size, updated_at_us, is_empty}]}
+//!   doc_set(path) -> {hash, size}
+//!   doc_delete(path) -> {removed}
+//!   doc_export(path, tmp) -> {size}
+//!   doc_start_sync(endpoints:[hex]) -> {peers:[...]}
+//!   doc_ticket() -> {ticket}
+//!
+//! The doc itself is opened in `main` before the
+//! IPC loop (create-or-open from the identity
+//! seed), so these ops assume an open doc. Any
+//! failure is a per-peer error on the Go side
+//! (ADR 0012: mesh independence).
+
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result};
+use futures::StreamExt as _;
+use iroh_docs::api::protocol::{AddrInfoOptions, ShareMode};
+use iroh_docs::store::Query;
+use iroh_blobs::api::blobs::{ExportMode, ImportMode};
+use iroh::{Endpoint, SecretKey};
+
+/// Data dir helper (state dir env passthrough).
+pub fn data_dir() -> PathBuf {
+    if let Ok(v) = std::env::var("FERRIAGE_IROH_DATA_DIR") {
+        if !v.trim().is_empty() {
+            return PathBuf::from(v);
+        }
+    }
+    let state = std::env::var("FERRIAGE_STATE_DIR").unwrap_or_else(|_| "/stacks".into());
+    PathBuf::from(state).join(".ferriage/iroh-data")
+}
+
+/// Doc secret file (never synced). The namespace
+/// secret is the identity seed; this file only
+/// pins the doc id across restarts for a peer
+/// that imported a foreign ticket.
+pub fn secret_file() -> PathBuf {
+    if let Ok(v) = std::env::var("FERRIAGE_IROH_DOC_FILE") {
+        if !v.trim().is_empty() {
+            return PathBuf::from(v);
+        }
+    }
+    let state = std::env::var("FERRIAGE_STATE_DIR").unwrap_or_else(|_| "/stacks".into());
+    PathBuf::from(state).join(".ferriage/iroh-doc.json")
+}
+
+pub struct Substrate {
+    pub doc: tokio::sync::Mutex<iroh_docs::api::Doc>,
+    pub author: iroh_docs::AuthorId,
+    pub blobs: iroh_blobs::api::Store,
+    pub endpoint: Endpoint,
+    pub api: iroh_docs::api::DocsApi,
+    /// The Router handle MUST live as long as the
+    /// endpoint: `Router::spawn()` docs warn
+    /// "Router aborts when dropped" — dropping it
+    /// kills the accept loop, so nothing accepts
+    /// on any ALPN (dial timeouts on the carrier,
+    /// no doc sync). The crate's own example
+    /// binds it in main for the whole process.
+    pub _router: iroh::protocol::Router,
+}
+
+/// Read the pinned shared-namespace id from
+/// `.ferriage/iroh-doc.json` (written when this
+/// peer first created or joined the mesh doc).
+fn pinned_namespace_id() -> Option<iroh_docs::NamespaceId> {
+    let f = secret_file();
+    let s = std::fs::read_to_string(f).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&s).ok()?;
+    let id = v.get("namespace_id")?.as_str()?.trim();
+    id.parse().ok()
+}
+
+/// Deterministic namespace from an operator-
+/// supplied shared secret (`FERRIAGE_IROH_NAMESPACE`):
+/// every peer with the same value opens the SAME
+/// namespace, with no ticket exchange. Blake3 of
+/// the string is the namespace secret — same
+/// input, same id, on every host. This is the
+/// hermetic-test pin (Layer 2/2.5) and the
+/// LAN/2-peer pinning knob for small meshes.
+/// Production multi-peer joins still go through
+/// the ticket (`doc_import`).
+fn env_namespace_secret() -> Option<iroh_docs::NamespaceSecret> {
+    let v = std::env::var("FERRIAGE_IROH_NAMESPACE").ok()?;
+    let v = v.trim();
+    if v.is_empty() {
+        return None;
+    }
+    let hash = blake3::hash(v.as_bytes());
+    Some(iroh_docs::NamespaceSecret::from_bytes(hash.as_bytes()))
+}
+
+/// Write the shared-namespace id pin.
+fn pin_namespace_id(ns_id: iroh_docs::NamespaceId) {
+    let f = secret_file();
+    if let Some(parent) = f.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let v = serde_json::json!({"version": 2, "namespace_id": ns_id.to_string()});
+    let _ = std::fs::write(f, serde_json::to_string_pretty(&v).unwrap_or_default());
+}
+
+impl Substrate {
+    /// Open-or-create the shared doc (WP-3 ADR 0035
+    /// amendment — the identity-derived design in the
+    /// first cut could never work: `NamespaceSecret`
+    /// derived from the *local* identity seed gives
+    /// every peer a *different* namespace id, so two
+    /// peers open two different docs and never sync.
+    /// Proven live: `start sync … peers=1` + "sync
+    /// already running" forever with n=0 entries).
+    ///
+    /// Correction: the FIRST peer (no pin) mints a
+    /// random namespace via `DocsApi::create()` and
+    /// pins it; LATER peers rejoin the same
+    /// namespace from the pin (restart continuity).
+    /// A peer whose pin is absent and whose store is
+    /// fresh creates a new doc — the Go side closes
+    /// the bootstrap gap by importing a ticket from
+    /// a mesh peer (`doc_import` IPC, Go fetches the
+    /// ticket over the QUIC carrier `dial` to the
+    /// peer's `/peer` mux endpoint `GET /peer/doc`,
+    /// then tells the sidecar `doc_import`). The
+    /// namespace is also exposed the same way for
+    /// operator onboarding (`doc_namespace`).
+    pub async fn open(secret: &SecretKey, endpoint: Endpoint) -> Result<Self> {
+        let dir = data_dir();
+        std::fs::create_dir_all(dir.join("blobs")).context("create blobs dir")?;
+        std::fs::create_dir_all(dir.join("docs")).context("create docs dir")?;
+
+        let blobs = iroh_blobs::store::fs::FsStore::load(dir.join("blobs"))
+            .await.context("load blobs store")?;
+        let gossip = iroh_gossip::net::Gossip::builder().spawn(endpoint.clone());
+        let docs = iroh_docs::protocol::Docs::persistent(dir.join("docs"))
+            .spawn(endpoint.clone(), (*blobs).clone(), gossip.clone())
+            .await.context("spawn docs")?;
+        let api = docs.api().clone();
+
+        // Namespace resolution order:
+        // 1) FERRIAGE_IROH_NAMESPACE (deterministic
+        //    shared pin — every peer with the value
+        //    opens the same doc, no tickets needed;
+        //    hermetic tests + small LAN meshes).
+        // 2) The ticket/file pin from a previous
+        //    join or mint (restart continuity).
+        // 3) Mint a new doc and pin it.
+        // The author is still the identity (origin
+        // metadata stays intrinsic, ADR 0035 §
+        // author unchanged).
+        let doc = if let Some(cap) = env_namespace_secret() {
+            let ns_id = cap.id();
+            let _ = api.import_namespace(iroh_docs::Capability::Write(cap))
+                .await.context("import env namespace")?;
+            pin_namespace_id(ns_id);
+            api.open(ns_id).await.context("open env namespace")?
+                .context("open env namespace: replica missing")?
+        } else {
+            match pinned_namespace_id() {
+                Some(ns_id) => match api.open(ns_id).await.context("open pinned doc")? {
+                    Some(d) => d,
+                    None => {
+                        // Pin is stale (store wiped but
+                        // pin kept, or vice versa): mint
+                        // a fresh doc and re-pin.
+                        let d = api.create().await.context("create doc")?;
+                        pin_namespace_id(d.id());
+                        d
+                    }
+                },
+                None => {
+                    let d = api.create().await.context("create doc")?;
+                    pin_namespace_id(d.id());
+                    d
+                }
+            }
+        };
+
+        // Author == identity.
+        let author_obj = iroh_docs::Author::from(secret.clone());
+        let author = author_obj.id();
+        let _ = api.author_import(author_obj).await;
+
+        // Router: blobs + docs + gossip ALPNs
+        // PLUS the carrier ALPN (ferriage/1).
+        // Router::spawn() replaces the endpoint's
+        // ALPN list with only the registered
+        // protocols — without the carrier entry,
+        // every carrier dial fails ALPN
+        // negotiation ("peer doesn't support any
+        // known protocol", error 120) and no peer
+        // could ever reach /peer/doc to join.
+        // CarrierHandler is defined in main.rs
+        // (it needs stream_into_mux).
+        let router = iroh::protocol::Router::builder(endpoint.clone())
+            .accept(iroh_blobs::ALPN, iroh_blobs::BlobsProtocol::new(&blobs, None))
+            .accept(iroh_docs::ALPN, docs)
+            .accept(iroh_gossip::ALPN, gossip)
+            .accept(crate::ALPN, crate::CarrierHandler)
+            .spawn();
+
+        Ok(Self {
+            doc: tokio::sync::Mutex::new(doc),
+            author,
+            blobs: (*blobs).clone(),
+            endpoint,
+            api,
+            _router: router,
+        })
+    }
+
+    /// Namespace id of the currently open doc.
+    pub async fn namespace_id(&self) -> iroh_docs::NamespaceId {
+        self.doc.lock().await.id()
+    }
+
+    /// Ticket string (read capability + our
+    /// endpoint addr hint).
+    pub async fn ticket(&self) -> Result<String> {
+        let doc = self.doc.lock().await;
+        let t = doc.share(ShareMode::Read, AddrInfoOptions::RelayAndAddresses)
+            .await.context("share doc")?;
+        Ok(t.to_string())
+    }
+
+    /// Import a foreign doc ticket and swap the
+    /// substrate to that namespace (mesh join).
+    /// Drops the current doc's replica first
+    /// (it holds our own mint), then imports the
+    /// ticket's namespace and starts sync with the
+    /// ticket's nodes. Persisted pin makes the
+    /// join survive restarts.
+    pub async fn join_ticket(&self, ticket: &str) -> Result<String> {
+        let ticket: iroh_docs::DocTicket = ticket.trim().parse().context("parse ticket")?;
+        let old = self.doc.lock().await.id();
+        // Leave the old doc; best-effort (a fresh
+        // mint has no peers).
+        let _ = self.api.drop_doc(old).await;
+        let doc = self.api.import(ticket).await.context("import ticket")?;
+        let ns_id = doc.id();
+        pin_namespace_id(ns_id);
+        *self.doc.lock().await = doc;
+        Ok(ns_id.to_string())
+    }
+
+    /// All head entries (incl. deletion markers).
+    pub async fn entries(&self) -> Result<Vec<serde_json::Value>> {
+        let doc = self.doc.lock().await;
+        let mut stream = Box::pin(doc.get_many(Query::all().include_empty()).await?);
+        let mut out = Vec::new();
+        while let Some(res) = stream.next().await {
+            let e = res.context("get_many")?;
+            let key = String::from_utf8(e.key().to_vec()).context("entry key not utf8")?;
+            out.push(serde_json::json!({
+                "path": key,
+                "author": e.author().to_string(),
+                "hash": e.content_hash().to_string(),
+                "size": e.content_len(),
+                "updated_at_us": e.timestamp(),
+                "is_empty": e.is_empty(),
+            }));
+        }
+        Ok(out)
+    }
+
+    /// Import an abs state-dir file under the
+    /// peer author.
+    pub async fn set_file(&self, path: &str) -> Result<(String, u64)> {
+        let abs = resolve_state_file(path)?;
+        if !abs.exists() {
+            anyhow::bail!("file not found: {path}");
+        }
+        let key = rel_path(&abs)?;
+        let doc = self.doc.lock().await;
+        let prog = doc.import_file(&self.blobs, self.author, bytes::Bytes::from(key), &abs, ImportMode::Copy)
+            .await.context("import_file")?;
+        let outcome = prog.await.context("import_file progress")?;
+        Ok((outcome.hash.to_string(), outcome.size))
+    }
+
+    /// Doc-side tombstone.
+    pub async fn delete(&self, path: &str) -> Result<usize> {
+        let doc = self.doc.lock().await;
+        doc.del(self.author, bytes::Bytes::from(path.to_string())).await.context("doc del")
+    }
+
+    /// Export the doc entry to an abs temp path,
+    /// selecting the same LWW winner the Go
+    /// projection exposes. A path can have one
+    /// entry per author, so `get_one(key_exact)`
+    /// is not deterministic enough for export.
+    pub async fn export_entry(&self, path: &str, tmp: &str) -> Result<u64> {
+        let winners = self
+            .entries()
+            .await
+            .context("read head for export")?
+            .into_iter()
+            .filter(|e| e.get("path").and_then(|v| v.as_str()) == Some(path))
+            .filter(|e| e.get("is_empty").and_then(|v| v.as_bool()) == Some(false))
+            .max_by(|a, b| {
+                let at = a.get("updated_at_us").and_then(|v| v.as_u64()).unwrap_or(0);
+                let bt = b.get("updated_at_us").and_then(|v| v.as_u64()).unwrap_or(0);
+                at.cmp(&bt)
+                    .then_with(|| {
+                        let aa = a.get("author").and_then(|v| v.as_str()).unwrap_or("");
+                        let ba = b.get("author").and_then(|v| v.as_str()).unwrap_or("");
+                        aa.cmp(ba)
+                    })
+                    .then_with(|| {
+                        let ah = a.get("hash").and_then(|v| v.as_str()).unwrap_or("");
+                        let bh = b.get("hash").and_then(|v| v.as_str()).unwrap_or("");
+                        ah.cmp(bh)
+                    })
+            })
+            .context("entry not found")?;
+        let hash = winners
+            .get("hash")
+            .and_then(|v| v.as_str())
+            .context("winner has no hash")?;
+        let author_str = winners
+            .get("author")
+            .and_then(|v| v.as_str())
+            .context("winner has no author")?;
+        let author: iroh_docs::AuthorId = author_str
+            .parse()
+            .context("parse winner author")?;
+        let tmp_abs = PathBuf::from(tmp);
+        if let Some(parent) = tmp_abs.parent() {
+            std::fs::create_dir_all(parent).context("create tmp dir")?;
+        }
+        let doc = self.doc.lock().await;
+        let entry = doc
+            .get_exact(author, path.as_bytes(), false)
+            .await?
+            .context("exact entry not found")?;
+        if entry.content_hash().to_string() != hash {
+            anyhow::bail!("export entry hash does not match LWW winner");
+        }
+        let prog = doc
+            .export_file(&self.blobs, entry, &tmp_abs, ExportMode::Copy)
+            .await
+            .context("export_file")?;
+        prog.await.context("export_file progress")?;
+        Ok(std::fs::metadata(&tmp_abs).map(|m| m.len()).unwrap_or(0))
+    }
+
+    /// Start sync over dial candidates (bare
+    /// peer ids, or `peer_id@host:port`).
+    pub async fn start_sync(&self, peers: &[String]) -> Result<Vec<String>> {
+        let mut addrs = Vec::new();
+        let mut kept = Vec::new();
+        for raw in peers {
+            let (id_str, hint) = match raw.split_once('@') {
+                Some((i, h)) => (i, Some(h)),
+                None => (raw.as_str(), None),
+            };
+            let id: iroh::PublicKey = id_str.trim().parse().context("parse peer_id")?;
+            if id.to_string() == self.endpoint.id().to_string() {
+                continue;
+            }
+            let addr = match hint {
+                Some(h) => iroh::EndpointAddr::from_parts(id, [iroh::TransportAddr::Ip(h.parse().context("parse hint addr")?)]),
+                None => crate::cached_addr(id).await.unwrap_or_else(|| iroh::EndpointAddr::new(id)),
+            };
+            addrs.push(addr);
+            kept.push(id.to_string());
+        }
+        // Doc::start_sync REPLACES the sync set (it is not
+        // additive): calling it every tick with the live
+        // peer list is correct, but calling it with an
+        // EMPTY list (a tick before the peer list is
+        // configured) would clear the set. The Go loop
+        // only calls this with its live roundPeers; the
+        // sidecar additionally skips the call when the
+        // set is empty so a transient empty list cannot
+        // drop established peers.
+        if !addrs.is_empty() {
+            let doc = self.doc.lock().await;
+            doc.start_sync(addrs.clone()).await.context("start_sync")?;
+            tracing::info!(n = addrs.len(), "doc start_sync ok");
+        }
+        Ok(kept)
+    }
+}
+
+/// Validate + resolve a doc key to an abs state
+/// file (mirrors Go sync.Resolve).
+fn resolve_state_file(path: &str) -> Result<PathBuf> {
+    let state = PathBuf::from(std::env::var("FERRIAGE_STATE_DIR").unwrap_or_else(|_| "/stacks".into()));
+    let p = Path::new(path);
+    let abs = if p.is_absolute() { p.to_path_buf() } else { state.join(p) };
+    let rel = abs.strip_prefix(&state).map_err(|_| anyhow::anyhow!("path escapes state dir: {path}"))?;
+    for seg in rel.components() {
+        match seg.as_os_str().to_str() {
+            Some("..") | Some(".") | Some(".ferriage") => anyhow::bail!("bad path: {path}"),
+            _ => {}
+        }
+    }
+    // Symlink escape check on deepest existing ancestor.
+    let mut probe = abs.clone();
+    loop {
+        if probe.exists() { break; }
+        match probe.parent() {
+            Some(par) if par != probe => probe = par.to_path_buf(),
+            _ => break,
+        }
+    }
+    if let Ok(real) = std::fs::canonicalize(&probe) {
+        if let Ok(root) = std::fs::canonicalize(&state) {
+            if real != root && !real.starts_with(&root) {
+                anyhow::bail!("path escapes state root: {path}");
+            }
+        }
+    }
+    Ok(abs)
+}
+
+fn rel_path(abs: &Path) -> Result<String> {
+    let state = PathBuf::from(std::env::var("FERRIAGE_STATE_DIR").unwrap_or_else(|_| "/stacks".into()));
+    let rel = abs.strip_prefix(&state).map_err(|_| anyhow::anyhow!("not under state dir"))?;
+    Ok(rel.to_string_lossy().replace('\\', "/"))
+}

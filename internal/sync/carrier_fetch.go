@@ -2,62 +2,66 @@ package sync
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"io"
-	"net/http"
-	"net/url"
+	"os"
 
 	"github.com/NopeNix/Ferriage/internal/carrier"
 )
 
 // CarrierFetcher carries the sync wire over QUIC
-// dial-by-id through the ferriage-iroh sidecar. It
-// implements Fetcher with the identical manifest/blob
-// contract as HTTPFetcher — the wire bytes are the
-// same HTTP/1.1 the operator API serves; only the
-// substrate changed (ADR 0034, WP-2). Sync logic
-// (LWW, tombstones, origin gating) is untouched.
-//
-// Construct with the shared carrier client; a nil
-// client means no sidecar — every call fails as a
-// per-peer error (offline row, never management dead).
+// dial-by-id through the ferriage-iroh sidecar (WP-3,
+// ADR 0035): manifests come from the serving peer's
+// doc head (via the sidecar's doc IPC), blobs from
+// its blob store (via doc_export to a temp file).
+// The Go policy is untouched; only the backing
+// store moved from HTTP to the doc. URL entries
+// are handled by HTTPFetcher — WP-3 retires the
+// HTTP /sync/* endpoints, so URL peers answer
+// manifest probes with an error (offline row).
 type CarrierFetcher struct {
 	Carrier *carrier.Client
-}
-
-func (f *CarrierFetcher) dial(ctx context.Context, peerID, target string) (*http.Response, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://peer.invalid"+target, nil)
-	if err != nil {
-		return nil, err
-	}
-	raw, err := carrier.WriteHTTPRequest(req, nil)
-	if err != nil {
-		return nil, err
-	}
-	body, err := f.Carrier.RoundTrip(ctx, peerID, raw)
-	if err != nil {
-		return nil, err
-	}
-	return carrier.ParseHTTPResponse(body)
+	// Store is the PULLING peer's store (the
+	// peer running this fetcher). It is kept
+	// for the Fetcher interface shape only —
+	// the manifest projection deliberately
+	// does NOT hash through it (see below).
+	Store *Store
+	// Ticket carries the serving peer's doc
+	// ticket into the manifest (best-effort).
+	Ticket func(ctx context.Context) (string, error)
 }
 
 func (f *CarrierFetcher) GetManifest(ctx context.Context, base string) (*Manifest, error) {
 	if !carrier.IsPeerID(base) {
 		return nil, fmt.Errorf("sync: %s is not a peer id", base)
 	}
-	resp, err := f.dial(ctx, base, "/sync/manifest")
+	de, err := f.Carrier.DocEntries(ctx)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("sync: manifest %s: %w", base, err)
 	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("sync: manifest %s: %s", base, resp.Status)
+	// No shaByPath projection here. Hashing the
+	// PULLING peer's local files and substituting
+	// those digests as the *remote* entries'
+	// SHA256 makes every remote entry look
+	// identical to the local copy (both are the
+	// bytes in front of us), so Apply's
+	// r.SHA256 == l.SHA256 short-circuit skips
+	// every pull — edits never converge
+	// (observed live: fan-in works, cross-peer
+	// edit never arrives). The doc entry's
+	// BlobHash is the content address; pullOne
+	// re-derives the true sha256 from the
+	// downloaded bytes.
+	ticket := ""
+	if f.Ticket != nil {
+		ticket, _ = f.Ticket(ctx)
 	}
-	var m Manifest
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 32<<20)).Decode(&m); err != nil {
-		return nil, fmt.Errorf("sync: decode manifest: %w", err)
-	}
+	// Peers: the serving peer's own sync list is
+	// its /peer sync_peers — the caller supplies
+	// it via the manifest carrier below; here we
+	// leave it empty (the sync loop's SyncOnce
+	// passes the configured peers as the base).
+	m := docEntriesToManifest(base, ticket, nil, de, nil)
 	return &m, nil
 }
 
@@ -65,22 +69,22 @@ func (f *CarrierFetcher) GetBlob(ctx context.Context, base, path string) ([]byte
 	if !carrier.IsPeerID(base) {
 		return nil, fmt.Errorf("sync: %s is not a peer id", base)
 	}
-	// The blob path rides as a query param per the
-	// frozen wire (ADR 0001), same as the HTTP carrier.
-	u := "/sync/blob?path=" + url.QueryEscape(path)
-	resp, err := f.dial(ctx, base, u)
+	tmp, err := os.CreateTemp("", "ferriage-blob-")
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("sync: blob %s: %w", path, err)
 	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("sync: blob %s: %s", path, resp.Status)
-	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, MaxBlobBytes+1))
+	tmpPath := tmp.Name()
+	_ = tmp.Close()
+	defer func() { _ = os.Remove(tmpPath) }()
+	sz, err := f.Carrier.DocExport(ctx, path, tmpPath)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("sync: blob %s: %w", path, err)
 	}
-	if len(data) > MaxBlobBytes {
+	data, err := os.ReadFile(tmpPath)
+	if err != nil {
+		return nil, fmt.Errorf("sync: blob %s: %w", path, err)
+	}
+	if int64(len(data)) > MaxBlobBytes || sz > MaxBlobBytes {
 		return nil, fmt.Errorf("sync: blob %s exceeds size cap", path)
 	}
 	return data, nil

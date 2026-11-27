@@ -30,7 +30,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"path/filepath"
 	"regexp"
 	"time"
 )
@@ -39,11 +38,19 @@ import (
 // dials it per operation (one connection per operation —
 // fan-out code already bounds concurrency elsewhere).
 // FERRIAGE_IROH_SOCKET overrides (tests, DinD pinning).
+//
+// The default MUST match the sidecar's default
+// (/run/ferriage/iroh.sock in iroh/src/main.rs) —
+// a mismatch makes every carrier op fail with
+// "sidecar unreachable" and the sync loop degrade to
+// offline rows while looking healthy (found WP-3:
+// the /tmp default never matched, so hermetic meshes
+// without the env override never converged).
 func SocketPath() string {
 	if v := os.Getenv("FERRIAGE_IROH_SOCKET"); v != "" {
 		return v
 	}
-	return filepath.Join(os.TempDir(), "ferriage-iroh.sock")
+	return "/run/ferriage/iroh.sock"
 }
 
 // peerIDRe matches a bare peer_id: 64 lowercase hex
@@ -86,19 +93,30 @@ type Status struct {
 }
 
 type request struct {
-	ID     uint64 `json:"id"`
-	Op     string `json:"op"`
-	PeerID string `json:"peer_id,omitempty"`
-	Req    string `json:"request,omitempty"`
+	ID     uint64   `json:"id"`
+	Op     string   `json:"op"`
+	PeerID string   `json:"peer_id,omitempty"`
+	Req    string   `json:"request,omitempty"`
+	Path   string   `json:"path,omitempty"`
+	Peers  []string `json:"peers,omitempty"`
+	Tmp    string   `json:"tmp,omitempty"`
+	Ticket string   `json:"ticket,omitempty"`
 }
 
 type response struct {
-	ID       uint64 `json:"id"`
-	OK       bool   `json:"ok"`
-	Response string `json:"response,omitempty"`
-	PeerID   string `json:"peer_id,omitempty"`
-	Version  string `json:"version,omitempty"`
-	Error    string `json:"error,omitempty"`
+	ID        uint64            `json:"id"`
+	OK        bool              `json:"ok"`
+	Response  string            `json:"response,omitempty"`
+	PeerID    string            `json:"peer_id,omitempty"`
+	Version   string            `json:"version,omitempty"`
+	Error     string            `json:"error,omitempty"`
+	Ticket    string            `json:"ticket,omitempty"`
+	Entries   []json.RawMessage `json:"entries,omitempty"`
+	Hash      string            `json:"hash,omitempty"`
+	Size      *int64            `json:"size,omitempty"`
+	Removed   *int              `json:"removed,omitempty"`
+	Peers     []string          `json:"peers,omitempty"`
+	Namespace string            `json:"namespace,omitempty"`
 }
 
 // Client is the Go side of the sidecar IPC. One client
@@ -138,6 +156,149 @@ func (c *Client) Status(ctx context.Context) (*Status, error) {
 		return nil, err
 	}
 	return &Status{PeerID: resp.PeerID, Version: resp.Version}, nil
+}
+
+// DocTicket returns the sidecar's doc ticket string
+// (read capability + our endpoint addr hint). The
+// sync loop carries it in the per-peer manifest so
+// a joining peer imports the namespace from its
+// first sync round (ADR 0035).
+func (c *Client) DocTicket(ctx context.Context) (string, error) {
+	resp, err := c.call(ctx, request{Op: "doc_ticket"})
+	if err != nil {
+		return "", err
+	}
+	if !resp.OK {
+		return "", fmt.Errorf("carrier: doc_ticket: %s", resp.Error)
+	}
+	return resp.Ticket, nil
+}
+
+// DocEntry is one head entry from doc_entries.
+type DocEntry struct {
+	Path        string `json:"path"`
+	Author      string `json:"author"`
+	Hash        string `json:"hash"`
+	Size        int64  `json:"size"`
+	UpdatedAtUs int64  `json:"updated_at_us"`
+	IsEmpty     bool   `json:"is_empty"`
+}
+
+// DocEntries returns the sidecar's doc head (all
+// entries incl. deletion markers).
+func (c *Client) DocEntries(ctx context.Context) ([]DocEntry, error) {
+	resp, err := c.call(ctx, request{Op: "doc_entries"})
+	if err != nil {
+		return nil, err
+	}
+	if !resp.OK {
+		return nil, fmt.Errorf("carrier: doc_entries: %s", resp.Error)
+	}
+	var out []DocEntry
+	for _, raw := range resp.Entries {
+		var e DocEntry
+		if err := json.Unmarshal(raw, &e); err != nil {
+			return nil, fmt.Errorf("carrier: doc_entries decode: %w", err)
+		}
+		out = append(out, e)
+	}
+	if out == nil {
+		out = []DocEntry{}
+	}
+	return out, nil
+}
+
+// DocSet imports one abs state-dir file into the
+// doc under the peer author. Returns (hash, size).
+func (c *Client) DocSet(ctx context.Context, absPath string) (string, int64, error) {
+	resp, err := c.call(ctx, request{Op: "doc_set", Path: absPath})
+	if err != nil {
+		return "", 0, err
+	}
+	if !resp.OK {
+		return "", 0, fmt.Errorf("carrier: doc_set: %s", resp.Error)
+	}
+	var sz int64
+	if resp.Size != nil {
+		sz = *resp.Size
+	}
+	return resp.Hash, sz, nil
+}
+
+// DocDelete inserts a doc-side tombstone for path.
+func (c *Client) DocDelete(ctx context.Context, path string) (int, error) {
+	resp, err := c.call(ctx, request{Op: "doc_delete", Path: path})
+	if err != nil {
+		return 0, err
+	}
+	if !resp.OK {
+		return 0, fmt.Errorf("carrier: doc_delete: %s", resp.Error)
+	}
+	if resp.Removed == nil {
+		return 0, nil
+	}
+	return *resp.Removed, nil
+}
+
+// DocExport exports the doc entry for path to an
+// abs temp file. Returns the blob size.
+func (c *Client) DocExport(ctx context.Context, path, tmp string) (int64, error) {
+	resp, err := c.call(ctx, request{Op: "doc_export", Path: path, Tmp: tmp})
+	if err != nil {
+		return 0, err
+	}
+	if !resp.OK {
+		return 0, fmt.Errorf("carrier: doc_export: %s", resp.Error)
+	}
+	if resp.Size == nil {
+		return 0, nil
+	}
+	return *resp.Size, nil
+}
+
+// DocStartSync starts doc sync over the dial
+// candidates (bare peer ids). Returns the kept
+// peer ids (self skipped).
+func (c *Client) DocStartSync(ctx context.Context, peers []string) ([]string, error) {
+	resp, err := c.call(ctx, request{Op: "doc_start_sync", Peers: peers})
+	if err != nil {
+		return nil, err
+	}
+	if !resp.OK {
+		return nil, fmt.Errorf("carrier: doc_start_sync: %s", resp.Error)
+	}
+	if resp.Peers == nil {
+		return []string{}, nil
+	}
+	return resp.Peers, nil
+}
+
+// DocImport joins the mesh doc namespace carried
+// by a foreign ticket (the ticket's nodes are
+// dialed by the sidecar's import). Returns the
+// joined namespace id.
+func (c *Client) DocImport(ctx context.Context, ticket string) (string, error) {
+	resp, err := c.call(ctx, request{Op: "doc_import", Ticket: ticket})
+	if err != nil {
+		return "", err
+	}
+	if !resp.OK {
+		return "", fmt.Errorf("carrier: doc_import: %s", resp.Error)
+	}
+	return resp.Namespace, nil
+}
+
+// DocNamespace returns the current doc's
+// namespace id.
+func (c *Client) DocNamespace(ctx context.Context) (string, error) {
+	resp, err := c.call(ctx, request{Op: "doc_namespace"})
+	if err != nil {
+		return "", err
+	}
+	if !resp.OK {
+		return "", fmt.Errorf("carrier: doc_namespace: %s", resp.Error)
+	}
+	return resp.Namespace, nil
 }
 
 // RoundTrip carries one full HTTP/1.1 request to

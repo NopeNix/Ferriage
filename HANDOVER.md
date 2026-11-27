@@ -5,21 +5,28 @@
 > `.openhands/memory/`. Read order: this file → memory index →
 > `AGENTS.md`.
 
-**Updated:** 2026-11-26, session 077 (**ALL WP-2
-gaps closed**: range+stack proxies over carrier
-(`peerCall`), dial-stream relay (frames IPC +
-streaming accept pipe + `RoundTripStream`),
-migrate Export/Import streaming, WS console over
-QUIC; host-pair proofs — byte-identical range/
-compose, **70MB migrate md5 match**, WS echo
-`WSOVERQUIC-OK_42`; layer 1 6/0; dev rebuilt
-`42d59c4` :8435)
-**Next session:** **WP-3 (docs store, ADR 0035)**
-per `docs/work-packages/WP-3-docs-store.md`.
-Adopt-dialog test vs `seed-legacy2` if it didn't
-happen; ROADMAP Phase 5.2 #6; session-060 baselines
-still pending.
-Detail: `handover/2026-11-26-077-wp2-gaps-2-3.md`.
+**Updated:** 2026-11-27, session 078 (**WP-3 closed: docs+blobs
+store shipped** — ADR 0035 amended: namespace pin + ticket join;
+tombstone-wins projection, publish never re-authors copies, LWW
+export, AtomicWrite 0644; Layer 2.5 3-peer chaos fully green with
+real sidecars; full routine **66/2** (2 = Layer 3 app-shell
+screenshots, capture fails in this shell env — known pending since
+session 060, operator sign-off); layer 1 6/0; dev rebuilt `b28fda5`
+:8435)
+
+**Next session:** **WP-4 (gossip discovery)** per
+`docs/work-packages/WP-4-gossip-discovery.md`.
+Adopt-dialog test vs `seed-legacy2` if it didn't happen; ROADMAP
+Phase 5.2 #6; session-060 PNG baselines still pending (Chrome
+capture fails here — peer+BFF come up fine).
+Detail: `handover/2026-11-27-078-wp3-closeout.md`.
+**Previous:** session 077 (**ALL WP-2 gaps closed**: range+stack
+proxies over carrier (`peerCall`), dial-stream relay (frames IPC +
+streaming accept pipe + `RoundTripStream`), migrate Export/Import
+streaming, WS console over QUIC; host-pair proofs — byte-identical
+range/compose, **70MB migrate md5 match**, WS echo `WSOVERQUIC-OK_42`;
+layer 1 6/0; dev rebuilt `42d59c4` :8435).
+Detail: `handover/2026-11-26-077-wp2-gaps-2-3.md`
 **Previous:** session 076 (**WP-2 gaps 1+4
 closed**: self-skip for own peer_id at peerconfig /
 sync / meshread / migrate; `test-peers.sh` builds

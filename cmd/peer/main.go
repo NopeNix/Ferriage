@@ -116,6 +116,10 @@ func main() {
 	mux.Handle("/stacks", stacks.NewHandlerFor(stateDir))
 	mux.Handle("/", sync.NewHandlerWithPeersAndTracker(store, idn.ID(), peerCfg.Get, syncTracker))
 	snapshot.RegisterWith(mux, stateDir, idn.ID(), bus)
+	// /sync/manifest + /sync/blob are retired (WP-3,
+	// ADR 0035): the iroh-doc head is the manifest.
+	// GET /peer/doc (mesh join ticket) is wired
+	// after the carrier client exists (below).
 	adoptstate.RegisterWith(mux, stateDir, bus)
 	// Notifications (ADR 0007, option A): Shoutrrr URLs from
 	// FERRIAGE_NOTIFY_URLS only; a nil/disabled notifier is a
@@ -212,6 +216,13 @@ func main() {
 	meshAgg.SetCarrier(quic)
 	meshAgg.SyncStatus = syncTracker.Snapshot
 	meshread.RegisterWith(mux, meshAgg)
+	// Mesh join ticket (WP-3 ADR 0035 amendment):
+	// GET /peer/doc serves this peer's doc
+	// namespace + read ticket over the mux (which
+	// the sidecar reaches via peer.sock for
+	// incoming QUIC dials). Followers import it
+	// on their first sync tick.
+	sync.RegisterDocWith(mux, &sync.CarrierDocBackend{Carrier: quic}, idn.ID())
 
 	// Peer-local stats store (ADR 0019): every sampler
 	// tick is appended to <stateDir>/.ferriage/stats.db
@@ -325,13 +336,27 @@ func main() {
 	// (ADR 0016): a peer added via PUT /peer/config
 	// joins the mesh with no restart, one removed
 	// stops being probed on the next tick. Entries are
-	// classified per call (WP-2): URLs ride HTTP,
-	// peer_ids ride the QUIC carrier.
+	// classified per call (WP-3): URLs ride HTTP
+	// (legacy, no sync — WP-3 retired /sync/* so a
+	// URL peer that never upgraded answers
+	// manifest probes with an error — offline row),
+	// peer_ids ride the doc (WP-3/ADR 0035).
+	//
+	// Each tick the loop first publishes disk->doc
+	// (local writes + deletes), then pulls. Doc
+	// sync over QUIC runs in the sidecar; the Go
+	// side only ever talks IPC to it.
 	fetch := &sync.PerPeerFetcher{
 		HTTP:    &sync.HTTPFetcher{Client: meshClient},
-		Carrier: &sync.CarrierFetcher{Carrier: quic},
+		Carrier: &sync.CarrierFetcher{Carrier: quic, Store: store},
 	}
-	go sync.LoopWithTracker(ctx, store, ledger, fetch, peerCfg, syncInterval, bus, syncTracker)
+	pub := &sync.Publisher{
+		Backend: &sync.CarrierDocBackend{Carrier: quic},
+		Store:   store,
+		Ledger:  ledger,
+		Carrier: quic,
+	}
+	go sync.PublishWithTracker(ctx, pub, fetch, peerCfg, syncInterval, bus, syncTracker)
 
 	go updateMgr.Loop(ctx)
 

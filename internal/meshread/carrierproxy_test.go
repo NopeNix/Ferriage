@@ -21,9 +21,10 @@ import (
 const carrierPeerID = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
 // fakeCarrier implements the CarrierFetcher carrier
-// interface (RoundTrip + RoundTripStream) against an
-// in-memory "far peer" handler. RoundTrip parses the
-// raw HTTP request the way the far mux would.
+// interface (RoundTrip + RoundTripStream +
+// DocEntries) against an in-memory "far peer"
+// handler. RoundTrip parses the raw HTTP request
+// the way the far mux would.
 type fakeCarrier struct {
 	mu       sync.Mutex
 	calls    []string
@@ -34,6 +35,17 @@ type fakeCarrier struct {
 	// its write side (client -> far side).
 	wsEcho   io.Reader
 	wsWrites *bytes.Buffer
+	// Doc head served by DocEntries (WP-3).
+	docHead []carrier.DocEntry
+}
+
+func (f *fakeCarrier) DocEntries(_ context.Context) ([]carrier.DocEntry, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.docHead == nil {
+		return []carrier.DocEntry{}, nil
+	}
+	return append([]carrier.DocEntry(nil), f.docHead...), nil
 }
 
 func (f *fakeCarrier) RoundTrip(_ context.Context, peerID string, req []byte) ([]byte, error) {

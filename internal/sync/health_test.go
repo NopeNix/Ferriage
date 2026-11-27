@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 	"net/url"
 	"syscall"
 	"testing"
@@ -122,33 +121,37 @@ func TestErrorKindClassification(t *testing.T) {
 }
 
 func TestSyncOnceDetailedCountsAndOutcomes(t *testing.T) {
-	// Two live peers via httptest + one dead: SyncOnceDetailed
+	// Two live peers over doc heads + one dead: SyncOnceDetailed
 	// must report the live peer's outcome as success and the
 	// dead one as failure, and stay nil-error (partial ok).
+	// WP-3: the dead peer is a peer id missing from the
+	// fetcher map (its GetManifest errors).
 	a := newMeshPeer(t, "peer-a")
 	b := newMeshPeer(t, "peer-b")
 	dead := newMeshPeer(t, "peer-dead")
-	dead.srv.Close()
+	_ = dead
 
 	a.write(t, "web/compose.yaml", "services:\n  web:\n    image: nginx\n")
-	fetch := &sync.HTTPFetcher{Client: &http.Client{Timeout: 2 * time.Second}}
+	peers := map[string]*meshPeer{"peer-a": a, "peer-dead": nil}
+	_ = peers
+	fetch := &docFetcher{store: b.store, peers: peers}
 
 	stats, outcomes, err := sync.SyncOnceDetailed(context.Background(), b.store, b.ledger, fetch,
-		[]string{dead.url, a.url})
+		[]string{"peer-dead", "peer-a"})
 	if err != nil {
 		t.Fatalf("partial round must not error: %v", err)
 	}
 	if stats.FilesPulled != 1 {
 		t.Fatalf("files pulled = %d, want 1", stats.FilesPulled)
 	}
-	if outcomes[dead.url].Err == nil {
+	if outcomes["peer-dead"].Err == nil {
 		t.Fatal("dead peer outcome must carry an error")
 	}
-	if outcomes[a.url].Err != nil {
-		t.Fatalf("live peer outcome error = %v", outcomes[a.url].Err)
+	if outcomes["peer-a"].Err != nil {
+		t.Fatalf("live peer outcome error = %v", outcomes["peer-a"].Err)
 	}
-	if outcomes[a.url].Dur < 0 {
-		t.Fatalf("live peer duration negative: %v", outcomes[a.url].Dur)
+	if outcomes["peer-a"].Dur < 0 {
+		t.Fatalf("live peer duration negative: %v", outcomes["peer-a"].Dur)
 	}
 	_ = api.SyncStatus{}
 }

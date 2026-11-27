@@ -325,6 +325,13 @@ func TestHTTPFetcherAgainstRealServers(t *testing.T) {
 	// Two httptest servers stand in for real peers: one
 	// healthy, serving /peer + /sync/manifest; one 500s on
 	// /sync/manifest (so the row degrades, not the page).
+	//
+	// WP-3 (ADR 0035): /sync/manifest is retired, so a
+	// URL peer can no longer be probed for its manifest —
+	// both rows now degrade (the healthy server's /peer
+	// still answers but the doc head is not reachable
+	// over HTTP). Peer-id entries ride the doc via the
+	// carrier — covered by carrierproxy tests.
 	healthy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/peer":
@@ -361,11 +368,12 @@ func TestHTTPFetcherAgainstRealServers(t *testing.T) {
 		t.Fatalf("peers = %d, want 2", len(resp.Peers))
 	}
 	h := resp.Peers[0]
-	if !h.Reachable || h.PeerID != "peer-b" || h.Entries != 2 || h.EntriesTotalBytes != 50 {
-		t.Fatalf("healthy row = %+v", h)
-	}
-	if h.GeneratedAt != "2026-11-22T11:59:00Z" {
-		t.Fatalf("healthy generated_at = %q", h.GeneratedAt)
+	// WP-3: URL entries cannot be probed for a
+	// doc head — the row degrades with the retired
+	// marker in the error, same per-peer rule as
+	// a dead peer (never a 500 on mesh state).
+	if h.Reachable || h.Error == "" || h.PeerID != "" {
+		t.Fatalf("healthy row must degrade (retired /sync): %+v", h)
 	}
 	br := resp.Peers[1]
 	if br.Reachable || br.Error == "" {

@@ -4,11 +4,15 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"testing"
 )
 
+// TestHandlers pins the WP-3 (ADR 0035) handler
+// surface: /peer answers (identity for the UI);
+// /sync/manifest and /sync/blob are RETIRED —
+// the iroh-doc head is the manifest, there is
+// no HTTP shim (WP-3 is the breaking change
+// point, per the WP spec).
 func TestHandlers(t *testing.T) {
 	root := t.TempDir()
 	writeFile(t, root, "web/compose.yaml", []byte("services: {}\n"))
@@ -26,62 +30,17 @@ func TestHandlers(t *testing.T) {
 		t.Fatalf("/peer body = %v, %v", peer, err)
 	}
 
-	// /sync/manifest
+	// /sync/manifest is gone (404 — no shim).
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/sync/manifest", nil))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("/sync/manifest status = %d", rec.Code)
-	}
-	var m Manifest
-	if err := json.NewDecoder(rec.Body).Decode(&m); err != nil {
-		t.Fatalf("decode manifest: %v", err)
-	}
-	if len(m.Entries) != 1 || m.Entries[0].Path != "web/compose.yaml" {
-		t.Fatalf("manifest = %+v", m.Entries)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("/sync/manifest status = %d, want 404 (retired)", rec.Code)
 	}
 
-	// /sync/blob happy path
+	// /sync/blob is gone (404 — no shim).
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/sync/blob?path=web/compose.yaml", nil))
-	if rec.Code != http.StatusOK || rec.Body.String() != "services: {}\n" {
-		t.Fatalf("blob = %d %q", rec.Code, rec.Body.String())
-	}
-
-	// path traversal → 400
-	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/sync/blob?path=../secret", nil))
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("traversal status = %d, want 400", rec.Code)
-	}
-
-	// missing blob → 404
-	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/sync/blob?path=nope/x", nil))
 	if rec.Code != http.StatusNotFound {
-		t.Fatalf("missing status = %d, want 404", rec.Code)
-	}
-
-	// .ferriage is never served
-	writeFile(t, root, ".ferriage/identity.json", []byte(`{"x":1}`))
-	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/sync/blob?path=.ferriage/identity.json", nil))
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf(".ferriage status = %d, want 400", rec.Code)
-	}
-
-	// wrong method → 405
-	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/sync/manifest", nil))
-	if rec.Code != http.StatusMethodNotAllowed {
-		t.Fatalf("POST manifest status = %d, want 405", rec.Code)
-	}
-
-	// a symlink escaping the tree is never served
-	if err := os.Symlink("/etc/hostname", filepath.Join(root, "escape")); err == nil {
-		rec = httptest.NewRecorder()
-		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/sync/blob?path=escape", nil))
-		if rec.Code != http.StatusBadRequest {
-			t.Fatalf("symlink escape status = %d, want 400", rec.Code)
-		}
+		t.Fatalf("/sync/blob status = %d, want 404 (retired)", rec.Code)
 	}
 }

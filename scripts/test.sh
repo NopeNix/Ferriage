@@ -10,6 +10,47 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$REPO_ROOT"
 
+# WP-3 (ADR 0035): hermetic meshes sync by peer_id over
+# QUIC (iroh-doc). Each peer needs:
+#   * a pre-generated identity.json (ed25519 keypair,
+#     base64 []byte — the shape internal/identity persists)
+#     so the harness knows every peer_id BEFORE start
+#     (FERRIAGE_PEER peer_ids + FERRIAGE_IROH_ADDR
+#     bootstrap), and
+#   * a fixed QUIC bind (FERRIAGE_IROH_BIND_ADDR) so the
+#     bootstrap socketaddr is known upfront.
+# gen_identity writes the file and echoes the peer_id
+# (hex of the public key). Requires Go on PATH (the
+# Layer 1 go tests already do).
+gen_identity() { # $1=state-dir
+    mkdir -p "$1/.ferriage"
+    # Tiny inline program via `go run` (Go is required by Layer 1).
+    # NOTE: the file is named genid.go (not .genid.go) — go run
+    # ignores dot-prefixed files ("no Go files").
+    cat > "$1/genid.go" <<'GOEOF'
+//go:build ignore
+package main
+import (
+	"crypto/ed25519"; "crypto/rand"; "encoding/base64"; "encoding/hex"; "encoding/json"; "fmt"; "os"
+)
+func main() {
+	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
+	f := map[string]string{
+		"public_key":  base64.StdEncoding.EncodeToString(pub),
+		"private_key": base64.StdEncoding.EncodeToString(priv),
+	}
+	if err := json.NewEncoder(os.Stdout).Encode(f); err != nil { panic(err) }
+	fmt.Fprintln(os.Stderr, hex.EncodeToString(pub))
+}
+GOEOF
+    # Write the peer_id into .ferriage/ (never walked by
+    # BuildManifest) rather than the state root — a root-level
+    # .peerid would sync as a stray file.
+    go run "$1/genid.go" > "$1/.ferriage/identity.json" 2> "$1/.ferriage/.peerid"
+    rm -f "$1/genid.go"
+    cat "$1/.ferriage/.peerid"
+}
+
 SKIP_CONTAINER=0
 SKIP_PLAYWRIGHT=0
 FAST=0
@@ -277,28 +318,61 @@ if [ "$SKIP_CONTAINER" -eq 0 ]; then
             # Both peers run on --network host: A's pull of B is just
             # localhost:18081, no NAT/port-publish/host-gateway to
             # reason about, and a stop/start keeps the same address.
+            # WP-3: sync rides iroh-doc by peer_id. Pre-generate
+            # both identities so the bootstrap + FERRIAGE_PEER
+            # peer_id are known before start. QUIC binds are
+            # fixed hermetic ports (19001/19002); relay disabled.
+            SMOKE_ID_A="$(gen_identity "$SMOKE_TMP/a")"
+            SMOKE_ID_B="$(gen_identity "$SMOKE_TMP/b")"
+            # Shared doc namespace: every peer opens the
+            # same doc deterministically (FERRIAGE_IROH_NAMESPACE).
+            SMOKE_NS="ferriage-smoke-$SUFFIX"
+            SMOKE_IROH_A="127.0.0.1:19001"
+            SMOKE_IROH_B="127.0.0.1:19002"
+            # Dynamic ports (probe, never assume — the dev stack
+            # squats 18080). TCP ports above 18200; QUIC binds are
+            # the hermetic 19001/19002 below.
+            smoke_free_port() {
+                local p=$1
+                while [ "$p" -lt 18300 ]; do
+                    if curl -fsS --max-time 1 "http://127.0.0.1:$p/healthz" >/dev/null 2>&1; then
+                        p=$((p+1)); continue
+                    fi
+                    echo "$p"; return 0
+                done
+                echo ""; return 1
+            }
+            A_PORT="$(smoke_free_port 18200)"; [ -n "$A_PORT" ] || { bad "layer2: no free port"; cleanup_smoke; SMOKE_TMP=""; }
+            B_PORT="$(smoke_free_port $((A_PORT+1)))"; [ -n "$B_PORT" ] || { bad "layer2: no free port"; cleanup_smoke; SMOKE_TMP=""; }
+            echo "  smoke ports: A=$A_PORT B=$B_PORT"
             echo "  starting peer B..."
             docker run -d --name "$PEER_B" \
                 --network host \
-                -e FERRIAGE_ADDR=:18081 \
+                -e FERRIAGE_ADDR=:$B_PORT \
                 -e FERRIAGE_STATE_DIR=/stacks \
                 -e FERRIAGE_SYNC_INTERVAL=500ms \
+                -e IROH_RELAY_MODE=disabled \
+                -e FERRIAGE_IROH_BIND_ADDR="$SMOKE_IROH_B" \
+                -e FERRIAGE_IROH_ADDR="$SMOKE_ID_A=$SMOKE_IROH_A" \
+                -e FERRIAGE_IROH_NAMESPACE="$SMOKE_NS" \
                 -v "$SMOKE_TMP/b:/stacks" \
                 -v /var/run/docker.sock:/var/run/docker.sock \
                 ferriage:smoke >"$SMOKE_TMP/b.id" 2>&1 || cleanup_smoke
-            B_PORT=18081
-            echo "  starting peer A (FERRIAGE_PEER=http://localhost:18081)..."
+            echo "  starting peer A (FERRIAGE_PEER=$SMOKE_ID_B)..."
             docker run -d --name "$PEER_A" \
                 --network host \
-                -e FERRIAGE_ADDR=:18080 \
-                -e FERRIAGE_PEER="http://localhost:18081" \
+                -e FERRIAGE_ADDR=:$A_PORT \
+                -e "FERRIAGE_PEER=$SMOKE_ID_B" \
                 -e FERRIAGE_SYNC_INTERVAL=500ms \
+                -e IROH_RELAY_MODE=disabled \
+                -e FERRIAGE_IROH_BIND_ADDR="$SMOKE_IROH_A" \
+                -e FERRIAGE_IROH_ADDR="$SMOKE_ID_B=$SMOKE_IROH_B" \
+                -e FERRIAGE_IROH_NAMESPACE="$SMOKE_NS" \
                 -v "$SMOKE_TMP/a:/stacks" \
                 -v /var/run/docker.sock:/var/run/docker.sock \
                 ferriage:smoke >"$SMOKE_TMP/a.id" 2>&1 || cleanup_smoke
 
             # Wait for health on both.
-            A_PORT=18080
             wait_healthy() {
                 local name="$1" port="$2" i
                 for i in $(seq 1 30); do
@@ -362,16 +436,17 @@ YAML
             else
                 bad "layer2: sync B->A (no $TEST_STACK/compose.yaml on A)"
                 echo "  -- A peer logs --"; docker logs "$PEER_A" 2>&1 | tail -n 5
-                echo "  -- B manifest --"; curl -fsS "http://127.0.0.1:$B_PORT/sync/manifest" 2>&1 | head -c 400; echo
+                echo "  -- B mesh --"; curl -fsS "http://127.0.0.1:$B_PORT/peer" 2>&1 | head -c 400; echo
                 echo "  -- A state dir --"; ls -R "$SMOKE_TMP/a" 2>&1 | head -n 20
                 echo "  -- A->B reachability from inside A --"
                 docker exec "$PEER_A" wget -qO- "http://127.0.0.1:$B_PORT/healthz" 2>&1 | head -c 200; echo
             fi
-            # A serves a manifest containing our stack's compose file.
-            if curl -fsS "http://127.0.0.1:$A_PORT/sync/manifest" 2>/dev/null | grep -q "$TEST_STACK/compose.yaml"; then
-                ok "layer2: A manifest lists the synced file"
+            # A converged: the synced file is on disk (doc-head
+            # convergence lands as a real file; /sync/* is retired).
+            if [ -f "$SMOKE_TMP/a/$TEST_STACK/compose.yaml" ]; then
+                ok "layer2: A converged the synced file (doc head)"
             else
-                bad "layer2: A manifest missing synced file"
+                bad "layer2: A never converged the synced file"
             fi
 
             # --- adopt: GET /stacks sees the running stack ----------
@@ -441,7 +516,7 @@ YAML
                 docker start "$PEER_B" >/dev/null 2>&1
                 wait_healthy "$PEER_B" "$B_PORT"
                 sleep 2
-                if curl -fsS "http://127.0.0.1:$A_PORT/sync/manifest" 2>/dev/null | grep -q "$TEST_STACK/compose.yaml" && [ -f "$SMOKE_TMP/a/$TEST_STACK/compose.yaml" ]; then
+                if [ -f "$SMOKE_TMP/a/$TEST_STACK/compose.yaml" ]; then
                     ok "layer2: moved stack survives B's empty manifest (no delete heals back)"
                 else
                     bad "layer2: moved stack deleted after B returned"
@@ -529,28 +604,51 @@ if [ "$SKIP_CONTAINER" -eq 0 ]; then
             MESH_PB="$(free_port $((MESH_PA+1)))"; [ -n "$MESH_PB" ] || { bad "mesh: no free port"; cleanup_mesh; MESH_TMP=""; }
             MESH_PC="$(free_port $((MESH_PB+1)))"; [ -n "$MESH_PC" ] || { bad "mesh: no free port"; cleanup_mesh; MESH_TMP=""; }
             echo "  mesh ports: A=$MESH_PA B=$MESH_PB C=$MESH_PC"
-            echo "  starting 3 peers in full mesh (each pulls from the other two)..."
+            # WP-3: full mesh by peer_id over iroh-doc. Pre-generate
+            # identities; QUIC binds are fixed hermetic ports
+            # (19011-19013), relay disabled, bootstrap lists all three.
+            MESH_ID_A="$(gen_identity "$MESH_TMP/a")"
+            MESH_ID_B="$(gen_identity "$MESH_TMP/b")"
+            MESH_ID_C="$(gen_identity "$MESH_TMP/c")"
+            MESH_IROH_A="127.0.0.1:19011"
+            MESH_IROH_B="127.0.0.1:19012"
+            MESH_IROH_C="127.0.0.1:19013"
+            MESH_BOOTSTRAP="$MESH_ID_A=$MESH_IROH_A,$MESH_ID_B=$MESH_IROH_B,$MESH_ID_C=$MESH_IROH_C"
+            MESH_NS="ferriage-mesh-$MESH_SUFFIX"
+            echo "  starting 3 peers in full mesh (peer_ids $MESH_ID_A ${MESH_ID_B:0:8}… ${MESH_ID_C:0:8}…)..."
             docker run -d --name "$MESH_A" \
                 --network host \
                 -e FERRIAGE_ADDR=:$MESH_PA \
-                -e FERRIAGE_PEER="http://localhost:$MESH_PB,http://localhost:$MESH_PC" \
+                -e "FERRIAGE_PEER=$MESH_ID_B,$MESH_ID_C" \
                 -e FERRIAGE_SYNC_INTERVAL=500ms \
+                -e IROH_RELAY_MODE=disabled \
+                -e FERRIAGE_IROH_BIND_ADDR="$MESH_IROH_A" \
+                -e FERRIAGE_IROH_ADDR="$MESH_BOOTSTRAP" \
+                -e FERRIAGE_IROH_NAMESPACE="$MESH_NS" \
                 -v "$MESH_TMP/a:/stacks" \
                 -v /var/run/docker.sock:/var/run/docker.sock \
                 ferriage:smoke >"$MESH_TMP/a.id" 2>&1 || cleanup_mesh
             docker run -d --name "$MESH_B" \
                 --network host \
                 -e FERRIAGE_ADDR=:$MESH_PB \
-                -e FERRIAGE_PEER="http://localhost:$MESH_PA,http://localhost:$MESH_PC" \
+                -e "FERRIAGE_PEER=$MESH_ID_A,$MESH_ID_C" \
                 -e FERRIAGE_SYNC_INTERVAL=500ms \
+                -e IROH_RELAY_MODE=disabled \
+                -e FERRIAGE_IROH_BIND_ADDR="$MESH_IROH_B" \
+                -e FERRIAGE_IROH_ADDR="$MESH_BOOTSTRAP" \
+                -e FERRIAGE_IROH_NAMESPACE="$MESH_NS" \
                 -v "$MESH_TMP/b:/stacks" \
                 -v /var/run/docker.sock:/var/run/docker.sock \
                 ferriage:smoke >"$MESH_TMP/b.id" 2>&1 || cleanup_mesh
             docker run -d --name "$MESH_C" \
                 --network host \
                 -e FERRIAGE_ADDR=:$MESH_PC \
-                -e FERRIAGE_PEER="http://localhost:$MESH_PA,http://localhost:$MESH_PB" \
+                -e "FERRIAGE_PEER=$MESH_ID_A,$MESH_ID_B" \
                 -e FERRIAGE_SYNC_INTERVAL=500ms \
+                -e IROH_RELAY_MODE=disabled \
+                -e FERRIAGE_IROH_BIND_ADDR="$MESH_IROH_C" \
+                -e FERRIAGE_IROH_ADDR="$MESH_BOOTSTRAP" \
+                -e FERRIAGE_IROH_NAMESPACE="$MESH_NS" \
                 -v "$MESH_TMP/c:/stacks" \
                 -v /var/run/docker.sock:/var/run/docker.sock \
                 ferriage:smoke >"$MESH_TMP/c.id" 2>&1 || cleanup_mesh
@@ -569,12 +667,12 @@ if [ "$SKIP_CONTAINER" -eq 0 ]; then
             # answers healthz but holds a stale peer's ID means
             # something else owns the port — fail loudly instead
             # of testing a zombie.
-            MESH_ID_A="$(curl -fsS "http://127.0.0.1:$MESH_PA/peer" 2>/dev/null | sed -n 's/.*"peer_id": *"*\([^",}]*\).*/\1/p')"
-            MESH_ID_B="$(curl -fsS "http://127.0.0.1:$MESH_PB/peer" 2>/dev/null | sed -n 's/.*"peer_id": *"*\([^",}]*\).*/\1/p')"
-            MESH_ID_C="$(curl -fsS "http://127.0.0.1:$MESH_PC/peer" 2>/dev/null | sed -n 's/.*"peer_id": *"*\([^",}]*\).*/\1/p')"
+            MESH_SEEN_A="$(curl -fsS "http://127.0.0.1:$MESH_PA/peer" 2>/dev/null | sed -n 's/.*"peer_id": *"*\([^",}]*\).*/\1/p')"
+            MESH_SEEN_B="$(curl -fsS "http://127.0.0.1:$MESH_PB/peer" 2>/dev/null | sed -n 's/.*"peer_id": *"*\([^",}]*\).*/\1/p')"
+            MESH_SEEN_C="$(curl -fsS "http://127.0.0.1:$MESH_PC/peer" 2>/dev/null | sed -n 's/.*"peer_id": *"*\([^",}]*\).*/\1/p')"
             if wait_healthy "$MESH_A" "$MESH_PA" && wait_healthy "$MESH_B" "$MESH_PB" && wait_healthy "$MESH_C" "$MESH_PC" \
-               && [ -n "$MESH_ID_A" ] && [ -n "$MESH_ID_B" ] && [ -n "$MESH_ID_C" ] \
-               && [ "$MESH_ID_A" != "$MESH_ID_B" ] && [ "$MESH_ID_B" != "$MESH_ID_C" ] && [ "$MESH_ID_A" != "$MESH_ID_C" ]; then
+               && [ -n "$MESH_SEEN_A" ] && [ -n "$MESH_SEEN_B" ] && [ -n "$MESH_SEEN_C" ] \
+               && [ "$MESH_SEEN_A" = "$MESH_ID_A" ] && [ "$MESH_SEEN_B" = "$MESH_ID_B" ] && [ "$MESH_SEEN_C" = "$MESH_ID_C" ]; then
                 ok "mesh: three peers healthy (distinct identities)"
             else
                 bad "mesh: peers not healthy or identities not distinct"
@@ -623,13 +721,15 @@ if [ "$SKIP_CONTAINER" -eq 0 ]; then
             docker run --rm --user root -v "$MESH_TMP/a:/stacks" alpine:3.20 sh -c "printf 'services:\n  app:\n    image: alpine:3.20\n    command: [\"sh\", \"-c\", \"sleep 1000\"]\n# edited-on-a-v2\n' > /stacks/$MESH_STACK_A/compose.yaml" >/dev/null 2>&1
             EDITED=0
             for i in $(seq 1 20); do
-                if curl -fsS "http://127.0.0.1:$MESH_PC/sync/blob?path=$MESH_STACK_A/compose.yaml" 2>/dev/null | grep -q "edited-on-a-v2"; then EDITED=1; break; fi
+                if grep -q "edited-on-a-v2" "$MESH_TMP/c/$MESH_STACK_A/compose.yaml" 2>/dev/null; then EDITED=1; break; fi
                 sleep 1
             done
             if [ "$EDITED" -eq 1 ]; then
                 ok "mesh: cross-peer edit converged (A -> C)"
             else
                 bad "mesh: cross-peer edit did not converge"
+                echo "=== HEAD C ==="; docker exec "$MESH_C" sh -c 'printf "{"id":1,"op":"doc_entries"}\n" | socat - UNIX-CONNECT:/run/ferriage/iroh.sock' 2>&1 | python3 -m json.tool 2>/dev/null | head -60
+                echo "=== C ledger ==="; docker run --rm -v "$MESH_TMP/c:/t" alpine:3.20 cat /t/.ferriage/sync-ledger.json 2>&1 | head -30
             fi
 
             # --- partition: stop C; A and B keep converging ---------

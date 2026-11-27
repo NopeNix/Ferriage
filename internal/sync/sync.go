@@ -37,13 +37,41 @@ type Entry struct {
 	// manifests from pre-origin peers; receivers treat empty
 	// as "the serving peer is the origin".
 	OriginID string `json:"origin_id,omitempty"`
+	// BlobHash is the iroh-blobs content address
+	// (blake3 hex) of the file bytes. WP-3: the doc
+	// head carries the blake3 the blobs store
+	// addresses by; SHA256 is the Go LWW
+	// tie-breaker. When the serving peer has no
+	// local copy to hash, SHA256 temporarily
+	// holds the blake3 (cosmetic only) and the
+	// pull path re-derives the real sha256 from
+	// the downloaded bytes before writing —
+	// never trusting the carrier value.
+	BlobHash string `json:"blob_hash,omitempty"`
 }
 
-// Manifest is the wire body of GET /sync/manifest.
+// Manifest is the sync carrier body. WP-3 (ADR
+// 0035): the iroh-doc head is the manifest —
+// entries ride in the doc, and this struct is
+// the per-peer snapshot the sync loop reconciles
+// (the HTTP /sync/manifest endpoint is retired;
+// the Go policy is unchanged, only the backing
+// store moved).
 type Manifest struct {
 	PeerID      string    `json:"peer_id"`
 	GeneratedAt time.Time `json:"generated_at"`
 	Entries     []Entry   `json:"entries"`
+	// Ticket is the serving peer's doc ticket
+	// (read capability + addr hint) so a joining
+	// peer imports the namespace from its first
+	// sync round. Peers persist it; it is never
+	// signed keys.
+	Ticket string `json:"ticket,omitempty"`
+	// Peers is the serving peer's doc sync
+	// candidate list (its configured sync peers —
+	// WP-2's dial candidates; WP-4 replaces it
+	// with gossip-discovered candidates).
+	Peers []string `json:"peers,omitempty"`
 }
 
 // Error is returned by the store for HTTP-mapped failures.
@@ -144,6 +172,9 @@ func (s *Store) BuildManifest() (*Manifest, error) {
 		rel, err := filepath.Rel(s.Root, path)
 		if err != nil {
 			return err
+		}
+		if rel == "." {
+			return nil
 		}
 		rel = filepath.ToSlash(rel)
 		if rel == identity.DirName || strings.HasPrefix(rel, identity.DirName+"/") {
@@ -256,6 +287,16 @@ func (s *Store) AtomicWrite(p string, data []byte, wantSHA string) error {
 		return err
 	}
 	tmpName := tmp.Name()
+	// CreateTemp makes 0600 files; state files
+	// carry compose/env content that operator
+	// tooling must be able to read — a pulled
+	// copy must not be stricter than the
+	// origin's file (0644).
+	if err := tmp.Chmod(0o644); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return err
+	}
 	if _, err := tmp.Write(data); err != nil {
 		_ = tmp.Close()
 		_ = os.Remove(tmpName)

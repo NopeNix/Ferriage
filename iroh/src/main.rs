@@ -49,7 +49,9 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixListener;
 
-const ALPN: &[u8] = b"ferriage/1";
+mod doc;
+
+pub const ALPN: &[u8] = b"ferriage/1";
 
 /// Observed-address cache: peer id → the last
 /// EndpointAddr that connected. Populated from every
@@ -95,6 +97,12 @@ async fn remember_incoming(conn: &iroh::endpoint::Connection) {
 }
 
 async fn endpoint_addr_of(_endpoint: &Endpoint, id: iroh::EndpointId) -> Option<EndpointAddr> {
+    let map = addr_cache().lock().await;
+    map.get(&id.to_string()).cloned()
+}
+
+/// Shared cache lookup for doc.rs.
+pub(crate) async fn cached_addr(id: iroh::PublicKey) -> Option<EndpointAddr> {
     let map = addr_cache().lock().await;
     map.get(&id.to_string()).cloned()
 }
@@ -175,6 +183,14 @@ struct Request {
     op: String,
     peer_id: Option<String>,
     request: Option<String>,
+    // Doc ops: an abs state-dir path, and the
+    // peer-id list for doc_start_sync.
+    path: Option<String>,
+    peers: Option<Vec<String>>,
+    // doc_export target (abs temp path).
+    tmp: Option<String>,
+    // doc_import ticket (mesh join).
+    ticket: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -189,14 +205,39 @@ struct Response {
     version: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
+    // Doc-op payloads.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ticket: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    entries: Option<Vec<serde_json::Value>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hash: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    size: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    removed: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    peers: Option<Vec<String>>,
+    // doc_import / doc_namespace payload.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    namespace: Option<String>,
+}
+
+impl Response {
+    fn blank(id: u64) -> Self {
+        Response { id, ok: true, response: None, peer_id: None, version: None, error: None, ticket: None, entries: None, hash: None, size: None, removed: None, peers: None, namespace: None }
+    }
 }
 
 fn ok_resp(id: u64) -> Response {
-    Response { id, ok: true, response: None, peer_id: None, version: None, error: None }
+    Response::blank(id)
 }
 
 fn err_resp(id: u64, e: &str) -> Response {
-    Response { id, ok: false, response: None, peer_id: None, version: None, error: Some(e.to_string()) }
+    let mut r = Response::blank(id);
+    r.ok = false;
+    r.error = Some(e.to_string());
+    r
 }
 
 #[tokio::main]
@@ -216,7 +257,7 @@ async fn main() -> Result<()> {
     };
 
     let secret = load_secret(&identity_path)?;
-    let endpoint = build_endpoint(secret, &relay_urls).await?;
+    let endpoint = build_endpoint(secret.clone(), &relay_urls).await?;
     let peer_id = endpoint.id().to_string();
     tracing::info!(peer_id = %peer_id, socket = %socket_path.display(), "ferriage-iroh ready");
 
@@ -232,10 +273,44 @@ async fn main() -> Result<()> {
         tracing::warn!(%e, "bootstrap addresses not fully loaded");
     }
 
-    // Serve incoming QUIC streams (the accept loop is
-    // self-contained; the Go peer's mux answers through
-    // the peer.sock Unix socket).
-    {
+    // WP-3 (ADR 0035): the doc + blobs substrate.
+    // The shared Doc handle + identity-derived
+    // author are built here (one actor only —
+    // a second Docs::persistent on the same dir
+    // would go stale). Disabled with
+    // FERRIAGE_IROH_DISABLE=1 (pure carrier),
+    // as before: doc ops then fail per-op, never
+    // the carrier.
+    let substrate: Option<Arc<doc::Substrate>> =
+        if std::env::var("FERRIAGE_IROH_DISABLE").as_deref() == Ok("1") {
+            tracing::warn!("FERRIAGE_IROH_DISABLE=1: doc substrate off (carrier only)");
+            None
+        } else {
+            match doc::Substrate::open(&secret, endpoint.clone()).await {
+                Ok(s) => {
+                    tracing::info!(author = %s.author, "doc substrate ready");
+                    Some(Arc::new(s))
+                }
+                Err(e) => {
+                    tracing::warn!(err = format!("{e:#}"), "doc substrate failed; carrier only");
+                    None
+                }
+            }
+        };
+
+    // Serve incoming QUIC streams. When the
+    // Router is up (doc substrate on), it owns
+    // endpoint.accept() and handles ferriage/1
+    // via CarrierHandler (registered in
+    // Substrate::open) — spawning accept_loop
+    // as well would race it. When the substrate
+    // is off (pure carrier), the Router may
+    // still be present (FERRIAGE_IROH_DISABLE
+    // keeps blobs/docs ALPNs) — actually the
+    // Router is only built inside Substrate::open,
+    // so substrate-off means no Router: spawn
+    // the accept loop in that case.
+    if substrate.is_none() {
         let ep = endpoint.clone();
         tokio::spawn(accept_loop(ep));
     }
@@ -258,18 +333,19 @@ async fn main() -> Result<()> {
         let (stream, _) = listener.accept().await?;
         let endpoint = endpoint.clone();
         let sem = sem.clone();
+        let substrate = substrate.clone();
         tokio::spawn(async move {
             let perm = match sem.acquire().await {
                 Ok(p) => p,
                 Err(_) => return,
             };
             let _permit = perm;
-            handle_client(stream, endpoint).await;
+            handle_client(stream, endpoint, substrate).await;
         });
     }
 }
 
-async fn handle_client(stream: tokio::net::UnixStream, endpoint: Endpoint) {
+async fn handle_client(stream: tokio::net::UnixStream, endpoint: Endpoint, substrate: Option<Arc<doc::Substrate>>) {
     let (rd, mut wr) = stream.into_split();
     // BufReader: the line reader must not swallow
     // binary frame bytes that follow a dial-stream
@@ -289,7 +365,8 @@ async fn handle_client(stream: tokio::net::UnixStream, endpoint: Endpoint) {
         let req: Request = match serde_json::from_slice(&line) {
             Ok(r) => r,
             Err(e) => {
-                let resp = Response { id: 0, ok: false, response: None, peer_id: None, version: None, error: Some(format!("bad request: {e}")) };
+                tracing::warn!(err = %e, req = %String::from_utf8_lossy(&line), "bad IPC request");
+                let resp = err_resp(0, &format!("bad request: {e}"));
                 let out = serde_json::to_string(&resp).unwrap_or_else(|_| r#"{"id":0,"ok":false,"error":"encode"}"#.into());
                 if wr.write_all(out.as_bytes()).await.is_err() || wr.write_all(b"\n").await.is_err() {
                     return;
@@ -298,6 +375,7 @@ async fn handle_client(stream: tokio::net::UnixStream, endpoint: Endpoint) {
                 continue;
             }
         };
+        tracing::debug!(op = %req.op, path = ?req.path, "IPC op");
         // dial-stream (WP-2 gap 3): after the head
         // line the connection carries binary frames —
         // one stream per connection, then close. Takes
@@ -320,7 +398,7 @@ async fn handle_client(stream: tokio::net::UnixStream, endpoint: Endpoint) {
             }
             return;
         }
-        let resp: Response = serve_request(req, &endpoint).await;
+        let resp: Response = serve_request(req, &endpoint, substrate.as_deref()).await;
         let out = serde_json::to_string(&resp).unwrap_or_else(|_| r#"{"id":0,"ok":false,"error":"encode"}"#.into());
         if wr.write_all(out.as_bytes()).await.is_err() || wr.write_all(b"\n").await.is_err() {
             return;
@@ -331,7 +409,7 @@ async fn handle_client(stream: tokio::net::UnixStream, endpoint: Endpoint) {
     }
 }
 
-async fn serve_request(req: Request, endpoint: &Endpoint) -> Response {
+async fn serve_request(req: Request, endpoint: &Endpoint, substrate: Option<&doc::Substrate>) -> Response {
     match req.op.as_str() {
         "status" => {
             let mut r = ok_resp(req.id);
@@ -339,6 +417,99 @@ async fn serve_request(req: Request, endpoint: &Endpoint) -> Response {
             r.version = Some(env!("CARGO_PKG_VERSION").to_string());
             r
         }
+        // WP-3 doc ops (ADR 0035). Each is one
+        // IPC round trip; any failure is a
+        // per-op error (Go treats it as a
+        // per-peer failure, ADR 0012).
+        "doc_ticket" => match substrate {
+            None => err_resp(req.id, "doc substrate off (FERRIAGE_IROH_DISABLE=1)"),
+            Some(s) => match s.ticket().await {
+                Ok(t) => { let mut r = ok_resp(req.id); r.ticket = Some(t); r }
+                Err(e) => err_resp(req.id, &format!("{e:#}")),
+            },
+        },
+        "doc_entries" => match substrate {
+            None => err_resp(req.id, "doc substrate off (FERRIAGE_IROH_DISABLE=1)"),
+            Some(s) => match s.entries().await {
+                Ok(v) => { tracing::info!(n = v.len(), "doc_entries ok"); let mut r = ok_resp(req.id); r.entries = Some(v); r }
+                Err(e) => err_resp(req.id, &format!("{e:#}")),
+            },
+        },
+        "doc_set" => {
+            let s = match substrate {
+                None => return err_resp(req.id, "doc substrate off (FERRIAGE_IROH_DISABLE=1)"),
+                Some(s) => s,
+            };
+            let path = match req.path.as_deref().unwrap_or("").trim() {
+                p if !p.is_empty() => p.to_string(),
+                _ => return err_resp(req.id, "missing path"),
+            };
+            match s.set_file(&path).await {
+                Ok((h, sz)) => { tracing::info!(path = %path, hash = %h, size = sz, "doc_set ok"); let mut r = ok_resp(req.id); r.hash = Some(h); r.size = Some(sz); r }
+                Err(e) => err_resp(req.id, &format!("{e:#}")),
+            }
+        }
+        "doc_delete" => {
+            let s = match substrate {
+                None => return err_resp(req.id, "doc substrate off (FERRIAGE_IROH_DISABLE=1)"),
+                Some(s) => s,
+            };
+            let path = match req.path.as_deref().unwrap_or("").trim() {
+                p if !p.is_empty() => p.to_string(),
+                _ => return err_resp(req.id, "missing path"),
+            };
+            match s.delete(&path).await {
+                Ok(n) => { let mut r = ok_resp(req.id); r.removed = Some(n); r }
+                Err(e) => err_resp(req.id, &format!("{e:#}")),
+            }
+        }
+        "doc_export" => {
+            let s = match substrate {
+                None => return err_resp(req.id, "doc substrate off (FERRIAGE_IROH_DISABLE=1)"),
+                Some(s) => s,
+            };
+            let path = match req.path.as_deref().unwrap_or("").trim() {
+                p if !p.is_empty() => p.to_string(),
+                _ => return err_resp(req.id, "missing path"),
+            };
+            let tmp = match req.tmp.as_deref().unwrap_or("").trim() {
+                t if !t.is_empty() => t.to_string(),
+                _ => return err_resp(req.id, "missing tmp"),
+            };
+            match s.export_entry(&path, &tmp).await {
+                Ok(sz) => { let mut r = ok_resp(req.id); r.size = Some(sz); r }
+                Err(e) => err_resp(req.id, &format!("{e:#}")),
+            }
+        }
+        "doc_start_sync" => {
+            let s = match substrate {
+                None => return err_resp(req.id, "doc substrate off (FERRIAGE_IROH_DISABLE=1)"),
+                Some(s) => s,
+            };
+            let peers = req.peers.unwrap_or_default();
+            match s.start_sync(&peers).await {
+                Ok(kept) => { let mut r = ok_resp(req.id); r.peers = Some(kept); r }
+                Err(e) => err_resp(req.id, &format!("{e:#}")),
+            }
+        }
+        "doc_import" => {
+            let s = match substrate {
+                None => return err_resp(req.id, "doc substrate off (FERRIAGE_IROH_DISABLE=1)"),
+                Some(s) => s,
+            };
+            let ticket = match req.ticket.as_deref().unwrap_or("").trim() {
+                t if !t.is_empty() => t.to_string(),
+                _ => return err_resp(req.id, "missing ticket"),
+            };
+            match s.join_ticket(&ticket).await {
+                Ok(ns) => { tracing::info!(namespace = %ns, "doc_import ok"); let mut r = ok_resp(req.id); r.namespace = Some(ns); r }
+                Err(e) => err_resp(req.id, &format!("{e:#}")),
+            }
+        }
+        "doc_namespace" => match substrate {
+            None => err_resp(req.id, "doc substrate off (FERRIAGE_IROH_DISABLE=1)"),
+            Some(s) => { let ns = s.namespace_id().await; let mut r = ok_resp(req.id); r.namespace = Some(ns.to_string()); r }
+        },
         "dial" => {
             let peer_id = match req.peer_id.as_deref().unwrap_or("").trim() {
                 s if !s.is_empty() => s.to_string(),
@@ -524,7 +695,49 @@ async fn dial(endpoint: &Endpoint, id: iroh::EndpointId, req: &[u8]) -> Result<V
     Ok(out)
 }
 
+/// CarrierHandler is the Router handler for the
+/// `ferriage/1` ALPN (WP-3 fix). Without it,
+/// `Router::spawn()` replaces the endpoint's
+/// ALPN list with only the registered protocols
+/// (blobs/docs/gossip) and every carrier dial
+/// fails ALPN negotiation ("peer doesn't support
+/// any known protocol", error 120) — Go could
+/// then never reach a peer over QUIC at all
+/// (no /peer/doc, no mesh join). The handler
+/// does exactly what the old accept_loop did:
+/// pipe each uni stream to the Go mux (peer.sock)
+/// and stream the response back.
+#[derive(Debug)]
+pub struct CarrierHandler;
+
+impl iroh::protocol::ProtocolHandler for CarrierHandler {
+    async fn accept(&self, conn: iroh::endpoint::Connection) -> Result<(), iroh::protocol::AcceptError> {
+        tracing::info!(peer = %conn.remote_id(), "incoming connection accepted");
+        remember_incoming(&conn).await;
+        loop {
+            let mut recv = match conn.accept_uni().await {
+                Ok(s) => s,
+                Err(e) => { tracing::info!(peer = %conn.remote_id(), err = format!("{e}"), "accept_uni failed"); break; }
+            };
+            tracing::info!(peer = %conn.remote_id(), "request stream accepted");
+            let remote = conn.remote_id();
+            let conn2 = conn.clone();
+            tokio::spawn(async move {
+                stream_into_mux(recv, conn2, remote).await;
+            });
+        }
+        Ok(())
+    }
+}
+
 async fn accept_loop(endpoint: Endpoint) {
+    // Retained for the Router-less path (doc
+    // substrate disabled): when no Router owns the
+    // endpoint, this loop accepts carrier
+    // connections directly. When the Router is
+    // up it handles ferriage/1 via CarrierHandler
+    // and this loop is never spawned (the Router
+    // owns endpoint.accept()).
     loop {
         let incoming = match endpoint.accept().await {
             Some(i) => i,
@@ -546,12 +759,6 @@ async fn accept_loop(endpoint: Endpoint) {
                     Err(e) => { tracing::info!(peer = %conn.remote_id(), err = format!("{e}"), "accept_uni failed"); break; }
                 };
                 tracing::info!(peer = %conn.remote_id(), "request stream accepted");
-                // Stream the request to the Go mux
-                // and the response back, byte by byte —
-                // never buffered whole (WP-2 gap 3).
-                // The buffered dial op sees the same
-                // bytes and the same result; its
-                // buffering lives at the IPC layer.
                 let remote = conn.remote_id();
                 let conn2 = conn.clone();
                 tokio::spawn(async move {
@@ -714,7 +921,37 @@ fn load_secret(identity_path: &str) -> Result<SecretKey> {
     if identity_path.is_empty() {
         return Ok(SecretKey::generate());
     }
-    let data = std::fs::read_to_string(identity_path).context("read identity file")?;
+    // Boot race (WP-3): entrypoint.sh starts the
+    // sidecar BEFORE the peer creates identity.json
+    // on first boot. Hard-failing here used to kill
+    // the sidecar before it ever bound its socket,
+    // and the peer silently degraded to offline
+    // rows ("sidecar unreachable") while looking
+    // healthy. Wait briefly for the peer to write
+    // the file; fall back to an ephemeral key only
+    // if it never appears.
+    let data = {
+        let mut last_err: Option<anyhow::Error> = None;
+        let mut got: Option<String> = None;
+        for _ in 0..30 {
+            match std::fs::read_to_string(identity_path) {
+                Ok(d) => { got = Some(d); break; }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                    continue;
+                }
+                Err(e) => { last_err = Some(e.into()); break; }
+            }
+        }
+        match (got, last_err) {
+            (Some(d), _) => d,
+            (None, Some(e)) => return Err(e.context("read identity file")),
+            _ => {
+                tracing::warn!(path = identity_path, "identity never appeared; ephemeral keypair");
+                return Ok(SecretKey::generate());
+            }
+        }
+    };
     let v: serde_json::Value = serde_json::from_str(&data).context("parse identity.json")?;
     let priv_b64 = v.get("private_key").and_then(|x| x.as_str()).context("identity.json missing private_key")?;
     let bytes = base64::engine::general_purpose::STANDARD.decode(priv_b64).context("decode private_key")?;
@@ -738,7 +975,16 @@ async fn build_endpoint(secret: SecretKey, relay_urls: &str) -> Result<Endpoint>
     // direct-connect-only shape — proved to connect loopback
     // where N0/N0DisableRelay stall in the test container.
     let _relay_mode_pre = std::env::var("IROH_RELAY_MODE").unwrap_or_default();
-    let builder = iroh::Endpoint::builder(presets::Minimal).secret_key(secret).alpns(vec![ALPN.to_vec()]);
+    // All four ALPNs the endpoint speaks: the
+    // carrier (ferriage/1), blobs, docs, gossip.
+    // The Router registers the last three; the
+    // carrier accept loop handles the first.
+    let builder = iroh::Endpoint::builder(presets::Minimal).secret_key(secret).alpns(vec![
+        ALPN.to_vec(),
+        iroh_blobs::ALPN.to_vec(),
+        iroh_docs::ALPN.to_vec(),
+        iroh_gossip::ALPN.to_vec(),
+    ]);
     let relay_mode = std::env::var("IROH_RELAY_MODE").unwrap_or_default();
     let builder = if relay_mode.eq_ignore_ascii_case("disabled") {
         builder.relay_mode(RelayMode::Disabled)

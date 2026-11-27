@@ -39,7 +39,8 @@
 //	POST /update/{name}/run          snapshot + deploy now
 //	POST /mcp                        MCP Streamable HTTP (ADR 0010)
 //	GET/DELETE /mcp                  MCP surface description / stateless close
-//	GET  /sync/manifest, /sync/blob  state-sync wire (ADR 0001)
+//	(retired) /sync/manifest, /sync/blob — WP-3/ADR 0035: the
+//	  iroh-doc head is the sync wire; no HTTP surface
 //	GET  /backup                     restic repo status + history (ADR 0011)
 //	POST /backup/run                 backup now (one stack or node)
 //	POST /backup/restore             restore + health-gated deploy
@@ -1001,49 +1002,6 @@ const Document = `{
           },
           "404": { "$ref": "#/components/responses/NotFound" },
           "409": { "$ref": "#/components/responses/Conflict" }
-        }
-      }
-    },
-    "/sync/manifest": {
-      "get": {
-        "operationId": "getSyncManifest",
-        "summary": "State-sync manifest (ADR 0001 wire)",
-        "responses": {
-          "200": {
-            "description": "Manifest of the stacks directory",
-            "content": {
-              "application/json": {
-                "schema": { "$ref": "#/components/schemas/SyncManifest" }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/sync/blob": {
-      "get": {
-        "operationId": "getSyncBlob",
-        "summary": "One file from the state-sync tree (ADR 0001 wire)",
-        "parameters": [
-          {
-            "name": "path",
-            "in": "query",
-            "required": true,
-            "schema": { "type": "string" }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "File bytes",
-            "content": {
-              "application/octet-stream": {
-                "schema": { "type": "string", "format": "binary" }
-              }
-            }
-          },
-          "400": { "$ref": "#/components/responses/BadRequest" },
-          "404": { "$ref": "#/components/responses/NotFound" },
-          "413": { "$ref": "#/components/responses/TooLarge" }
         }
       }
     },
