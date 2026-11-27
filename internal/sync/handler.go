@@ -40,7 +40,9 @@ func NewHandler(store *Store, peerID string) http.Handler {
 
 // NewHandlerWithPeers is NewHandler with the live sync-peer
 // list getter for the /peer topology field (ADR 0017).
-// cmd/peer passes the peerconfig provider's Get.
+// cmd/peer passes the effective-dial-set getter (WP-4,
+// ADR 0036): /peer reports the dial set, not the pinning
+// config — MeshMap draws gossip edges unchanged.
 func NewHandlerWithPeers(store *Store, peerID string, getPeers func() []string) http.Handler {
 	h := &Handler{Store: store, PeerID: peerID, SyncPeersGetter: getPeers}
 	mux := http.NewServeMux()

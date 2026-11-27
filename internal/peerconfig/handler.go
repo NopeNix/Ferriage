@@ -31,9 +31,12 @@ type Handler struct {
 
 func (h *Handler) get(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
+	c := h.Provider.GetConfig()
 	_ = json.NewEncoder(w).Encode(api.PeerConfig{
-		SyncPeers: h.Provider.Get(),
-		Source:    h.Provider.Source(),
+		SyncPeers:     c.SyncPeers,
+		ExcludePeers:  c.ExcludePeers,
+		MaxNeighbours: c.MaxNeighbours,
+		Source:        h.Provider.Source(),
 	})
 }
 
@@ -45,7 +48,23 @@ func (h *Handler) put(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "bad request body")
 		return
 	}
-	installed, err := h.Provider.Set(body.SyncPeers)
+	// Omitted pinning fields keep the live values
+	// (WP-4): a legacy {"sync_peers":[...]} PUT
+	// must never wipe exclude/max.
+	cur := h.Provider.GetConfig()
+	excl := body.ExcludePeers
+	if excl == nil {
+		excl = cur.ExcludePeers
+	}
+	maxN := cur.MaxNeighbours
+	if body.MaxNeighbours != nil {
+		maxN = *body.MaxNeighbours
+	}
+	installed, err := h.Provider.SetConfig(PeerConfigUpdate{
+		SyncPeers:     body.SyncPeers,
+		ExcludePeers:  excl,
+		MaxNeighbours: maxN,
+	})
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
@@ -55,8 +74,10 @@ func (h *Handler) put(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(api.PeerConfig{
-		SyncPeers: installed,
-		Source:    h.Provider.Source(),
+		SyncPeers:     installed.SyncPeers,
+		ExcludePeers:  installed.ExcludePeers,
+		MaxNeighbours: installed.MaxNeighbours,
+		Source:        h.Provider.Source(),
 	})
 }
 

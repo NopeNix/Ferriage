@@ -588,7 +588,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 // (ADR 0011): list, run, restore, forget. Backup never asks
 // for the repo password — it is env/file-only on the peer.
 // runPeerConfig is the CLI twin of GET|PUT /peer/config
-// (ADR 0016): read or replace this peer's sync-peer list.
+// (ADR 0016/WP-4 ADR 0036): read or replace this peer's
+// sync-peer list, plus the pinning fields.
 func runPeerConfig(c *client, opts options, argv []string, stdout io.Writer) error {
 	switch argv[0] {
 	case "get":
@@ -609,11 +610,42 @@ func runPeerConfig(c *client, opts options, argv []string, stdout io.Writer) err
 		for _, u := range resp.SyncPeers {
 			_, _ = fmt.Fprintf(stdout, "  %s\n", u)
 		}
+		if len(resp.ExcludePeers) > 0 {
+			_, _ = fmt.Fprintln(stdout, "exclude:")
+			for _, u := range resp.ExcludePeers {
+				_, _ = fmt.Fprintf(stdout, "  %s\n", u)
+			}
+		}
+		_, _ = fmt.Fprintf(stdout, "max_neighbours: %d\n", resp.MaxNeighbours)
 		return nil
 	case "set":
+		// Positional args = sync peers. Flags:
+		//   --exclude <url-or-peer-id>... (repeatable)
+		//   --max-neighbours <n>
 		var resp api.PeerConfig
-		peers := append([]string{}, argv[1:]...)
-		if err := c.doPUT("/peer/config", jsonBytes(api.PeerConfigSet{SyncPeers: peers}), &resp); err != nil {
+		body := api.PeerConfigSet{SyncPeers: []string{}}
+		for i := 1; i < len(argv); i++ {
+			switch argv[i] {
+			case "--exclude":
+				for i++; i < len(argv) && argv[i] != "--exclude" && argv[i] != "--max-neighbours"; i++ {
+					body.ExcludePeers = append(body.ExcludePeers, argv[i])
+				}
+				i--
+			case "--max-neighbours":
+				if i+1 >= len(argv) {
+					return usageErr("--max-neighbours needs a value")
+				}
+				i++
+				n, err := strconv.Atoi(argv[i])
+				if err != nil || n <= 0 {
+					return usageErr("--max-neighbours must be a positive integer")
+				}
+				body.MaxNeighbours = &n
+			default:
+				body.SyncPeers = append(body.SyncPeers, argv[i])
+			}
+		}
+		if err := c.doPUT("/peer/config", jsonBytes(body), &resp); err != nil {
 			return err
 		}
 		if opts.json {
@@ -623,6 +655,13 @@ func runPeerConfig(c *client, opts options, argv []string, stdout io.Writer) err
 		for _, u := range resp.SyncPeers {
 			_, _ = fmt.Fprintf(stdout, "  %s\n", u)
 		}
+		if len(resp.ExcludePeers) > 0 {
+			_, _ = fmt.Fprintln(stdout, "exclude:")
+			for _, u := range resp.ExcludePeers {
+				_, _ = fmt.Fprintf(stdout, "  %s\n", u)
+			}
+		}
+		_, _ = fmt.Fprintf(stdout, "max_neighbours: %d\n", resp.MaxNeighbours)
 		return nil
 	default:
 		return usageErr("peer config: unknown subcommand %q (get | set)", argv[0])

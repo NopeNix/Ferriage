@@ -423,10 +423,12 @@ var tools = []tool{
 	},
 	{
 		Name:        "set_peer_config",
-		Description: "Replace this peer's sync-peer list (persisted to .ferriage/peer.json, takes effect on the next sync tick without a restart). Empty list makes this peer a single-peer mesh.",
+		Description: "Replace this peer's sync-peer list (persisted to .ferriage/peer.json, takes effect on the next sync tick without a restart). Empty list makes this peer a single-peer mesh. Optional exclude_peers (pin-out: never dial, even when gossip finds it) and max_neighbours (fanout cap, 1-64) — omit either to keep the live value.",
 		ReadOnly:    false,
 		Properties: map[string]any{
-			"sync_peers": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Peer URLs (http://host:port)"},
+			"sync_peers":     map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Peer URLs (http://host:port) or bare 64-hex peer ids (pin-in: always dialed)"},
+			"exclude_peers":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Peer URLs or peer ids to never dial (pin-out; optional)"},
+			"max_neighbours": map[string]any{"type": "integer", "description": "Max dialed neighbours (1-64; optional)"},
 		},
 		Required: []string{"sync_peers"},
 		build: func(args map[string]any) (string, string, []byte, error) {
@@ -447,6 +449,26 @@ var tools = []tool{
 				body["sync_peers"] = peers
 			} else {
 				body["sync_peers"] = []string{}
+			}
+			if raw, ok := args["exclude_peers"]; ok {
+				arr, ok := raw.([]any)
+				if !ok {
+					return "", "", nil, fmt.Errorf("set_peer_config: exclude_peers must be an array of strings")
+				}
+				excl := make([]string, 0, len(arr))
+				for _, v := range arr {
+					str, _ := v.(string)
+					if str == "" {
+						return "", "", nil, fmt.Errorf("set_peer_config: exclude_peers entries must be non-empty strings")
+					}
+					excl = append(excl, str)
+				}
+				body["exclude_peers"] = excl
+			}
+			if v, err := numberArg(args, "max_neighbours", 0); err != nil {
+				return "", "", nil, err
+			} else if v > 0 {
+				body["max_neighbours"] = v
 			}
 			return "PUT", "/peer/config", jsonBody(body), nil
 		},

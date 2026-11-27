@@ -684,13 +684,20 @@ type PeerMeshStacksResponse struct {
 // .ferriage/peer.json exists, "env" while FERRIAGE_PEER
 // seeds it).
 type PeerConfig struct {
-	SyncPeers []string `json:"sync_peers"`
-	Source    string   `json:"source"`
+	SyncPeers     []string `json:"sync_peers"`
+	ExcludePeers  []string `json:"exclude_peers"`
+	MaxNeighbours int      `json:"max_neighbours"`
+	Source        string   `json:"source"`
 }
 
 // PeerConfigSet is the body of PUT /peer/config.
+// ExcludePeers/MaxNeighbours are optional: omitted
+// fields keep the live values (so a legacy
+// {"sync_peers":[...]} PUT never wipes pinning).
 type PeerConfigSet struct {
-	SyncPeers []string `json:"sync_peers"`
+	SyncPeers     []string `json:"sync_peers"`
+	ExcludePeers  []string `json:"exclude_peers,omitempty"`
+	MaxNeighbours *int     `json:"max_neighbours,omitempty"`
 }
 
 // RemoveRequest is the body of POST /hosts/remove

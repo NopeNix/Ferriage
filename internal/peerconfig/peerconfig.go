@@ -12,10 +12,19 @@
 // {"sync_peers": []}, which is how the operator clears an
 // env-seeded list without editing compose.
 //
-// The live list is held behind an atomic swap; the sync
+// WP-4 (ADR 0036) adds pinning: `exclude_peers` (pin-out)
+// and `max_neighbours` (fanout cap). The dial set is no
+// longer the configured list — it is the *effective* set
+// (see Effective()): (pin-in ∪ gossip) − pin-out, capped.
+// GET /peer/config still reports the *configured* lists;
+// /peer, doc_start_sync, meshread, migrate, and the sync
+// pull list all dial the effective set.
+//
+// The live config is held behind an atomic swap; the sync
 // loop and the mesh aggregator read it per tick / per
-// request through Get, never a frozen capture, so a PUT
-// takes effect on the next sync tick with no restart.
+// request through Get/Effective, never a frozen capture,
+// so a PUT takes effect on the next sync tick with no
+// restart.
 package peerconfig
 
 import (
@@ -43,17 +52,34 @@ const (
 )
 
 // file is the on-disk shape of .ferriage/peer.json.
-// Kept minimal in v0.1.0 (ADR 0016); peer naming and
-// per-peer defaults extend this file later.
+// ADR 0016 carried sync_peers; WP-4 (ADR 0036) adds
+// exclude_peers (pin-out) and max_neighbours (fanout
+// cap). Old files without the new fields parse as
+// empty/zero — zero means the default cap, so no
+// migration is needed.
 type file struct {
-	SyncPeers []string `json:"sync_peers"`
+	SyncPeers     []string `json:"sync_peers"`
+	ExcludePeers  []string `json:"exclude_peers,omitempty"`
+	MaxNeighbours int      `json:"max_neighbours,omitempty"`
+	// Version pins this file's shape for future
+	// migrations; absent = 1.
+	Version int `json:"version,omitempty"`
 }
 
-// Provider is the peer's live sync-peer list.
+// config is the live in-memory shape (atomic-swapped).
+type config struct {
+	syncPeers     []string
+	excludePeers  []string
+	maxNeighbours int
+}
+
+// Provider is the peer's live sync-peer config
+// (ADR 0016/WP-4 ADR 0036): pin-in list, pin-out
+// list, and fanout cap behind one atomic swap.
 type Provider struct {
 	path   string
 	source string
-	cur    atomic.Pointer[[]string]
+	cur    atomic.Pointer[config]
 	// selfURL and selfID are this peer's own URL and
 	// peer_id (for PUT validation and the self-drop
 	// guard). selfID is "" when unknown — the URL
@@ -79,8 +105,8 @@ func New(stateDir string, envPeers []string, selfURL string, selfID ...string) (
 	if err != nil {
 		if os.IsNotExist(err) {
 			p.source = SourceEnv
-			l := p.dropSelf(clone(envPeers))
-			p.cur.Store(&l)
+			l := &config{syncPeers: p.dropSelf(clone(envPeers)), excludePeers: []string{}, maxNeighbours: MaxPeers}
+			p.cur.Store(l)
 			return p, nil
 		}
 		return nil, fmt.Errorf("peerconfig: read: %w", err)
@@ -92,9 +118,20 @@ func New(stateDir string, envPeers []string, selfURL string, selfID ...string) (
 	if f.SyncPeers == nil {
 		f.SyncPeers = []string{}
 	}
+	if f.ExcludePeers == nil {
+		f.ExcludePeers = []string{}
+	}
+	maxN := f.MaxNeighbours
+	if maxN <= 0 || maxN > MaxPeers {
+		maxN = MaxPeers
+	}
 	p.source = SourceFile
-	l := p.dropSelf(clone(f.SyncPeers))
-	p.cur.Store(&l)
+	l := &config{
+		syncPeers:     p.dropSelf(clone(f.SyncPeers)),
+		excludePeers:  p.dropSelf(clone(f.ExcludePeers)),
+		maxNeighbours: maxN,
+	}
+	p.cur.Store(l)
 	return p, nil
 }
 
@@ -123,47 +160,167 @@ func (p *Provider) isSelf(u string) bool {
 	return false
 }
 
-// Get returns a clone of the live sync-peer list.
+// Get returns a clone of the live pin-in list.
 // Never nil: an unconfigured peer answers [].
 func (p *Provider) Get() []string {
-	if v := p.cur.Load(); v != nil && *v != nil {
-		return clone(*v)
+	if v := p.cur.Load(); v != nil && v.syncPeers != nil {
+		return clone(v.syncPeers)
 	}
 	return []string{}
+}
+
+// Exclude returns a clone of the live pin-out list
+// (WP-4): peers gossip may find but this peer must
+// never dial.
+func (p *Provider) Exclude() []string {
+	if v := p.cur.Load(); v != nil && v.excludePeers != nil {
+		return clone(v.excludePeers)
+	}
+	return []string{}
+}
+
+// MaxNeighbours returns the live fanout cap (WP-4).
+func (p *Provider) MaxNeighbours() int {
+	if v := p.cur.Load(); v != nil && v.maxNeighbours > 0 {
+		return v.maxNeighbours
+	}
+	return MaxPeers
 }
 
 // Source reports which config is live: "file" once
 // peer.json exists, "env" while FERRIAGE_PEER seeds it.
 func (p *Provider) Source() string { return p.source }
 
+// Config is the full live config snapshot (WP-4):
+// what GET /peer/config reports.
+type Config struct {
+	SyncPeers     []string
+	ExcludePeers  []string
+	MaxNeighbours int
+}
+
+// GetConfig returns the full live config snapshot.
+func (p *Provider) GetConfig() Config {
+	if v := p.cur.Load(); v != nil {
+		return Config{
+			SyncPeers:     clone(v.syncPeers),
+			ExcludePeers:  clone(v.excludePeers),
+			MaxNeighbours: p.MaxNeighbours(),
+		}
+	}
+	return Config{SyncPeers: []string{}, ExcludePeers: []string{}, MaxNeighbours: MaxPeers}
+}
+
+// Effective computes the dial set (WP-4, ADR 0036):
+// (pin-in ∪ gossip) − pin-out, capped at the
+// fanout limit. Gossip is the sidecar's
+// announcement-only presence (bare peer_ids); pin-in
+// entries may be URLs or peer_ids. Excluded entries
+// never dial, even when gossip finds them. Self is
+// always dropped. Order is deterministic (pin-in
+// first, then gossip sorted) so the set is
+// comparable over time.
+func (p *Provider) Effective(gossip []string) []string {
+	c := p.GetConfig()
+	excluded := map[string]bool{}
+	for _, e := range c.ExcludePeers {
+		excluded[e] = true
+	}
+	var out []string
+	seen := map[string]bool{}
+	add := func(s string) {
+		s = normalize(s)
+		if s == "" || seen[s] || excluded[s] || p.isSelf(s) {
+			return
+		}
+		seen[s] = true
+		out = append(out, s)
+	}
+	for _, s := range c.SyncPeers {
+		add(s)
+	}
+	gs := append([]string{}, gossip...)
+	// Gossip ids are bare peer_ids; sort for a
+	// stable order across ticks.
+	for i := 1; i < len(gs); i++ {
+		for j := i; j > 0 && gs[j] < gs[j-1]; j-- {
+			gs[j], gs[j-1] = gs[j-1], gs[j]
+		}
+	}
+	for _, s := range gs {
+		add(s)
+	}
+	if c.MaxNeighbours > 0 && len(out) > c.MaxNeighbours {
+		out = out[:c.MaxNeighbours]
+	}
+	if out == nil {
+		out = []string{}
+	}
+	return out
+}
+
 // Set validates, persists, and atomically installs a new
 // sync-peer list. Any validation or save failure leaves
 // the live list untouched. Returns the installed list.
+// Kept for the onboard/remove paths that only ever
+// touch pin-in; the pinning fields are preserved.
 func (p *Provider) Set(peers []string) ([]string, error) {
-	norm, err := Validate(peers, p.selfURL, p.selfID)
-	if err != nil {
+	c := p.GetConfig()
+	if _, err := p.SetConfig(PeerConfigUpdate{
+		SyncPeers:     peers,
+		ExcludePeers:  c.ExcludePeers,
+		MaxNeighbours: c.MaxNeighbours,
+	}); err != nil {
 		return nil, err
 	}
-	f := file{SyncPeers: norm}
+	return p.Get(), nil
+}
+
+// PeerConfigUpdate is the validated full-config write
+// (exported: the /peer/config handler builds it from
+// the PUT body).
+type PeerConfigUpdate struct {
+	SyncPeers     []string
+	ExcludePeers  []string
+	MaxNeighbours int
+}
+
+// SetConfig validates, persists, and atomically installs
+// the full config (pin-in, pin-out, cap). Any validation
+// or save failure leaves the live config untouched.
+// Returns the installed config.
+func (p *Provider) SetConfig(u PeerConfigUpdate) (Config, error) {
+	normSync, err := Validate(u.SyncPeers, p.selfURL, p.selfID)
+	if err != nil {
+		return Config{}, err
+	}
+	normExcl, err := Validate(u.ExcludePeers, p.selfURL, p.selfID)
+	if err != nil {
+		return Config{}, fmt.Errorf("exclude_peers: %w", err)
+	}
+	maxN := u.MaxNeighbours
+	if maxN < 1 || maxN > MaxPeers {
+		return Config{}, fmt.Errorf("max_neighbours must be 1..%d (got %d)", MaxPeers, maxN)
+	}
+	f := file{SyncPeers: normSync, ExcludePeers: normExcl, MaxNeighbours: maxN, Version: 2}
 	data, err := json.MarshalIndent(f, "", "  ")
 	if err != nil {
-		return nil, err
+		return Config{}, err
 	}
 	if err := os.MkdirAll(filepath.Dir(p.path), 0o755); err != nil {
-		return nil, err
+		return Config{}, err
 	}
 	tmp := p.path + ".tmp"
 	if err := os.WriteFile(tmp, append(data, '\n'), 0o644); err != nil {
-		return nil, err
+		return Config{}, err
 	}
 	if err := os.Rename(tmp, p.path); err != nil {
 		_ = os.Remove(tmp)
-		return nil, err
+		return Config{}, err
 	}
 	p.source = SourceFile
-	l := clone(norm)
-	p.cur.Store(&l)
-	return p.Get(), nil
+	p.cur.Store(&config{syncPeers: clone(normSync), excludePeers: clone(normExcl), maxNeighbours: maxN})
+	return p.GetConfig(), nil
 }
 
 // Remove drops one URL from the live list (the

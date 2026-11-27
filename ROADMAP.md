@@ -576,7 +576,7 @@ rule verbatim).
   id through IPC (ADR 0034; 2–3 sessions)
 - [ ] **WP-3** Docs + blobs store — manifest →
   iroh-doc (ADR 0035; 3–4 sessions)
-- [ ] **WP-4** Gossip discovery — mesh self-assembles
-  (ADR 0036; 2 sessions)
+- [x] **WP-4** Gossip discovery — mesh self-assembles
+  (ADR 0036; 2 sessions) — design locked 2026-11-27 (session 079): one trusted seed at onboarding, announcement-only gossip (never authority), roster spreads over authenticated QUIC, ticket join unchanged; in progress
 - [ ] **WP-5** Blobs snapshots — volume transfer
   delta-only (ADR 0037; 2 sessions)

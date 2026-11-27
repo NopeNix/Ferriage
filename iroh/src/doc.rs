@@ -90,6 +90,7 @@ pub struct Substrate {
     pub blobs: iroh_blobs::api::Store,
     pub endpoint: Endpoint,
     pub api: iroh_docs::api::DocsApi,
+    pub gossip: iroh_gossip::net::Gossip,
     /// The Router handle MUST live as long as the
     /// endpoint: `Router::spawn()` docs warn
     /// "Router aborts when dropped" — dropping it
@@ -235,7 +236,7 @@ impl Substrate {
         let router = iroh::protocol::Router::builder(endpoint.clone())
             .accept(iroh_blobs::ALPN, iroh_blobs::BlobsProtocol::new(&blobs, None))
             .accept(iroh_docs::ALPN, docs)
-            .accept(iroh_gossip::ALPN, gossip)
+            .accept(iroh_gossip::ALPN, gossip.clone())
             .accept(crate::ALPN, crate::CarrierHandler)
             .spawn();
 
@@ -245,6 +246,7 @@ impl Substrate {
             blobs: (*blobs).clone(),
             endpoint,
             api,
+            gossip,
             _router: router,
         })
     }

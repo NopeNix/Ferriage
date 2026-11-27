@@ -117,6 +117,11 @@ type response struct {
 	Removed   *int              `json:"removed,omitempty"`
 	Peers     []string          `json:"peers,omitempty"`
 	Namespace string            `json:"namespace,omitempty"`
+	// GossipPeers / GossipSeed ride the gossip_peers
+	// IPC reply (WP-4, ADR 0036): announcement-only
+	// presence + the trusted anchor set.
+	GossipPeers []string `json:"gossip_peers,omitempty"`
+	GossipSeed  []string `json:"gossip_seed,omitempty"`
 }
 
 // Client is the Go side of the sidecar IPC. One client
@@ -299,6 +304,29 @@ func (c *Client) DocNamespace(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("carrier: doc_namespace: %s", resp.Error)
 	}
 	return resp.Namespace, nil
+}
+
+// GossipPeers returns the sidecar's announcement-only
+// presence snapshot (WP-4, ADR 0036): peers is the
+// TTL-filtered namespace-room presence, seed is the
+// trusted anchor set (FERRIAGE_IROH_ADDR ids). Either
+// may be empty; a sidecar without gossip answers an
+// error and the caller falls back to pin-in only.
+func (c *Client) GossipPeers(ctx context.Context) (peers []string, seed []string, err error) {
+	resp, err := c.call(ctx, request{Op: "gossip_peers"})
+	if err != nil {
+		return nil, nil, err
+	}
+	if !resp.OK {
+		return nil, nil, fmt.Errorf("carrier: gossip_peers: %s", resp.Error)
+	}
+	if resp.GossipPeers == nil {
+		resp.GossipPeers = []string{}
+	}
+	if resp.GossipSeed == nil {
+		resp.GossipSeed = []string{}
+	}
+	return resp.GossipPeers, resp.GossipSeed, nil
 }
 
 // RoundTrip carries one full HTTP/1.1 request to

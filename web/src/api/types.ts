@@ -430,11 +430,15 @@ export interface OnboardRequest {
 
 export interface PeerConfig {
   sync_peers: string[];
+  exclude_peers: string[];
+  max_neighbours: number;
   source: string;
 }
 
 export interface PeerConfigSet {
   sync_peers: string[];
+  exclude_peers?: string[];
+  max_neighbours?: number;
 }
 
 export interface PeerLoadStatus {

@@ -155,13 +155,13 @@ export const api = {
   // Mutable peer config (ADR 0016): live sync-peer list,
   // file-backed; PUT is validated then swapped live.
   peerConfig: () => request<PeerConfig>("GET", "/peer/config"),
-  setPeerConfig: async (syncPeers: string[]): Promise<PeerConfig> => {
+  setPeerConfig: async (syncPeers: string[], extra?: { exclude_peers?: string[]; max_neighbours?: number }): Promise<PeerConfig> => {
     const session = await getSession();
     if (!session) throw new Error(`/peer/config: 401 Unauthorized`);
     const res = await fetch(`/api/peer/config`, {
       method: "PUT",
       headers: { "x-csrf-token": session.csrf, "content-type": "application/json" },
-      body: JSON.stringify({ sync_peers: syncPeers }),
+      body: JSON.stringify({ sync_peers: syncPeers, ...extra }),
     });
     if (!res.ok) {
       const body = (await res.json().catch(() => null)) as ApiError | null;

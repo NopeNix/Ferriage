@@ -11,7 +11,7 @@ vi.mock("../api/client", () => ({
   api: {
     peerMesh: () => peerMeshMock(),
     peerConfig: () => peerConfigMock(),
-    setPeerConfig: (peers: string[]) => setPeerConfigMock(peers),
+    setPeerConfig: (peers: string[], extra?: unknown) => setPeerConfigMock(peers, extra),
     removeHost: (req: unknown) => removeHostMock(req),
     peerStatsRange: (...args: unknown[]) => peerStatsRangeMock(...args),
     onboardHost: () => Promise.resolve({ steps: [] }),
@@ -210,16 +210,34 @@ describe("PeerList", () => {
 
   it("saves mesh config (one URL per line) via PUT /peer/config", async () => {
     peerMeshMock.mockResolvedValue(SINGLE);
-    peerConfigMock.mockResolvedValue({ sync_peers: ["http://a:8080"], source: "env" });
-    setPeerConfigMock.mockResolvedValue({ sync_peers: ["http://a:8080", "http://b:8080"], source: "file" });
+    peerConfigMock.mockResolvedValue({ sync_peers: ["http://a:8080"], exclude_peers: [], max_neighbours: 64, source: "env" });
+    setPeerConfigMock.mockResolvedValue({ sync_peers: ["http://a:8080", "http://b:8080"], exclude_peers: [], max_neighbours: 64, source: "file" });
     render(<PeerList />);
     await waitFor(() => expect(screen.getByTestId("peer-list")).toBeInTheDocument());
     fireEvent.click(screen.getByTestId("peer-actions-toggle"));
     await waitFor(() => expect(screen.getByTestId("config-peers")).toHaveValue("http://a:8080"));
     fireEvent.change(screen.getByTestId("config-peers"), { target: { value: "http://a:8080\nhttp://b:8080" } });
     fireEvent.click(screen.getByTestId("config-save"));
-    await waitFor(() => expect(setPeerConfigMock).toHaveBeenCalledWith(["http://a:8080", "http://b:8080"]));
+    await waitFor(() => expect(setPeerConfigMock).toHaveBeenCalledWith(["http://a:8080", "http://b:8080"], { exclude_peers: [], max_neighbours: 64 }));
     await waitFor(() => expect(screen.getByTestId("config-saved")).toBeInTheDocument());
+  });
+
+  it("saves pinning fields (exclude + max neighbours) via PUT /peer/config", async () => {
+    peerMeshMock.mockResolvedValue(SINGLE);
+    peerConfigMock.mockResolvedValue({ sync_peers: [], exclude_peers: ["http://x:8080"], max_neighbours: 8, source: "file" });
+    setPeerConfigMock.mockResolvedValue({ sync_peers: [], exclude_peers: ["http://x:8080", "http://y:8080"], max_neighbours: 4, source: "file" });
+    render(<PeerList />);
+    await waitFor(() => expect(screen.getByTestId("peer-list")).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId("peer-actions-toggle"));
+    await waitFor(() => expect(screen.getByTestId("config-exclude")).toHaveValue("http://x:8080"));
+    expect(screen.getByTestId("config-max-neighbours")).toHaveValue(8);
+    fireEvent.change(screen.getByTestId("config-exclude"), { target: { value: "http://x:8080\nhttp://y:8080" } });
+    fireEvent.change(screen.getByTestId("config-max-neighbours"), { target: { value: "4" } });
+    fireEvent.click(screen.getByTestId("config-save"));
+    await waitFor(() => expect(setPeerConfigMock).toHaveBeenCalledWith([], { exclude_peers: ["http://x:8080", "http://y:8080"], max_neighbours: 4 }));
+    await waitFor(() => expect(screen.getByTestId("config-saved")).toBeInTheDocument());
+    expect(screen.getByTestId("config-exclude")).toHaveValue("http://x:8080\nhttp://y:8080");
+    expect(screen.getByTestId("config-max-neighbours")).toHaveValue(4);
   });
 
   it("surfaces a config save error honestly", async () => {

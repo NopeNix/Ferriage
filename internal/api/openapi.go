@@ -1848,9 +1848,11 @@ const Document = `{
       },
       "PeerConfig": {
         "type": "object",
-        "required": ["sync_peers", "source"],
+        "required": ["sync_peers", "exclude_peers", "max_neighbours", "source"],
         "properties": {
           "sync_peers": { "type": "array", "items": { "type": "string" } },
+          "exclude_peers": { "type": "array", "items": { "type": "string" } },
+          "max_neighbours": { "type": "integer" },
           "source": { "type": "string" }
         }
       },
@@ -1858,7 +1860,9 @@ const Document = `{
         "type": "object",
         "required": ["sync_peers"],
         "properties": {
-          "sync_peers": { "type": "array", "items": { "type": "string" } }
+          "sync_peers": { "type": "array", "items": { "type": "string" } },
+          "exclude_peers": { "type": "array", "items": { "type": "string" } },
+          "max_neighbours": { "type": "integer" }
         }
       },
       "RemoveRequest": {

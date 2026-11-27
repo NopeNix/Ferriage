@@ -50,8 +50,25 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixListener;
 
 mod doc;
+mod gossip;
 
 pub const ALPN: &[u8] = b"ferriage/1";
+
+/// Process-lifetime gossip room waker (WP-4,
+/// ADR 0036): set once in `main` after the
+/// substrate opens; the `doc_import` arm re-joins
+/// the room through it after a namespace swap.
+/// A `OnceLock` because the waker is just handles
+/// (Gossip + Presence clones) — there is exactly
+/// one room lifecycle per process.
+static GOSSIP_WAKER: std::sync::OnceLock<&'static gossip::GossipWaker> =
+    std::sync::OnceLock::new();
+
+/// The live presence table (WP-4): same shape as
+/// the address cache — one process-wide table the
+/// `gossip_peers` IPC op reads. Set once in `main`.
+static GOSSIP_PRESENCE: std::sync::OnceLock<gossip::Presence> =
+    std::sync::OnceLock::new();
 
 /// Observed-address cache: peer id → the last
 /// EndpointAddr that connected. Populated from every
@@ -61,7 +78,7 @@ pub const ALPN: &[u8] = b"ferriage/1";
 /// for mesh sizes).
 static ADDR_CACHE: std::sync::OnceLock<tokio::sync::Mutex<std::collections::HashMap<String, EndpointAddr>>> = std::sync::OnceLock::new();
 
-fn addr_cache() -> &'static tokio::sync::Mutex<std::collections::HashMap<String, EndpointAddr>> {
+pub(crate) fn addr_cache() -> &'static tokio::sync::Mutex<std::collections::HashMap<String, EndpointAddr>> {
     ADDR_CACHE.get_or_init(|| tokio::sync::Mutex::new(std::collections::HashMap::new()))
 }
 
@@ -221,11 +238,19 @@ struct Response {
     // doc_import / doc_namespace payload.
     #[serde(skip_serializing_if = "Option::is_none")]
     namespace: Option<String>,
+    // gossip_peers payload: the announcement-only
+    // presence snapshot (ADR 0036). `gossip_peers` is
+    // the TTL-filtered namespace-room presence;
+    // `gossip_seed` is the trusted anchor set.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    gossip_peers: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    gossip_seed: Option<Vec<String>>,
 }
 
 impl Response {
     fn blank(id: u64) -> Self {
-        Response { id, ok: true, response: None, peer_id: None, version: None, error: None, ticket: None, entries: None, hash: None, size: None, removed: None, peers: None, namespace: None }
+        Response { id, ok: true, response: None, peer_id: None, version: None, error: None, ticket: None, entries: None, hash: None, size: None, removed: None, peers: None, namespace: None, gossip_peers: None, gossip_seed: None }
     }
 }
 
@@ -273,6 +298,25 @@ async fn main() -> Result<()> {
         tracing::warn!(%e, "bootstrap addresses not fully loaded");
     }
 
+    // WP-4 (ADR 0036): gossip bootstrap ids are dialed
+    // via the endpoint's address lookup — a bare id
+    // with no lookup entry fails "No addressing
+    // information available" and the room never
+    // converges hermetically (relay/DNS normally
+    // answer this in prod). Feed every bootstrap addr
+    // into a MemoryLookup so gossip can dial the
+    // friend hints directly.
+    {
+        let lookup = iroh::address_lookup::memory::MemoryLookup::new();
+        for addr in addr_cache().lock().await.values() {
+            lookup.add_endpoint_info(addr.clone());
+        }
+        if let Ok(al) = endpoint.address_lookup() {
+            al.add(lookup);
+            tracing::info!("gossip bootstrap addresses registered in lookup");
+        }
+    }
+
     // WP-3 (ADR 0035): the doc + blobs substrate.
     // The shared Doc handle + identity-derived
     // author are built here (one actor only —
@@ -297,6 +341,40 @@ async fn main() -> Result<()> {
                 }
             }
         };
+
+    // WP-4 (ADR 0036): gossip discovery. The presence
+    // table + room waker live for the process; the
+    // room topic follows the doc namespace (join on
+    // open, re-join on join_ticket). Seed ids come
+    // from the same FERRIAGE_IROH_ADDR hint set the
+    // doc sync bootstrap already uses — the trusted
+    // anchor is one thing, not a second config.
+    let presence = gossip::Presence::new();
+    presence.load_seed().await;
+    let _ = GOSSIP_PRESENCE.set(presence.clone());
+    if let Some(s) = &substrate {
+        let waker = gossip::GossipWaker::new(
+            s.gossip.clone(),
+            endpoint.clone(),
+            presence.clone(),
+            endpoint.id(),
+        );
+        let ns = s.namespace_id().await.to_string();
+        if let Err(e) = waker.join_room(&ns).await {
+            tracing::warn!(err = format!("{e:#}"), "gossip room join failed; discovery off this run");
+        } else {
+            tracing::info!(namespace = %ns, "gossip room joined");
+        }
+        // `join_ticket` swaps the namespace: re-join
+        // the room under the new id — done in the
+        // doc_import arm below via this handle.
+        // (Held in a leaked box so the arm can reach
+        // it without a second substrate field; the
+        // handle is just a Gossip + Presence clone —
+        // process-lifetime by design.)
+        let leaked: &'static gossip::GossipWaker = Box::leak(Box::new(waker));
+        GOSSIP_WAKER.set(leaked).ok();
+    }
 
     // Serve incoming QUIC streams. When the
     // Router is up (doc substrate on), it owns
@@ -502,10 +580,37 @@ async fn serve_request(req: Request, endpoint: &Endpoint, substrate: Option<&doc
                 _ => return err_resp(req.id, "missing ticket"),
             };
             match s.join_ticket(&ticket).await {
-                Ok(ns) => { tracing::info!(namespace = %ns, "doc_import ok"); let mut r = ok_resp(req.id); r.namespace = Some(ns); r }
+                Ok(ns) => {
+                    tracing::info!(namespace = %ns, "doc_import ok");
+                    // The namespace changed: leave the old
+                    // gossip room, join the new mesh's room
+                    // (WP-4, ADR 0036). Best-effort — a
+                    // failed re-join just means discovery
+                    // resumes next restart; the doc itself
+                    // is already swapped.
+                    if let Some(w) = GOSSIP_WAKER.get() {
+                        if let Err(e) = w.join_room(&ns).await {
+                            tracing::warn!(err = format!("{e:#}"), "gossip re-join after doc_import failed");
+                        } else {
+                            tracing::info!(namespace = %ns, "gossip room re-joined after ticket join");
+                        }
+                    }
+                    let mut r = ok_resp(req.id); r.namespace = Some(ns); r
+                }
                 Err(e) => err_resp(req.id, &format!("{e:#}")),
             }
         }
+        "gossip_peers" => match GOSSIP_PRESENCE.get() {
+            None => err_resp(req.id, "gossip off (substrate not opened)"),
+            Some(p) => {
+                let (peers, seed) = p.peers().await;
+                tracing::info!(n = peers.len(), seed = seed.len(), "gossip_peers ok");
+                let mut r = ok_resp(req.id);
+                r.gossip_peers = Some(peers);
+                r.gossip_seed = Some(seed);
+                r
+            }
+        },
         "doc_namespace" => match substrate {
             None => err_resp(req.id, "doc substrate off (FERRIAGE_IROH_DISABLE=1)"),
             Some(s) => { let ns = s.namespace_id().await; let mut r = ok_resp(req.id); r.namespace = Some(ns.to_string()); r }

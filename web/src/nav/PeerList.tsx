@@ -313,13 +313,18 @@ type ConfigStatus =
   | { kind: "saved"; source: string }
   | { kind: "error"; message: string };
 
-/** Mesh config affordance (ADR 0016): the live sync-peer
- *  list, editable as one URL per line. PUT validates
- *  server-side and swaps the list live — no restart. */
+/** Mesh config affordance (ADR 0016/WP-4 ADR 0036): the
+ *  live sync-peer list, editable as one URL per line, plus
+ *  the gossip pinning fields (exclude = pin-out, max =
+ *  fanout cap). PUT validates server-side and swaps the
+ *  config live — no restart. Gossip discovery fills the
+ *  effective dial set; this config only pins it. */
 export function MeshConfig() {
   const [peers, setPeers] = useState<string[]>([]);
   const [source, setSource] = useState<string>("env");
   const [text, setText] = useState("");
+  const [excludeText, setExcludeText] = useState("");
+  const [maxText, setMaxText] = useState("64");
   const [status, setStatus] = useState<ConfigStatus>({ kind: "idle" });
   const saving = status.kind === "saving";
 
@@ -329,6 +334,8 @@ export function MeshConfig() {
       setPeers(cfg.sync_peers);
       setSource(cfg.source);
       setText(cfg.sync_peers.join("\n"));
+      setExcludeText((cfg.exclude_peers ?? []).join("\n"));
+      setMaxText(String(cfg.max_neighbours ?? 64));
     } catch {
       // Config load failure must not break the page — the
       // mesh table above is the primary view.
@@ -343,12 +350,22 @@ export function MeshConfig() {
       .split("\n")
       .map((l) => l.trim())
       .filter(Boolean);
+    const excl = excludeText
+      .split("\n")
+      .map((l) => l.trim())
+      .filter(Boolean);
+    const maxN = Number.parseInt(maxText, 10);
     setStatus({ kind: "saving" });
     try {
-      const cfg = await api.setPeerConfig(list);
+      const cfg = await api.setPeerConfig(list, {
+        exclude_peers: excl,
+        max_neighbours: Number.isFinite(maxN) ? maxN : 64,
+      });
       setPeers(cfg.sync_peers);
       setSource(cfg.source);
       setText(cfg.sync_peers.join("\n"));
+      setExcludeText((cfg.exclude_peers ?? []).join("\n"));
+      setMaxText(String(cfg.max_neighbours ?? 64));
       setStatus({ kind: "saved", source: cfg.source });
     } catch (err) {
       setStatus({ kind: "error", message: err instanceof Error ? err.message : String(err) });
@@ -364,13 +381,14 @@ export function MeshConfig() {
         <CardDescription>
           This peer&apos;s sync-peer list (one URL per line). Source: <strong>{source}</strong> —{" "}
           {source === "file" ? "file wins over env" : "env seeds until you save"}. Saving swaps the list live, no
-          restart (ADR 0016).
+          restart (ADR 0016). Gossip discovers the rest of the mesh automatically (ADR 0036) — this config only
+          pins peers in, pins peers out, and caps fan-out.
         </CardDescription>
       </CardHeader>
       <CardContent>
         <form onSubmit={(e) => void save(e)} className="grid gap-3">
           <label className="grid gap-1 text-sm">
-            <span className="font-medium">Sync peers (one URL per line)</span>
+            <span className="font-medium">Sync peers (one URL or peer id per line — pin-in)</span>
             <textarea
               className="min-h-20 rounded-md border border-input bg-background px-3 py-2 font-mono text-sm"
               placeholder="http://peer-b:8080"
@@ -378,6 +396,30 @@ export function MeshConfig() {
               onChange={(e) => setText(e.target.value)}
               disabled={saving}
               data-testid="config-peers"
+            />
+          </label>
+          <label className="grid gap-1 text-sm">
+            <span className="font-medium">Excluded peers (one URL or peer id per line — pin-out)</span>
+            <textarea
+              className="min-h-20 rounded-md border border-input bg-background px-3 py-2 font-mono text-sm"
+              placeholder="Never dial these, even when gossip finds them"
+              value={excludeText}
+              onChange={(e) => setExcludeText(e.target.value)}
+              disabled={saving}
+              data-testid="config-exclude"
+            />
+          </label>
+          <label className="grid max-w-40 gap-1 text-sm">
+            <span className="font-medium">Max neighbours</span>
+            <input
+              type="number"
+              min={1}
+              max={64}
+              className="rounded-md border border-input bg-background px-3 py-2 text-sm"
+              value={maxText}
+              onChange={(e) => setMaxText(e.target.value)}
+              disabled={saving}
+              data-testid="config-max-neighbours"
             />
           </label>
           <div className="flex flex-wrap items-center gap-3">

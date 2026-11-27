@@ -94,6 +94,20 @@ func main() {
 			syncInterval = d
 		}
 	}
+	// The effective dial set (WP-4, ADR 0036): everything
+	// that probes/dials/syncs. Gossip presence is read
+	// live from the sidecar per call, so a peer that
+	// announces itself joins the next tick with no
+	// config. A sidecar-less peer (pure-HTTP host) just
+	// disables gossip and dials the pin-in list.
+	quic := &carrier.Client{}
+	effectivePeers := func() []string {
+		gossip, _, err := quic.GossipPeers(context.Background())
+		if err != nil {
+			return peerCfg.Effective(nil)
+		}
+		return peerCfg.Effective(gossip)
+	}
 	if peers := peerCfg.Get(); len(peers) > 0 {
 		log.Printf("ferriage sync: pulling from %v every %s", peers, syncInterval)
 	}
@@ -114,7 +128,7 @@ func main() {
 	mux.Handle("/openapi.yaml", api.Handler())
 	mux.Handle("/events", bus.Handler())
 	mux.Handle("/stacks", stacks.NewHandlerFor(stateDir))
-	mux.Handle("/", sync.NewHandlerWithPeersAndTracker(store, idn.ID(), peerCfg.Get, syncTracker))
+	mux.Handle("/", sync.NewHandlerWithPeersAndTracker(store, idn.ID(), effectivePeers, syncTracker))
 	snapshot.RegisterWith(mux, stateDir, idn.ID(), bus)
 	// /sync/manifest + /sync/blob are retired (WP-3,
 	// ADR 0035): the iroh-doc head is the manifest.
@@ -209,8 +223,8 @@ func main() {
 	// ride the ferriage-iroh sidecar; URL entries keep
 	// riding meshClient. No sidecar = the carrier client
 	// fails per-peer (offline rows), the peer runs as
-	// before on HTTP alone.
-	quic := &carrier.Client{}
+	// before on HTTP alone. `quic` is constructed once
+	// above, beside the effective-peers getter (WP-4).
 	meshAgg := meshread.New(idn.ID(), peerCfg, selfURL)
 	meshAgg.Fetch = &meshread.HTTPFetcher{Client: meshClient}
 	meshAgg.SetCarrier(quic)
@@ -270,12 +284,12 @@ func main() {
 		Carrier:  quic,
 		Bus:      busAdapter{bus},
 		Notifier: migrateNotifier{notifier},
-		Peers:    peerCfg.Get,
+		Peers:    effectivePeers,
 	}
 	migrate.Register(mux, &migrate.Handler{
 		Orchestrator: migrateOrch,
 		Store:        migrateStore,
-		Peers:        peerCfg.Get,
+		Peers:        effectivePeers,
 		SelfURL:      selfURL,
 		SelfID:       idn.ID(),
 		Bus:          busAdapter{bus},
@@ -356,7 +370,7 @@ func main() {
 		Ledger:  ledger,
 		Carrier: quic,
 	}
-	go sync.PublishWithTracker(ctx, pub, fetch, peerCfg, syncInterval, bus, syncTracker)
+	go sync.PublishWithTracker(ctx, pub, fetch, effectivePeers, syncInterval, bus, syncTracker)
 
 	go updateMgr.Loop(ctx)
 

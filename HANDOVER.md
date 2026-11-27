@@ -5,21 +5,24 @@
 > `.openhands/memory/`. Read order: this file → memory index →
 > `AGENTS.md`.
 
-**Updated:** 2026-11-27, session 078 (**WP-3 closed: docs+blobs
-store shipped** — ADR 0035 amended: namespace pin + ticket join;
-tombstone-wins projection, publish never re-authors copies, LWW
-export, AtomicWrite 0644; Layer 2.5 3-peer chaos fully green with
-real sidecars; full routine **66/2** (2 = Layer 3 app-shell
-screenshots, capture fails in this shell env — known pending since
-session 060, operator sign-off); layer 1 6/0; dev rebuilt `b28fda5`
-:8435)
+**Updated:** 2026-11-27, session 079 (**WP-4 shipped: gossip
+discovery** — ADR 0036: announcement-only gossip in the
+namespace room (topic = namespace-id bytes), MemoryLookup
+bootstrap for friend hints, dial set = (pin-in ∪ gossip) −
+pin-out capped; stranger Lock-2 pinned by unit + hermetic
+test; hermetic proof: self-assembly in 1s with zero
+`FERRIAGE_PEER` entries, seed-kill survives, late joiner
+catches up; player config pinning on UI+MCP+CLI; layer 1
+6/0, web 169; dev rebuilt :8435 (peer+ui))
 
-**Next session:** **WP-4 (gossip discovery)** per
-`docs/work-packages/WP-4-gossip-discovery.md`.
-Adopt-dialog test vs `seed-legacy2` if it didn't happen; ROADMAP
-Phase 5.2 #6; session-060 PNG baselines still pending (Chrome
-capture fails here — peer+BFF come up fine).
-Detail: `handover/2026-11-27-078-wp3-closeout.md`.
+**Next session:** **WP-5 (blobs snapshots)** per
+`docs/work-packages/WP-5-blobs-snapshots.md` — the last
+Iroh piece. Adopt-dialog test vs `seed-legacy2` if it
+didn't happen; ROADMAP Phase 5.2 #6 (peer naming / TOFU
+known-hosts reader). CDP capture works from this shell
+(Chrome + `scripts/cdp-*.mjs`, hash routes `/#/mesh-map`)
+— session-060 "capture fails here" is stale.
+Detail: `handover/2026-11-27-079-wp4-gossip-discovery.md`.
 **Previous:** session 077 (**ALL WP-2 gaps closed**: range+stack
 proxies over carrier (`peerCall`), dial-stream relay (frames IPC +
 streaming accept pipe + `RoundTripStream`), migrate Export/Import
