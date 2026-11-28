@@ -8,7 +8,11 @@
 //   node scripts/cdp-shot.mjs <debug-port> <url> <out.png> [waitText]
 import { writeFileSync } from "node:fs";
 
-const [port, url, out, waitText = "stacks adopted"] = process.argv.slice(2);
+// Default settle signal: the Live indicator (renders after
+// the first SSE tick + data fetch). "stacks adopted" went
+// stale when Stacks copy changed (session 065); Live is
+// stable page furniture for a live page.
+const [port, url, out, waitText = "Live"] = process.argv.slice(2);
 if (!port || !url || !out) {
   console.error("usage: cdp-shot.mjs <debug-port> <url> <out.png> [waitText]");
   process.exit(2);

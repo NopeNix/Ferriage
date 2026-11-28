@@ -44,6 +44,62 @@ type BlobStoreOps interface {
 	BlobOps
 }
 
+// BlobAvailable is the live capability probe
+// (WP-5, ADR 0037). Implementations answer whether
+// the blobs store is usable *right now* — a sidecar
+// that starts late or restarts must not leave the
+// peer downgraded for the process lifetime.
+// Callers probe per request and treat false as
+// "serve v1 tar" (mesh independence again).
+type BlobAvailable interface {
+	Available(ctx context.Context) bool
+}
+
+// blobsAvailable reports whether blobs can serve
+// format v2 right now. A BlobOps without an
+// Available method (tests, fakes) is treated as
+// always available; one that implements
+// BlobAvailable (the carrier client) is probed live.
+func blobsAvailable(ctx context.Context, blobs BlobOps) bool {
+	if blobs == nil {
+		return false
+	}
+	if av, ok := blobs.(BlobAvailable); ok {
+		return av.Available(ctx)
+	}
+	return true
+}
+
+// blobsAvailableWithRetry probes with a bounded
+// retry for the import path: a sidecar that just
+// restarted needs a few seconds to bind IPC and
+// load state, and failing the whole import for
+// that window is needlessly brittle. Export does
+// not retry — falling to v1 tar is always valid.
+func blobsAvailableWithRetry(ctx context.Context, blobs BlobOps) bool {
+	if blobsAvailable(ctx, blobs) {
+		return true
+	}
+	for i := 0; i < 5; i++ {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(time.Second):
+		}
+		if blobsAvailable(ctx, blobs) {
+			return true
+		}
+	}
+	return false
+}
+
+// ErrBlobsUnavailable is returned when a v2
+// blob-set is imported but no blobs store answers.
+var ErrBlobsUnavailable = &Error{
+	Code: "unavailable",
+	Msg:  "blob store unavailable (sidecar not answering) — format-v2 snapshots require the ferriage-iroh sidecar",
+}
+
 // ExportBlobSet writes a format-v2 blob-set archive
 // for stack to w: a gzip+tar carrying ONLY
 // manifest.json, whose blob_files entries carry the

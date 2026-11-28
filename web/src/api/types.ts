@@ -89,6 +89,13 @@ export interface SkippedVolumeDesc {
   reason: string;
 }
 
+export interface BlobFile {
+  path: string;
+  sha256: string;
+  blob_hash: string;
+  size: number;
+}
+
 export interface SnapshotManifest {
   format_version: number;
   stack: string;
@@ -99,6 +106,7 @@ export interface SnapshotManifest {
   skipped_volumes?: SkippedVolumeDesc[];
   total_bytes?: number;
   file_count?: number;
+  blob_files?: BlobFile[];
 }
 
 export interface SyncEntry {

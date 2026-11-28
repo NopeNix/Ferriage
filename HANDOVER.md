@@ -5,20 +5,27 @@
 > `.openhands/memory/`. Read order: this file → memory index →
 > `AGENTS.md`.
 
-**Updated:** 2026-11-28, session 081 (**adopt-dialog live test
-done + state-paths fix** — fresh `seed-legacy2-fresh` clone
-(orig. seed-legacy2 already adopted via API in 072): AdoptDialog
-inventory → confirm → origin adopted→state, checkout untouched,
-deploy healthy; proof caught `GET /stacks` reporting checkout
-label paths for state-origin stacks — fixed to report stateDir
-paths when origin=state (`TestStateStackReportsStatePaths`);
-layer 1 6/0; screenshots `tests/proof-081-*`.)
+**Updated:** 2026-11-28, session 082 (**WP-5 sidecar-less
+snapshot regression fixed** — full routine caught it: never-nil
+`BlobOps` made every peer export v2 it could not import; now
+per-request live probe (`carrier.Available`), v2 import while
+down = clean 503, v1 round-trip restored; 4 regression tests;
+layer-2 smoke pins v1 export; `cleanup_vis` kills process-group
+children (port poison root cause); cdp-shot waitText → `Live`;
+types.ts caught stale since WP-5; baselines regenerated after
+sign-off; full routine **68/0**.)
 
-**Next session:** baseline sign-off pass (Layer 2.5/3 pending
-since 080), then ROADMAP Phase 5.2 #6 (peer naming / TOFU
-known-hosts reader). Full routine (`scripts/test.sh`,
-layers 1-3) before any ship.
-Detail: `handover/2026-11-28-081-adopt-dialog-test.md`.
+**Next session:** ROADMAP Phase 5.2 #6 decisions (peer naming
+storage; TOFU known-hosts reader scope), then §6 Defaults /
+Notifications. Merge `wp4-gossip-discovery` → `main` on
+operator say-so.
+Detail: `handover/2026-11-28-082-blobs-probe-fix.md`.
+**Previous:** session 081 (**adopt-dialog live test done +
+state-paths fix** — fresh `seed-legacy2-fresh` clone: inventory
+→ confirm → origin adopted→state, checkout untouched, deploy
+healthy; `/stacks` now reports stateDir paths for state-origin
+stacks; layer 1 6/0). Detail:
+`handover/2026-11-28-081-adopt-dialog-test.md`.
 **Previous:** session 080 (**WP-5 shipped: volume snapshots over
 iroh-blobs** — ADR 0037, layer 1 6/0, dev 7216151 :8435) —
 Iroh Phase 6 (WP-1→WP-5) complete. Detail:

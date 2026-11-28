@@ -461,7 +461,15 @@ YAML
             # the same project/volume names). Import refuses existing
             # stack dirs/volumes, so: drop B's containers+volume via
             # compose down -v, remove the synced copy on A, then import.
+            # Accept: application/tar pins the v1 gzip+tar
+            # format (volume embedded). The v2 blob-set
+            # default is manifest-only and needs a blob
+            # source on import (migrate path, covered by
+            # the hermetic proof) — this layer's contract
+            # is the v1 round-trip. WP-5 made v2 the
+            # default export; the smoke layer opts out.
             if curl -sS -X POST "http://127.0.0.1:$B_PORT/stacks/$TEST_STACK/export" \
+                    -H "Accept: application/tar" \
                     --max-time 60 -o "$SMOKE_TMP/$TEST_STACK.tar.gz" 2>&1 && [ -s "$SMOKE_TMP/$TEST_STACK.tar.gz" ]; then
                 ok "layer2: snapshot export (gzip+tar, with volume)"
             else
@@ -807,8 +815,19 @@ if [ "$SKIP_PLAYWRIGHT" -eq 0 ]; then
             PEER_PID=""
             BFF_PID=""
             cleanup_vis() {
-                [ -n "$BFF_PID" ] && kill "$BFF_PID" >/dev/null 2>&1
-                [ -n "$PEER_PID" ] && kill "$PEER_PID" >/dev/null 2>&1
+                # go run -> exe/peer, and the subshell -> node:
+                # kill the wrappers AND their children, or the
+                # real processes (and their ports 18082/19082)
+                # poison the next run (sessions 076/081/082).
+                for pid in "$BFF_PID" "$PEER_PID"; do
+                    [ -n "$pid" ] || continue
+                    pkill -P "$pid" >/dev/null 2>&1
+                    kill "$pid" >/dev/null 2>&1
+                done
+                # Belt and braces: anything still holding the
+                # layer-3 ports from this run goes away.
+                pkill -f "exe/peer" >/dev/null 2>&1
+                pkill -f "bff/index.mjs" >/dev/null 2>&1
                 rm -rf "$VIS_TMP"
             }
             mkdir -p "$VIS_TMP/stacks"

@@ -20,7 +20,8 @@ import (
 
 // clientFor returns a Backend for the request's daemon; created
 // per request like internal/stacks (no cached broken client).
-func clientFor(r *http.Request) (Backend, func(), error) {
+// A variable so tests can inject a fake backend.
+var clientFor = func(r *http.Request) (Backend, func(), error) {
 	return BackendFor()
 }
 
@@ -38,10 +39,11 @@ func RegisterWith(mux *http.ServeMux, stateDir, peerID string, bus interface{ Pu
 }
 
 // RegisterWithBlobs wires snapshot with a blobs store
-// (WP-5, ADR 0037): when blobs is non-nil, export
-// defaults to format v2 (blob-set) and import accepts
-// both formats. A nil blobs (sidecar-less peer) keeps
-// v1 tar for both.
+// (WP-5, ADR 0037): export defaults to format v2
+// (blob-set) whenever the store answers *right now*
+// (per-request probe — no latching); a sidecar-less
+// peer serves v1 tar. Import always accepts v1 and
+// accepts v2 only while the store answers.
 func RegisterWithBlobs(mux *http.ServeMux, stateDir, peerID string, bus interface{ Publish(events.Topic) }, blobs BlobOps) {
 	h := &Handler{StateDir: stateDir, PeerID: peerID, Bus: bus, Blobs: blobs}
 	mux.HandleFunc("POST /stacks/{name}/export", h.export)
@@ -57,7 +59,9 @@ type Handler struct {
 	// successful import (ADR 0013). Set via SetBus.
 	Bus interface{ Publish(events.Topic) }
 	// Blobs is the blobs store for format-v2
-	// snapshots (WP-5, ADR 0037). Nil = v1 tar only.
+	// snapshots (WP-5, ADR 0037). Availability is
+	// probed per request (BlobAvailable); nil or
+	// unavailable = v1 tar, never an error.
 	Blobs BlobOps
 }
 
@@ -122,7 +126,7 @@ func (h *Handler) export(w http.ResponseWriter, r *http.Request) {
 	//   * blobs present (default) → v2 blob-set
 	//   * no blobs (sidecar-less) → v1 tar
 	wantsTar := strings.Contains(r.Header.Get("Accept"), "application/tar")
-	if h.Blobs != nil && !wantsTar {
+	if h.Blobs != nil && !wantsTar && blobsAvailable(r.Context(), h.Blobs) {
 		w.Header().Set("Content-Type", "application/gzip")
 		w.Header().Set("Content-Disposition", `attachment; filename="`+name+`.tar.gz"`)
 		if err := ExportBlobSet(r.Context(), w, h.StateDir, name, h.PeerID, backend, h.Blobs); err != nil {
@@ -185,6 +189,10 @@ func (h *Handler) importSnapshot(w http.ResponseWriter, r *http.Request) {
 	var m *Manifest
 	if h.Blobs != nil {
 		if peeked, peekErr := peekFormat(body); peekErr == nil && peeked.isV2 {
+			if !blobsAvailableWithRetry(r.Context(), h.Blobs) {
+				writeErr(w, http.StatusServiceUnavailable, ErrBlobsUnavailable.Error())
+				return
+			}
 			if overwrite {
 				m, err = RestoreBlobSetOverwrite(r.Context(), peeked.r, h.StateDir, name, backend, h.Blobs, sourcePeer)
 			} else {
