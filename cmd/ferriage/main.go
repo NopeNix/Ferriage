@@ -179,13 +179,39 @@ func run(args []string, stdout, stderr io.Writer) error {
 		if opts.json {
 			return writeJSON(stdout, &resp)
 		}
-		_, _ = fmt.Fprintf(stdout, "peer %s  version %s  commit %s\n", resp.PeerID, resp.Version, resp.Commit)
+		if resp.Name != "" {
+			_, _ = fmt.Fprintf(stdout, "peer %s (%s)  version %s  commit %s\n", resp.PeerID, resp.Name, resp.Version, resp.Commit)
+		} else {
+			_, _ = fmt.Fprintf(stdout, "peer %s  version %s  commit %s\n", resp.PeerID, resp.Version, resp.Commit)
+		}
 		return nil
 	case "hosts":
-		if len(argv) < 2 || argv[0] != "remove" {
-			return usageErr("hosts needs a subcommand: remove")
+		if len(argv) < 1 {
+			return usageErr("hosts needs a subcommand: known | remove")
 		}
-		return runHostsRemove(c, opts, argv[1:], stdout)
+		switch argv[0] {
+		case "remove":
+			return runHostsRemove(c, opts, argv[1:], stdout)
+		case "known":
+			var resp api.KnownHostsResponse
+			if err := c.get("/hosts/known", &resp); err != nil {
+				return err
+			}
+			if opts.json {
+				return writeJSON(stdout, &resp)
+			}
+			if resp.Pinned {
+				_, _ = fmt.Fprintln(stdout, "pinned via FERRIAGE_SSH_KNOWN_HOSTS")
+			}
+			if len(resp.Hosts) == 0 {
+				_, _ = fmt.Fprintln(stdout, "(no host keys pinned yet)")
+			}
+			for _, h := range resp.Hosts {
+				_, _ = fmt.Fprintf(stdout, "%s %s %s\n", h.Host, h.Algorithm, h.Fingerprint)
+			}
+			return nil
+		}
+		return usageErr("hosts needs a subcommand: known | remove")
 	case "deploy":
 		if len(argv) < 1 {
 			return usageErr("deploy needs a stack name")
@@ -631,6 +657,12 @@ func runPeerConfig(c *client, opts options, argv []string, stdout io.Writer) err
 					body.ExcludePeers = append(body.ExcludePeers, argv[i])
 				}
 				i--
+			case "--name":
+				if i+1 >= len(argv) {
+					return usageErr("--name needs a value (empty clears)")
+				}
+				i++
+				body.Name = &argv[i]
 			case "--max-neighbours":
 				if i+1 >= len(argv) {
 					return usageErr("--max-neighbours needs a value")

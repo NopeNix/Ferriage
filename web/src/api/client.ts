@@ -1,4 +1,4 @@
-import type { AdoptPlan, AdoptStateResponse, Audit, BackupList, BackupResult, ComposeFile, DeployResult, Error as ApiError, ExecResult, Logs, MigrateAccepted, Migration, MigrationList, MigrationSettings, MigrationSummaryList, NotifyStatus, NotifyTest, OnboardResponse, Peer, PeerConfig, PeerMesh, PeerMeshStacks, PeerStats, RemoveResponse, ServiceAction, ServiceDetails, SnapshotManifest, Stacks, Stats, UpdateList, UpdatePolicyResponse, UpdateRun, UpdateStatus } from "./types";
+import type { AdoptPlan, AdoptStateResponse, Audit, BackupList, BackupResult, ComposeFile, DeployResult, Error as ApiError, ExecResult, KnownHostsResponse, Logs, MigrateAccepted, Migration, MigrationList, MigrationSettings, MigrationSummaryList, NotifyStatus, NotifyTest, OnboardResponse, Peer, PeerConfig, PeerMesh, PeerMeshStacks, PeerStats, RemoveResponse, ServiceAction, ServiceDetails, SnapshotManifest, Stacks, Stats, UpdateList, UpdatePolicyResponse, UpdateRun, UpdateStatus } from "./types";
 
 // The UI talks to the BFF at /api/*, which proxies to the peer.
 // The peer API is typed by the OpenAPI contract served at
@@ -84,6 +84,8 @@ export const api = {
   // own stacks plus one row per configured sync peer. A
   // dead peer is a reachable:false row, not an error.
   peerMeshStacks: () => request<PeerMeshStacks>("GET", "/peer/mesh/stacks"),
+  // Read-only TOFU pinned SSH host keys (ADR 0038).
+  knownHosts: () => request<KnownHostsResponse>("GET", "/hosts/known"),
   // Stack migration (ADR 0025): async peer-to-peer jobs on
   // the reporting peer. startMigration answers 202 with the
   // job id; list/get serve the Migrations page live over
@@ -155,7 +157,10 @@ export const api = {
   // Mutable peer config (ADR 0016): live sync-peer list,
   // file-backed; PUT is validated then swapped live.
   peerConfig: () => request<PeerConfig>("GET", "/peer/config"),
-  setPeerConfig: async (syncPeers: string[], extra?: { exclude_peers?: string[]; max_neighbours?: number }): Promise<PeerConfig> => {
+  setPeerConfig: async (
+    syncPeers: string[],
+    extra?: { exclude_peers?: string[]; max_neighbours?: number; name?: string },
+  ): Promise<PeerConfig> => {
     const session = await getSession();
     if (!session) throw new Error(`/peer/config: 401 Unauthorized`);
     const res = await fetch(`/api/peer/config`, {

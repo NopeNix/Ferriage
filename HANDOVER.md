@@ -5,27 +5,20 @@
 > `.openhands/memory/`. Read order: this file → memory index →
 > `AGENTS.md`.
 
-**Updated:** 2026-11-28, session 082 (**WP-5 sidecar-less
-snapshot regression fixed** — full routine caught it: never-nil
-`BlobOps` made every peer export v2 it could not import; now
-per-request live probe (`carrier.Available`), v2 import while
-down = clean 503, v1 round-trip restored; 4 regression tests;
-layer-2 smoke pins v1 export; `cleanup_vis` kills process-group
-children (port poison root cause); cdp-shot waitText → `Live`;
-types.ts caught stale since WP-5; baselines regenerated after
-sign-off; full routine **68/0**.)
+**Updated:** 2026-11-28, session 083 (**peer naming (1A) +
+read-only known-hosts (2A) shipped** — ADR 0038: name file is
+peer-local but peer-reported via additive name on /peer, mesh
+self, and mesh rows; editable via PUT /peer/config; GET
+/hosts/known read-only TOFU keys with fingerprints; CLI + MCP
+twins; Peers/MeshMap render names with peer_id fallback;
+merged to main (163a2c5, not pushed); full routine 68/0.)
 
-**Next session:** ROADMAP Phase 5.2 #6 decisions (peer naming
-storage; TOFU known-hosts reader scope), then §6 Defaults /
-Notifications. Merge `wp4-gossip-discovery` → `main` on
-operator say-so.
+**Next session:** ROADMAP §6 (per-peer update defaults +
+Notifications split), then Phase 5.3 ship gate.
+Detail: `handover/2026-11-28-083-peer-naming-known-hosts.md`.
+**Previous:** session 082 (**WP-5 sidecar-less snapshot
+regression fixed** — per-request live probe; full 68/0).
 Detail: `handover/2026-11-28-082-blobs-probe-fix.md`.
-**Previous:** session 081 (**adopt-dialog live test done +
-state-paths fix** — fresh `seed-legacy2-fresh` clone: inventory
-→ confirm → origin adopted→state, checkout untouched, deploy
-healthy; `/stacks` now reports stateDir paths for state-origin
-stacks; layer 1 6/0). Detail:
-`handover/2026-11-28-081-adopt-dialog-test.md`.
 **Previous:** session 080 (**WP-5 shipped: volume snapshots over
 iroh-blobs** — ADR 0037, layer 1 6/0, dev 7216151 :8435) —
 Iroh Phase 6 (WP-1→WP-5) complete. Detail:

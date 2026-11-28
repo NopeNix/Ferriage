@@ -218,7 +218,7 @@ describe("PeerList", () => {
     await waitFor(() => expect(screen.getByTestId("config-peers")).toHaveValue("http://a:8080"));
     fireEvent.change(screen.getByTestId("config-peers"), { target: { value: "http://a:8080\nhttp://b:8080" } });
     fireEvent.click(screen.getByTestId("config-save"));
-    await waitFor(() => expect(setPeerConfigMock).toHaveBeenCalledWith(["http://a:8080", "http://b:8080"], { exclude_peers: [], max_neighbours: 64 }));
+    await waitFor(() => expect(setPeerConfigMock).toHaveBeenCalledWith(["http://a:8080", "http://b:8080"], { exclude_peers: [], max_neighbours: 64, name: "" }));
     await waitFor(() => expect(screen.getByTestId("config-saved")).toBeInTheDocument());
   });
 
@@ -234,7 +234,7 @@ describe("PeerList", () => {
     fireEvent.change(screen.getByTestId("config-exclude"), { target: { value: "http://x:8080\nhttp://y:8080" } });
     fireEvent.change(screen.getByTestId("config-max-neighbours"), { target: { value: "4" } });
     fireEvent.click(screen.getByTestId("config-save"));
-    await waitFor(() => expect(setPeerConfigMock).toHaveBeenCalledWith([], { exclude_peers: ["http://x:8080", "http://y:8080"], max_neighbours: 4 }));
+    await waitFor(() => expect(setPeerConfigMock).toHaveBeenCalledWith([], { exclude_peers: ["http://x:8080", "http://y:8080"], max_neighbours: 4, name: "" }));
     await waitFor(() => expect(screen.getByTestId("config-saved")).toBeInTheDocument());
     expect(screen.getByTestId("config-exclude")).toHaveValue("http://x:8080\nhttp://y:8080");
     expect(screen.getByTestId("config-max-neighbours")).toHaveValue(4);

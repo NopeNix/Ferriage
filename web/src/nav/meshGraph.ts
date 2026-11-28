@@ -120,7 +120,7 @@ export function buildMeshGraph(mesh: PeerMesh, _now: Date): MeshGraph {
       id: "self",
       kind: "self",
       data: {
-        label: shortId(mesh.self.peer_id),
+        label: mesh.self.name || shortId(mesh.self.peer_id),
         peerId: mesh.self.peer_id,
         version: mesh.self.version,
         commit: mesh.self.commit,
@@ -147,7 +147,7 @@ export function buildMeshGraph(mesh: PeerMesh, _now: Date): MeshGraph {
           // back to the short peer_id (offline peers keep
           // their URL — the only thing knowable about a
           // dead peer).
-          label: peer.hostname ?? shortId(peer.peer_id ?? peer.url),
+          label: peer.name || peer.hostname || shortId(peer.peer_id ?? peer.url),
           peerId: peer.peer_id ?? peer.url,
           version: peer.version ?? "—",
           commit: peer.commit ?? "—",

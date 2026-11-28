@@ -36,6 +36,7 @@ export interface SyncStatus {
 
 export interface Peer {
   peer_id: string;
+  name?: string;
   version: string;
   commit: string;
   sync_peers?: string[];
@@ -273,6 +274,17 @@ export interface ExecResult {
   truncated: boolean;
 }
 
+export interface KnownHostEntry {
+  host: string;
+  algorithm: string;
+  fingerprint: string;
+}
+
+export interface KnownHostsResponse {
+  hosts: KnownHostEntry[];
+  pinned: boolean;
+}
+
 export interface LogLine {
   ts?: string;
   stream: string;
@@ -441,12 +453,14 @@ export interface PeerConfig {
   exclude_peers: string[];
   max_neighbours: number;
   source: string;
+  name?: string;
 }
 
 export interface PeerConfigSet {
   sync_peers: string[];
   exclude_peers?: string[];
   max_neighbours?: number;
+  name?: string;
 }
 
 export interface PeerLoadStatus {
@@ -459,6 +473,7 @@ export interface PeerLoadStatus {
 
 export interface PeerMeshSelf {
   peer_id: string;
+  name?: string;
   version: string;
   commit: string;
   sync_peers: string[];
@@ -489,6 +504,7 @@ export interface PeerMeshPeer {
   peer_id?: string;
   version?: string;
   commit?: string;
+  name?: string;
   sync_peers?: string[];
   entries?: number;
   entries_total_bytes?: number;

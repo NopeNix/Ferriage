@@ -15,7 +15,8 @@
 //	POST /peer/mesh/expand           mesh transitive hop with known-set in body (internal/meshread, ADR 0033)
 //	GET  /peer/mesh/stacks           mesh stacks: self + per-peer stack lists (internal/meshread, ADR 0021)
 //	GET  /peer/stats                 peer host performance snapshot (internal/peerstats, ADR 0014)
-//	GET|PUT /peer/config             mutable sync-peer list, file-backed (internal/peerconfig, ADR 0016)
+//	GET|PUT /peer/config             mutable sync-peer list, file-backed (internal/peerconfig, ADR 0016); peer display name (ADR 0038)
+//	GET  /hosts/known                read-only TOFU host keys (ADR 0038)
 //	GET  /stacks                     adopted stacks (internal/stacks)
 //	POST /stacks/{name}/deploy       deploy + health gate (internal/deploy)
 //	GET|POST /stacks/{name}/services/{svc}/logs  tails; POST carries the window in the body (ADR 0033) (internal/logs)
@@ -823,6 +824,22 @@ const Document = `{
         }
       }
     },
+    "/hosts/known": {
+      "get": {
+        "operationId": "getKnownHosts",
+        "summary": "Read-only TOFU pinned SSH host keys (ADR 0038): entries with SHA256 fingerprints; pinned=true when the env pin file wins",
+        "responses": {
+          "200": {
+            "description": "Known hosts",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/KnownHostsResponse" }
+              }
+            }
+          }
+        }
+      }
+    },
     "/hosts/remove": {
       "post": {
         "operationId": "removeHost",
@@ -1237,6 +1254,7 @@ const Document = `{
         "required": ["peer_id", "version", "commit"],
         "properties": {
           "peer_id": { "type": "string" },
+          "name": { "type": "string" },
           "version": { "type": "string" },
           "commit": { "type": "string" },
           "sync_peers": { "type": "array", "items": { "type": "string" } },
@@ -1865,7 +1883,8 @@ const Document = `{
           "sync_peers": { "type": "array", "items": { "type": "string" } },
           "exclude_peers": { "type": "array", "items": { "type": "string" } },
           "max_neighbours": { "type": "integer" },
-          "source": { "type": "string" }
+          "source": { "type": "string" },
+          "name": { "type": "string" }
         }
       },
       "PeerConfigSet": {
@@ -1874,7 +1893,25 @@ const Document = `{
         "properties": {
           "sync_peers": { "type": "array", "items": { "type": "string" } },
           "exclude_peers": { "type": "array", "items": { "type": "string" } },
-          "max_neighbours": { "type": "integer" }
+          "max_neighbours": { "type": "integer" },
+          "name": { "type": "string" }
+        }
+      },
+      "KnownHostsResponse": {
+        "type": "object",
+        "required": ["hosts", "pinned"],
+        "properties": {
+          "hosts": { "type": "array", "items": { "$ref": "#/components/schemas/KnownHostEntry" } },
+          "pinned": { "type": "boolean" }
+        }
+      },
+      "KnownHostEntry": {
+        "type": "object",
+        "required": ["host", "algorithm", "fingerprint"],
+        "properties": {
+          "host": { "type": "string" },
+          "algorithm": { "type": "string" },
+          "fingerprint": { "type": "string" }
         }
       },
       "RemoveRequest": {
@@ -1906,6 +1943,7 @@ const Document = `{
         "required": ["peer_id", "version", "commit", "sync_peers"],
         "properties": {
           "peer_id": { "type": "string" },
+          "name": { "type": "string" },
           "version": { "type": "string" },
           "commit": { "type": "string" },
           "sync_peers": { "type": "array", "items": { "type": "string" } },
@@ -1921,6 +1959,7 @@ const Document = `{
           "peer_id": { "type": "string" },
           "version": { "type": "string" },
           "commit": { "type": "string" },
+          "name": { "type": "string" },
           "sync_peers": { "type": "array", "items": { "type": "string" } },
           "entries": { "type": "integer" },
           "entries_total_bytes": { "type": "integer", "format": "int64" },

@@ -13,7 +13,7 @@ import { OnboardHost } from "../components/OnboardHost";
 import { Sparkline } from "./Sparkline";
 import { CpuChart, DiskChart, LoadChart, MemChart, NetChart, RANGE_PRESETS, presetArgs } from "./statsCharts";
 import { fmtBytes, fmtPct, fmtUptime, healthOf, pctClass, rates } from "./statsfmt";
-import type { SyncStatus } from "../api/types";
+import type { KnownHostEntry, SyncStatus } from "../api/types";
 
 function fmtTs(ts?: string): string {
   if (!ts) return "—";
@@ -70,8 +70,8 @@ function buildRows(mesh: PeerMesh, selfStats: PeerStatsSample | null, selfHist: 
     {
       key: "self",
       kind: "self",
-      title: mesh.self.peer_id.slice(0, 12) + "…",
-      subtitle: "this peer",
+      title: mesh.self.name || mesh.self.peer_id.slice(0, 12) + "…",
+      subtitle: mesh.self.name ? `${mesh.self.peer_id.slice(0, 12)}… · this peer` : "this peer",
       badge: "this peer",
       latest: selfStats ?? undefined,
       history: selfHist,
@@ -83,8 +83,8 @@ function buildRows(mesh: PeerMesh, selfStats: PeerStatsSample | null, selfHist: 
     rows.push({
       key: p.url,
       kind: p.reachable ? "peer" : "offline",
-      title: p.peer_id ? p.peer_id.slice(0, 12) + "…" : p.url,
-      subtitle: p.url,
+      title: p.name || (p.peer_id ? p.peer_id.slice(0, 12) + "…" : p.url),
+      subtitle: p.name && p.peer_id ? `${p.peer_id.slice(0, 12)}… · ${p.url}` : p.url,
       latest: p.stats,
       history: p.stats_history ?? [],
       reachable: p.reachable,
@@ -325,6 +325,7 @@ export function MeshConfig() {
   const [text, setText] = useState("");
   const [excludeText, setExcludeText] = useState("");
   const [maxText, setMaxText] = useState("64");
+  const [nameText, setNameText] = useState("");
   const [status, setStatus] = useState<ConfigStatus>({ kind: "idle" });
   const saving = status.kind === "saving";
 
@@ -336,6 +337,7 @@ export function MeshConfig() {
       setText(cfg.sync_peers.join("\n"));
       setExcludeText((cfg.exclude_peers ?? []).join("\n"));
       setMaxText(String(cfg.max_neighbours ?? 64));
+      setNameText(cfg.name ?? "");
     } catch {
       // Config load failure must not break the page — the
       // mesh table above is the primary view.
@@ -360,12 +362,14 @@ export function MeshConfig() {
       const cfg = await api.setPeerConfig(list, {
         exclude_peers: excl,
         max_neighbours: Number.isFinite(maxN) ? maxN : 64,
+        name: nameText.trim(),
       });
       setPeers(cfg.sync_peers);
       setSource(cfg.source);
       setText(cfg.sync_peers.join("\n"));
       setExcludeText((cfg.exclude_peers ?? []).join("\n"));
       setMaxText(String(cfg.max_neighbours ?? 64));
+      setNameText(cfg.name ?? "");
       setStatus({ kind: "saved", source: cfg.source });
     } catch (err) {
       setStatus({ kind: "error", message: err instanceof Error ? err.message : String(err) });
@@ -387,6 +391,22 @@ export function MeshConfig() {
       </CardHeader>
       <CardContent>
         <form onSubmit={(e) => void save(e)} className="grid gap-3">
+          <label className="grid gap-1 text-sm">
+            <span className="font-medium">This peer&apos;s name (shown mesh-wide)</span>
+            <input
+              type="text"
+              className="rounded-md border border-input bg-background px-3 py-2 text-sm"
+              placeholder="e.g. home-vps"
+              maxLength={64}
+              value={nameText}
+              onChange={(e) => setNameText(e.target.value)}
+              disabled={saving}
+              data-testid="config-name"
+            />
+            <span className="text-xs text-muted-foreground">
+              Display name only — identity stays the peer_id. Empty clears it.
+            </span>
+          </label>
           <label className="grid gap-1 text-sm">
             <span className="font-medium">Sync peers (one URL or peer id per line — pin-in)</span>
             <textarea
@@ -447,6 +467,65 @@ export function MeshConfig() {
             </p>
           )}
         </form>
+      </CardContent>
+    </Card>
+  );
+}
+
+/** Known SSH hosts (ADR 0038, read-only 2A): the TOFU
+ *  pinned host keys this peer trusts for onboarding, with
+ *  SHA256 fingerprints. No mutation — pinning happens via
+ *  the SSH onboarding flow (ADR 0006). */
+export function KnownHosts() {
+  const [hosts, setHosts] = useState<KnownHostEntry[]>([]);
+  const [pinned, setPinned] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    try {
+      const res = await api.knownHosts();
+      setHosts(res.hosts ?? []);
+      setPinned(res.pinned);
+      setError(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  }, []);
+
+  useLiveTopic("stacks", load);
+
+  return (
+    <Card data-testid="known-hosts">
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2">
+          <Boxes className="size-5" /> Known SSH hosts
+        </CardTitle>
+        <CardDescription>
+          Host keys this peer trusts for onboarding (trust-on-first-use, ADR 0006).{" "}
+          {pinned ? "Pinned via FERRIAGE_SSH_KNOWN_HOSTS." : "Stored in .ferriage/known_hosts."} Read-only — pin and
+          unpin via SSH onboarding.
+        </CardDescription>
+      </CardHeader>
+      <CardContent>
+        {error ? (
+          <p data-testid="known-hosts-error" className="text-sm text-destructive">
+            {error}
+          </p>
+        ) : hosts.length === 0 ? (
+          <p data-testid="known-hosts-empty" className="text-sm text-muted-foreground">
+            No host keys pinned yet — the next onboard will pin the first one (TOFU).
+          </p>
+        ) : (
+          <ul className="grid gap-1 font-mono text-xs">
+            {hosts.map((h) => (
+              <li key={`${h.host}|${h.algorithm}`} className="flex flex-wrap gap-x-3 rounded-md border border-border/60 px-2 py-1.5">
+                <span className="font-semibold">{h.host}</span>
+                <span className="text-muted-foreground">{h.algorithm}</span>
+                <span className="break-all">{h.fingerprint}</span>
+              </li>
+            ))}
+          </ul>
+        )}
       </CardContent>
     </Card>
   );
@@ -722,6 +801,7 @@ export function PeerList() {
               <OnboardHost />
               <RemovePeer peerUrl={mesh.self.sync_peers[0] ?? ""} onRemoved={() => void load()} />
               <MeshConfig />
+              <KnownHosts />
             </div>
           </DialogContent>
         </Dialog>

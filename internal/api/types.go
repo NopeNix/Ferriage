@@ -71,6 +71,7 @@ type SyncStatus struct {
 // PeerResponse is the body of GET /peer.
 type PeerResponse struct {
 	PeerID     string      `json:"peer_id"`
+	Name       string      `json:"name,omitempty"`
 	Version    string      `json:"version"`
 	Commit     string      `json:"commit"`
 	SyncPeers  []string    `json:"sync_peers,omitempty"`
@@ -544,6 +545,7 @@ type LogsRequest struct {
 // this peer actually knows.
 type PeerMeshSelf struct {
 	PeerID     string      `json:"peer_id"`
+	Name       string      `json:"name,omitempty"`
 	Version    string      `json:"version"`
 	Commit     string      `json:"commit"`
 	SyncPeers  []string    `json:"sync_peers"`
@@ -568,6 +570,7 @@ type PeerMeshPeer struct {
 	PeerID            string   `json:"peer_id,omitempty"`
 	Version           string   `json:"version,omitempty"`
 	Commit            string   `json:"commit,omitempty"`
+	Name              string   `json:"name,omitempty"`
 	SyncPeers         []string `json:"sync_peers,omitempty"`
 	Entries           int      `json:"entries,omitempty"`
 	EntriesTotalBytes int64    `json:"entries_total_bytes,omitempty"`
@@ -697,6 +700,7 @@ type PeerConfig struct {
 	ExcludePeers  []string `json:"exclude_peers"`
 	MaxNeighbours int      `json:"max_neighbours"`
 	Source        string   `json:"source"`
+	Name          string   `json:"name,omitempty"`
 }
 
 // PeerConfigSet is the body of PUT /peer/config.
@@ -707,6 +711,25 @@ type PeerConfigSet struct {
 	SyncPeers     []string `json:"sync_peers"`
 	ExcludePeers  []string `json:"exclude_peers,omitempty"`
 	MaxNeighbours *int     `json:"max_neighbours,omitempty"`
+	Name          *string  `json:"name,omitempty"`
+}
+
+// KnownHostEntry is one SSH host key pinned in
+// .ferriage/known_hosts (ADR 0006/0038).
+type KnownHostEntry struct {
+	Host        string `json:"host"`
+	Algorithm   string `json:"algorithm"`
+	Fingerprint string `json:"fingerprint"`
+}
+
+// KnownHostsResponse is the body of GET
+// /hosts/known (ADR 0038, read-only 2A): the
+// pinned SSH host keys this peer trusts. The env
+// pin file (FERRIAGE_SSH_KNOWN_HOSTS) takes
+// precedence over the TO-FU store when set.
+type KnownHostsResponse struct {
+	Hosts  []KnownHostEntry `json:"hosts"`
+	Pinned bool             `json:"pinned"`
 }
 
 // RemoveRequest is the body of POST /hosts/remove

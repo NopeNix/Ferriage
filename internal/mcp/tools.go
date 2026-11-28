@@ -412,6 +412,16 @@ var tools = []tool{
 		},
 	},
 	{
+		Name:        "get_known_hosts",
+		Description: "Read-only TOFU pinned SSH host keys (ADR 0038). No mutation endpoints (2A).",
+		ReadOnly:    true,
+		Properties:  map[string]any{},
+		Required:    nil,
+		build: func(args map[string]any) (string, string, []byte, error) {
+			return "GET", "/hosts/known", nil, nil
+		},
+	},
+	{
 		Name:        "get_peer_config",
 		Description: "This peer's live sync-peer list and which source is authoritative (file .ferriage/peer.json once written, env FERRIAGE_PEER as bootstrap seed).",
 		ReadOnly:    true,

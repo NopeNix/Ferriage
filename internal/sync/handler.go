@@ -18,6 +18,10 @@ import (
 type Handler struct {
 	Store  *Store
 	PeerID string
+	// NameGetter returns the peer-authored display
+	// name for GET /peer (ADR 0038). Nil means the
+	// field is omitted (legacy callers/tests).
+	NameGetter func() string
 	// SyncPeersGetter returns this peer's live sync-peer list
 	// for the /peer topology field (ADR 0017). Nil means the
 	// field is omitted (legacy callers/tests).
@@ -53,7 +57,13 @@ func NewHandlerWithPeers(store *Store, peerID string, getPeers func() []string) 
 // NewHandlerWithPeersAndTracker is NewHandlerWithPeers plus
 // the sync-health tracker (ADR 0018) for /peer sync_status.
 func NewHandlerWithPeersAndTracker(store *Store, peerID string, getPeers func() []string, tracker *Tracker) http.Handler {
-	h := &Handler{Store: store, PeerID: peerID, SyncPeersGetter: getPeers, Tracker: tracker}
+	return NewHandlerWithName(store, peerID, getPeers, tracker, nil)
+}
+
+// NewHandlerWithName is NewHandlerWithPeersAndTracker plus
+// the peer-authored display-name getter (ADR 0038).
+func NewHandlerWithName(store *Store, peerID string, getPeers func() []string, tracker *Tracker, getName func() string) http.Handler {
+	h := &Handler{Store: store, PeerID: peerID, SyncPeersGetter: getPeers, Tracker: tracker, NameGetter: getName}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/peer", h.peer)
 	return mux
@@ -69,6 +79,9 @@ func (h *Handler) peer(w http.ResponseWriter, r *http.Request) {
 		PeerID:  h.PeerID,
 		Version: version.Version,
 		Commit:  version.Commit,
+	}
+	if h.NameGetter != nil {
+		resp.Name = h.NameGetter()
 	}
 	if h.SyncPeersGetter != nil {
 		sp := h.SyncPeersGetter()

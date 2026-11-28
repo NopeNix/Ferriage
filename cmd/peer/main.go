@@ -32,6 +32,7 @@ import (
 	"github.com/NopeNix/Ferriage/internal/notify"
 	"github.com/NopeNix/Ferriage/internal/onboard"
 	"github.com/NopeNix/Ferriage/internal/peerconfig"
+	"github.com/NopeNix/Ferriage/internal/peername"
 	"github.com/NopeNix/Ferriage/internal/peerstats"
 	"github.com/NopeNix/Ferriage/internal/services"
 	"github.com/NopeNix/Ferriage/internal/snapshot"
@@ -128,7 +129,7 @@ func main() {
 	mux.Handle("/openapi.yaml", api.Handler())
 	mux.Handle("/events", bus.Handler())
 	mux.Handle("/stacks", stacks.NewHandlerFor(stateDir))
-	mux.Handle("/", sync.NewHandlerWithPeersAndTracker(store, idn.ID(), effectivePeers, syncTracker))
+	mux.Handle("/", sync.NewHandlerWithName(store, idn.ID(), effectivePeers, syncTracker, func() string { n, _ := peername.Load(stateDir); return n }))
 	// Prefer the blob-set snapshot format (WP-5,
 	// ADR 0037) when the sidecar answers blob ops;
 	// a sidecar-less peer serves v1 tar only.
@@ -160,7 +161,8 @@ func main() {
 	console.RegisterWithStateDir(mux, stateDir)
 	onboardHandler := &onboard.Handler{StateDir: stateDir, SelfURL: selfURL, Notifier: notifier, Bus: bus, Config: peerCfg}
 	onboardHandler.RegisterHandler(mux)
-	peerconfig.RegisterWith(mux, peerCfg, bus)
+	onboard.RegisterKnown(mux, stateDir)
+	peerconfig.RegisterWithState(mux, peerCfg, bus, stateDir)
 	notify.Register(mux, notifier)
 	// Restic backups (ADR 0011): repo in .ferriage/restic-repo,
 	// password env/file-only. Repo creation happens on first run;
@@ -234,6 +236,9 @@ func main() {
 	// before on HTTP alone. `quic` is constructed once
 	// above, beside the effective-peers getter (WP-4).
 	meshAgg := meshread.New(idn.ID(), peerCfg, selfURL)
+	if selfName, err := peername.Load(stateDir); err == nil && selfName != "" {
+		meshAgg.Self.Name = selfName
+	}
 	meshAgg.Fetch = &meshread.HTTPFetcher{Client: meshClient}
 	meshAgg.SetCarrier(quic)
 	meshAgg.SyncStatus = syncTracker.Snapshot

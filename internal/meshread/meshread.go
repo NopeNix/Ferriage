@@ -49,6 +49,7 @@ const HistoryCap = 60
 // Self is the reporting peer's local identity.
 type Self struct {
 	PeerID  string
+	Name    string
 	Version string
 	Commit  string
 }
@@ -515,6 +516,7 @@ func (a *Aggregator) Aggregate(ctx context.Context) api.PeerMeshResponse {
 	out := api.PeerMeshResponse{
 		Self: api.PeerMeshSelf{
 			PeerID:    a.Self.PeerID,
+			Name:      a.Self.Name,
 			Version:   a.Self.Version,
 			Commit:    a.Self.Commit,
 			SyncPeers: append([]string{}, syncPeers...),
@@ -812,6 +814,7 @@ func probe(ctx context.Context, fetch Fetcher, base string, timeout time.Duratio
 
 	row.Reachable = true
 	row.PeerID = p.PeerID
+	row.Name = p.Name
 	row.Version = p.Version
 	row.Commit = p.Commit
 	// SyncPeers from /peer (ADR 0017): the remote peer's
