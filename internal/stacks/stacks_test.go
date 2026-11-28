@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/NopeNix/Ferriage/internal/adopt"
+	"github.com/NopeNix/Ferriage/internal/api"
 	"github.com/NopeNix/Ferriage/internal/state"
 )
 
@@ -78,6 +79,49 @@ func TestOriginMarksAdoptedVsState(t *testing.T) {
 	}
 	if by["labelonly"] != "adopted" {
 		t.Errorf("labelonly origin = %q, want adopted", by["labelonly"])
+	}
+}
+
+// TestStateStackReportsStatePaths: a stack adopted into state whose
+// running containers still carry pre-adoption checkout labels must
+// report the state-dir paths (the managed location), not the
+// checkout paths. Adopted stacks keep their label paths.
+func TestStateStackReportsStatePaths(t *testing.T) {
+	stateDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(stateDir, "adopted-now"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stateDir, "adopted-now", "compose.yaml"), []byte("services: {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h := NewHandlerWithLister(listerFunc(func(context.Context) ([]adopt.Stack, error) {
+		return []adopt.Stack{
+			{Name: "adopted-now", ComposeFile: "/home/user/seed/docker-compose.yml", WorkingDir: "/home/user/seed"},
+			{Name: "labelonly", ComposeFile: "/home/user/other/docker-compose.yml", WorkingDir: "/home/user/other"},
+		}, nil
+	}), stateDir)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/stacks", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d", rec.Code)
+	}
+	var got Response
+	if err := json.NewDecoder(rec.Body).Decode(&got); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	by := map[string]api.Stack{}
+	for _, s := range got.Stacks {
+		by[s.Name] = s
+	}
+	if got := by["adopted-now"]; got.Origin != "state" ||
+		got.ComposeFile != filepath.Join(stateDir, "adopted-now", "compose.yaml") ||
+		got.WorkingDir != filepath.Join(stateDir, "adopted-now") {
+		t.Errorf("adopted-now = %+v, want state paths under %s", got, stateDir)
+	}
+	if got := by["labelonly"]; got.Origin != "adopted" ||
+		got.ComposeFile != "/home/user/other/docker-compose.yml" ||
+		got.WorkingDir != "/home/user/other" {
+		t.Errorf("labelonly = %+v, want adopted label paths", got)
 	}
 }
 

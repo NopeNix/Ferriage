@@ -128,6 +128,16 @@ func mergeStateDirs(daemon []adopt.Stack, stateDir string) []api.Stack {
 			origin = state.OriginAdopted
 		}
 		st := toAPIStack(s, origin)
+		// A state-origin stack is managed from its state dir
+		// (deploy/compose read stateDir/<name>/compose.yaml),
+		// so the API must report the state paths, not the
+		// running containers' Docker-label paths — those can
+		// still point at the pre-adoption checkout until the
+		// next redeploy recreates the containers from state.
+		if origin == state.OriginState && stateDir != "" {
+			st.ComposeFile = filepath.Join(stateDir, s.Name, "compose.yaml")
+			st.WorkingDir = filepath.Join(stateDir, s.Name)
+		}
 		if stoppedStore != nil {
 			st.StoppedBy = stoppedStore.StoppedBy(s.Name)
 		}

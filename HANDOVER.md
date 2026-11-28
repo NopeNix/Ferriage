@@ -5,26 +5,24 @@
 > `.openhands/memory/`. Read order: this file → memory index →
 > `AGENTS.md`.
 
-**Updated:** 2026-11-28, session 080 (**WP-5 shipped: volume
-snapshots over iroh-blobs** — ADR 0037: format-v2 blob-set
-manifest (`{path, sha256, blob_hash, size}`, manifest-only
-archive), sidecar `blob_import`/`blob_exists`/`blob_export`/
-`blob_fetch` (Downloader from source EndpointId), target
-restore probes its own store first and fetches only the
-complement, verify-before-install + fail-closed; migrate
-`SnapshotV2` capability + `ImportManifestFrom` (source header)
-+ `transferBlobSet` delta path with `ExportTar` fallback;
-hermetic 3-peer proof: 5MB volume A→B, B blob store
-73KB→5.3MB, job done; layer 1 6/0; dev rebuilt :8435 (peer+ui)
-at 7216151. Also: root `.dockerignore` cut context 363MB→1.5MB
-(peer build ~25min→~9min), dead `deploy/.dockerignore` removed.)
+**Updated:** 2026-11-28, session 081 (**adopt-dialog live test
+done + state-paths fix** — fresh `seed-legacy2-fresh` clone
+(orig. seed-legacy2 already adopted via API in 072): AdoptDialog
+inventory → confirm → origin adopted→state, checkout untouched,
+deploy healthy; proof caught `GET /stacks` reporting checkout
+label paths for state-origin stacks — fixed to report stateDir
+paths when origin=state (`TestStateStackReportsStatePaths`);
+layer 1 6/0; screenshots `tests/proof-081-*`.)
 
-**Next session:** Iroh Phase 6 is done (WP-1→WP-5). Queued:
-adopt-dialog test vs `seed-legacy2`; ROADMAP Phase 5.2 #6
-(peer naming / TOFU known-hosts reader). Full routine
-(`scripts/test.sh`, layers 1-3) before any ship — Layer 1
-6/0 now; Layer 2.5/3 baselines pending operator sign-off.
-Detail: `handover/2026-11-28-080-wp5-blobs-snapshots.md`.
+**Next session:** baseline sign-off pass (Layer 2.5/3 pending
+since 080), then ROADMAP Phase 5.2 #6 (peer naming / TOFU
+known-hosts reader). Full routine (`scripts/test.sh`,
+layers 1-3) before any ship.
+Detail: `handover/2026-11-28-081-adopt-dialog-test.md`.
+**Previous:** session 080 (**WP-5 shipped: volume snapshots over
+iroh-blobs** — ADR 0037, layer 1 6/0, dev 7216151 :8435) —
+Iroh Phase 6 (WP-1→WP-5) complete. Detail:
+`handover/2026-11-28-080-wp5-blobs-snapshots.md`.
 **Previous:** session 077 (**ALL WP-2 gaps closed**: range+stack
 proxies over carrier (`peerCall`), dial-stream relay (frames IPC +
 streaming accept pipe + `RoundTripStream`), migrate Export/Import
