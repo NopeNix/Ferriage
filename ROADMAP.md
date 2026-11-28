@@ -578,5 +578,5 @@ rule verbatim).
   iroh-doc (ADR 0035; 3–4 sessions)
 - [x] **WP-4** Gossip discovery — mesh self-assembles
   (ADR 0036; 2 sessions) — design locked 2026-11-27 (session 079): one trusted seed at onboarding, announcement-only gossip (never authority), roster spreads over authenticated QUIC, ticket join unchanged; in progress
-- [ ] **WP-5** Blobs snapshots — volume transfer
-  delta-only (ADR 0037; 2 sessions) — in progress 2026-11-27 (session 080): format-v2 blob-set manifest, blob_import/exists/export IPC, migrate delta path with v1 tar fallback
+- [x] **WP-5** Blobs snapshots — volume transfer
+  delta-only (ADR 0037; 2 sessions) ✓ 2026-11-28 (session 080): format-v2 blob-set + delta fetch (B store 73KB→5.3MB proof), dev 7216151

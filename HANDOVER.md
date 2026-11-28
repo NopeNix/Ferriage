@@ -5,24 +5,26 @@
 > `.openhands/memory/`. Read order: this file → memory index →
 > `AGENTS.md`.
 
-**Updated:** 2026-11-27, session 079 (**WP-4 shipped: gossip
-discovery** — ADR 0036: announcement-only gossip in the
-namespace room (topic = namespace-id bytes), MemoryLookup
-bootstrap for friend hints, dial set = (pin-in ∪ gossip) −
-pin-out capped; stranger Lock-2 pinned by unit + hermetic
-test; hermetic proof: self-assembly in 1s with zero
-`FERRIAGE_PEER` entries, seed-kill survives, late joiner
-catches up; player config pinning on UI+MCP+CLI; layer 1
-6/0, web 169; dev rebuilt :8435 (peer+ui))
+**Updated:** 2026-11-28, session 080 (**WP-5 shipped: volume
+snapshots over iroh-blobs** — ADR 0037: format-v2 blob-set
+manifest (`{path, sha256, blob_hash, size}`, manifest-only
+archive), sidecar `blob_import`/`blob_exists`/`blob_export`/
+`blob_fetch` (Downloader from source EndpointId), target
+restore probes its own store first and fetches only the
+complement, verify-before-install + fail-closed; migrate
+`SnapshotV2` capability + `ImportManifestFrom` (source header)
++ `transferBlobSet` delta path with `ExportTar` fallback;
+hermetic 3-peer proof: 5MB volume A→B, B blob store
+73KB→5.3MB, job done; layer 1 6/0; dev rebuilt :8435 (peer+ui)
+at 7216151. Also: root `.dockerignore` cut context 363MB→1.5MB
+(peer build ~25min→~9min), dead `deploy/.dockerignore` removed.)
 
-**Next session:** **WP-5 (blobs snapshots)** per
-`docs/work-packages/WP-5-blobs-snapshots.md` — the last
-Iroh piece. Adopt-dialog test vs `seed-legacy2` if it
-didn't happen; ROADMAP Phase 5.2 #6 (peer naming / TOFU
-known-hosts reader). CDP capture works from this shell
-(Chrome + `scripts/cdp-*.mjs`, hash routes `/#/mesh-map`)
-— session-060 "capture fails here" is stale.
-Detail: `handover/2026-11-27-079-wp4-gossip-discovery.md`.
+**Next session:** Iroh Phase 6 is done (WP-1→WP-5). Queued:
+adopt-dialog test vs `seed-legacy2`; ROADMAP Phase 5.2 #6
+(peer naming / TOFU known-hosts reader). Full routine
+(`scripts/test.sh`, layers 1-3) before any ship — Layer 1
+6/0 now; Layer 2.5/3 baselines pending operator sign-off.
+Detail: `handover/2026-11-28-080-wp5-blobs-snapshots.md`.
 **Previous:** session 077 (**ALL WP-2 gaps closed**: range+stack
 proxies over carrier (`peerCall`), dial-stream relay (frames IPC +
 streaming accept pipe + `RoundTripStream`), migrate Export/Import
