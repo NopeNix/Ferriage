@@ -507,6 +507,7 @@ const Document = `{
         "operationId": "importStack",
         "summary": "Restore a snapshot archive into a fresh stack directory and volumes. Merges into an existing synced state dir (ADR 0025) — see x-merge-synced-dirs below",
         "x-merge-synced-dirs": true,
+        "x-snapshot-v2": true,
         "parameters": [{ "$ref": "#/components/parameters/StackName" }],
         "requestBody": {
           "required": true,
@@ -1394,7 +1395,18 @@ const Document = `{
           "volumes": { "type": "array", "items": { "$ref": "#/components/schemas/VolumeDesc" } },
           "skipped_volumes": { "type": "array", "items": { "$ref": "#/components/schemas/SkippedVolumeDesc" } },
           "total_bytes": { "type": "integer" },
-          "file_count": { "type": "integer" }
+          "file_count": { "type": "integer" },
+          "blob_files": { "type": "array", "items": { "$ref": "#/components/schemas/BlobFile" } }
+        }
+      },
+      "BlobFile": {
+        "type": "object",
+        "required": ["path", "sha256", "blob_hash", "size"],
+        "properties": {
+          "path": { "type": "string" },
+          "sha256": { "type": "string" },
+          "blob_hash": { "type": "string" },
+          "size": { "type": "integer" }
         }
       },
       "LogLine": {

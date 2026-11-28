@@ -208,6 +208,11 @@ struct Request {
     tmp: Option<String>,
     // doc_import ticket (mesh join).
     ticket: Option<String>,
+    // blob ops (WP-5, ADR 0037): a BLAKE3 hash
+    // (hex) for blob_exists / blob_export.
+    blob_hash: Option<String>,
+    // blob_fetch source endpoint id.
+    from_id: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -246,11 +251,14 @@ struct Response {
     gossip_peers: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     gossip_seed: Option<Vec<String>>,
+    // blob_exists payload (WP-5, ADR 0037).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    exists: Option<bool>,
 }
 
 impl Response {
     fn blank(id: u64) -> Self {
-        Response { id, ok: true, response: None, peer_id: None, version: None, error: None, ticket: None, entries: None, hash: None, size: None, removed: None, peers: None, namespace: None, gossip_peers: None, gossip_seed: None }
+        Response { id, ok: true, response: None, peer_id: None, version: None, error: None, ticket: None, entries: None, hash: None, size: None, removed: None, peers: None, namespace: None, gossip_peers: None, gossip_seed: None, exists: None }
     }
 }
 
@@ -615,6 +623,77 @@ async fn serve_request(req: Request, endpoint: &Endpoint, substrate: Option<&doc
             None => err_resp(req.id, "doc substrate off (FERRIAGE_IROH_DISABLE=1)"),
             Some(s) => { let ns = s.namespace_id().await; let mut r = ok_resp(req.id); r.namespace = Some(ns.to_string()); r }
         },
+        // WP-5 blob ops (ADR 0037): volume snapshots
+        // ride the same blobs store as WP-3 state
+        // files. `blob_import` adds an abs path to
+        // the store (streamed, never in memory);
+        // `blob_exists` is the import-side dedup
+        // probe; `blob_export` writes one blob by
+        // hash to an abs temp path.
+        "blob_import" => {
+            let s = match substrate {
+                None => return err_resp(req.id, "doc substrate off (FERRIAGE_IROH_DISABLE=1)"),
+                Some(s) => s,
+            };
+            let path = match req.path.as_deref().unwrap_or("").trim() {
+                p if !p.is_empty() => p.to_string(),
+                _ => return err_resp(req.id, "missing path"),
+            };
+            match s.blob_import(&path).await {
+                Ok((h, sz)) => { tracing::info!(path = %path, hash = %h, size = sz, "blob_import ok"); let mut r = ok_resp(req.id); r.hash = Some(h); r.size = Some(sz); r }
+                Err(e) => err_resp(req.id, &format!("{e:#}")),
+            }
+        }
+        "blob_exists" => {
+            let s = match substrate {
+                None => return err_resp(req.id, "doc substrate off (FERRIAGE_IROH_DISABLE=1)"),
+                Some(s) => s,
+            };
+            let hash = match req.blob_hash.as_deref().unwrap_or("").trim() {
+                h if !h.is_empty() => h.to_string(),
+                _ => return err_resp(req.id, "missing blob_hash"),
+            };
+            match s.blob_exists(&hash).await {
+                Ok(ex) => { let mut r = ok_resp(req.id); r.exists = Some(ex); r }
+                Err(e) => err_resp(req.id, &format!("{e:#}")),
+            }
+        }
+        "blob_export" => {
+            let s = match substrate {
+                None => return err_resp(req.id, "doc substrate off (FERRIAGE_IROH_DISABLE=1)"),
+                Some(s) => s,
+            };
+            let hash = match req.blob_hash.as_deref().unwrap_or("").trim() {
+                h if !h.is_empty() => h.to_string(),
+                _ => return err_resp(req.id, "missing blob_hash"),
+            };
+            let tmp = match req.tmp.as_deref().unwrap_or("").trim() {
+                t if !t.is_empty() => t.to_string(),
+                _ => return err_resp(req.id, "missing tmp"),
+            };
+            match s.blob_export(&hash, &tmp).await {
+                Ok(sz) => { let mut r = ok_resp(req.id); r.size = Some(sz); r }
+                Err(e) => err_resp(req.id, &format!("{e:#}")),
+            }
+        }
+        "blob_fetch" => {
+            let s = match substrate {
+                None => return err_resp(req.id, "doc substrate off (FERRIAGE_IROH_DISABLE=1)"),
+                Some(s) => s,
+            };
+            let hash = match req.blob_hash.as_deref().unwrap_or("").trim() {
+                h if !h.is_empty() => h.to_string(),
+                _ => return err_resp(req.id, "missing blob_hash"),
+            };
+            let from = match req.from_id.as_deref().unwrap_or("").trim() {
+                h if !h.is_empty() => h.to_string(),
+                _ => return err_resp(req.id, "missing from_id"),
+            };
+            match s.blob_fetch(&hash, &from).await {
+                Ok(sz) => { let mut r = ok_resp(req.id); r.size = Some(sz); r }
+                Err(e) => err_resp(req.id, &format!("{e:#}")),
+            }
+        }
         "dial" => {
             let peer_id = match req.peer_id.as_deref().unwrap_or("").trim() {
                 s if !s.is_empty() => s.to_string(),

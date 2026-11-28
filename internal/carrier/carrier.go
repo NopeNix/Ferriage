@@ -93,14 +93,16 @@ type Status struct {
 }
 
 type request struct {
-	ID     uint64   `json:"id"`
-	Op     string   `json:"op"`
-	PeerID string   `json:"peer_id,omitempty"`
-	Req    string   `json:"request,omitempty"`
-	Path   string   `json:"path,omitempty"`
-	Peers  []string `json:"peers,omitempty"`
-	Tmp    string   `json:"tmp,omitempty"`
-	Ticket string   `json:"ticket,omitempty"`
+	ID       uint64   `json:"id"`
+	Op       string   `json:"op"`
+	PeerID   string   `json:"peer_id,omitempty"`
+	Req      string   `json:"request,omitempty"`
+	Path     string   `json:"path,omitempty"`
+	Peers    []string `json:"peers,omitempty"`
+	Tmp      string   `json:"tmp,omitempty"`
+	Ticket   string   `json:"ticket,omitempty"`
+	BlobHash string   `json:"blob_hash,omitempty"`
+	FromID   string   `json:"from_id,omitempty"`
 }
 
 type response struct {
@@ -122,6 +124,8 @@ type response struct {
 	// presence + the trusted anchor set.
 	GossipPeers []string `json:"gossip_peers,omitempty"`
 	GossipSeed  []string `json:"gossip_seed,omitempty"`
+	// Exists rides the blob_exists reply (WP-5).
+	Exists *bool `json:"exists,omitempty"`
 }
 
 // Client is the Go side of the sidecar IPC. One client
@@ -327,6 +331,72 @@ func (c *Client) GossipPeers(ctx context.Context) (peers []string, seed []string
 		resp.GossipSeed = []string{}
 	}
 	return resp.GossipPeers, resp.GossipSeed, nil
+}
+
+// BlobImport adds one abs file to the sidecar's blobs
+// store (WP-5, ADR 0037). Returns (blake3 hash, size).
+func (c *Client) BlobImport(ctx context.Context, absPath string) (string, int64, error) {
+	resp, err := c.call(ctx, request{Op: "blob_import", Path: absPath})
+	if err != nil {
+		return "", 0, err
+	}
+	if !resp.OK {
+		return "", 0, fmt.Errorf("carrier: blob_import: %s", resp.Error)
+	}
+	var sz int64
+	if resp.Size != nil {
+		sz = *resp.Size
+	}
+	return resp.Hash, sz, nil
+}
+
+// BlobExists reports whether the blobs store holds
+// the hash (WP-5 import-side dedup probe).
+func (c *Client) BlobExists(ctx context.Context, hash string) (bool, error) {
+	resp, err := c.call(ctx, request{Op: "blob_exists", BlobHash: hash})
+	if err != nil {
+		return false, err
+	}
+	if !resp.OK {
+		return false, fmt.Errorf("carrier: blob_exists: %s", resp.Error)
+	}
+	if resp.Exists == nil {
+		return false, nil
+	}
+	return *resp.Exists, nil
+}
+
+// BlobExport writes one blob by hash to an abs temp
+// file. Returns the blob size.
+func (c *Client) BlobExport(ctx context.Context, hash, tmp string) (int64, error) {
+	resp, err := c.call(ctx, request{Op: "blob_export", BlobHash: hash, Tmp: tmp})
+	if err != nil {
+		return 0, err
+	}
+	if !resp.OK {
+		return 0, fmt.Errorf("carrier: blob_export: %s", resp.Error)
+	}
+	if resp.Size == nil {
+		return 0, nil
+	}
+	return *resp.Size, nil
+}
+
+// BlobFetch downloads one blob from the source
+// peer's store into the local store (WP-5, ADR 0037).
+// Returns the blob size.
+func (c *Client) BlobFetch(ctx context.Context, hash, fromID string) (int64, error) {
+	resp, err := c.call(ctx, request{Op: "blob_fetch", BlobHash: hash, FromID: fromID})
+	if err != nil {
+		return 0, err
+	}
+	if !resp.OK {
+		return 0, fmt.Errorf("carrier: blob_fetch: %s", resp.Error)
+	}
+	if resp.Size == nil {
+		return 0, nil
+	}
+	return *resp.Size, nil
 }
 
 // RoundTrip carries one full HTTP/1.1 request to

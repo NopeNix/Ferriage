@@ -99,6 +99,33 @@ func (c *CarrierPeerClient) MergeSyncedDir(ctx context.Context) (bool, error) {
 	return p.Post.MergeSyncedDir, nil
 }
 
+// SnapshotV2 reports whether this peer advertises
+// format-v2 blob-set snapshots (WP-5, ADR 0037).
+func (c *CarrierPeerClient) SnapshotV2(ctx context.Context) (bool, error) {
+	status, data, err := c.do(ctx, http.MethodGet, "/openapi.json", nil, ShortTimeout)
+	if err != nil {
+		return false, err
+	}
+	if status != http.StatusOK {
+		return false, &peerError{Status: status, Msg: errBody(data)}
+	}
+	var doc struct {
+		Paths map[string]struct {
+			Post struct {
+				SnapshotV2 bool `json:"x-snapshot-v2"`
+			} `json:"post"`
+		} `json:"paths"`
+	}
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return false, fmt.Errorf("decode openapi: %w", err)
+	}
+	p, ok := doc.Paths["/stacks/{name}/import"]
+	if !ok {
+		return false, nil
+	}
+	return p.Post.SnapshotV2, nil
+}
+
 func (c *CarrierPeerClient) Stacks(ctx context.Context) ([]api.Stack, error) {
 	status, data, err := c.do(ctx, http.MethodGet, "/stacks", nil, ShortTimeout)
 	if err != nil {
@@ -152,10 +179,24 @@ func (c *CarrierPeerClient) Compose(ctx context.Context, name string) (string, i
 // manifest-total peek with replay. The caller owns
 // the response body.
 func (c *CarrierPeerClient) Export(ctx context.Context, name string) (io.ReadCloser, int64, error) {
+	return c.export(ctx, name, false)
+}
+
+// ExportTar is Export with the legacy tar format
+// forced (Accept: application/tar) — the blob-set
+// fallback (WP-5, ADR 0037).
+func (c *CarrierPeerClient) ExportTar(ctx context.Context, name string) (io.ReadCloser, int64, error) {
+	return c.export(ctx, name, true)
+}
+
+func (c *CarrierPeerClient) export(ctx context.Context, name string, forceTar bool) (io.ReadCloser, int64, error) {
 	ctx, w := newTransferWatchdog(ctx, TransferTimeout)
 	headers := map[string][]string{}
 	if c.Actor != "" {
 		headers["X-Ferriage-Actor"] = []string{c.Actor}
+	}
+	if forceTar {
+		headers["Accept"] = []string{"application/tar"}
 	}
 	stream, err := c.Carrier.RoundTripStream(ctx, &carrier.StreamRequest{
 		PeerID:  c.Base,
@@ -200,6 +241,20 @@ func (c *CarrierPeerClient) ImportManifest(ctx context.Context, name string, r i
 	if len(onProgress) > 0 {
 		cb = onProgress[0]
 	}
+	return c.importManifestRemote(ctx, name, r, "", overwriteVolumes, cb)
+}
+
+// ImportManifestFrom is ImportManifest with a blob
+// source (WP-5, ADR 0037).
+func (c *CarrierPeerClient) ImportManifestFrom(ctx context.Context, name string, r io.Reader, fromPeerID string, overwriteVolumes bool, onProgress ...func(int64)) (*api.SnapshotManifest, error) {
+	var cb func(int64)
+	if len(onProgress) > 0 {
+		cb = onProgress[0]
+	}
+	return c.importManifestRemote(ctx, name, r, fromPeerID, overwriteVolumes, cb)
+}
+
+func (c *CarrierPeerClient) importManifestRemote(ctx context.Context, name string, r io.Reader, fromPeerID string, overwriteVolumes bool, cb func(int64)) (*api.SnapshotManifest, error) {
 	ctx, w := newTransferWatchdog(ctx, TransferTimeout)
 	defer w.stop()
 	path := "/stacks/" + name + "/import"
@@ -212,6 +267,9 @@ func (c *CarrierPeerClient) ImportManifest(ctx context.Context, name string, r i
 	}
 	if overwriteVolumes {
 		headers["x-overwrite-volumes"] = []string{"true"}
+	}
+	if fromPeerID != "" {
+		headers["X-Ferriage-Blob-Source"] = []string{fromPeerID}
 	}
 	stream, err := c.Carrier.RoundTripStream(ctx, &carrier.StreamRequest{
 		PeerID:  c.Base,

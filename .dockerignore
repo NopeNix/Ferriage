@@ -1,3 +1,51 @@
+# Build context = repo root for BOTH images (deploy/docker-compose.yml).
+# Docker honors only the root .dockerignore (deploy/.dockerignore is
+# dead — BuildKit looks at <context>/.dockerignore, not next to the
+# Dockerfile). Everything below is rebuilt inside the image or never
+# needed there. Keep it aggressive: iroh/target alone was 713MB and
+# made every peer rebuild crawl (session 080).
+#
+# Rust sidecar build artifacts (713MB; rebuilt in rustbuild stage)
 iroh/target
-.git
+# Go build cache / scratch binaries
 .test-peers-bin
+# VCS + agent memory (never shipped)
+.git
+.github
+.openhands
+# Node artifacts: npm ci rebuilds these in the UI stage (376MB + 27MB)
+web/node_modules
+web/dist
+node_modules
+# Local state / secrets / scratch (also in .gitignore)
+tmp
+data
+/stacks
+volumes
+snapshots
+*.db
+*.db-wal
+*.db-shm
+.env
+.env.*
+*.key
+*.pem
+secrets
+# Editor / OS
+.idea
+.vscode
+*.swp
+.DS_Store
+# Test outputs (baselines themselves are committed, *.new.png are not)
+tests/baselines/*.new.png
+test-results
+playwright-report
+# Docs / handover / roadmap: not needed by either image
+handover
+ROADMAP.md
+README.md
+AGENTS.md
+CONCEPT.md
+HANDOVER.md
+docs
+tests

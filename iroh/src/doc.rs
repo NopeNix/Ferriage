@@ -256,6 +256,62 @@ impl Substrate {
         self.doc.lock().await.id()
     }
 
+    /// WP-5 raw blob ops (ADR 0037): volume
+    /// snapshot bytes in the same blobs store the
+    /// doc uses. `blob_import` streams an abs path
+    /// into the store (never in memory);
+    /// `blob_exists` is the import-side dedup
+    /// probe; `blob_export` writes one blob by
+    /// hash to an abs temp path.
+    pub async fn blob_import(&self, path: &str) -> Result<(String, u64)> {
+        let abs = std::path::PathBuf::from(path);
+        if !abs.is_absolute() {
+            anyhow::bail!("path not absolute: {path}");
+        }
+        let sz = std::fs::metadata(&abs).context("stat blob path")?.len();
+        let prog = self.blobs.add_path(&abs);
+        let info = prog.await.context("blob add_path")?;
+        Ok((info.hash.to_string(), sz))
+    }
+
+    pub async fn blob_exists(&self, hash: &str) -> Result<bool> {
+        let h: iroh_blobs::Hash = hash.trim().parse().context("parse blob hash")?;
+        let ex = self.blobs.has(h).await.context("blob has")?;
+        Ok(ex)
+    }
+
+    pub async fn blob_export(&self, hash: &str, tmp: &str) -> Result<u64> {
+        let h: iroh_blobs::Hash = hash.trim().parse().context("parse blob hash")?;
+        let tmp_abs = std::path::PathBuf::from(tmp);
+        if let Some(parent) = tmp_abs.parent() {
+            std::fs::create_dir_all(parent).context("create tmp dir")?;
+        }
+        let prog = self.blobs.export(h, &tmp_abs);
+        let sz = prog.await.context("blob export")?;
+        Ok(sz)
+    }
+
+    /// Fetch one missing blob from the source
+    /// peer's blobs store into the local store
+    /// (WP-5, ADR 0037). The source is named by
+    /// endpoint id; the provider list is that one
+    /// peer (the migrator knows it). Returns the
+    /// blob size after the fetch.
+    pub async fn blob_fetch(&self, hash: &str, from_id: &str) -> Result<u64> {
+        let h: iroh_blobs::Hash = hash.trim().parse().context("parse blob hash")?;
+        let from: iroh::EndpointId = from_id.trim().parse().context("parse source endpoint id")?;
+        let dl = iroh_blobs::api::downloader::Downloader::new(&self.blobs, &self.endpoint);
+        let prog = dl.download(h, vec![from]);
+        prog.await.context("blob fetch")?;
+        // Re-export to a temp probe to report size
+        // without re-reading the store (and to
+        // verify the fetch landed).
+        match self.blobs.status(h).await.context("blob status")? {
+            iroh_blobs::api::proto::BlobStatus::Complete { size } => Ok(size),
+            _ => anyhow::bail!("blob fetch did not complete for {hash}"),
+        }
+    }
+
     /// Ticket string (read capability + our
     /// endpoint addr hint).
     pub async fn ticket(&self) -> Result<String> {

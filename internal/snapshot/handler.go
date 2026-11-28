@@ -4,8 +4,12 @@
 package snapshot
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"strings"
 
@@ -33,6 +37,17 @@ func RegisterWith(mux *http.ServeMux, stateDir, peerID string, bus interface{ Pu
 	mux.HandleFunc("POST /stacks/{name}/import", h.importSnapshot)
 }
 
+// RegisterWithBlobs wires snapshot with a blobs store
+// (WP-5, ADR 0037): when blobs is non-nil, export
+// defaults to format v2 (blob-set) and import accepts
+// both formats. A nil blobs (sidecar-less peer) keeps
+// v1 tar for both.
+func RegisterWithBlobs(mux *http.ServeMux, stateDir, peerID string, bus interface{ Publish(events.Topic) }, blobs BlobOps) {
+	h := &Handler{StateDir: stateDir, PeerID: peerID, Bus: bus, Blobs: blobs}
+	mux.HandleFunc("POST /stacks/{name}/export", h.export)
+	mux.HandleFunc("POST /stacks/{name}/import", h.importSnapshot)
+}
+
 type Handler struct {
 	StateDir string
 	PeerID   string
@@ -41,6 +56,9 @@ type Handler struct {
 	// Bus receives a stacks-topic invalidation after a
 	// successful import (ADR 0013). Set via SetBus.
 	Bus interface{ Publish(events.Topic) }
+	// Blobs is the blobs store for format-v2
+	// snapshots (WP-5, ADR 0037). Nil = v1 tar only.
+	Blobs BlobOps
 }
 
 // isAdopted reports whether name is a label-adopted stack.
@@ -99,6 +117,20 @@ func (h *Handler) export(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer done()
+	// Format negotiation (WP-5, ADR 0037):
+	//   * Accept: application/tar → v1 tar (old peers)
+	//   * blobs present (default) → v2 blob-set
+	//   * no blobs (sidecar-less) → v1 tar
+	wantsTar := strings.Contains(r.Header.Get("Accept"), "application/tar")
+	if h.Blobs != nil && !wantsTar {
+		w.Header().Set("Content-Type", "application/gzip")
+		w.Header().Set("Content-Disposition", `attachment; filename="`+name+`.tar.gz"`)
+		if err := ExportBlobSet(r.Context(), w, h.StateDir, name, h.PeerID, backend, h.Blobs); err != nil {
+			writeErr(w, statusFor(err), err.Error())
+			return
+		}
+		return
+	}
 	// Streaming export stays chunked (gzip length is
 	// unknowable before writing). The manifest's
 	// total_bytes travels inside the archive as entry
@@ -137,11 +169,46 @@ func (h *Handler) importSnapshot(w http.ResponseWriter, r *http.Request) {
 	// target volume of the same name instead of refusing.
 	overwrite := r.URL.Query().Get("overwrite_volumes") == "true" ||
 		strings.EqualFold(r.Header.Get("x-overwrite-volumes"), "true")
+	// Format detection (WP-5): peek the manifest to
+	// route v1 tar vs v2 blob-set. The body is
+	// buffered once (v2 archives are tiny — only
+	// manifest.json); v1 streams as before. Buffering
+	// v2 only keeps the 64GiB v1 streaming path
+	// untouched. Detection reads the manifest's
+	// format_version; any parse failure falls back to
+	// v1 (which fails with its own clear error).
+	// Blob source (WP-5, ADR 0037): the migrator
+	// sets this so the target's sidecar knows
+	// which peer to fetch missing blobs from.
+	sourcePeer := r.Header.Get("X-Ferriage-Blob-Source")
+	var body io.Reader = r.Body
 	var m *Manifest
+	if h.Blobs != nil {
+		if peeked, peekErr := peekFormat(body); peekErr == nil && peeked.isV2 {
+			if overwrite {
+				m, err = RestoreBlobSetOverwrite(r.Context(), peeked.r, h.StateDir, name, backend, h.Blobs, sourcePeer)
+			} else {
+				m, err = RestoreBlobSet(r.Context(), peeked.r, h.StateDir, name, backend, h.Blobs, sourcePeer)
+			}
+			if err != nil {
+				writeErr(w, statusFor(err), err.Error())
+				return
+			}
+			if h.Bus != nil {
+				h.Bus.Publish(events.TopicStacks)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(toManifest(m))
+			return
+		} else if peeked != nil {
+			// Not v2: resume from the replay prefix.
+			body = peeked.r
+		}
+	}
 	if overwrite {
-		m, err = RestoreOverwrite(r.Context(), r.Body, h.StateDir, name, backend)
+		m, err = RestoreOverwrite(r.Context(), body, h.StateDir, name, backend)
 	} else {
-		m, err = Restore(r.Context(), r.Body, h.StateDir, name, backend)
+		m, err = Restore(r.Context(), body, h.StateDir, name, backend)
 	}
 	if err != nil {
 		writeErr(w, statusFor(err), err.Error())
@@ -152,6 +219,54 @@ func (h *Handler) importSnapshot(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(toManifest(m))
+}
+
+type peeked struct {
+	r    io.Reader
+	isV2 bool
+}
+
+// peekFormat reads the first tar entry of a gzip
+// snapshot and reports whether it is format v2.
+// The gzip stream is sequential (cannot seek), so
+// this reads through the manifest entry and returns
+// a replay prefix + the live remainder: the caller
+// reads the replay first, then the original body.
+// The prefix is at most the compressed manifest
+// (a few KB, capped 8MiB); v1 archives are never
+// buffered whole.
+func peekFormat(r io.Reader) (*peeked, error) {
+	// Tee captures every compressed byte the
+	// gzip/tar readers pull — exactly the replay
+	// prefix. The rest of r stays unread.
+	var buf bytes.Buffer
+	tee := io.TeeReader(r, &buf)
+	replay := func(isV2 bool) *peeked {
+		return &peeked{r: io.MultiReader(&buf, r), isV2: isV2}
+	}
+	gz, err := gzip.NewReader(tee)
+	if err != nil {
+		return replay(false), nil
+	}
+	tr := tar.NewReader(gz)
+	hdr, err := tr.Next()
+	if err != nil {
+		return replay(false), nil
+	}
+	if hdr.Name != manifestName {
+		return replay(false), nil
+	}
+	raw, err := io.ReadAll(io.LimitReader(tr, 4<<20))
+	if err != nil {
+		return replay(false), nil
+	}
+	var m struct {
+		FormatVersion int `json:"format_version"`
+	}
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return replay(false), nil
+	}
+	return replay(m.FormatVersion == FormatVersionV2), nil
 }
 
 func statusFor(err error) int {
@@ -187,6 +302,10 @@ func toManifest(m *Manifest) api.SnapshotManifest {
 	for _, v := range m.SkippedVolumes {
 		skipped = append(skipped, api.SkippedVolumeDesc{Name: v.Name, Reason: v.Reason})
 	}
+	var blobFiles []api.BlobFile
+	for _, v := range m.BlobFiles {
+		blobFiles = append(blobFiles, api.BlobFile{Path: v.Path, SHA256: v.SHA256, BlobHash: v.BlobHash, Size: v.Size})
+	}
 	return api.SnapshotManifest{
 		FormatVersion:  m.FormatVersion,
 		Stack:          m.Stack,
@@ -197,5 +316,6 @@ func toManifest(m *Manifest) api.SnapshotManifest {
 		SkippedVolumes: skipped,
 		TotalBytes:     m.TotalBytes,
 		FileCount:      m.FileCount,
+		BlobFiles:      blobFiles,
 	}
 }

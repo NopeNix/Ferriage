@@ -169,8 +169,17 @@ type SnapshotManifest struct {
 	// TotalBytes/FileCount (ADR 0027) seed the migration
 	// progress bar — the uncompressed entry total the
 	// export capture phase measured. Zero = unknown.
-	TotalBytes int64 `json:"total_bytes,omitempty"`
-	FileCount  int   `json:"file_count,omitempty"`
+	TotalBytes int64      `json:"total_bytes,omitempty"`
+	FileCount  int        `json:"file_count,omitempty"`
+	BlobFiles  []BlobFile `json:"blob_files,omitempty"`
+}
+
+// BlobFile is one file in a format-v2 blob-set manifest.
+type BlobFile struct {
+	Path     string `json:"path"`
+	SHA256   string `json:"sha256"`
+	BlobHash string `json:"blob_hash"`
+	Size     int64  `json:"size"`
 }
 
 // ErrorResponse is the uniform error body.

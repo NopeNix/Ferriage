@@ -675,6 +675,16 @@ func (o *Orchestrator) transfer(ctx context.Context, src, tgt PeerOps, name, ori
 		}
 		return m, &transferProgress{}, nil
 	}
+	// Blob-set transfer (WP-5, ADR 0037): source +
+	// target both v2 → manifest streams, missing
+	// blobs fetch from the source's store by hash.
+	// Either without v2 → the legacy tar stream
+	// below (byte-identical to before).
+	srcV2, _ := src.SnapshotV2(ctx)
+	tgtV2, _ := tgt.SnapshotV2(ctx)
+	if srcV2 && tgtV2 && includeVolumes {
+		return o.transferBlobSet(ctx, src, tgt, name, overwriteVolumes, onProgress)
+	}
 	body, total, err := src.Export(ctx, name)
 	if err != nil {
 		return nil, nil, err
@@ -699,6 +709,96 @@ func (o *Orchestrator) transfer(ctx context.Context, src, tgt PeerOps, name, ori
 		return nil, prog, err
 	}
 	return m, prog, nil
+}
+
+// transferBlobSet streams a format-v2 manifest
+// source → target. The target's restore does the
+// dedup: it probes its own store per hash and only
+// fetches the complement from the source peer
+// (named in X-Ferriage-Blob-Source). The manifest
+// is tiny (manifest.json only), so it is buffered
+// once and replayed into the import.
+func (o *Orchestrator) transferBlobSet(ctx context.Context, src, tgt PeerOps, name string, overwriteVolumes bool, onProgress func(got, total int64)) (*api.SnapshotManifest, *transferProgress, error) {
+	srcPeerID := peerBaseOf(src)
+	// Self source (base "") is the reporting peer
+	// itself: its peer_id is o.PeerID (set from the
+	// peer's identity at Orchestrator build).
+	// The legacy fallback below needs a peer_id to
+	// name a blob source — a URL source cannot be
+	// fetched over the blobs ALPN, so it forces the
+	// tar format instead (the export default is v2
+	// now, and posting a v2 archive without a source
+	// header fails the target's restore).
+	if srcPeerID == "" || srcPeerID == "self" || srcPeerID == o.SelfURL {
+		srcPeerID = o.PeerID
+	}
+	if !carrier.IsPeerID(srcPeerID) {
+		// URL source with no peer_id: the target
+		// cannot fetch over the blobs ALPN, so
+		// fall back to the legacy tar stream. Force
+		// the tar export format explicitly.
+		body, total, err := src.ExportTar(ctx, name)
+		if err != nil {
+			return nil, nil, err
+		}
+		defer func() { _ = body.Close() }()
+		counted, closer := countEntryPayload(body, total, onProgress)
+		defer func() { _ = closer.Close() }()
+		m, err := tgt.ImportManifest(ctx, name, counted, overwriteVolumes)
+		prog := &transferProgress{TotalBytes: total, ProgressBytes: counted.seen()}
+		if err != nil {
+			return nil, prog, err
+		}
+		return m, prog, nil
+	}
+	body, total, err := src.Export(ctx, name)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { _ = body.Close() }()
+	archive, err := io.ReadAll(io.LimitReader(body, 64<<20))
+	if err != nil {
+		return nil, nil, fmt.Errorf("read blob-set archive: %w", err)
+	}
+	manifest, err := peekBlobSetManifest(bytes.NewReader(archive))
+	if err != nil {
+		return nil, nil, err
+	}
+	m, err := tgt.ImportManifestFrom(ctx, name, bytes.NewReader(archive), srcPeerID, overwriteVolumes)
+	prog := &transferProgress{TotalBytes: total, ProgressBytes: manifest.TotalBytes}
+	if err != nil {
+		return nil, prog, err
+	}
+	return m, prog, nil
+}
+
+// peekBlobSetManifest decodes the format-v2
+// manifest from a buffered blob-set archive.
+func peekBlobSetManifest(r io.Reader) (*api.SnapshotManifest, error) {
+	gz, err := gzip.NewReader(r)
+	if err != nil {
+		return nil, fmt.Errorf("peek blob-set manifest: %w", err)
+	}
+	tr := tar.NewReader(gz)
+	hdr, err := tr.Next()
+	if err != nil {
+		return nil, fmt.Errorf("peek blob-set manifest: %w", err)
+	}
+	if hdr.Name != "manifest.json" {
+		return nil, fmt.Errorf("peek blob-set manifest: first entry is %q", hdr.Name)
+	}
+	raw, err := io.ReadAll(io.LimitReader(tr, 4<<20))
+	if err != nil {
+		return nil, fmt.Errorf("peek blob-set manifest: %w", err)
+	}
+	var m api.SnapshotManifest
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return nil, fmt.Errorf("peek blob-set manifest: %w", err)
+	}
+	if m.FormatVersion != 2 {
+		return nil, fmt.Errorf("peek blob-set manifest: format_version = %d, want 2", m.FormatVersion)
+	}
+	return &m, nil
 }
 
 // entryCounter passes a gzip snapshot stream through to

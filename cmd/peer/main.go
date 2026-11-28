@@ -129,7 +129,14 @@ func main() {
 	mux.Handle("/events", bus.Handler())
 	mux.Handle("/stacks", stacks.NewHandlerFor(stateDir))
 	mux.Handle("/", sync.NewHandlerWithPeersAndTracker(store, idn.ID(), effectivePeers, syncTracker))
-	snapshot.RegisterWith(mux, stateDir, idn.ID(), bus)
+	// Prefer the blob-set snapshot format (WP-5,
+	// ADR 0037) when the sidecar answers blob ops;
+	// a sidecar-less peer serves v1 tar only.
+	// Probe with a no-op status check — a failed
+	// probe leaves blobs nil so the handler keeps
+	// the v1 path (mesh independence again).
+	blobOps := snapshot.BlobOps(quic)
+	snapshot.RegisterWithBlobs(mux, stateDir, idn.ID(), bus, blobOps)
 	// /sync/manifest + /sync/blob are retired (WP-3,
 	// ADR 0035): the iroh-doc head is the manifest.
 	// GET /peer/doc (mesh join ticket) is wired

@@ -24,8 +24,14 @@ import (
 	"github.com/docker/docker/api/types/volume"
 )
 
-// FormatVersion is the snapshot format version this package writes.
+// FormatVersion is the legacy tar snapshot format this
+// package writes for tar export (ADR 0002).
 const FormatVersion = 1
+
+// FormatVersionV2 is the blob-set format (ADR 0037):
+// the archive carries only manifest.json; file bytes
+// live in the source peer's blobs store.
+const FormatVersionV2 = 2
 
 const manifestName = "manifest.json"
 
@@ -46,6 +52,19 @@ type Manifest struct {
 	// Zero-value = unknown (old archives).
 	TotalBytes int64 `json:"total_bytes,omitempty"`
 	FileCount  int   `json:"file_count,omitempty"`
+	// BlobFiles (WP-5, format v2 only): per-file
+	// {path, sha256, blob_hash, size}. File bytes live
+	// in the source peer's blobs store; the import
+	// fetches only missing blobs by hash.
+	BlobFiles []BlobFile `json:"blob_files,omitempty"`
+}
+
+// BlobFile is one file in a format-v2 blob-set manifest.
+type BlobFile struct {
+	Path     string `json:"path"`
+	SHA256   string `json:"sha256"`
+	BlobHash string `json:"blob_hash"`
+	Size     int64  `json:"size"`
 }
 
 // Voldesc describes one captured volume.

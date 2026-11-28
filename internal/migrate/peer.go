@@ -158,6 +158,34 @@ func (c *PeerClient) MergeSyncedDir(ctx context.Context) (bool, error) {
 	return p.Post.MergeSyncedDir, nil
 }
 
+// SnapshotV2 reports whether the peer advertises
+// format-v2 blob-set snapshots (WP-5, ADR 0037:
+// x-snapshot-v2 on POST /stacks/{name}/import).
+func (c *PeerClient) SnapshotV2(ctx context.Context) (bool, error) {
+	status, data, err := c.do(ctx, http.MethodGet, "/openapi.json", nil, ShortTimeout)
+	if err != nil {
+		return false, err
+	}
+	if status != http.StatusOK {
+		return false, &peerError{Status: status, Msg: errBody(data)}
+	}
+	var doc struct {
+		Paths map[string]struct {
+			Post struct {
+				SnapshotV2 bool `json:"x-snapshot-v2"`
+			} `json:"post"`
+		} `json:"paths"`
+	}
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return false, fmt.Errorf("decode openapi: %w", err)
+	}
+	p, ok := doc.Paths["/stacks/{name}/import"]
+	if !ok {
+		return false, nil
+	}
+	return p.Post.SnapshotV2, nil
+}
+
 // Stacks lists one peer's stacks (GET /stacks).
 func (c *PeerClient) Stacks(ctx context.Context) ([]api.Stack, error) {
 	status, data, err := c.do(ctx, http.MethodGet, "/stacks", nil, ShortTimeout)
@@ -224,6 +252,17 @@ func (c *PeerClient) Compose(ctx context.Context, name string) (string, int, err
 // (manifest.json), reads its total_bytes, and replays the
 // peeked bytes. TotalBytes=0 means unknown (old peer).
 func (c *PeerClient) Export(ctx context.Context, name string) (io.ReadCloser, int64, error) {
+	return c.export(ctx, name, false)
+}
+
+// ExportTar is Export with the legacy tar format
+// forced (Accept: application/tar) — the blob-set
+// fallback (WP-5, ADR 0037).
+func (c *PeerClient) ExportTar(ctx context.Context, name string) (io.ReadCloser, int64, error) {
+	return c.export(ctx, name, true)
+}
+
+func (c *PeerClient) export(ctx context.Context, name string, forceTar bool) (io.ReadCloser, int64, error) {
 	ctx, w := newTransferWatchdog(ctx, TransferTimeout)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.url("/stacks/"+name+"/export"), nil)
 	if err != nil {
@@ -232,6 +271,9 @@ func (c *PeerClient) Export(ctx context.Context, name string) (io.ReadCloser, in
 	}
 	if c.Actor != "" {
 		req.Header.Set("X-Ferriage-Actor", c.Actor)
+	}
+	if forceTar {
+		req.Header.Set("Accept", "application/tar")
 	}
 	client := &http.Client{Transport: transferTransport()}
 	resp, err := client.Do(req)
@@ -429,7 +471,24 @@ func (c *PeerClient) ImportManifest(ctx context.Context, name string, r io.Reade
 	return c.importManifest(ctx, name, r, overwriteVolumes, cb)
 }
 
+// ImportManifestFrom is ImportManifest with a blob
+// source (WP-5, ADR 0037): the target's snapshot
+// handler fetches missing blobs from fromPeerID via
+// X-Ferriage-Blob-Source. An empty fromPeerID is a
+// plain ImportManifest.
+func (c *PeerClient) ImportManifestFrom(ctx context.Context, name string, r io.Reader, fromPeerID string, overwriteVolumes bool, onProgress ...func(int64)) (*api.SnapshotManifest, error) {
+	var cb func(int64)
+	if len(onProgress) > 0 {
+		cb = onProgress[0]
+	}
+	return c.importManifestFrom(ctx, name, r, fromPeerID, overwriteVolumes, cb)
+}
+
 func (c *PeerClient) importManifest(ctx context.Context, name string, r io.Reader, overwriteVolumes bool, cb func(int64)) (*api.SnapshotManifest, error) {
+	return c.importManifestFrom(ctx, name, r, "", overwriteVolumes, cb)
+}
+
+func (c *PeerClient) importManifestFrom(ctx context.Context, name string, r io.Reader, fromPeerID string, overwriteVolumes bool, cb func(int64)) (*api.SnapshotManifest, error) {
 	ctx, w := newTransferWatchdog(ctx, TransferTimeout)
 	defer w.stop()
 	path := "/stacks/" + name + "/import"
@@ -446,6 +505,9 @@ func (c *PeerClient) importManifest(ctx context.Context, name string, r io.Reade
 	}
 	if overwriteVolumes {
 		req.Header.Set("x-overwrite-volumes", "true")
+	}
+	if fromPeerID != "" {
+		req.Header.Set("X-Ferriage-Blob-Source", fromPeerID)
 	}
 	client := &http.Client{Transport: transferTransport()}
 	resp, err := client.Do(req)
@@ -601,12 +663,22 @@ func (c *PeerClient) ServiceDownV(ctx context.Context, name, svc string) error {
 // have different transports.
 type PeerOps interface {
 	MergeSyncedDir(ctx context.Context) (bool, error)
+	SnapshotV2(ctx context.Context) (bool, error)
 	Stacks(ctx context.Context) ([]api.Stack, error)
 	FindStack(ctx context.Context, name string) (*api.Stack, bool, error)
 	Compose(ctx context.Context, name string) (string, int, error)
 	Export(ctx context.Context, name string) (io.ReadCloser, int64, error)
+	// ExportTar is Export with the legacy tar
+	// format forced (Accept: application/tar) —
+	// the blob-set fallback (WP-5, ADR 0037).
+	ExportTar(ctx context.Context, name string) (io.ReadCloser, int64, error)
 	Import(ctx context.Context, name string, r io.Reader) error
 	ImportManifest(ctx context.Context, name string, r io.Reader, overwriteVolumes bool, onProgress ...func(int64)) (*api.SnapshotManifest, error)
+	// ImportManifestFrom is ImportManifest with a
+	// blob source (WP-5, ADR 0037): the target's
+	// snapshot handler fetches missing blobs from
+	// fromPeerID via X-Ferriage-Blob-Source.
+	ImportManifestFrom(ctx context.Context, name string, r io.Reader, fromPeerID string, overwriteVolumes bool, onProgress ...func(int64)) (*api.SnapshotManifest, error)
 	Deploy(ctx context.Context, name string) (healthy bool, detail string, err error)
 	Render(ctx context.Context, name string) error
 	Pull(ctx context.Context, name string) error
