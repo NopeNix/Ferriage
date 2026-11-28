@@ -47,11 +47,19 @@ const Timeout = 3 * time.Second
 const HistoryCap = 60
 
 // Self is the reporting peer's local identity.
+// Name is a static snapshot for backwards compat
+// only — the live value comes from NameGetter
+// (ADR 0038, mirroring the SyncStatus getter).
 type Self struct {
 	PeerID  string
 	Name    string
 	Version string
 	Commit  string
+	// NameGetter, when set, supplies the live
+	// display name (ADR 0038): the aggregator
+	// reads it per request so a rename reflects
+	// with no restart, mirroring sync.Handler.
+	NameGetter func() string
 }
 
 // Fetcher probes one peer's two read endpoints. The
@@ -513,10 +521,17 @@ func (a *Aggregator) Aggregate(ctx context.Context) api.PeerMeshResponse {
 	default:
 		syncPeers = []string{}
 	}
+	// Name: prefer the live getter over the
+	// boot-time snapshot (ADR 0038); empty
+	// means "no name set" and the field omits.
+	selfName := a.Self.Name
+	if a.Self.NameGetter != nil {
+		selfName = a.Self.NameGetter()
+	}
 	out := api.PeerMeshResponse{
 		Self: api.PeerMeshSelf{
 			PeerID:    a.Self.PeerID,
-			Name:      a.Self.Name,
+			Name:      selfName,
 			Version:   a.Self.Version,
 			Commit:    a.Self.Commit,
 			SyncPeers: append([]string{}, syncPeers...),

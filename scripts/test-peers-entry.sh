@@ -57,6 +57,21 @@ if [ "${FERRIAGE_IROH_DISABLE:-}" != "1" ] && [ -x "$IROH_BIN" ]; then
     echo "ferriage-iroh sidecar started (pid $!)"
 fi
 
+# Seed the peer list with the deploy peer's peer_id so
+# the sync loop joins its doc (WP-3) and the dial set is
+# QUIC by peer_id, never the retired URL path. Discover
+# it over HTTP once (the only bootstrap moment where
+# HTTP is legitimate — like onboarding's peer_url).
+# On failure, leave FERRIAGE_PEER unset: gossip will
+# surface the mesh via the deploy peer's doc.
+if [ -z "${FERRIAGE_PEER:-}" ] && wget -q -O- http://peer:8080/peer >/tmp/.devpeer.json 2>/dev/null; then
+    seed_id="$(awk -F'" peer_id":"' '{print $2}' /tmp/.devpeer.json | cut -d'"' -f1)"
+    if [ -n "$seed_id" ]; then
+        export FERRIAGE_PEER="$seed_id"
+        echo "seeded FERRIAGE_PEER=$seed_id"
+    fi
+fi
+rm -f /tmp/.devpeer.json
 # The peer image's entrypoint is ferriage-peer; we are
 # inside the DinD image, so invoke the peer binary directly.
 exec "$PEER_BIN"

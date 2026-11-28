@@ -236,8 +236,9 @@ func main() {
 	// before on HTTP alone. `quic` is constructed once
 	// above, beside the effective-peers getter (WP-4).
 	meshAgg := meshread.New(idn.ID(), peerCfg, selfURL)
-	if selfName, err := peername.Load(stateDir); err == nil && selfName != "" {
-		meshAgg.Self.Name = selfName
+	meshAgg.Self.NameGetter = func() string {
+		n, _ := peername.Load(stateDir)
+		return n
 	}
 	meshAgg.Fetch = &meshread.HTTPFetcher{Client: meshClient}
 	meshAgg.SetCarrier(quic)

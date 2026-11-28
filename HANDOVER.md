@@ -5,20 +5,20 @@
 > `.openhands/memory/`. Read order: this file → memory index →
 > `AGENTS.md`.
 
-**Updated:** 2026-11-28, session 083 (**peer naming (1A) +
-read-only known-hosts (2A) shipped** — ADR 0038: name file is
-peer-local but peer-reported via additive name on /peer, mesh
-self, and mesh rows; editable via PUT /peer/config; GET
-/hosts/known read-only TOFU keys with fingerprints; CLI + MCP
-twins; Peers/MeshMap render names with peer_id fallback;
-merged to main (163a2c5, not pushed); full routine 68/0.)
+**Updated:** 2026-11-28, session 084 (**HE gap closed: 14 test
+peers added and fully reachable in the mesh** — the stack's
+DinD harness now binds sidecars to bridge IPs with a
+bootstrap-address map + peer_id mesh config (ADR 0036);
+fixed the peer.sock default mismatch that killed inbound
+QUIC streams; live NameGetter for the mesh self row;
+14/14 named + reachable via probe proof; routine 68/0.)
 
 **Next session:** ROADMAP §6 (per-peer update defaults +
 Notifications split), then Phase 5.3 ship gate.
-Detail: `handover/2026-11-28-083-peer-naming-known-hosts.md`.
-**Previous:** session 082 (**WP-5 sidecar-less snapshot
-regression fixed** — per-request live probe; full 68/0).
-Detail: `handover/2026-11-28-082-blobs-probe-fix.md`.
+Detail: `handover/2026-11-28-084-peer-sock-bootstrap.md`.
+**Previous:** session 083 (**peer naming (1A) + read-only
+known-hosts (2A) shipped** — ADR 0038; merged to main
+163a2c5, not pushed).
 **Previous:** session 080 (**WP-5 shipped: volume snapshots over
 iroh-blobs** — ADR 0037, layer 1 6/0, dev 7216151 :8435) —
 Iroh Phase 6 (WP-1→WP-5) complete. Detail:

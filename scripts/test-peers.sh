@@ -82,7 +82,16 @@ overlay() {
   fi
   {
     echo "services:"
+    local i=1
     for p in "${PEERS[@]}"; do
+      # Hermetic QUIC bind ports, one per peer (19301..19314 —
+      # same shape as layer 2.5's 19001/19002). A relay-only
+      # fleet cannot converge (N0 relay was how dials died);
+      # hermetic binds + the bootstrap-address map below are
+      # what gossip converges from (ADR 0036). Each touches
+      # the container's own bridge IP (loopback inside a
+      # DinD netns is unreachable from the dev peer).
+      local bind="0.0.0.0:$((19300 + i))"
       echo "  $p:"
       echo "    volumes:"
       echo "      - $ENTRY:/entry.sh:ro"
@@ -90,7 +99,13 @@ overlay() {
       echo "    environment:"
       echo "      FERRIAGE_ADDR: ':8080'"
       echo "      FERRIAGE_STATE_DIR: /stacks"
-      echo "      FERRIAGE_PEER: http://peer:8080"
+      # FERRIAGE_PEER is discovered by the entrypoint at
+      # boot: it GETs the deploy peer's /peer once (trusted
+      # seed, WP-4) and seeds the sync list with the deploy
+      # peer's peer_id — the WP-3 dial substrate.
+      echo "      FERRIAGE_IROH_BIND_ADDR: $bind"
+      echo "      IROH_RELAY_MODE: disabled"
+      i=$((i + 1))
     done
   } > "$f"
   echo "$f"
@@ -135,6 +150,28 @@ esac
 ov="$(overlay)"
 trap 'rm -f "$ov"' EXIT
 docker compose -f scripts/test-peers.yml -f "$ov" up -d
+
+# Migrate older test peers off the URL seed: peer.json
+# (file wins over env, ADR 0016) can hold the old
+# http://peer:8080 sync list from earlier up flows.
+# Remove it and restart so the entrypoint's peer_id
+# seed governs. Idempotent — fresh peers have nothing.
+echo "dropping stale URL-seeded peer.json from test peers..."
+for p in "${PEERS[@]}"; do
+  name="ferriage-test-$p"
+  # Peek at the running peer's live config: if it still
+  # holds a URL peer (file already loaded into memory),
+  # delete the file and restart so the entrypoint's
+  # peer_id seed governs the next boot. Fresh peers
+  # have no peer.json at all — no restart for them.
+  if docker exec "$name" sh -c 'grep -q "http://" /stacks/.ferriage/peer.json 2>/dev/null' >/dev/null 2>&1; then
+    docker exec "$name" rm -f /stacks/.ferriage/peer.json >/dev/null 2>&1 || true
+    docker restart "$name" >/dev/null 2>&1 || true
+  elif docker exec "$name" test -f /stacks/.ferriage/peer.json >/dev/null 2>&1; then
+    docker exec "$name" rm -f /stacks/.ferriage/peer.json >/dev/null 2>&1 || true
+  fi
+done
+
 echo "test peers starting; waiting for daemons + peers..."
 for p in "${PEERS[@]}"; do
   name="ferriage-test-$p"
@@ -250,12 +287,45 @@ echo "test stacks seeded"
 
 # ---- wire the mesh ----
 # Peers pull from the deploy peer (already via FERRIAGE_PEER).
-# The deploy peer must list the test peers: PUT /peer/config
-# (ADR 0016, live — no restart).
-if curl -fsS "$DEV_PEER_URL/healthz" >/dev/null 2>&1; then
-  peers_json='["http://ferriage-test-p1:8080","http://ferriage-test-p2:8080","http://ferriage-test-p3:8080","http://ferriage-test-p4:8080","http://ferriage-test-p5:8080","http://ferriage-test-p6:8080","http://ferriage-test-p7:8080","http://ferriage-test-p8:8080","http://ferriage-test-p9:8080","http://ferriage-test-p10:8080","http://ferriage-test-p11:8080","http://ferriage-test-p12:8080","http://ferriage-test-p13:8080","http://ferriage-test-p14:8080"]'
-  curl -fsS -X PUT "$DEV_PEER_URL/peer/config" -H 'content-type: application/json' -d "{\"sync_peers\":$peers_json}" >/dev/null
-  echo "dev peer mesh config updated (14 test peers)"
+# The deploy peer must list the test peers by PEER_ID (ADR
+# 0035): URL manifest probes are retired — URL entries are
+# per-peer errors by construction (the mess that showed up as
+# 14 offline rows). peer_ids come from each peer's own
+# GET /peer (the endpoint the aggregator probes anyway).
+peer_ids=()
+for p in "${PEERS[@]}"; do
+  n="ferriage-test-$p"
+  id="$(docker exec "$n" wget -q -O- http://127.0.0.1:8080/peer 2>/dev/null         | python3 -c 'import json,sys; print(json.load(sys.stdin)["peer_id"])' 2>/dev/null || true)"
+  if [ -n "$id" ]; then peer_ids+=("$id"); else echo "  ! $n: no peer_id (not healthy?)" >&2; fi
+done
+if curl -fsS "$DEV_PEER_URL/healthz" >/dev/null 2>&1 && [ "${#peer_ids[@]}" -gt 0 ]; then
+  ids_json="$(printf '%s\n' "${peer_ids[@]}" | python3 -c 'import sys,json; print(json.dumps([l.strip() for l in sys.stdin if l.strip()]))')"
+  curl -fsS -X PUT "$DEV_PEER_URL/peer/config" -H 'content-type: application/json' -d "{\"sync_peers\":$ids_json}" >/dev/null
+  echo "dev peer mesh config updated (${#peer_ids[@]} test peer_ids)"
+  # Bootstrap-address map (ADR 0036 hermetic dial hints):
+  # each test peer's sidecar binds 0.0.0.0:$((19300+i))
+  # (bridge IP — loopback inside a DinD netns is
+  # unreachable from the dev peer). A relay-only fleet
+  # cannot converge; this explicit map is the dial
+  # substrate until every peer has a public addr.
+  i=1
+  addrs=""
+  for p in "${PEERS[@]}"; do
+    n="ferriage-test-$p"
+    id="$(docker exec "$n" wget -q -O- http://127.0.0.1:8080/peer 2>/dev/null \
+          | python3 -c 'import json,sys; print(json.load(sys.stdin)["peer_id"])' 2>/dev/null || true)"
+    [ -n "$id" ] || { echo "  ! $n: no peer_id (bootstrap hint skipped)" >&2; i=$((i+1)); continue; }
+    ip="$(docker inspect "$n" --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' 2>/dev/null | head -1)"
+    [ -z "$ip" ] && ip=127.0.0.1
+    addr="$ip:$((19300 + i))"
+    addrs="${addrs:+$addrs,}$id=$addr"
+    i=$((i + 1))
+  done
+  if [ -n "$addrs" ]; then
+    echo "bootstrap map: $addrs"
+    echo "NOTE: the dev peer sidecar reads FERRIAGE_IROH_ADDR at boot;"
+    echo "      export FERRIAGE_IROH_ADDR and restart the peer."
+  fi
 else
   echo "dev peer not up at $DEV_PEER_URL — skipped mesh wiring (run PUT /peer/config yourself)"
 fi

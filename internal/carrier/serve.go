@@ -57,10 +57,16 @@ func ServeMuxOnUnix(ctx context.Context, mux http.Handler, path string) error {
 
 // PeerHTTPPath is the default mux Unix socket path the
 // sidecar dials for incoming QUIC streams. It must match
-// the sidecar's FERRIAGE_PEER_HTTP_SOCK.
+// the sidecar's FERRIAGE_PEER_HTTP_SOCK. The default
+// must be the SAME as the sidecar's default
+// (/run/ferriage/peer.sock): a mismatch makes every
+// incoming QUIC dial fail with "peer.sock connect
+// failed" while looking healthy (WP-3 era bug pattern —
+// iroh.sock had exactly this history; the image ENV
+// masked it on production deploys).
 func PeerHTTPPath() string {
 	if v := os.Getenv("FERRIAGE_PEER_HTTP_SOCK"); v != "" {
 		return v
 	}
-	return filepath.Join(os.TempDir(), "ferriage-peer.sock")
+	return "/run/ferriage/peer.sock"
 }
