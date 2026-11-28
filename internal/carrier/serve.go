@@ -23,14 +23,19 @@ import (
 // model as the peer↔peer HTTP net (ADR 0034: "no auth —
 // same trust model as peer/ on the trusted net").
 //
-// A stale socket file at path is replaced on start
-// (container restart). The listener runs until ctx ends.
+// A stale socket file at path is removed on start
+// (container restart — Go's net.Listen does NOT unlink
+// stale files; without this a post-crash restart finds
+// "address already in use" and the unix side of every
+// carrier dial stays refused). The listener runs until
+// ctx ends.
 func ServeMuxOnUnix(ctx context.Context, mux http.Handler, path string) error {
 	if dir := filepath.Dir(path); dir != "." && dir != "" {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return fmt.Errorf("carrier: serve dir: %w", err)
 		}
 	}
+	_ = os.Remove(path)
 	ln, err := net.Listen("unix", path)
 	if err != nil {
 		return fmt.Errorf("carrier: listen %s: %w", path, err)
