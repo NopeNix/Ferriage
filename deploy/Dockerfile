@@ -54,7 +54,10 @@ COPY iroh/Cargo.toml iroh/Cargo.lock* ./
 RUN apk add --no-cache musl-dev
 # Vendor-free fetch is cached on Manifests only:
 # editing src/ must not re-fetch (9 min -> seconds).
-RUN cargo fetch
+# A dummy target lets cargo parse the manifest
+# without sources (cargo requires src/main.rs,
+# src/lib.rs, or a [lib]/[[bin]] section to exist).
+RUN mkdir -p src && touch src/main.rs && cargo fetch && rm -rf src
 COPY iroh/src ./src
 RUN cargo build --release
 RUN mkdir -p /out && cp target/release/ferriage-iroh /out/

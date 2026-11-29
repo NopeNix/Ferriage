@@ -271,3 +271,107 @@ func TestRoundTripStreamBadPeerID(t *testing.T) {
 }
 
 var _ = os.TempDir
+
+// TestRoundTripStreamContentLengthHead pins the I-2
+// write-side framing: a known-length body must ride
+// Content-Length (not chunked) on the dial head, so
+// the far handler sees its body EOF by count without
+// a socket half-close.
+func TestRoundTripStreamContentLengthHead(t *testing.T) {
+	var gotHead []byte
+	client, fs := startFakeSidecar(t, func(head, body []byte) []byte {
+		gotHead = head
+		return []byte("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{}")
+	})
+	defer fs.close()
+
+	reqBody := bytes.Repeat([]byte("0123456789"), 100)
+	resp, err := client.RoundTripStream(context.Background(), &carrier.StreamRequest{
+		PeerID:        testPeerID,
+		Method:        http.MethodPost,
+		Path:          "/stacks/web/import",
+		Body:          bytes.NewReader(reqBody),
+		ContentLength: int64(len(reqBody)),
+	})
+	if err != nil {
+		t.Fatalf("RoundTripStream: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.Status != http.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.Status)
+	}
+	if !strings.Contains(string(gotHead), fmt.Sprintf("Content-Length: %d\r\n", len(reqBody))) {
+		t.Fatalf("Content-Length missing from head: %q", gotHead)
+	}
+	if strings.Contains(string(gotHead), "Transfer-Encoding") {
+		t.Fatalf("known-length body must not ride chunked: %q", gotHead)
+	}
+}
+
+// TestRoundTripStreamChunkedHead pins the unknown-
+// length fallback: no ContentLength → chunked, which
+// the far Go server delimits by the terminal chunk
+// (not by socket close).
+func TestRoundTripStreamChunkedHead(t *testing.T) {
+	var gotHead []byte
+	client, fs := startFakeSidecar(t, func(head, body []byte) []byte {
+		gotHead = head
+		return []byte("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{}")
+	})
+	defer fs.close()
+
+	resp, err := client.RoundTripStream(context.Background(), &carrier.StreamRequest{
+		PeerID: testPeerID,
+		Method: http.MethodPost,
+		Path:   "/stacks/web/import",
+		Body:   strings.NewReader("payload of unknown length"),
+		// ContentLength left zero-value 0: with a body
+		// present this would claim length 0, so
+		// unknown length is -1 — but zero is also
+		// falsy-safe here because Body != nil.
+		ContentLength: -1,
+	})
+	if err != nil {
+		t.Fatalf("RoundTripStream: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if !strings.Contains(string(gotHead), "Transfer-Encoding: chunked\r\n") {
+		t.Fatalf("unknown-length body must ride chunked: %q", gotHead)
+	}
+}
+
+// TestRoundTripStreamNoDuplicateContentLength pins the
+// I-2 root cause fix: a caller-supplied Content-Length
+// header must not be forwarded alongside the computed
+// one — the far Go server rejects dual CL headers.
+func TestRoundTripStreamNoDuplicateContentLength(t *testing.T) {
+	var gotHead []byte
+	client, fs := startFakeSidecar(t, func(head, body []byte) []byte {
+		gotHead = head
+		return []byte("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{}")
+	})
+	defer fs.close()
+
+	reqBody := bytes.Repeat([]byte("x"), 64)
+	resp, err := client.RoundTripStream(context.Background(), &carrier.StreamRequest{
+		PeerID:        testPeerID,
+		Method:        http.MethodPost,
+		Path:          "/stacks/web/import",
+		Headers:       map[string][]string{"Content-Length": {"9999"}},
+		Body:          bytes.NewReader(reqBody),
+		ContentLength: int64(len(reqBody)),
+	})
+	if err != nil {
+		t.Fatalf("RoundTripStream: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if n := strings.Count(string(gotHead), "Content-Length:"); n != 1 {
+		t.Fatalf("Content-Length count = %d, want 1; head: %q", n, gotHead)
+	}
+	if !strings.Contains(string(gotHead), fmt.Sprintf("Content-Length: %d", len(reqBody))) {
+		t.Fatalf("computed CL missing: %q", gotHead)
+	}
+	if strings.Contains(string(gotHead), "9999") {
+		t.Fatalf("caller CL leaked: %q", gotHead)
+	}
+}

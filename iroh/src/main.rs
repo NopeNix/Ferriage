@@ -801,8 +801,11 @@ async fn serve_stream(
     tracing::info!(peer = %id, "dial-stream op received");
 
     let conn = connect_to(endpoint, id).await?;
+    tracing::info!(peer = %id, "dial-stream connected");
     let mut send = conn.open_uni().await.context("open uni stream")?;
+    tracing::info!(peer = %id, head_bytes = head.len(), "dial-stream uni stream open");
     send.write_all(&head).await.context("write head")?;
+    tracing::info!(peer = %id, "dial-stream head written");
 
     // Request pump: IPC frames -> QUIC request stream.
     let req_pump = async move {
@@ -821,7 +824,20 @@ async fn serve_stream(
             }
         }
     };
+    // Stream-Flow (WP-2): the request-stream pump
+    // must not block response-stream acceptance.
+    // In QUIC, a uni stream that writes but never
+    // finishes carries no EOF for the target's head
+    // reader — the target's stream_into_mux waits
+    // for "\r\n\r\n" on the stream (which IS written
+    // here), but the response-side open_uni (below
+    // in stream_into_mux, on the target) needs the
+    // dial-side accept_uni to fire first for the
+    // apps to proceed. Spawn the request pump so
+    // reads of frames can drain while we accept.
+    let _req = tokio::spawn(req_pump);
     let mut recv = conn.accept_uni().await.context("accept response stream")?;
+    tracing::info!(peer = %id, "dial-stream response stream accepted");
     // Response pump: QUIC response stream -> IPC frames.
     let resp_pump = async move {
         let mut buf = [0u8; FRAME_CHUNK];
@@ -838,7 +854,6 @@ async fn serve_stream(
         }
         let _ = write_frame(&mut wr, &[], true).await;
     };
-    let _ = tokio::spawn(req_pump);
     let _ = resp_pump.await;
     tracing::info!(peer = %id, "dial-stream op done");
     Ok(())
@@ -961,6 +976,7 @@ async fn accept_loop(endpoint: Endpoint) {
 /// the far-side response ends at a real EOF (the
 /// keep-alive server would otherwise hold it open).
 async fn stream_into_mux(mut recv: iroh::endpoint::RecvStream, conn: iroh::endpoint::Connection, remote: iroh::EndpointId) {
+    tracing::info!(peer = %remote, "dial-stream into mux started");
     // Read until the head ends (cap 64 KiB).
     let mut head = Vec::new();
     let mut buf = [0u8; 8192];
@@ -988,7 +1004,19 @@ async fn stream_into_mux(mut recv: iroh::endpoint::RecvStream, conn: iroh::endpo
             return;
         }
     };
-    let chunked = inject_connection_close(&mut head, head_end);
+    tracing::info!(peer = %remote, head_bytes = head_end, total = head.len(), "dial-stream request head read");
+    // Forward the head verbatim (Content-Length or
+    // Transfer-Encoding: chunked as the dialer sent
+    // it): the far mux's server delimits the body by
+    // that framing — a count or the terminal chunk —
+    // never by socket close, so the request pump can
+    // stay open until the response has drained
+    // without starving the handler of its body EOF
+    // (I-2). Stripping TE and forwarding raw frames
+    // left Go reading framing bytes as body, and the
+    // close-delimited body never EOFed while the pump
+    // held peer.sock's write half open.
+    inject_connection_close(&mut head, head_end);
 
     let sock = std::env::var("FERRIAGE_PEER_HTTP_SOCK").unwrap_or_else(|_| "/run/ferriage/peer.sock".into());
     let mut stream = match tokio::net::UnixStream::connect(&sock).await {
@@ -1001,9 +1029,12 @@ async fn stream_into_mux(mut recv: iroh::endpoint::RecvStream, conn: iroh::endpo
         }
     };
     let (mut rd, mut wr) = stream.into_split();
+    tracing::info!(peer = %remote, "dial-stream peer.sock connected");
     if wr.write_all(&head).await.is_err() {
+        tracing::info!(peer = %remote, "dial-stream head write failed");
         return;
     }
+    tracing::info!(peer = %remote, "dial-stream head forwarded");
     // Request pump: QUIC -> peer.sock until the
     // QUIC stream ends. The pump RETURNS wr to this
     // task: dropping the write half half-closes
@@ -1014,37 +1045,12 @@ async fn stream_into_mux(mut recv: iroh::endpoint::RecvStream, conn: iroh::endpo
     // WP-2 buffered go_handler never half-closed
     // until the response was done). wr is dropped
     // only after the response below is fully read.
+    // I-2 fix: with explicit framing (CL / chunked
+    // terminator) the far handler finishes from
+    // framing alone — half-close is not needed for
+    // its EOF, only for connection teardown after.
     let pump = tokio::spawn(async move {
         let mut wr = wr;
-        if chunked {
-            // Re-emit as proper chunked so Go
-            // keeps reading past content that
-            // would otherwise look like EOF.
-            let mut buf = [0u8; FRAME_CHUNK];
-            loop {
-                match recv.read(&mut buf).await {
-                    Ok(None) => {
-                        let _ = wr.write_all(b"0\r\n\r\n").await;
-                        break;
-                    }
-                    Ok(Some(n)) => {
-                        let hex = format!("{:x}\r\n", n);
-                        if wr.write_all(hex.as_bytes()).await.is_err() {
-                            break;
-                        }
-                        if wr.write_all(&buf[..n]).await.is_err() {
-                            break;
-                        }
-                        if wr.write_all(b"\r\n").await.is_err() {
-                            break;
-                        }
-                    }
-                    Err(_) => break,
-                }
-            }
-            let _ = wr.flush().await;
-            return wr;
-        }
         let mut buf = [0u8; FRAME_CHUNK];
         loop {
             match recv.read(&mut buf).await {
@@ -1098,23 +1104,16 @@ async fn stream_into_mux(mut recv: iroh::endpoint::RecvStream, conn: iroh::endpo
 /// `head` may carry body bytes past head_end; only
 /// the head region is examined.
 ///
-/// The pump below forwards QUIC bytes raw, but
-/// dial-stream requests now carry Transfer-Encoding:
-/// chunked (Go's server treats a bodyless POST as a
-/// zero-length body, so streamed uploads arrived
-/// empty and the import's gzip peek failed — the
-/// I-2 migration bug). The sidecar cannot both ask
-/// Go for chunked and forward raw: the pump
-/// de-chunks on the fly instead, rewriting the
-/// header as a plain close-delimited body. This
-/// function strips the TE header (the pump does the
-/// framing); returns chunked=true when present.
-fn inject_connection_close(head: &mut Vec<u8>, head_end: usize) -> bool {
+/// Transfer-Encoding forwards verbatim (I-2): the
+/// dialer already framed the body (Content-Length or
+/// chunked) and the pump forwards those bytes raw —
+/// stripping TE left Go reading framing bytes as body
+/// under a close-delimited length, which never EOFed
+/// while the pump held peer.sock's write half open.
+fn inject_connection_close(head: &mut Vec<u8>, head_end: usize) {
     let text = String::from_utf8_lossy(&head[..head_end]).into_owned();
     let mut upgrade = false;
-    let mut chunked = false;
     let mut conn_line: Option<(usize, usize)> = None;
-    let mut te_line: Option<(usize, usize)> = None;
     let mut pos = 0usize;
     for line in text.split_inclusive('\n') {
         let start = pos;
@@ -1126,55 +1125,22 @@ fn inject_connection_close(head: &mut Vec<u8>, head_end: usize) -> bool {
                     upgrade = true;
                 }
                 conn_line = Some((start, end));
-            } else if k.trim().eq_ignore_ascii_case("transfer-encoding") {
-                if v.trim().eq_ignore_ascii_case("chunked") {
-                    chunked = true;
-                }
-                te_line = Some((start, end));
             }
         }
         pos = end;
     }
     if upgrade {
-        return false;
-    }
-    // Strip TE: the pump de-chunks; Go sees a plain
-    // close-delimited body and reads to EOF. Edits
-    // go tail-first: splicing a later line first
-    // would shift the byte offsets of earlier
-    // lines still to edit (and of the insertion
-    // point before the final CRLF).
-    let mut te_removed = 0usize;
-    if let Some((start, end)) = te_line {
-        head.splice(start..end, [] as [u8; 0]);
-        te_removed = end - start;
+        return;
     }
     if let Some((start, end)) = conn_line {
         let crlf = if text[start..end].ends_with("\r\n") { "\r\n" } else { "\n" };
         let repl = format!("Connection: close{crlf}").into_bytes();
-        // conn_line offsets are pre-strip; it sits
-        // before te_line (request headers order:
-        // Host, callers, TE) so no shift applies.
-        // Guard the arithmetic anyway: if the
-        // conn line came after TE, back it off.
-        let shifted = boundaries_shifted(te_line, conn_line);
-        let s = if shifted { start - te_removed } else { start };
-        let e = if shifted { end - te_removed } else { end };
-        head.splice(s..e, repl);
+        head.splice(start..end, repl);
     } else {
         // Insert before the head's final CRLF (the
-        // blank line that ends the headers). TE
-        // strip removed bytes, so the point moves.
-        let at = head_end - 2 - te_removed;
+        // blank line that ends the headers).
+        let at = head_end - 2;
         head.splice(at..at, b"Connection: close\r\n".to_vec());
-    }
-    chunked
-}
-
-fn boundaries_shifted(te: Option<(usize, usize)>, other: Option<(usize, usize)>) -> bool {
-    match (te, other) {
-        (Some((ts, _)), Some((os, _))) => ts < os,
-        _ => false,
     }
 }
 
@@ -1290,4 +1256,77 @@ async fn build_endpoint(secret: SecretKey, relay_urls: &str) -> Result<Endpoint>
     };
     let endpoint = builder.bind().await.context("bind endpoint")?;
     Ok(endpoint)
+}
+
+#[cfg(test)]
+mod inject_tests {
+    use super::*;
+
+    // I-2: Transfer-Encoding must survive the
+    // inject_connection_close pass verbatim — the
+    // dialer's framed body bytes ride the QUIC stream
+    // as-is and Go's server de-chunks them. Stripping
+    // TE made the body close-delimited AND corrupted
+    // (framing bytes read as body), which deadlocked
+    // the import.
+    #[test]
+    fn chunked_header_is_preserved_verbatim() {
+        let head = b"POST /stacks/web/import HTTP/1.1\r\nHost: peer.invalid\r\nTransfer-Encoding: chunked\r\n\r\n";
+        let mut v = head.to_vec();
+        let len = v.len(); inject_connection_close(&mut v, len);
+        let s = String::from_utf8(v).unwrap();
+        assert!(
+            s.contains("Transfer-Encoding: chunked\r\n"),
+            "TE must survive verbatim: {s:?}"
+        );
+        assert!(
+            s.contains("Connection: close\r\n"),
+            "Connection: close must be added: {s:?}"
+        );
+        // Only one Connection: close; nothing duplicated.
+        assert_eq!(s.matches("Connection: close").count(), 1);
+    }
+
+    #[test]
+    fn content_length_head_keeps_length() {
+        let head = b"POST /stacks/web/import HTTP/1.1\r\nHost: peer.invalid\r\nContent-Length: 42\r\n\r\n";
+        let mut v = head.to_vec();
+        let len = v.len(); inject_connection_close(&mut v, len);
+        let s = String::from_utf8(v).unwrap();
+        assert!(s.contains("Content-Length: 42\r\n"), "CL kept: {s:?}");
+        assert!(!s.contains("Transfer-Encoding"), "no TE invented: {s:?}");
+    }
+
+    #[test]
+    fn upgrade_head_is_untouched() {
+        // WS console upgrade: no Connection: close, no edits.
+        let head = b"GET / HTTP/1.1\r\nHost: peer.invalid\r\nConnection: upgrade\r\nUpgrade: websocket\r\n\r\n";
+        let mut v = head.to_vec();
+        let len = v.len(); inject_connection_close(&mut v, len);
+        assert_eq!(&v[..], head);
+    }
+
+    #[test]
+    fn existing_connection_header_is_replaced() {
+        let head = b"POST /x HTTP/1.1\r\nHost: peer.invalid\r\nConnection: keep-alive\r\n\r\n";
+        let mut v = head.to_vec();
+        let len = v.len(); inject_connection_close(&mut v, len);
+        let s = String::from_utf8(v).unwrap();
+        assert_eq!(s.matches("Connection:").count(), 1);
+        assert!(s.contains("Connection: close\r\n"));
+    }
+
+    #[test]
+    fn close_insert_precedes_body_bytes() {
+        // head buffer may hold body bytes past head_end.
+        let head = b"POST /x HTTP/1.1\r\nHost: peer.invalid\r\n\r\nPAYLOAD-LIVES-HERE";
+        let mut v = head.to_vec();
+        let head_end = 40usize; // up to and incl. blank line ~ \r\n\r\n
+        inject_connection_close(&mut v, head_end);
+        let s = String::from_utf8(v).unwrap();
+        assert!(
+            s.contains("Connection: close\r\n\r\nPAYLOAD-LIVES-HERE"),
+            "insert before final CRLF, past-body untouched: {s:?}"
+        );
+    }
 }

@@ -204,6 +204,9 @@ func (c *CarrierPeerClient) export(ctx context.Context, name string, forceTar bo
 		Path:    "/stacks/" + name + "/export",
 		Headers: headers,
 		Body:    bytes.NewReader(nil), // empty: EOF-framed immediately
+		// -1: no body to speak of; the export's
+		// response side is the stream that matters.
+		ContentLength: -1,
 	})
 	if err != nil {
 		w.stop()
@@ -271,12 +274,27 @@ func (c *CarrierPeerClient) importManifestRemote(ctx context.Context, name strin
 	if fromPeerID != "" {
 		headers["X-Ferriage-Blob-Source"] = []string{fromPeerID}
 	}
+	// Known-length shortcut: a *bytes.Reader knows its
+	// length, take it. A v2 blob-set archive is tiny
+	// (manifest only) and arrives here as a
+	// bytes.Reader; a large v1 stream is an
+	// unknown-length reader and keeps the chunked
+	// framing. Sending Content-Length when known is
+	// what lets the far handler see its body EOF
+	// without the request pump's socket half-closing
+	// (I-2); chunked would also work now that the
+	// sidecar forwards it verbatim.
+	contentLength := int64(-1)
+	if br, ok := r.(*bytes.Reader); ok {
+		contentLength = int64(br.Len())
+	}
 	stream, err := c.Carrier.RoundTripStream(ctx, &carrier.StreamRequest{
-		PeerID:  c.Base,
-		Method:  http.MethodPost,
-		Path:    path,
-		Headers: headers,
-		Body:    &progressReader{Reader: r, w: w, onProgress: cb},
+		PeerID:        c.Base,
+		Method:        http.MethodPost,
+		Path:          path,
+		Headers:       headers,
+		Body:          &progressReader{Reader: r, w: w, onProgress: cb},
+		ContentLength: contentLength,
 	})
 	if err != nil {
 		return nil, err

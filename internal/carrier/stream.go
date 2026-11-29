@@ -73,6 +73,17 @@ type StreamRequest struct {
 	Path    string // includes query
 	Headers map[string][]string
 	Body    io.Reader // streamed, may be a progressReader.
+	// ContentLength is the exact body length when the
+	// caller already knows it (>= 0). When set, it is
+	// sent as the head's Content-Length so the far
+	// peer reads the body by count; otherwise buffered
+	// body calls ride Transfer-Encoding: chunked. The
+	// sidecar forwards either framing verbatim to the
+	// far mux, and the request pump stays open until
+	// the response has drained (I-2: a close-delimited
+	// body never EOFs on that pump, deadlocking the
+	// handler behind its own write half). -1 = unknown.
+	ContentLength int64
 	// A nil Body means the CALLER owns the write
 	// side: StreamResponse.Body is writable and is
 	// closed to end the request. A non-nil (possibly
@@ -183,10 +194,17 @@ func (c *Client) dialStreamConn(ctx context.Context, peerID string, head []byte)
 }
 
 // streamHeadBytes renders the request head (request
-// line + headers, no Content-Length: the body is
-// delimited by the EOF frame). The sidecar adds
+// line + headers). Known-length bodies carry
+// Content-Length; unknown-length body calls ride
+// Transfer-Encoding: chunked. The sidecar adds
 // Connection: close for non-Upgrade requests so the
-// far-side response ends at EOF.
+// far-side response ends at EOF, and forwards the
+// head verbatim — the far mux's server delimits the
+// body by that framing (ContentLength >= 0 or
+// chunked terminator), never by socket close, so the
+// request pump can stay open until the response has
+// drained without starving the handler of its body
+// EOF (I-2).
 func streamHeadBytes(req *StreamRequest) []byte {
 	buf := make([]byte, 0, 512)
 	buf = append(buf, []byte(fmt.Sprintf("%s %s HTTP/1.1\r\n", req.Method, req.Path))...)
@@ -195,32 +213,34 @@ func streamHeadBytes(req *StreamRequest) []byte {
 	// the buffered carrier's absolute-form.
 	buf = append(buf, []byte("Host: peer.invalid\r\n")...)
 	for k, vs := range req.Headers {
+		// Never forward a caller-supplied
+		// Content-Length: the computed framing
+		// (ContentLength field or chunked) is
+		// authoritative; forwarding both yields
+		// a duplicate Content-Length the far
+		// server rejects (I-2 root cause).
+		if strings.EqualFold(k, "Content-Length") {
+			continue
+		}
 		for _, v := range vs {
 			buf = append(buf, []byte(fmt.Sprintf("%s: %s\r\n", k, v))...)
 		}
 	}
-	if !hasContentLength(req.Headers) && req.Body != nil {
-		// The EOF frame delimits the body. Go's
-		// server treats a bodyless POST as a
-		// zero-length body (ContentLength=0) and
-		// Body reads EOF immediately, so streamed
-		// uploads arrive empty and the import's
-		// gzip peek fails with "not a gzip snapshot".
-		// Chunked makes Body read until the sidecar's
-		// socket half-close, i.e. the EOF frame.
+	if req.ContentLength >= 0 && req.Body != nil {
+		buf = append(buf, []byte(fmt.Sprintf("Content-Length: %d\r\n", req.ContentLength))...)
+	} else if req.Body != nil {
+		// EOF frame delimits the body. Go's server
+		// treats a bodyless POST as a zero-length
+		// body (ContentLength=0) and Body reads EOF
+		// immediately, so streamed uploads arrive
+		// empty and the import's gzip peek fails
+		// with "not a gzip snapshot". Chunked makes
+		// Body read the framed length prefixes until
+		// the sidecar's terminal chunk.
 		buf = append(buf, []byte("Transfer-Encoding: chunked\r\n")...)
 	}
 	buf = append(buf, []byte("\r\n")...)
 	return buf
-}
-
-func hasContentLength(h map[string][]string) bool {
-	for k := range h {
-		if strings.EqualFold(k, "Content-Length") {
-			return true
-		}
-	}
-	return false
 }
 
 // frameReader decodes IPC frames from the

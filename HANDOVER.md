@@ -5,17 +5,20 @@
 > `.openhands/memory/`. Read order: this file → memory index →
 > `AGENTS.md`.
 
-**Updated:** 2026-11-28, session 087 (**I-1 fixed live**
+**Updated:** 2026-11-29, session 088 (**I-2 fixed live**:
+dial-stream write-side rethink — Content-Length when
+known, chunked forwarded verbatim, caller CL suppressed;
+live migrate done in 2s; Dockerfile rustbuild fetch bug
+fixed; layer 1 6/0, Rust 5 tests pass.)
+
+**Next session:** 1) consider sccache if Rust stays
+the 9-min floor; 2) maybe freshness gate in the
+pre-commit hook.
+Detail: `handover/2026-11-29-088-i2-write-side-fix.md`.
+**Previous:** session 087 (**I-1 fixed live**
 (Write tickets + drop/re-import join + join-before-publish);
-**I-2 still open** (migrations hang at read-response-head —
-target never audits an import; write side needs a rethink:
-buffer v2 imports or real Content-Length, not gzip-peek);
 dev-efficiency pass shipped `scripts/dev`
 refresh/check/diag + Dockerfile fetch cache.)
-
-**Next session:** 1) I-2 write-side rethink + live migrate
-proof; 2) consider sccache if Rust stays the 9-min floor;
-3) maybe freshness gate in the pre-commit hook.
 Detail: `handover/2026-11-28-087-iroh-fix-dev-efficiency.md`.
 **Previous:** session 086 (**post-Iroh breakage audit,
 collect-only**: 2 P0 bugs — publish dead "read only
