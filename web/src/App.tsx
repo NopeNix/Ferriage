@@ -23,20 +23,10 @@ type State =
   | { status: "error"; message: string }
   | { status: "ok"; stacks: Stack[]; peer: Peer; sub: string | null };
 
-type UiIdentity = { version: string; commit: string };
-
-async function fetchUiIdentity(): Promise<UiIdentity> {
-  const res = await fetch("/healthz");
-  if (!res.ok) throw new Error(`/healthz: ${res.status}`);
-  const body = (await res.json()) as { version?: string; commit?: string };
-  return { version: body.version ?? "dev", commit: body.commit ?? "unknown" };
-}
-
 export default function App() {
   const [state, setState] = useState<State>({ status: "loading" });
   const [selected, setSelected] = useState<MeshStackRow | null>(null);
   const [activeLeaf, setActiveLeaf] = useState<string>(() => getStoredLeaf());
-  const [uiIdentity, setUiIdentity] = useState<UiIdentity | null>(null);
   // Deep-link from the Stacks table's migrating badge: jump
   // to the Migrations page with that job open on its Steps tab.
   const [migrationDeepLink, setMigrationDeepLink] = useState<string | null>(null);
@@ -68,14 +58,12 @@ export default function App() {
     // flickers on an SSE event.
     setState((cur) => (cur.status === "ok" || cur.status === "error" ? cur : { status: "loading" }));
     try {
-      const [stacksResp, peer, session, ui] = await Promise.all([
+      const [stacksResp, peer, session] = await Promise.all([
         api.stacks(),
         api.peer(),
         api.session(),
-        fetchUiIdentity().catch(() => null),
       ]);
       setState({ status: "ok", stacks: stacksResp.stacks, peer, sub: session?.sub ?? null });
-      setUiIdentity(ui);
       // The detail view refreshes from the LOCAL /stacks
       // refetch: re-match the selected mesh row by
       // (name, host) — a remote row's services can drift
@@ -186,12 +174,7 @@ export default function App() {
           ) : activeLeaf === "settings-defaults" ? (
             <DefaultsPage />
           ) : activeLeaf === "settings-about" ? (
-            <AboutPage
-              peer={state.peer}
-              sub={state.sub}
-              uiVersion={uiIdentity?.version ?? "dev"}
-              uiCommit={uiIdentity?.commit ?? "unknown"}
-            />
+            <AboutPage />
           ) : (
             <Placeholder leaf={leaf} />
           )}

@@ -5,19 +5,22 @@
 > `.openhands/memory/`. Read order: this file → memory index →
 > `AGENTS.md`.
 
-**Updated:** 2026-11-29, session 089 (**Audit Log
-ROADMAP 5.2 #7 done**: ADR 0039 POST /audit/search
-+offset/total, GET /audit/export, CLI+MCP twins,
-UI 300ms debounce + time-range + pager + Export;
-layer 1 6/0.)
+**Updated:** 2026-11-29, session 090 (**About
+ROADMAP 5.2 #8 done**: AboutPage refetches itself
+(no App props), BFF /healthz auth on/off signal +
+dev badge, mesh size from sync_peers; App's dead
+uiIdentity removed; layer 1 6/0.)
 
-**Next session:** 1) ROADMAP 5.2 #8 About (own
-refetch, dev-mode badge); 2) #6 Defaults (needs
-operator decisions first); 3) #6b Notifications
-(needs operator decision); 4) #4 gap-check, #5.
-Carry-overs: sccache question, pre-commit freshness
-gate; restic pw / Hub rate limit / stale UI image.
-Detail: `handover/2026-11-29-089-audit-search-post.md`.
+**Next session:** 1) #6 Defaults (needs operator
+decisions first); 2) #6b Notifications (needs
+operator decision); 3) #4 gap-check, #5.
+Carry-overs: sccache, pre-commit freshness gate;
+restic pw / Hub rate limit / stale UI image.
+Detail: `handover/2026-11-29-090-about-self-contained.md`.
+**Previous:** session 089 (**Audit Log 5.2 #7 done**:
+ADR 0039 POST /audit/search +offset/total, GET
+/audit/export, CLI+MCP twins, UI 300ms debounce +
+time-range + pager + Export; layer 1 6/0.)
 **Previous:** session 088 (**I-2 fixed live**:
 dial-stream write-side rethink — Content-Length when
 known, chunked forwarded verbatim, caller CL suppressed;

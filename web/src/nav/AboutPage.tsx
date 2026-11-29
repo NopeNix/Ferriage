@@ -1,73 +1,160 @@
-import { CircleDot } from "lucide-react";
-import { Card, CardContent, CardHeader, CardTitle } from "../components/ui/card";
+import { useCallback, useEffect, useState } from "react";
+import { CircleDot, Loader2 } from "lucide-react";
+import { api, getSession } from "../api/client";
 import type { Peer } from "../api/types";
+import { Button } from "../components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "../components/ui/card";
 
-type Props = {
-  peer: Peer | null;
-  sub: string | null;
-  uiVersion: string;
-  uiCommit: string;
-};
+interface UiIdentity {
+  version: string;
+  commit: string;
+  auth: "on" | "off";
+}
 
-/** Settings → About: build identity the peer and BFF already report.
- *  No Refresh button (WP 5.1): the App-level live layer refetches
- *  stacks/peer/audit; this page reads what it is given. */
-export function AboutPage({ peer, sub, uiVersion, uiCommit }: Props) {
+async function fetchUiIdentity(): Promise<UiIdentity> {
+  const res = await fetch("/healthz");
+  if (!res.ok) throw new Error(`/healthz: ${res.status}`);
+  const body = (await res.json()) as { version?: string; commit?: string; auth?: string };
+  return {
+    version: body.version ?? "dev",
+    commit: body.commit ?? "unknown",
+    auth: body.auth === "on" ? "on" : "off",
+  };
+}
+
+type State =
+  | { status: "loading" }
+  | { status: "error"; message: string }
+  | { status: "ok"; peer: Peer; sub: string | null; ui: UiIdentity };
+
+/** Settings → About (ROADMAP 5.2 #8): build + deployment
+ *  identity, honest about what it is. Self-contained: it
+ *  refetches peer/session/UI identity on mount rather than
+ *  reading App-level state, so a down peer shows an honest
+ *  offline state instead of stale data borrowed from
+ *  another page. The BFF's /healthz `auth` field is the
+ *  explicit dev-mode signal (no inference from the stub
+ *  session). Mesh size = peer.sync_peers (ADR 0017). */
+export function AboutPage() {
+  const [state, setState] = useState<State>({ status: "loading" });
+
+  const load = useCallback(async () => {
+    setState((cur) => (cur.status === "ok" || cur.status === "error" ? cur : { status: "loading" }));
+    try {
+      const [peer, session, ui] = await Promise.all([
+        api.peer(),
+        getSession(),
+        fetchUiIdentity(),
+      ]);
+      setState({ status: "ok", peer, sub: session?.sub ?? null, ui });
+    } catch (err) {
+      setState({ status: "error", message: err instanceof Error ? err.message : String(err) });
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const peer = state.status === "ok" ? state.peer : null;
+  const sub = state.status === "ok" ? state.sub : null;
+  const ui = state.status === "ok" ? state.ui : null;
+  const meshSize = peer?.sync_peers ? peer.sync_peers.length + 1 : null;
+
   return (
     <div data-testid="about-page" className="space-y-6">
       <div className="flex flex-wrap items-center gap-3">
         <h2 className="flex items-center gap-2 text-lg font-semibold">
           <CircleDot className="size-5" /> About
         </h2>
+        {ui && ui.auth === "off" && (
+          <span
+            data-testid="about-dev-badge"
+            className="rounded-full border border-amber-500/50 bg-amber-500/10 px-2 py-0.5 text-xs font-medium text-amber-600 dark:text-amber-400"
+          >
+            Dev mode — auth off
+          </span>
+        )}
       </div>
-      <Card>
-        <CardHeader>
-          <CardTitle>Peer</CardTitle>
-        </CardHeader>
-        <CardContent>
-          <dl className="grid gap-2 text-sm">
-            <div className="flex gap-2">
-              <dt className="w-24 shrink-0 text-muted-foreground">peer_id</dt>
-              <dd data-testid="about-peer-id" className="break-all font-mono">
-                {peer?.peer_id ?? "—"}
-              </dd>
-            </div>
-            <div className="flex gap-2">
-              <dt className="w-24 shrink-0 text-muted-foreground">version</dt>
-              <dd data-testid="about-peer-version">{peer?.version ?? "—"}</dd>
-            </div>
-            <div className="flex gap-2">
-              <dt className="w-24 shrink-0 text-muted-foreground">commit</dt>
-              <dd data-testid="about-peer-commit" className="break-all font-mono">
-                {peer?.commit ?? "—"}
-              </dd>
-            </div>
-          </dl>
-        </CardContent>
-      </Card>
-      <Card>
-        <CardHeader>
-          <CardTitle>UI (BFF)</CardTitle>
-        </CardHeader>
-        <CardContent>
-          <dl className="grid gap-2 text-sm">
-            <div className="flex gap-2">
-              <dt className="w-24 shrink-0 text-muted-foreground">version</dt>
-              <dd data-testid="about-ui-version">{uiVersion}</dd>
-            </div>
-            <div className="flex gap-2">
-              <dt className="w-24 shrink-0 text-muted-foreground">commit</dt>
-              <dd data-testid="about-ui-commit" className="break-all font-mono">
-                {uiCommit}
-              </dd>
-            </div>
-            <div className="flex gap-2">
-              <dt className="w-24 shrink-0 text-muted-foreground">signed in</dt>
-              <dd data-testid="about-user">{sub ?? "—"}</dd>
-            </div>
-          </dl>
-        </CardContent>
-      </Card>
+      {state.status === "loading" ? (
+        <p className="flex items-center gap-2 text-sm text-muted-foreground" data-testid="about-loading">
+          <Loader2 className="size-4 animate-spin" /> Loading…
+        </p>
+      ) : state.status === "error" ? (
+        <div data-testid="about-error" className="flex flex-wrap items-center gap-3">
+          <p className="text-sm text-muted-foreground">
+            Could not load identity ({state.message}) — the peer may be down. The rest of Ferriage is unaffected.
+          </p>
+          <Button variant="outline" size="sm" onClick={() => void load()} data-testid="about-retry">
+            Retry
+          </Button>
+        </div>
+      ) : (
+        <>
+          <Card>
+            <CardHeader>
+              <CardTitle>Peer</CardTitle>
+            </CardHeader>
+            <CardContent>
+              <dl className="grid gap-2 text-sm">
+                <div className="flex gap-2">
+                  <dt className="w-24 shrink-0 text-muted-foreground">peer_id</dt>
+                  <dd data-testid="about-peer-id" className="break-all font-mono">
+                    {peer?.peer_id ?? "—"}
+                  </dd>
+                </div>
+                <div className="flex gap-2">
+                  <dt className="w-24 shrink-0 text-muted-foreground">name</dt>
+                  <dd data-testid="about-peer-name">{peer?.name || "—"}</dd>
+                </div>
+                <div className="flex gap-2">
+                  <dt className="w-24 shrink-0 text-muted-foreground">version</dt>
+                  <dd data-testid="about-peer-version">{peer?.version ?? "—"}</dd>
+                </div>
+                <div className="flex gap-2">
+                  <dt className="w-24 shrink-0 text-muted-foreground">commit</dt>
+                  <dd data-testid="about-peer-commit" className="break-all font-mono">
+                    {peer?.commit ?? "—"}
+                  </dd>
+                </div>
+                <div className="flex gap-2">
+                  <dt className="w-24 shrink-0 text-muted-foreground">mesh</dt>
+                  <dd data-testid="about-mesh">
+                    {meshSize == null ? "—" : `${meshSize} peer${meshSize === 1 ? "" : "s"}`}
+                  </dd>
+                </div>
+              </dl>
+            </CardContent>
+          </Card>
+          <Card>
+            <CardHeader>
+              <CardTitle>UI (BFF)</CardTitle>
+            </CardHeader>
+            <CardContent>
+              <dl className="grid gap-2 text-sm">
+                <div className="flex gap-2">
+                  <dt className="w-24 shrink-0 text-muted-foreground">version</dt>
+                  <dd data-testid="about-ui-version">{ui?.version ?? "—"}</dd>
+                </div>
+                <div className="flex gap-2">
+                  <dt className="w-24 shrink-0 text-muted-foreground">commit</dt>
+                  <dd data-testid="about-ui-commit" className="break-all font-mono">
+                    {ui?.commit ?? "—"}
+                  </dd>
+                </div>
+                <div className="flex gap-2">
+                  <dt className="w-24 shrink-0 text-muted-foreground">auth</dt>
+                  <dd data-testid="about-auth">{ui?.auth === "on" ? "OIDC" : "off (dev mode)"}</dd>
+                </div>
+                <div className="flex gap-2">
+                  <dt className="w-24 shrink-0 text-muted-foreground">signed in</dt>
+                  <dd data-testid="about-user">{sub ?? "—"}</dd>
+                </div>
+              </dl>
+            </CardContent>
+          </Card>
+        </>
+      )}
     </div>
   );
 }

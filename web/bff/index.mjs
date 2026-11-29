@@ -188,6 +188,9 @@ const server = createServer((req, res) => {
       status: "ok",
       version: process.env.FERRIAGE_VERSION || "dev",
       commit: process.env.FERRIAGE_COMMIT || "unknown",
+      // Dev-mode signal (ROADMAP 5.2 #8): additive, no session
+      // data — the About page shows an honest auth-off badge.
+      auth: AUTH_ENABLED ? "on" : "off",
     });
   } else if (url.pathname.startsWith("/auth/")) {
     if (!auth) return send(res, 404, { error: "not found" });
