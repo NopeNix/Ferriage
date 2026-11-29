@@ -184,6 +184,14 @@ func (h *Handler) importSnapshot(w http.ResponseWriter, r *http.Request) {
 	// Blob source (WP-5, ADR 0037): the migrator
 	// sets this so the target's sidecar knows
 	// which peer to fetch missing blobs from.
+	//
+	// I-091-02: when the header is absent (out-of-band
+	// export→import, CLI, or a plain curl upload), fall
+	// back to the manifest's own created_by — every v2
+	// export names its creator, so ANY v2 archive is
+	// importable anywhere in the mesh without the
+	// caller knowing to set a header. An explicit header
+	// always wins.
 	sourcePeer := r.Header.Get("X-Ferriage-Blob-Source")
 	var body io.Reader = r.Body
 	var m *Manifest
@@ -192,6 +200,9 @@ func (h *Handler) importSnapshot(w http.ResponseWriter, r *http.Request) {
 			if !blobsAvailableWithRetry(r.Context(), h.Blobs) {
 				writeErr(w, http.StatusServiceUnavailable, ErrBlobsUnavailable.Error())
 				return
+			}
+			if sourcePeer == "" {
+				sourcePeer = peeked.createdBy
 			}
 			if overwrite {
 				m, err = RestoreBlobSetOverwrite(r.Context(), peeked.r, h.StateDir, name, backend, h.Blobs, sourcePeer)
@@ -232,6 +243,10 @@ func (h *Handler) importSnapshot(w http.ResponseWriter, r *http.Request) {
 type peeked struct {
 	r    io.Reader
 	isV2 bool
+	// createdBy is the manifest's created_by peer_id ("" if
+	// absent/unparsable). The import handler uses it as an
+	// implicit blob source (I-091-02) — see below.
+	createdBy string
 }
 
 // peekFormat reads the first tar entry of a gzip
@@ -269,12 +284,18 @@ func peekFormat(r io.Reader) (*peeked, error) {
 		return replay(false), nil
 	}
 	var m struct {
-		FormatVersion int `json:"format_version"`
+		FormatVersion int    `json:"format_version"`
+		CreatedBy     string `json:"created_by"`
 	}
 	if err := json.Unmarshal(raw, &m); err != nil {
 		return replay(false), nil
 	}
-	return replay(m.FormatVersion == FormatVersionV2), nil
+	isV2 := m.FormatVersion == FormatVersionV2
+	p := replay(isV2)
+	if isV2 {
+		p.createdBy = m.CreatedBy
+	}
+	return p, nil
 }
 
 func statusFor(err error) int {

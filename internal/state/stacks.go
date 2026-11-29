@@ -76,6 +76,15 @@ func IsKnownStack(stateDir, name string) bool {
 	return true
 }
 
+// IsStateStack is the single definition of "this stack has a
+// state dir": the Origin "state" test (compose.yaml under the
+// state dir). File-backed actions that destroy state (down-v)
+// gate on it so an adopted stack — whose only compose copy is
+// the operator's checkout — cannot be nuked by accident.
+func IsStateStack(stateDir, name string) bool {
+	return IsKnownStack(stateDir, name)
+}
+
 // EnsureStack creates the named stack's directory if it does not exist.
 func (d *Dir) EnsureStack(name string) error {
 	if err := os.MkdirAll(d.StackPath(name), 0o755); err != nil {

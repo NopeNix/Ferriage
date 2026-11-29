@@ -69,6 +69,16 @@ const (
 // not an authentication boundary.
 const ActorHeader = "X-Ferriage-Actor"
 
+// MigrateHeader marks a request as issued by the in-process
+// migrate orchestrator (ADR 0025). Only the migrator sets it,
+// and only the down-v handlers honor it: down-v on an
+// adopted stack is destructive beyond the stack's state-dir
+// safety (the checkout is the only compose copy), so direct
+// operator calls get 409 while orchestrated move-full cleanup
+// gets through. Zone-2 semantics (trusted operators) apply:
+// the header is a record, not an auth boundary.
+const MigrateHeader = "X-Ferriage-Migrate"
+
 // DefaultMaxLines caps the audit file (FERRIAGE_AUDIT_MAX_LINES).
 const DefaultMaxLines = 10000
 

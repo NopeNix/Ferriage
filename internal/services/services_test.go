@@ -207,3 +207,47 @@ func TestKnownStoppedStackIsEmptyNot404(t *testing.T) {
 		t.Fatalf("ghost: %d %s", rec.Code, rec.Body.String())
 	}
 }
+
+// TestDownVAdoptedGuard (I-091-01): down-v on an adopted-only
+// stack (no state dir) is 409 for direct operator calls and
+// proceeds only for the migrate orchestrator (X-Ferriage-Migrate).
+func TestDownVAdoptedGuard(t *testing.T) {
+	h, fc := fakeHandler(t)
+	h.StateDir = t.TempDir() // empty: demo has no state dir
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /stacks/{name}/services/{svc}/down-v", h.serveDownV)
+
+	// Direct operator call: 409, container untouched.
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("POST", "/stacks/demo/services/app/down-v", nil))
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("operator down-v on adopted: %d %s", rec.Code, rec.Body.String())
+	}
+	if len(fc.stopped) != 0 {
+		t.Fatalf("container must not be stopped on 409: %+v", fc)
+	}
+
+	// Migrator call: proceeds.
+	req := httptest.NewRequest("POST", "/stacks/demo/services/app/down-v", nil)
+	req.Header.Set("X-Ferriage-Migrate", "1")
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("migrator down-v on adopted: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// State stack: direct calls proceed.
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "demo"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "demo", "compose.yaml"), []byte("services: {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h.StateDir = root
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("POST", "/stacks/demo/services/app/down-v", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("operator down-v on state stack: %d %s", rec.Code, rec.Body.String())
+	}
+}

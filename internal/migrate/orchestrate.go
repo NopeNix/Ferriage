@@ -49,8 +49,14 @@ type Orchestrator struct {
 // URL bases ride PeerClient (HTTP); bare peer_id bases
 // ride the carrier when one is wired.
 func (o *Orchestrator) clientFor(base, actor string) PeerOps {
+	// I-091-04: our own peer_id must never ride the carrier
+	// (Iroh refuses self-dial). Route it through the local
+	// HTTP client like "" / "self".
+	if o.PeerID != "" && base == o.PeerID {
+		base = ""
+	}
 	if base != "" && base != "self" && o.Carrier != nil && carrier.IsPeerID(base) {
-		return &carrierPeerOps{&CarrierPeerClient{Base: base, Carrier: o.Carrier, Actor: actor}}
+		return &carrierPeerOps{&CarrierPeerClient{Base: base, Carrier: o.Carrier, Actor: actor, Migrate: true}}
 	}
 	return o.client(base, actor)
 }
@@ -63,7 +69,7 @@ func (o *Orchestrator) client(base, actor string) *PeerClient {
 	if base == "" || base == "self" {
 		base = o.SelfURL
 	}
-	return &PeerClient{Base: base, Client: o.HTTP, Actor: actor}
+	return &PeerClient{Base: base, Client: o.HTTP, Actor: actor, Migrate: true}
 }
 
 // isSelf reports whether base resolves to the reporting peer.
@@ -680,10 +686,17 @@ func (o *Orchestrator) transfer(ctx context.Context, src, tgt PeerOps, name, ori
 	// blobs fetch from the source's store by hash.
 	// Either without v2 → the legacy tar stream
 	// below (byte-identical to before).
+	//
+	// I-091-03: the blob-set path must NOT be gated on
+	// includeVolumes. The compose.yaml itself is a blob in
+	// v2 (manifest-only archive); the old `&& includeVolumes`
+	// gate fell into the tar path for the default settings,
+	// where Export still returns v2 and the target's restore
+	// failed with "blob missing locally".
 	srcV2, _ := src.SnapshotV2(ctx)
 	tgtV2, _ := tgt.SnapshotV2(ctx)
-	if srcV2 && tgtV2 && includeVolumes {
-		return o.transferBlobSet(ctx, src, tgt, name, overwriteVolumes, onProgress)
+	if srcV2 && tgtV2 {
+		return o.transferBlobSet(ctx, src, tgt, name, includeVolumes, overwriteVolumes, onProgress)
 	}
 	body, total, err := src.Export(ctx, name)
 	if err != nil {
@@ -718,7 +731,7 @@ func (o *Orchestrator) transfer(ctx context.Context, src, tgt PeerOps, name, ori
 // (named in X-Ferriage-Blob-Source). The manifest
 // is tiny (manifest.json only), so it is buffered
 // once and replayed into the import.
-func (o *Orchestrator) transferBlobSet(ctx context.Context, src, tgt PeerOps, name string, overwriteVolumes bool, onProgress func(got, total int64)) (*api.SnapshotManifest, *transferProgress, error) {
+func (o *Orchestrator) transferBlobSet(ctx context.Context, src, tgt PeerOps, name string, includeVolumes, overwriteVolumes bool, onProgress func(got, total int64)) (*api.SnapshotManifest, *transferProgress, error) {
 	srcPeerID := peerBaseOf(src)
 	// Self source (base "") is the reporting peer
 	// itself: its peer_id is o.PeerID (set from the
@@ -764,12 +777,110 @@ func (o *Orchestrator) transferBlobSet(ctx context.Context, src, tgt PeerOps, na
 	if err != nil {
 		return nil, nil, err
 	}
+	// include_volumes=false (compose-only): strip the volume
+	// entries from the manifest before replaying — the v2
+	// manifest is buffered anyway, so this is a pure
+	// rewrite, and no volume blob is ever fetched.
+	if !includeVolumes {
+		archive, err = stripBlobSetVolumes(archive)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
 	m, err := tgt.ImportManifestFrom(ctx, name, bytes.NewReader(archive), srcPeerID, overwriteVolumes)
 	prog := &transferProgress{TotalBytes: total, ProgressBytes: manifest.TotalBytes}
 	if err != nil {
 		return nil, prog, err
 	}
 	return m, prog, nil
+}
+
+// stripBlobSetVolumes rewrites a v2 blob-set archive
+// without its volume entries: blob_files entries under
+// volumes/ and the volumes[] descriptors are dropped, and
+// the totals recomputed. The manifest is the only entry, so
+// the archive is rebuilt wholesale.
+func stripBlobSetVolumes(archive []byte) ([]byte, error) {
+	var raw map[string]any
+	if err := unmarshalBlobSetManifest(archive, &raw); err != nil {
+		return nil, err
+	}
+	var total int64
+	var files, names []any
+	if bf, ok := raw["blob_files"].([]any); ok {
+		for _, e := range bf {
+			m, ok := e.(map[string]any)
+			if !ok {
+				continue
+			}
+			p, _ := m["path"].(string)
+			if strings.HasPrefix(p, "volumes/") {
+				continue
+			}
+			files = append(files, e)
+			names = append(names, p)
+			if sz, ok := m["size"].(float64); ok {
+				total += int64(sz)
+			}
+		}
+	}
+	raw["blob_files"] = files
+	raw["volumes"] = []any{}
+	var skipped []any
+	if sk, ok := raw["skipped_volumes"].([]any); ok {
+		skipped = sk
+	}
+	raw["skipped_volumes"] = skipped
+	raw["files"] = names
+	raw["total_bytes"] = total
+	if raw["file_count"] != nil {
+		raw["file_count"] = float64(len(names))
+	}
+	mb, err := json.Marshal(raw)
+	if err != nil {
+		return nil, fmt.Errorf("strip blob-set volumes: %w", err)
+	}
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	if err := tw.WriteHeader(&tar.Header{Name: "manifest.json", Mode: 0o644, Size: int64(len(mb))}); err != nil {
+		return nil, err
+	}
+	if _, err := tw.Write(mb); err != nil {
+		return nil, err
+	}
+	if err := tw.Close(); err != nil {
+		return nil, err
+	}
+	if err := gz.Close(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+// unmarshalBlobSetManifest decodes the manifest.json entry
+// of a buffered v2 archive into v.
+func unmarshalBlobSetManifest(archive []byte, v any) error {
+	gz, err := gzip.NewReader(bytes.NewReader(archive))
+	if err != nil {
+		return fmt.Errorf("peek blob-set manifest: %w", err)
+	}
+	tr := tar.NewReader(gz)
+	hdr, err := tr.Next()
+	if err != nil {
+		return fmt.Errorf("peek blob-set manifest: %w", err)
+	}
+	if hdr.Name != "manifest.json" {
+		return fmt.Errorf("peek blob-set manifest: first entry is %q", hdr.Name)
+	}
+	raw, err := io.ReadAll(io.LimitReader(tr, 4<<20))
+	if err != nil {
+		return fmt.Errorf("peek blob-set manifest: %w", err)
+	}
+	if err := json.Unmarshal(raw, v); err != nil {
+		return fmt.Errorf("peek blob-set manifest: %w", err)
+	}
+	return nil
 }
 
 // peekBlobSetManifest decodes the format-v2

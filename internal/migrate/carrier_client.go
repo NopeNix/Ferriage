@@ -29,6 +29,9 @@ type CarrierPeerClient struct {
 	Base    string
 	Carrier *carrier.Client
 	Actor   string
+	// Migrate marks every call with X-Ferriage-Migrate
+	// (I-091-01). See PeerClient.
+	Migrate bool
 	IsSelf  bool
 }
 
@@ -49,6 +52,9 @@ func (c *CarrierPeerClient) do(ctx context.Context, method, path string, body io
 	}
 	if c.Actor != "" {
 		r.Header.Set("X-Ferriage-Actor", c.Actor)
+	}
+	if c.Migrate {
+		r.Header.Set("X-Ferriage-Migrate", "1")
 	}
 	raw, err := carrier.WriteHTTPRequest(r, bodyBytes)
 	if err != nil {

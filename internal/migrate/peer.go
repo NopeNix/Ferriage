@@ -31,6 +31,10 @@ type PeerClient struct {
 	Base   string // "" = self, else the peer's configured URL
 	Client *http.Client
 	Actor  string
+	// Migrate marks every call with X-Ferriage-Migrate so
+	// the far peer's down-v handlers treat it as orchestrated
+	// cleanup (I-091-01). Set by the orchestrator.
+	Migrate bool
 }
 
 type peerError struct {
@@ -53,6 +57,12 @@ func (c *PeerClient) do(ctx context.Context, method, path string, body io.Reader
 	}
 	if c.Actor != "" {
 		req.Header.Set("X-Ferriage-Actor", c.Actor)
+	}
+	// The migrator marks its calls so down-v handlers can
+	// distinguish orchestrated cleanup from direct operator
+	// calls (I-091-01).
+	if c.Migrate {
+		req.Header.Set("X-Ferriage-Migrate", "1")
 	}
 	// Clone the client without a total Timeout: the caller's
 	// context already bounds the request, and a client-level

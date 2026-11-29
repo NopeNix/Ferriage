@@ -59,6 +59,61 @@ func buildSnapshotForTest(t *testing.T, withVolume bool) []byte {
 	return buf.Bytes()
 }
 
+// TestStripBlobSetVolumes (I-091-03): the compose-only
+// blob-set strip drops volumes/ blob entries + volumes[]
+// and recomputes totals; stack files survive.
+func TestStripBlobSetVolumes(t *testing.T) {
+	var buf bytes.Buffer
+	gw := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gw)
+	manifest := map[string]any{
+		"format_version": 2,
+		"stack":          "demo",
+		"created_by":     "aaaaaaaabbbbbbbbccccccccddddddddeeeeeeeeffffffff0000000011111111",
+		"files":          []string{"stack/compose.yaml", "volumes/data/x.bin"},
+		"volumes":        []map[string]string{{"name": "data", "full": "demo_data"}},
+		"total_bytes":    100,
+		"file_count":     2,
+		"blob_files": []map[string]any{
+			{"path": "stack/compose.yaml", "sha256": "s1", "blob_hash": "h1", "size": 14},
+			{"path": "volumes/data/x.bin", "sha256": "s2", "blob_hash": "h2", "size": 86},
+		},
+	}
+	mb, _ := json.Marshal(manifest)
+	if err := writeTarEntry(tw, "manifest.json", mb); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	out, err := stripBlobSetVolumes(buf.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := unmarshalBlobSetManifest(out, &got); err != nil {
+		t.Fatal(err)
+	}
+	if bf, _ := got["blob_files"].([]any); len(bf) != 1 {
+		t.Fatalf("blob_files = %v, want 1 compose entry", bf)
+	}
+	if vols, _ := got["volumes"].([]any); len(vols) != 0 {
+		t.Fatalf("volumes = %v, want empty", vols)
+	}
+	if got["total_bytes"] != float64(14) {
+		t.Fatalf("total_bytes = %v, want 14", got["total_bytes"])
+	}
+	if got["file_count"] != float64(1) {
+		t.Fatalf("file_count = %v, want 1", got["file_count"])
+	}
+	if got["created_by"] != "aaaaaaaabbbbbbbbccccccccddddddddeeeeeeeeffffffff0000000011111111" {
+		t.Fatalf("created_by lost: %v", got["created_by"])
+	}
+}
+
 // TestStripVolumesStreams: stripVolumes must stream — it must
 // produce output before the input is fully consumed, so a
 // multi-GB volume never lands in memory (2026-11-24 fix).

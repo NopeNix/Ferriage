@@ -19,6 +19,7 @@ import (
 
 	"github.com/NopeNix/Ferriage/internal/adopt"
 	"github.com/NopeNix/Ferriage/internal/api"
+	"github.com/NopeNix/Ferriage/internal/audit"
 	"github.com/NopeNix/Ferriage/internal/events"
 	"github.com/NopeNix/Ferriage/internal/state"
 	"github.com/docker/docker/api/types/container"
@@ -248,6 +249,11 @@ func (h *Handler) serveAction(action string) http.HandlerFunc {
 // adopted move-full cleanup). Volume removal lists by
 // compose project label or <stack>_ prefix — the same
 // resolution snapshot.Export uses.
+//
+// I-091-01: on an adopted stack (no state dir) this destroys
+// the only compose definition. Direct operator calls get
+// 409; only the migrate orchestrator (X-Ferriage-Migrate)
+// may proceed — its move-full cleanup is the intended user.
 func (h *Handler) serveDownV(w http.ResponseWriter, r *http.Request) {
 	name, svc := r.PathValue("name"), r.PathValue("svc")
 	if !validName(name) || !validName(svc) {
@@ -261,6 +267,10 @@ func (h *Handler) serveDownV(w http.ResponseWriter, r *http.Request) {
 	}
 	if !found {
 		writeErr(w, http.StatusNotFound, fmt.Sprintf("stack %q not found", name))
+		return
+	}
+	if !state.IsStateStack(h.StateDir, name) && !isMigrator(r) {
+		writeErr(w, http.StatusConflict, state.ErrAdopted(name))
 		return
 	}
 	var containerID string
@@ -394,6 +404,15 @@ func writeErr(w http.ResponseWriter, status int, msg string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(api.ErrorResponse{Error: msg})
+}
+
+// isMigrator reports whether the request was issued by the
+// in-process migrate orchestrator (X-Ferriage-Migrate set).
+// Only the migrator sets that header; the audit actor header
+// carries the *operator* identity, not a migrator marker, so
+// it cannot serve as the gate.
+func isMigrator(r *http.Request) bool {
+	return strings.TrimSpace(r.Header.Get(audit.MigrateHeader)) != ""
 }
 
 // Uptime is a human duration since StartedAt (max 1s precision).

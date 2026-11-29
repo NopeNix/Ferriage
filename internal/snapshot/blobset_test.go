@@ -123,6 +123,46 @@ func TestExportBlobSetRestoreRoundTrip(t *testing.T) {
 	}
 }
 
+// TestImportCreatedByIsImplicitBlobSource (I-091-02): an
+// out-of-band v2 import (no X-Ferriage-Blob-Source header)
+// fetches missing blobs from the manifest's created_by peer.
+func TestImportCreatedByIsImplicitBlobSource(t *testing.T) {
+	srcDir := t.TempDir()
+	writeTestStack(t, srcDir, "demo")
+	volRoot := t.TempDir()
+	if err := os.WriteFile(filepath.Join(volRoot, "data.txt"), []byte("payload"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	backend := &fakeBackend{volumes: map[string]string{"demo_data": volRoot}, labels: map[string]string{"demo_data": "demo"}}
+	srcBlobs := newFakeBlobStore()
+	var buf bytes.Buffer
+	if err := ExportBlobSet(context.Background(), &buf, srcDir, "demo", "peer-src", backend, srcBlobs); err != nil {
+		t.Fatalf("ExportBlobSet: %v", err)
+	}
+	// The manifest names its creator; the handler must use it.
+	peeked, err := peekFormat(bytes.NewReader(buf.Bytes()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !peeked.isV2 || peeked.createdBy != "peer-src" {
+		t.Fatalf("peek: isV2=%v createdBy=%q", peeked.isV2, peeked.createdBy)
+	}
+	// Restore with NO header and an empty local store: the
+	// created_by fallback must supply the source.
+	if err := backend.VolumeRemove(context.Background(), "demo_data", true); err != nil {
+		t.Fatal(err)
+	}
+	fetching := &fetchBlobs{local: newFakeBlobStore(), remote: srcBlobs}
+	fresh := t.TempDir()
+	m, err := RestoreBlobSet(context.Background(), bytes.NewReader(buf.Bytes()), fresh, "demo", backend, fetching, peeked.createdBy)
+	if err != nil {
+		t.Fatalf("RestoreBlobSet via created_by: %v", err)
+	}
+	if m.FormatVersion != 2 || len(m.BlobFiles) == 0 {
+		t.Fatalf("manifest = %+v", m)
+	}
+}
+
 type fetchBlobs struct {
 	local  *fakeBlobStore
 	remote *fakeBlobStore

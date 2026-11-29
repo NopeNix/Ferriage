@@ -483,6 +483,19 @@ func TestValidateSelfPeerIDIsSelf(t *testing.T) {
 	if !o.isSelf(selfID) || !o.isSelf("http://a:8080") || o.isSelf("http://b:8080") {
 		t.Error("isSelf misclassifies peer_id / SelfURL / remote")
 	}
+	// I-091-04: clientFor(own peer_id) must route to the
+	// local HTTP client, never the carrier (Iroh refuses
+	// self-dial). The local client has Base == SelfURL.
+	pc, ok := o.clientFor(selfID, "op").(*PeerClient)
+	if !ok {
+		t.Fatal("own peer_id must use PeerClient, not carrier")
+	}
+	if pc.Base != o.SelfURL {
+		t.Errorf("own peer_id base = %q, want SelfURL %q", pc.Base, o.SelfURL)
+	}
+	if !pc.Migrate {
+		t.Error("orchestrator clients must set Migrate (I-091-01)")
+	}
 }
 
 // sourceBase extracts the source peer URL the orchestrator
