@@ -27,6 +27,7 @@ func fakePeer(t *testing.T) (*http.ServeMux, *[]string) {
 	mux.HandleFunc("GET /peer", record("peer"))
 	mux.HandleFunc("POST /stacks/{name}/deploy", record("deploy"))
 	mux.HandleFunc("GET /audit", record("audit"))
+	mux.HandleFunc("POST /audit/search", record("audit-search"))
 	mux.HandleFunc("POST /update/{name}/check", record("check"))
 	return mux, &calls
 }

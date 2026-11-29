@@ -903,7 +903,7 @@ const Document = `{
     "/audit": {
       "get": {
         "operationId": "listAudit",
-        "summary": "Audit log entries, newest first (ADR 0008: who did what, when). Read-only; there is no write or delete endpoint.",
+        "summary": "Audit log entries, newest first (ADR 0008: who did what, when). Legacy; prefer POST /audit/search (ADR 0039). Read-only; there is no write or delete endpoint.",
         "parameters": [
           { "name": "limit", "in": "query", "schema": { "type": "integer", "minimum": 1, "maximum": 500, "default": 50 } },
           { "name": "actor", "in": "query", "schema": { "type": "string" } },
@@ -912,7 +912,7 @@ const Document = `{
         ],
         "responses": {
           "200": {
-            "description": "Audit entries (newest first)",
+            "description": "Audit entries (newest first) — legacy; prefer POST /audit/search",
             "content": {
               "application/json": {
                 "schema": { "$ref": "#/components/schemas/Audit" }
@@ -920,6 +920,45 @@ const Document = `{
             }
           },
           "400": { "$ref": "#/components/responses/BadRequest" }
+        }
+      }
+    },
+    "/audit/search": {
+      "post": {
+        "operationId": "searchAudit",
+        "summary": "Audit log search (ADR 0039): filter payload in the body (ADR 0033 wire rule); returns one page plus the full match count for stable pagination. Read-only; audit-exempt.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/AuditSearchRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Matching entries (newest first) + total count",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/AuditSearchResponse" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" }
+        }
+      }
+    },
+    "/audit/export": {
+      "get": {
+        "operationId": "exportAudit",
+        "summary": "Download the raw append-only audit JSONL file (ADR 0039). No filters — the whole file. Read-only.",
+        "responses": {
+          "200": {
+            "description": "Audit JSONL (one JSON object per line)",
+            "content": {
+              "application/x-ndjson": { "schema": { "type": "string" } }
+            }
+          }
         }
       }
     },
@@ -1609,6 +1648,24 @@ const Document = `{
         "required": ["entries"],
         "properties": {
           "entries": { "type": "array", "items": { "$ref": "#/components/schemas/AuditEntry" } }
+        }
+      },
+      "AuditSearchRequest": {
+        "type": "object",
+        "properties": {
+          "limit": { "type": "integer", "minimum": 1, "maximum": 500, "default": 50 },
+          "offset": { "type": "integer", "minimum": 0, "default": 0 },
+          "actor": { "type": "string" },
+          "action": { "type": "string" },
+          "since": { "type": "string", "format": "date-time" }
+        }
+      },
+      "AuditSearchResponse": {
+        "type": "object",
+        "required": ["entries", "total"],
+        "properties": {
+          "entries": { "type": "array", "items": { "$ref": "#/components/schemas/AuditEntry" } },
+          "total": { "type": "integer" }
         }
       },
       "UpdateService": {

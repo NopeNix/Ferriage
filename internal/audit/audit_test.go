@@ -259,3 +259,128 @@ func TestHandlerFiltersAndValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestQueryOffsetAndTotal(t *testing.T) {
+	dir := t.TempDir()
+	s := New(dir, 0, false)
+	for i := 0; i < 5; i++ {
+		ts := time.Date(2026, 11, 20, 10, i, 0, 0, time.UTC).Format(time.RFC3339)
+		if err := s.Append(Entry{Actor: "alice", Action: "deploy", Status: 200, Ts: ts}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Newest first: 10:04, 10:03, 10:02, 10:01, 10:00.
+	if got := s.Query(Filter{Limit: 2, Offset: 2}); len(got) != 2 || got[0].Ts != "2026-11-20T10:02:00Z" {
+		t.Errorf("offset page = %+v, want 10:02 first", got)
+	}
+	if got := s.Query(Filter{Offset: 10}); len(got) != 0 {
+		t.Errorf("offset past end = %d, want 0", len(got))
+	}
+	if total := s.Total(Filter{}); total != 5 {
+		t.Errorf("total = %d, want 5", total)
+	}
+	if total := s.Total(Filter{Actor: "nobody"}); total != 0 {
+		t.Errorf("filtered total = %d, want 0", total)
+	}
+}
+
+func TestSearchHandler(t *testing.T) {
+	dir := t.TempDir()
+	s := New(dir, 0, false)
+	_ = s.Append(Entry{Actor: "alice", Action: "deploy", Target: "demo", Status: 200, Ts: "2026-11-20T10:00:00Z"})
+	_ = s.Append(Entry{Actor: "bob", Action: "exec", Target: "demo/app", Status: 502, Ts: "2026-11-20T11:00:00Z"})
+	mux := http.NewServeMux()
+	Register(mux, s)
+
+	post := func(body string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/audit/search", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		mux.ServeHTTP(rec, req)
+		return rec
+	}
+	rec := post(`{"limit":1,"offset":1,"actor":""}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /audit/search = %d: %s", rec.Code, rec.Body.String())
+	}
+	var body struct {
+		Entries []map[string]any `json:"entries"`
+		Total   int              `json:"total"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.Total != 2 || len(body.Entries) != 1 || body.Entries[0]["ts"] != "2026-11-20T10:00:00Z" {
+		t.Errorf("search page = %+v", body)
+	}
+	for _, bad := range []string{
+		`{"limit":501}`, `{"offset":-1}`, `{"since":"nope"}`, `not json`, ``,
+	} {
+		if rec := post(bad); rec.Code != http.StatusBadRequest {
+			t.Errorf("POST /audit/search %q = %d, want 400", bad, rec.Code)
+		}
+	}
+	// Filter rides the body, not the query — query params are ignored.
+	rec2 := httptest.NewRecorder()
+	req2 := httptest.NewRequest(http.MethodPost, "/audit/search?actor=bob", strings.NewReader(`{}`))
+	mux.ServeHTTP(rec2, req2)
+	var body2 struct {
+		Total int `json:"total"`
+	}
+	_ = json.Unmarshal(rec2.Body.Bytes(), &body2)
+	if body2.Total != 2 {
+		t.Errorf("query actor ignored = total %d, want 2", body2.Total)
+	}
+}
+
+func TestSearchExemptFromMiddleware(t *testing.T) {
+	dir := t.TempDir()
+	s := New(dir, 0, false)
+	mux := http.NewServeMux()
+	Register(mux, s)
+	h := Middleware(s, mux)
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/audit/search", strings.NewReader(`{}`))
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /audit/search via middleware = %d", rec.Code)
+	}
+	if got := s.Query(Filter{}); len(got) != 0 {
+		t.Errorf("search recorded %d entries, want 0 (read-only exempt)", len(got))
+	}
+}
+
+func TestExportHandler(t *testing.T) {
+	dir := t.TempDir()
+	s := New(dir, 0, false)
+	_ = s.Append(Entry{Actor: "alice", Action: "deploy", Status: 200, Ts: "2026-11-20T10:00:00Z"})
+	mux := http.NewServeMux()
+	Register(mux, s)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/audit/export", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /audit/export = %d", rec.Code)
+	}
+	if ct := rec.Header().Get("Content-Type"); ct != "application/x-ndjson" {
+		t.Errorf("content-type = %q, want application/x-ndjson", ct)
+	}
+	if cd := rec.Header().Get("Content-Disposition"); !strings.Contains(cd, "audit.jsonl") {
+		t.Errorf("content-disposition = %q, want audit.jsonl", cd)
+	}
+	var line map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &line); err != nil {
+		t.Fatalf("export body is not one JSON object: %v (%s)", err, rec.Body.String())
+	}
+	if line["actor"] != "alice" || line["action"] != "deploy" {
+		t.Errorf("export line = %v", line)
+	}
+	// Empty log exports empty, still 200.
+	s2 := New(t.TempDir(), 0, false)
+	mux2 := http.NewServeMux()
+	Register(mux2, s2)
+	rec2 := httptest.NewRecorder()
+	mux2.ServeHTTP(rec2, httptest.NewRequest(http.MethodGet, "/audit/export", nil))
+	if rec2.Code != http.StatusOK || rec2.Body.Len() != 0 {
+		t.Errorf("empty export = %d body %q, want 200 empty", rec2.Code, rec2.Body.String())
+	}
+}

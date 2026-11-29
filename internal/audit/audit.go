@@ -92,6 +92,7 @@ type Filter struct {
 	Action string
 	Since  time.Time // zero = no lower bound
 	Limit  int       // <=0 = default
+	Offset int       // <0 treated as 0; skips newest-first entries
 }
 
 // Store appends and reads audit entries for one state dir.
@@ -261,13 +262,79 @@ func (s *Store) Query(f Filter) []api.AuditEntry {
 	if limit > 500 {
 		limit = 500
 	}
-	if len(matched) > limit {
-		matched = matched[:limit]
+	offset := f.Offset
+	if offset < 0 {
+		offset = 0
+	}
+	if offset > len(matched) {
+		matched = []api.AuditEntry{}
+	} else {
+		matched = matched[offset:]
+		if len(matched) > limit {
+			matched = matched[:limit]
+		}
 	}
 	if matched == nil {
 		matched = []api.AuditEntry{}
 	}
 	return matched
+}
+
+// Total returns the full match count for a filter (ignores
+// limit/offset) — the pager needs it to render stable pages.
+func (s *Store) Total(f Filter) int {
+	if s == nil {
+		return 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	data, err := os.ReadFile(s.path)
+	if err != nil {
+		return 0
+	}
+	sc := bufio.NewScanner(strings.NewReader(string(data)))
+	sc.Buffer(make([]byte, 64*1024), 1024*1024)
+	n := 0
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" {
+			continue
+		}
+		var e api.AuditEntry
+		if err := json.Unmarshal([]byte(line), &e); err != nil {
+			continue
+		}
+		if f.Actor != "" && e.Actor != f.Actor {
+			continue
+		}
+		if f.Action != "" && e.Action != f.Action {
+			continue
+		}
+		if !f.Since.IsZero() {
+			t, err := time.Parse(time.RFC3339, e.Ts)
+			if err != nil || t.Before(f.Since) {
+				continue
+			}
+		}
+		n++
+	}
+	return n
+}
+
+// Raw returns the whole audit file bytes (empty if none).
+// Used by GET /audit/export (ADR 0039): the file is the
+// audit log — one JSON object per line.
+func (s *Store) Raw() []byte {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	data, err := os.ReadFile(s.path)
+	if err != nil {
+		return nil
+	}
+	return data
 }
 
 func truncate(s string, n int) string {

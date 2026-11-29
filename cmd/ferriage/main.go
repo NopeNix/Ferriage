@@ -22,7 +22,8 @@
 // ferriage [--peer URL] [--json] onboard <address> --key <file> [--user U] [--image IMG] [--peer-url URL] [--port N]
 // ferriage [--peer URL] [--json] notify status
 // ferriage [--peer URL] [--json] notify test
-// ferriage [--peer URL] [--json] audit [--limit N] [--actor U] [--action A] [--since TS]
+// ferriage [--peer URL] [--json] audit [--limit N] [--offset N] [--actor U] [--action A] [--since TS]
+// ferriage [--peer URL] audit export   # raw JSONL to stdout
 // ferriage [--peer URL] [--json] update [stack]
 // ferriage [--peer URL] [--json] update check <stack>
 // ferriage [--peer URL] [--json] update policy <stack> --policy poll|auto [--interval DUR]
@@ -446,7 +447,15 @@ func run(args []string, stdout, stderr io.Writer) error {
 			return usageErr("notify: unknown subcommand %q (status | test)", argv[0])
 		}
 	case "audit":
-		q := url.Values{}
+		if len(argv) > 0 && argv[0] == "export" {
+			_, raw, err := c.doRaw(http.MethodGet, "/audit/export", nil, nil)
+			if err != nil {
+				return err
+			}
+			_, _ = stdout.Write(raw)
+			return nil
+		}
+		body := api.AuditSearchRequest{}
 		for i := 0; i < len(argv); i++ {
 			switch argv[i] {
 			case "--limit":
@@ -458,35 +467,45 @@ func run(args []string, stdout, stderr io.Writer) error {
 				if err != nil || n < 1 || n > 500 {
 					return usageErr("audit --limit must be 1..500")
 				}
-				q.Set("limit", argv[i])
+				body.Limit = n
+			case "--offset":
+				if i+1 >= len(argv) {
+					return usageErr("audit --offset needs a value")
+				}
+				i++
+				n, err := strconv.Atoi(argv[i])
+				if err != nil || n < 0 {
+					return usageErr("audit --offset must be >= 0")
+				}
+				body.Offset = n
 			case "--actor":
 				if i+1 >= len(argv) {
 					return usageErr("audit --actor needs a value")
 				}
 				i++
-				q.Set("actor", argv[i])
+				body.Actor = argv[i]
 			case "--action":
 				if i+1 >= len(argv) {
 					return usageErr("audit --action needs a value")
 				}
 				i++
-				q.Set("action", argv[i])
+				body.Action = argv[i]
 			case "--since":
 				if i+1 >= len(argv) {
 					return usageErr("audit --since needs a value")
 				}
 				i++
-				q.Set("since", argv[i])
+				body.Since = argv[i]
 			default:
 				return usageErr("audit: unknown flag %q", argv[i])
 			}
 		}
-		path := "/audit"
-		if enc := q.Encode(); enc != "" {
-			path += "?" + enc
+		raw, err := json.Marshal(body)
+		if err != nil {
+			return err
 		}
-		var resp api.AuditResponse
-		if err := c.get(path, &resp); err != nil {
+		var resp api.AuditSearchResponse
+		if err := c.postJSON("/audit/search", raw, &resp); err != nil {
 			return err
 		}
 		if opts.json {

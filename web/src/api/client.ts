@@ -1,4 +1,4 @@
-import type { AdoptPlan, AdoptStateResponse, Audit, BackupList, BackupResult, ComposeFile, DeployResult, Error as ApiError, ExecResult, KnownHostsResponse, Logs, MigrateAccepted, Migration, MigrationList, MigrationSettings, MigrationSummaryList, NotifyStatus, NotifyTest, OnboardResponse, Peer, PeerConfig, PeerMesh, PeerMeshStacks, PeerStats, RemoveResponse, ServiceAction, ServiceDetails, SnapshotManifest, Stacks, Stats, UpdateList, UpdatePolicyResponse, UpdateRun, UpdateStatus } from "./types";
+import type { AdoptPlan, AdoptStateResponse, Audit, AuditSearchResponse, BackupList, BackupResult, ComposeFile, DeployResult, Error as ApiError, ExecResult, KnownHostsResponse, Logs, MigrateAccepted, Migration, MigrationList, MigrationSettings, MigrationSummaryList, NotifyStatus, NotifyTest, OnboardResponse, Peer, PeerConfig, PeerMesh, PeerMeshStacks, PeerStats, RemoveResponse, ServiceAction, ServiceDetails, SnapshotManifest, Stacks, Stats, UpdateList, UpdatePolicyResponse, UpdateRun, UpdateStatus } from "./types";
 
 // The UI talks to the BFF at /api/*, which proxies to the peer.
 // The peer API is typed by the OpenAPI contract served at
@@ -397,6 +397,25 @@ export const api = {
     const suffix = q.toString() ? `?${q.toString()}` : "";
     return request<Audit>("GET", `/audit${suffix}`);
   },
+  // Audit search (ADR 0039): POST carries the filter (incl.
+  // offset) in the body (ADR 0033); returns one page + total.
+  auditSearch: async (opts?: { limit?: number; offset?: number; actor?: string; action?: string; since?: string }) => {
+    const session = await getSession();
+    if (!session) throw new Error(`/audit/search: 401 Unauthorized`);
+    const res = await fetch(`/api/audit/search`, {
+      method: "POST",
+      headers: { "x-csrf-token": session.csrf, "content-type": "application/json" },
+      body: JSON.stringify(opts ?? {}),
+    });
+    if (!res.ok) {
+      const body = (await res.json().catch(() => null)) as ApiError | null;
+      throw new Error(`/audit/search: ${res.status} ${body?.error ?? res.statusText}`);
+    }
+    return (await res.json()) as AuditSearchResponse;
+  },
+  // Audit export (ADR 0039): raw JSONL download. No client fn —
+  // the UI uses a plain <a href="/api/audit/export">.
+  auditExportUrl: "/api/audit/export",
   // Shoutrrr notifications (ADR 0007): redacted status + test.
   // URLs are env-only on the peer and never cross the API.
   notifyStatus: () => request<NotifyStatus>("GET", "/notify"),

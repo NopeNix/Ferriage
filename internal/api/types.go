@@ -317,8 +317,27 @@ type AuditEntry struct {
 }
 
 // AuditResponse is the body of GET /audit (newest first).
+// Kept unchanged for backward compatibility (ADR 0039).
 type AuditResponse struct {
 	Entries []AuditEntry `json:"entries"`
+}
+
+// AuditSearchRequest is the body of POST /audit/search
+// (ADR 0039): filter data rides the body per ADR 0033,
+// never a GET query string. Since is RFC 3339.
+type AuditSearchRequest struct {
+	Limit  int    `json:"limit,omitempty"`
+	Offset int    `json:"offset,omitempty"`
+	Actor  string `json:"actor,omitempty"`
+	Action string `json:"action,omitempty"`
+	Since  string `json:"since,omitempty"`
+}
+
+// AuditSearchResponse is the body of POST /audit/search:
+// one page of matches plus the full match count.
+type AuditSearchResponse struct {
+	Entries []AuditEntry `json:"entries"`
+	Total   int          `json:"total"`
 }
 
 // UpdateService is one service's digest-check outcome (ADR 0009).

@@ -135,6 +135,14 @@ func classify(r *http.Request) (Action, string, bool) {
 		// /update/{name}/check exemption below).
 		return "", "", false
 	}
+	if p == "/audit/search" {
+		// Read-only audit search with the filter in
+		// the request body (ADR 0039): POST in form,
+		// GET in nature — it changes no durable state,
+		// so it is not audited (recording the search
+		// itself would pollute the log it reads).
+		return "", "", false
+	}
 	if p == "/peer/stats/range" || strings.HasSuffix(p, "/logs") && (strings.HasPrefix(p, "/stacks/") || strings.Contains(p, "/peer/mesh/stacks/")) {
 		// Read-only payload-in-body reads (ADR 0033):
 		// POST in form, GET in nature — neither

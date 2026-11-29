@@ -5,16 +5,24 @@
 > `.openhands/memory/`. Read order: this file → memory index →
 > `AGENTS.md`.
 
-**Updated:** 2026-11-29, session 088 (**I-2 fixed live**:
+**Updated:** 2026-11-29, session 089 (**Audit Log
+ROADMAP 5.2 #7 done**: ADR 0039 POST /audit/search
++offset/total, GET /audit/export, CLI+MCP twins,
+UI 300ms debounce + time-range + pager + Export;
+layer 1 6/0.)
+
+**Next session:** 1) ROADMAP 5.2 #8 About (own
+refetch, dev-mode badge); 2) #6 Defaults (needs
+operator decisions first); 3) #6b Notifications
+(needs operator decision); 4) #4 gap-check, #5.
+Carry-overs: sccache question, pre-commit freshness
+gate; restic pw / Hub rate limit / stale UI image.
+Detail: `handover/2026-11-29-089-audit-search-post.md`.
+**Previous:** session 088 (**I-2 fixed live**:
 dial-stream write-side rethink — Content-Length when
 known, chunked forwarded verbatim, caller CL suppressed;
 live migrate done in 2s; Dockerfile rustbuild fetch bug
 fixed; layer 1 6/0, Rust 5 tests pass.)
-
-**Next session:** 1) consider sccache if Rust stays
-the 9-min floor; 2) maybe freshness gate in the
-pre-commit hook.
-Detail: `handover/2026-11-29-088-i2-write-side-fix.md`.
 **Previous:** session 087 (**I-1 fixed live**
 (Write tickets + drop/re-import join + join-before-publish);
 dev-efficiency pass shipped `scripts/dev`

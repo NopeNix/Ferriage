@@ -190,6 +190,19 @@ export interface Audit {
   entries: AuditEntry[];
 }
 
+export interface AuditSearchRequest {
+  limit?: number;
+  offset?: number;
+  actor?: string;
+  action?: string;
+  since?: string;
+}
+
+export interface AuditSearchResponse {
+  entries: AuditEntry[];
+  total: number;
+}
+
 export interface BackupStatus {
   repo: string;
   initialized: boolean;

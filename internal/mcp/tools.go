@@ -348,6 +348,7 @@ var tools = []tool{
 		ReadOnly:    true,
 		Properties: map[string]any{
 			"limit":  map[string]any{"type": "integer", "description": "Entries to return (1..500, default 50)"},
+			"offset": map[string]any{"type": "integer", "description": "Skip this many newest-first entries (>=0, default 0)"},
 			"actor":  map[string]any{"type": "string", "description": "Filter by actor (e.g. mcp, dev)"},
 			"action": map[string]any{"type": "string", "description": "Filter by action (deploy, exec, update.run, ...)"},
 			"since":  map[string]any{"type": "string", "description": "RFC 3339 timestamp; only entries at/after this"},
@@ -361,14 +362,24 @@ var tools = []tool{
 			if limit < 1 || limit > 500 {
 				return "", "", nil, fmt.Errorf("get_audit: limit must be 1..500")
 			}
-			frag := func(k, v string) string {
-				if v == "" {
-					return ""
-				}
-				return k + "=" + url.QueryEscape(v)
+			offset, err := numberArg(args, "offset", 0)
+			if err != nil {
+				return "", "", nil, err
 			}
-			q := encodeQuery(intQuery("limit", limit), frag("actor", stringArg(args, "actor")), frag("action", stringArg(args, "action")), frag("since", stringArg(args, "since")))
-			return "GET", "/audit" + q, nil, nil
+			if offset < 0 {
+				return "", "", nil, fmt.Errorf("get_audit: offset must be >= 0")
+			}
+			body, err := json.Marshal(map[string]any{
+				"limit":  int(limit),
+				"offset": int(offset),
+				"actor":  stringArg(args, "actor"),
+				"action": stringArg(args, "action"),
+				"since":  stringArg(args, "since"),
+			})
+			if err != nil {
+				return "", "", nil, err
+			}
+			return "POST", "/audit/search", body, nil
 		},
 	},
 	{
