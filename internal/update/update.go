@@ -632,16 +632,21 @@ func (m *Manager) Report(stack string) *api.UpdateStatus {
 
 // SeedFromDisk ensures every stack directory has a report entry
 // (state "not-running" until its first check), so GET /update
-// lists stacks the loop hasn't reached yet.
+// lists stacks the loop hasn't reached yet. Reports for stacks
+// whose directory no longer exists are pruned (I-091-07): the
+// state dir is the single definition of "stack exists", so a
+// deleted stack must not linger in the report list.
 func (m *Manager) SeedFromDisk() {
 	entries, err := os.ReadDir(m.StateDir)
 	if err != nil {
 		return
 	}
+	onDisk := make(map[string]bool, len(entries))
 	for _, e := range entries {
 		if !e.IsDir() || e.Name() == identity.DirName {
 			continue
 		}
+		onDisk[e.Name()] = true
 		m.mu.Lock()
 		if _, ok := m.reports[e.Name()]; !ok {
 			stateful := isStateful(context.Background(), m.StateDir, e.Name())
@@ -651,4 +656,13 @@ func (m *Manager) SeedFromDisk() {
 		}
 		m.mu.Unlock()
 	}
+	// Prune reports for stacks deleted from disk (I-091-07).
+	m.mu.Lock()
+	for name := range m.reports {
+		if !onDisk[name] {
+			delete(m.reports, name)
+			delete(m.last, name)
+		}
+	}
+	m.mu.Unlock()
 }

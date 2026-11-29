@@ -1290,7 +1290,7 @@ const Document = `{
       },
       "Peer": {
         "type": "object",
-        "required": ["peer_id", "version", "commit"],
+        "required": ["peer_id", "version", "commit", "sync_peers"],
         "properties": {
           "peer_id": { "type": "string" },
           "name": { "type": "string" },
@@ -1941,7 +1941,8 @@ const Document = `{
           "exclude_peers": { "type": "array", "items": { "type": "string" } },
           "max_neighbours": { "type": "integer" },
           "source": { "type": "string" },
-          "name": { "type": "string" }
+          "name": { "type": "string" },
+          "unreachable": { "type": "array", "items": { "type": "string" } }
         }
       },
       "PeerConfigSet": {

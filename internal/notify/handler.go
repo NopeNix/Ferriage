@@ -39,7 +39,7 @@ func (h *Handler) status(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) test(w http.ResponseWriter, r *http.Request) {
 	if h.Notifier == nil || !h.Notifier.Enabled() {
-		writeErr(w, http.StatusServiceUnavailable, ErrDisabled.Error())
+		writeErr(w, http.StatusConflict, ErrDisabled.Error())
 		return
 	}
 	if err := h.Notifier.Test(r.Context()); err != nil {

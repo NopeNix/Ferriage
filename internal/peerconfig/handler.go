@@ -1,8 +1,11 @@
 package peerconfig
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
+	"sort"
+	"sync"
 
 	"github.com/NopeNix/Ferriage/internal/api"
 	"github.com/NopeNix/Ferriage/internal/events"
@@ -32,10 +35,31 @@ func RegisterWithState(mux *http.ServeMux, p *Provider, bus interface{ Publish(e
 	mux.HandleFunc("PUT /peer/config", h.put)
 }
 
+// RegisterWithProber wires the config handler with the
+// state dir, display name, and the I-091-05 prober.
+func RegisterWithProber(mux *http.ServeMux, p *Provider, bus interface{ Publish(events.Topic) }, stateDir string, prober PeerProber) {
+	h := &Handler{Provider: p, Bus: bus, StateDir: stateDir, Prober: prober}
+	mux.HandleFunc("GET /peer/config", h.get)
+	mux.HandleFunc("PUT /peer/config", h.put)
+}
+
+// PeerProber checks one installed sync peer's reachability
+// (I-091-05 probe-then-warn). URLs are probed with a bounded
+// HTTP GET /peer; bare peer-ids go through the QUIC carrier
+// when available.
+type PeerProber interface {
+	// Probe reports whether peer answers.
+	Probe(ctx context.Context, peer string) bool
+}
+
 // Handler serves the peer's own sync-peer config.
 type Handler struct {
 	Provider *Provider
 	Bus      interface{ Publish(events.Topic) }
+	// Prober, when set, probes the installed list after
+	// a successful PUT and reports Unreachable entries.
+	// Nil = no probing (legacy callers/tests).
+	Prober PeerProber
 	// StateDir locates .ferriage/peer-name. Blank =
 	// no name support (legacy callers/tests).
 	StateDir string
@@ -93,14 +117,18 @@ func (h *Handler) put(w http.ResponseWriter, r *http.Request) {
 	if h.Bus != nil {
 		h.Bus.Publish(events.TopicStacks)
 	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(api.PeerConfig{
+	cfg := api.PeerConfig{
 		SyncPeers:     installed.SyncPeers,
 		ExcludePeers:  installed.ExcludePeers,
 		MaxNeighbours: installed.MaxNeighbours,
 		Source:        h.Provider.Source(),
 		Name:          h.name(),
-	})
+	}
+	if h.Prober != nil {
+		cfg.Unreachable = probeUnreachable(r.Context(), h.Prober, installed.SyncPeers)
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(cfg)
 }
 
 // name reports the peer's current display name
@@ -114,6 +142,37 @@ func (h *Handler) name() string {
 		return ""
 	}
 	return n
+}
+
+// probeUnreachable probes the installed sync-peer list in
+// parallel and returns the entries that did not answer.
+// A dead peer is never a rejected PUT — the config stays
+// installed — but the operator gets an immediate warning
+// instead of a silent mesh wipe (I-091-05).
+func probeUnreachable(ctx context.Context, prober PeerProber, peers []string) []string {
+	if len(peers) == 0 || prober == nil {
+		return nil
+	}
+	var mu sync.Mutex
+	var out []string
+	var wg sync.WaitGroup
+	for _, peer := range peers {
+		wg.Add(1)
+		go func(p string) {
+			defer wg.Done()
+			if !prober.Probe(ctx, p) {
+				mu.Lock()
+				out = append(out, p)
+				mu.Unlock()
+			}
+		}(peer)
+	}
+	wg.Wait()
+	if len(out) == 0 {
+		return nil
+	}
+	sort.Strings(out)
+	return out
 }
 
 func writeErr(w http.ResponseWriter, status int, msg string) {

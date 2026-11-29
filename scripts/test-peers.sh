@@ -70,7 +70,16 @@ overlay() {
     # test fleet runs THIS checkout's binary, never a
     # stale registry tag.
     local tag="${FERRIAGE_TAG:-skeleton}"
-    docker build -f "$REPO_ROOT/deploy/Dockerfile" -t "nopenix/ferriage:$tag" "$REPO_ROOT" >/dev/null
+    # Stamp build identity (I-091-09): the bindir binary is
+    # extracted from this image, so without -ldflags it
+    # reports commit=unknown and the mesh UI flags spurious
+    # version-skew on every test peer.
+    local commit="${FERRIAGE_COMMIT:-$(git -C "$REPO_ROOT" rev-parse --short HEAD 2>/dev/null || echo unknown)}"
+    local version="${FERRIAGE_VERSION:-dev}"
+    docker build -f "$REPO_ROOT/deploy/Dockerfile" -t "nopenix/ferriage:$tag" \
+      --build-arg FERRIAGE_COMMIT="$commit" \
+      --build-arg FERRIAGE_VERSION="$version" \
+      "$REPO_ROOT" >/dev/null
     local cid
     cid="$(docker create "nopenix/ferriage:$tag")"
     docker cp "$cid:/usr/local/bin/ferriage-peer" "$bindir/ferriage-peer"

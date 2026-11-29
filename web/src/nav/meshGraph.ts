@@ -238,10 +238,18 @@ export function buildMeshGraph(mesh: PeerMesh, _now: Date): MeshGraph {
   // Derived per-node facts (ADR 0018): version skew vs
   // self, clock-skew hint, pull degree. Pure derivations
   // from the payload — no new fetches.
+  // "unknown" commit/version = unstamped build (I-091-09):
+  // unknown identity is not evidence of skew. Semantically
+  // honest skew requires two known stamps that differ.
   for (const n of nodes) {
     const d = n.data;
     if (n.kind === "peer") {
-      d.versionSkew = d.version !== nodes[0].data.version || d.commit !== nodes[0].data.commit;
+      const selfV = nodes[0].data.version;
+      const selfC = nodes[0].data.commit;
+      const known = (v?: string) => v !== undefined && v !== "" && v !== "unknown";
+      d.versionSkew =
+        (known(d.version) && known(selfV) && d.version !== selfV) ||
+        (known(d.commit) && known(selfC) && d.commit !== selfC);
       if (d.generatedAt && d.lastSeen) {
         const skew = new Date(d.lastSeen).getTime() - new Date(d.generatedAt).getTime();
         if (!Number.isNaN(skew)) d.clockSkewMs = skew;

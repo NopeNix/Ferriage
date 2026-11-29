@@ -100,10 +100,11 @@ type Error struct {
 
 func (e *Error) Error() string { return e.Msg }
 
-func badRequest(msg string) error { return &Error{Code: "bad_request", Msg: msg} }
-func notFound(msg string) error   { return &Error{Code: "not_found", Msg: msg} }
-func upstream(msg string) error   { return &Error{Code: "upstream", Msg: msg} }
-func conflict(msg string) error   { return &Error{Code: "conflict", Msg: msg} }
+func badRequest(msg string) error   { return &Error{Code: "bad_request", Msg: msg} }
+func notFound(msg string) error     { return &Error{Code: "not_found", Msg: msg} }
+func upstream(msg string) error     { return &Error{Code: "upstream", Msg: msg} }
+func conflict(msg string) error     { return &Error{Code: "conflict", Msg: msg} }
+func unconfigured(msg string) error { return &Error{Code: "conflict", Msg: msg} }
 
 // password reads the repo password from its env/file sources.
 // Empty when neither is configured (restic will fail closed).
@@ -442,7 +443,7 @@ func (m *Manager) ensureRepo(ctx context.Context) error {
 		return nil
 	}
 	if m.pw() == "" {
-		return upstream("restic password not configured (set FERRIAGE_RESTIC_PASSWORD or FERRIAGE_RESTIC_PASSWORD_FILE on the peer)")
+		return unconfigured("restic password not configured (set FERRIAGE_RESTIC_PASSWORD or FERRIAGE_RESTIC_PASSWORD_FILE on the peer)")
 	}
 	if err := os.MkdirAll(m.repo(), 0o755); err != nil {
 		return fmt.Errorf("backup: create repo dir: %w", err)
@@ -469,7 +470,7 @@ func (m *Manager) Run(ctx context.Context, stack string, vols volumeBackend) (*R
 	}
 	pw := m.pw()
 	if pw == "" {
-		return nil, upstream("restic password not configured (set FERRIAGE_RESTIC_PASSWORD or FERRIAGE_RESTIC_PASSWORD_FILE on the peer)")
+		return nil, unconfigured("restic password not configured (set FERRIAGE_RESTIC_PASSWORD or FERRIAGE_RESTIC_PASSWORD_FILE on the peer)")
 	}
 	if err := m.ensureRepo(ctx); err != nil {
 		return nil, err
@@ -541,7 +542,7 @@ func parseSnapshotID(out string) string {
 // it, then deploys health-gated when deploy is true.
 func (m *Manager) Restore(ctx context.Context, stack, snapID string, vols volumeBackend, deployFn func(ctx context.Context, stack string) (bool, string, error)) (*Result, error) {
 	if m.pw() == "" {
-		return nil, upstream("restic password not configured")
+		return nil, unconfigured("restic password not configured")
 	}
 	if err := m.ensureRepo(ctx); err != nil {
 		return nil, err
@@ -775,7 +776,7 @@ func populateVolume(ctx context.Context, vols volumeBackend, src, full string) e
 // Forget applies retention pruning.
 func (m *Manager) Forget(ctx context.Context) (*Result, error) {
 	if m.pw() == "" {
-		return nil, upstream("restic password not configured")
+		return nil, unconfigured("restic password not configured")
 	}
 	if _, err := m.run(ctx, "forget", "--keep-last", fmt.Sprint(m.Keep), "--prune"); err != nil {
 		return nil, err

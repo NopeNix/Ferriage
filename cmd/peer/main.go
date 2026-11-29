@@ -162,7 +162,7 @@ func main() {
 	onboardHandler := &onboard.Handler{StateDir: stateDir, SelfURL: selfURL, Notifier: notifier, Bus: bus, Config: peerCfg}
 	onboardHandler.RegisterHandler(mux)
 	onboard.RegisterKnown(mux, stateDir)
-	peerconfig.RegisterWithState(mux, peerCfg, bus, stateDir)
+	peerconfig.RegisterWithProber(mux, peerCfg, bus, stateDir, peerconfig.NewDefaultProber(quic))
 	notify.Register(mux, notifier)
 	// Restic backups (ADR 0011): repo in .ferriage/restic-repo,
 	// password env/file-only. Repo creation happens on first run;

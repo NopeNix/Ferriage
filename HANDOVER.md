@@ -5,18 +5,30 @@
 > `.openhands/memory/`. Read order: this file → memory index →
 > `AGENTS.md`.
 
-**Updated:** 2026-11-29, session 090 (**About
-ROADMAP 5.2 #8 done**: AboutPage refetches itself
-(no App props), BFF /healthz auth on/off signal +
-dev badge, mesh size from sync_peers; App's dead
-uiIdentity removed; layer 1 6/0.)
+**Updated:** 2026-11-29, session 093 (**all six I-091
+P1/P2 fixed**: 05 probe-then-warn Unreachable, 06 ADR
+0040 capability matrix, 07 update prune, 08 409s,
+09 VCS version fallback+stamp+UI, 10 sync_peers always
+present; layer 1 6/0, dev `8df2ad7`, mesh 14/14.)
 
 **Next session:** 1) #6 Defaults (needs operator
 decisions first); 2) #6b Notifications (needs
 operator decision); 3) #4 gap-check, #5.
-Carry-overs: sccache, pre-commit freshness gate;
-restic pw / Hub rate limit / stale UI image.
-Detail: `handover/2026-11-29-090-about-self-contained.md`.
+Carry-overs: `scripts/dev refresh` build-lock hang,
+`FERRIAGE_IROH_ADDR` shell-env-only, restic pw /
+Hub rate limit / stale UI image.
+Detail: `handover/2026-11-29-093-p1p2-fixes.md`.
+**Previous:** session 092 (**all four P0s fixed
+live**: X-Ferriage-Migrate gate, created_by blob
+source, blob-set ungated, self-peer routing; layer
+1 6/0.) Detail: `handover/2026-11-29-092-p0-fixes.md`.
+**Previous:** session 091 (**function test**:
+full wipe, 68 API + 27 MCP + CLI + UI sweep; 4 P0
++ 3 P1 + 3 P2; zero 500s on 38 error probes.)
+Detail: `handover/2026-11-29-091-func-test.md`.
+**Previous:** session 090 (**About ROADMAP 5.2
+#8 done**: self-contained AboutPage, BFF auth
+badge, mesh size from sync_peers; layer 1 6/0.)
 **Previous:** session 089 (**Audit Log 5.2 #7 done**:
 ADR 0039 POST /audit/search +offset/total, GET
 /audit/export, CLI+MCP twins, UI 300ms debounce +

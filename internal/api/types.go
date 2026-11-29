@@ -70,11 +70,14 @@ type SyncStatus struct {
 
 // PeerResponse is the body of GET /peer.
 type PeerResponse struct {
-	PeerID     string      `json:"peer_id"`
-	Name       string      `json:"name,omitempty"`
-	Version    string      `json:"version"`
-	Commit     string      `json:"commit"`
-	SyncPeers  []string    `json:"sync_peers,omitempty"`
+	PeerID  string `json:"peer_id"`
+	Name    string `json:"name,omitempty"`
+	Version string `json:"version"`
+	Commit  string `json:"commit"`
+	// SyncPeers is always present (never omitted — I-091-10
+	// wire stability): mesh consumers treat absence as
+	// "unknown topology" vs empty as "known single peer".
+	SyncPeers  []string    `json:"sync_peers"`
 	SyncStatus *SyncStatus `json:"sync_status,omitempty"`
 }
 
@@ -590,7 +593,7 @@ type PeerMeshPeer struct {
 	Version           string   `json:"version,omitempty"`
 	Commit            string   `json:"commit,omitempty"`
 	Name              string   `json:"name,omitempty"`
-	SyncPeers         []string `json:"sync_peers,omitempty"`
+	SyncPeers         []string `json:"sync_peers"`
 	Entries           int      `json:"entries,omitempty"`
 	EntriesTotalBytes int64    `json:"entries_total_bytes,omitempty"`
 	GeneratedAt       string   `json:"generated_at,omitempty"`
@@ -714,12 +717,20 @@ type PeerMeshStacksResponse struct {
 // list plus which source is authoritative ("file" once
 // .ferriage/peer.json exists, "env" while FERRIAGE_PEER
 // seeds it).
+//
+// Unreachable is the probe-then-warn result (I-091-05):
+// installed sync peers that did not answer a bounded
+// reachability probe at write time. The config is still
+// installed — a dead peer is a degradable row, never a
+// rejected PUT — but the operator is told immediately
+// instead of discovering a 0/1 mesh from a silent wipe.
 type PeerConfig struct {
 	SyncPeers     []string `json:"sync_peers"`
 	ExcludePeers  []string `json:"exclude_peers"`
 	MaxNeighbours int      `json:"max_neighbours"`
 	Source        string   `json:"source"`
 	Name          string   `json:"name,omitempty"`
+	Unreachable   []string `json:"unreachable,omitempty"`
 }
 
 // PeerConfigSet is the body of PUT /peer/config.

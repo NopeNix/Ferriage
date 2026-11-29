@@ -809,7 +809,10 @@ func (a *Aggregator) carrierCall(ctx context.Context, peer, method, path string,
 // under a per-peer timeout. Any failure becomes a
 // reachable:false row — never an error for the caller.
 func probe(ctx context.Context, fetch Fetcher, base string, timeout time.Duration, nowFn func() time.Time) api.PeerMeshPeer {
-	row := api.PeerMeshPeer{URL: base}
+	// sync_peers is always present (I-091-10 wire stability):
+	// offline rows carry [] so consumers never distinguish
+	// "absent" from "empty".
+	row := api.PeerMeshPeer{URL: base, SyncPeers: []string{}}
 	pctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	start := time.Now()

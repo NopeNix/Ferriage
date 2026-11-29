@@ -165,8 +165,8 @@ func TestTestEndpointDisabled(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusServiceUnavailable {
-		t.Errorf("disabled test = %d, want 503", resp.StatusCode)
+	if resp.StatusCode != http.StatusConflict {
+		t.Errorf("disabled test = %d, want 409", resp.StatusCode)
 	}
 }
 
