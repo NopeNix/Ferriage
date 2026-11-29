@@ -51,9 +51,11 @@ FROM rust:1.91-alpine AS rustbuild
 
 WORKDIR /src
 COPY iroh/Cargo.toml iroh/Cargo.lock* ./
-COPY iroh/src ./src
 RUN apk add --no-cache musl-dev
+# Vendor-free fetch is cached on Manifests only:
+# editing src/ must not re-fetch (9 min -> seconds).
 RUN cargo fetch
+COPY iroh/src ./src
 RUN cargo build --release
 RUN mkdir -p /out && cp target/release/ferriage-iroh /out/
 

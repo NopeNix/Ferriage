@@ -5,17 +5,30 @@
 > `.openhands/memory/`. Read order: this file → memory index →
 > `AGENTS.md`.
 
-**Updated:** 2026-11-28, session 084 (**HE gap closed: 14 test
-peers added and fully reachable in the mesh** — the stack's
-DinD harness now binds sidecars to bridge IPs with a
-bootstrap-address map + peer_id mesh config (ADR 0036);
-fixed the peer.sock default mismatch that killed inbound
-QUIC streams; live NameGetter for the mesh self row;
-14/14 named + reachable via probe proof; routine 68/0.)
+**Updated:** 2026-11-28, session 087 (**I-1 fixed live**
+(Write tickets + drop/re-import join + join-before-publish);
+**I-2 still open** (migrations hang at read-response-head —
+target never audits an import; write side needs a rethink:
+buffer v2 imports or real Content-Length, not gzip-peek);
+dev-efficiency pass shipped `scripts/dev`
+refresh/check/diag + Dockerfile fetch cache.)
 
-**Next session:** ROADMAP §6 (per-peer update defaults +
-Notifications split), then Phase 5.3 ship gate.
-Detail: `handover/2026-11-28-084-peer-sock-bootstrap.md`.
+**Next session:** 1) I-2 write-side rethink + live migrate
+proof; 2) consider sccache if Rust stays the 9-min floor;
+3) maybe freshness gate in the pre-commit hook.
+Detail: `handover/2026-11-28-087-iroh-fix-dev-efficiency.md`.
+**Previous:** session 086 (**post-Iroh breakage audit,
+collect-only**: 2 P0 bugs — publish dead "read only
+replica", migration "400 not a gzip snapshot"; env gaps =
+restic pw unset, Hub rate limit, stale UI image).
+**Previous:** session 085 (**4-node mesh**: 15-peer complete
+graph is the gossip steady state, not a bug; stale `peer.sock`
+fix; routine 68/0).
+**Previous:** session 084 (**HE gap closed: 14 test peers
+added and fully reachable in the mesh** — DinD binds sidecars
+to bridge IPs + bootstrap-address map + peer_id mesh config
+(ADR 0036); peer.sock default mismatch fixed; 14/14 named +
+reachable via probe proof; routine 68/0).
 **Previous:** session 083 (**peer naming (1A) + read-only
 known-hosts (2A) shipped** — ADR 0038; merged to main
 163a2c5, not pushed).

@@ -838,8 +838,8 @@ async fn serve_stream(
         }
         let _ = write_frame(&mut wr, &[], true).await;
     };
-    let (a, b) = tokio::join!(req_pump, resp_pump);
-    let _ = (a, b);
+    let _ = tokio::spawn(req_pump);
+    let _ = resp_pump.await;
     tracing::info!(peer = %id, "dial-stream op done");
     Ok(())
 }
@@ -988,7 +988,7 @@ async fn stream_into_mux(mut recv: iroh::endpoint::RecvStream, conn: iroh::endpo
             return;
         }
     };
-    inject_connection_close(&mut head, head_end);
+    let chunked = inject_connection_close(&mut head, head_end);
 
     let sock = std::env::var("FERRIAGE_PEER_HTTP_SOCK").unwrap_or_else(|_| "/run/ferriage/peer.sock".into());
     let mut stream = match tokio::net::UnixStream::connect(&sock).await {
@@ -1016,6 +1016,35 @@ async fn stream_into_mux(mut recv: iroh::endpoint::RecvStream, conn: iroh::endpo
     // only after the response below is fully read.
     let pump = tokio::spawn(async move {
         let mut wr = wr;
+        if chunked {
+            // Re-emit as proper chunked so Go
+            // keeps reading past content that
+            // would otherwise look like EOF.
+            let mut buf = [0u8; FRAME_CHUNK];
+            loop {
+                match recv.read(&mut buf).await {
+                    Ok(None) => {
+                        let _ = wr.write_all(b"0\r\n\r\n").await;
+                        break;
+                    }
+                    Ok(Some(n)) => {
+                        let hex = format!("{:x}\r\n", n);
+                        if wr.write_all(hex.as_bytes()).await.is_err() {
+                            break;
+                        }
+                        if wr.write_all(&buf[..n]).await.is_err() {
+                            break;
+                        }
+                        if wr.write_all(b"\r\n").await.is_err() {
+                            break;
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+            let _ = wr.flush().await;
+            return wr;
+        }
         let mut buf = [0u8; FRAME_CHUNK];
         loop {
             match recv.read(&mut buf).await {
@@ -1068,10 +1097,24 @@ async fn stream_into_mux(mut recv: iroh::endpoint::RecvStream, conn: iroh::endpo
 /// untouched — the session ends on close anyway.
 /// `head` may carry body bytes past head_end; only
 /// the head region is examined.
-fn inject_connection_close(head: &mut Vec<u8>, head_end: usize) {
+///
+/// The pump below forwards QUIC bytes raw, but
+/// dial-stream requests now carry Transfer-Encoding:
+/// chunked (Go's server treats a bodyless POST as a
+/// zero-length body, so streamed uploads arrived
+/// empty and the import's gzip peek failed — the
+/// I-2 migration bug). The sidecar cannot both ask
+/// Go for chunked and forward raw: the pump
+/// de-chunks on the fly instead, rewriting the
+/// header as a plain close-delimited body. This
+/// function strips the TE header (the pump does the
+/// framing); returns chunked=true when present.
+fn inject_connection_close(head: &mut Vec<u8>, head_end: usize) -> bool {
     let text = String::from_utf8_lossy(&head[..head_end]).into_owned();
     let mut upgrade = false;
+    let mut chunked = false;
     let mut conn_line: Option<(usize, usize)> = None;
+    let mut te_line: Option<(usize, usize)> = None;
     let mut pos = 0usize;
     for line in text.split_inclusive('\n') {
         let start = pos;
@@ -1083,21 +1126,55 @@ fn inject_connection_close(head: &mut Vec<u8>, head_end: usize) {
                     upgrade = true;
                 }
                 conn_line = Some((start, end));
+            } else if k.trim().eq_ignore_ascii_case("transfer-encoding") {
+                if v.trim().eq_ignore_ascii_case("chunked") {
+                    chunked = true;
+                }
+                te_line = Some((start, end));
             }
         }
         pos = end;
     }
     if upgrade {
-        return;
+        return false;
+    }
+    // Strip TE: the pump de-chunks; Go sees a plain
+    // close-delimited body and reads to EOF. Edits
+    // go tail-first: splicing a later line first
+    // would shift the byte offsets of earlier
+    // lines still to edit (and of the insertion
+    // point before the final CRLF).
+    let mut te_removed = 0usize;
+    if let Some((start, end)) = te_line {
+        head.splice(start..end, [] as [u8; 0]);
+        te_removed = end - start;
     }
     if let Some((start, end)) = conn_line {
         let crlf = if text[start..end].ends_with("\r\n") { "\r\n" } else { "\n" };
-        head.splice(start..end, format!("Connection: close{crlf}").into_bytes());
+        let repl = format!("Connection: close{crlf}").into_bytes();
+        // conn_line offsets are pre-strip; it sits
+        // before te_line (request headers order:
+        // Host, callers, TE) so no shift applies.
+        // Guard the arithmetic anyway: if the
+        // conn line came after TE, back it off.
+        let shifted = boundaries_shifted(te_line, conn_line);
+        let s = if shifted { start - te_removed } else { start };
+        let e = if shifted { end - te_removed } else { end };
+        head.splice(s..e, repl);
     } else {
         // Insert before the head's final CRLF (the
-        // blank line that ends the headers).
-        let at = head_end - 2;
+        // blank line that ends the headers). TE
+        // strip removed bytes, so the point moves.
+        let at = head_end - 2 - te_removed;
         head.splice(at..at, b"Connection: close\r\n".to_vec());
+    }
+    chunked
+}
+
+fn boundaries_shifted(te: Option<(usize, usize)>, other: Option<(usize, usize)>) -> bool {
+    match (te, other) {
+        (Some((ts, _)), Some((os, _))) => ts < os,
+        _ => false,
     }
 }
 

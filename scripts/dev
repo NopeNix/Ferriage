@@ -1,0 +1,133 @@
+#!/usr/bin/env bash
+# Dev loop: refresh test-peer binaries + verify freshness.
+# The stale-binary trap: .test-peers-bin/ is reused "if
+# missing", so DinD peers silently run old code (sessions
+# 076/081: issues chased on the wrong end). This script
+# refreshes binaries on demand and prints hash freshness.
+#
+#   scripts/dev refresh   build peer+sidecar, restart peers, update mesh, reload dev peer
+#   scripts/dev check     freshness + health report (no rebuild)
+#   scripts/dev diag      mesh state bundle (health, hashes, docs, logs)
+#
+# Rust builds happen in the release image; Go is built
+# static for DinD (CGO_ENABLED=0).
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$REPO_ROOT"
+
+DEV_PEER_URL="${DEV_PEER_URL:-http://127.0.0.1:18080}"
+BINDIR="$REPO_ROOT/.test-peers-bin"
+
+hash_of() { # $1=path
+  [ -f "$1" ] && md5sum "$1" 2>/dev/null | cut -d' ' -f1 || echo "-"
+}
+
+check() {
+  echo "== dev freshness =="
+  local peer_hash iroh_hash
+  peer_hash="$(hash_of "$BINDIR/ferriage-peer")"
+  iroh_hash="$(hash_of "$BINDIR/ferriage-iroh")"
+  echo "  bindir:      peer=$peer_hash iroh=$iroh_hash"
+  if command -v docker >/dev/null 2>&1; then
+    local dev_hash=""
+    dev_hash="$(docker exec deploy-peer-1 md5sum /usr/local/bin/ferriage-iroh 2>/dev/null | cut -d' ' -f1 || echo "-")"
+    if [ "$dev_hash" = "$iroh_hash" ]; then
+      echo "  dev peer:    sidecar hash matches bindir"
+    else
+      echo "  dev peer:    sidecar STALE (dev=$dev_hash bindir=$iroh_hash) — run: scripts/dev refresh"
+    fi
+    local running=0 stale=0
+    for p in $(docker ps --format '{{.Names}}' 2>/dev/null | grep '^ferriage-test-p' | sort); do
+      running=$((running+1))
+      local h
+      h="$(docker exec "$p" md5sum /opt/ferriage/ferriage-iroh 2>/dev/null | cut -d' ' -f1 || echo "-")"
+      if [ "$h" != "$iroh_hash" ]; then
+        stale=$((stale+1))
+        echo "  $p: sidecar STALE ($h != $iroh_hash)"
+      fi
+    done
+    echo "  test peers:  $running running, $stale stale"
+    if curl -fsS "$DEV_PEER_URL/healthz" >/dev/null 2>&1; then
+      echo "  dev healthz: OK"
+      curl -s "$DEV_PEER_URL/peer/mesh" 2>/dev/null | python3 -c "
+import json,sys
+d=json.load(sys.stdin)
+print('  mesh self:', d.get('self',{}).get('peer_id','')[:8], d.get('self',{}).get('name'))
+for p in d.get('peers',[]):
+    print(' ', p.get('name') or p.get('peer_id','')[:8], 'reachable' if p.get('reachable') else 'OFFLINE')
+" 2>/dev/null || echo "  mesh: unavailable"
+    else
+      echo "  dev healthz: NOT UP ($DEV_PEER_URL)"
+    fi
+  fi
+}
+
+diag() {
+  echo "== diag bundle =="
+  check
+  echo
+  echo "== peer config =="
+  if curl -fsS "$DEV_PEER_URL/peer/config" >/dev/null 2>&1; then
+    curl -s "$DEV_PEER_URL/peer/config" | python3 -m json.tool 2>/dev/null | head -30
+  fi
+  echo
+  echo "== dev peer doc + sync logs (last 20) =="
+  docker logs --tail 20 deploy-peer-1 2>&1 | grep -E "sync|publish|fetch|joined|upgraded|read only" | tail -20
+  echo
+  echo "== test peer sidecar logs (last issue-ish) =="
+  for p in $(docker ps --format '{{.Names}}' 2>/dev/null | grep '^ferriage-test-p' | sort); do
+    echo "--- $p"
+    docker exec "$p" sh -c 'tail -5 /var/log/ferriage-iroh.log' 2>&1 | tail -5
+  done
+}
+
+refresh() {
+  echo "== refresh binaries =="
+  mkdir -p "$BINDIR"
+  # Go peers: static, fast.
+  echo "building ferriage-peer (static)..."
+  CGO_ENABLED=0 go build -o "$BINDIR/ferriage-peer" ./cmd/peer
+  CGO_ENABLED=0 go build -o "$BINDIR/ferriage" ./cmd/ferriage 2>/dev/null || true
+  # Sidecar: via the release image (rust stage is heavy);
+  # rebuild only if iroh/src changed since the bindir hash.
+  local src_hash
+  src_hash="$(find iroh/src -type f | sort | xargs md5sum 2>/dev/null | md5sum | cut -d' ' -f1)"
+  local stamp_file="$BINDIR/.iroh-src-hash"
+  local stamp=""
+  [ -f "$stamp_file" ] && stamp="$(cat "$stamp_file")"
+  if [ "$src_hash" = "$stamp" ] && [ -x "$BINDIR/ferriage-iroh" ]; then
+    echo "  sidecar: iroh/src unchanged — reusing bindir"
+  else
+    echo "building ferriage-iroh via release image..."
+    local tag="${FERRIAGE_TAG:-skeleton}"
+    docker build -f deploy/Dockerfile -t "nopenix/ferriage:$tag" . >/dev/null
+    local cid
+    cid="$(docker create "nopenix/ferriage:$tag")"
+    docker cp "$cid:/usr/local/bin/ferriage-iroh" "$BINDIR/ferriage-iroh"
+    docker cp "$cid:/usr/local/bin/ferriage-peer" "$BINDIR/ferriage-peer"
+    docker cp "$cid:/usr/local/bin/ferriage" "$BINDIR/ferriage" 2>/dev/null || true
+    docker rm "$cid" >/dev/null
+    echo "$src_hash" > "$stamp_file"
+  fi
+  chmod +x "$BINDIR/ferriage-peer" "$BINDIR/ferriage-iroh" 2>/dev/null || true
+  echo "  bindir: peer=$(hash_of "$BINDIR/ferriage-peer") iroh=$(hash_of "$BINDIR/ferriage-iroh")"
+  echo "== restart test peers =="
+  bash scripts/test-peers.sh --stop >/dev/null 2>&1 || true
+  bash scripts/test-peers.sh up >/dev/null 2>&1 || true
+  echo "== restart dev peer (compose, same env) =="
+  FERRIAGE_TAG="${FERRIAGE_TAG:-skeleton}" FERRIAGE_PORT=18080 FERRIAGE_UI_PORT=8435 \
+  FERRIAGE_VERSION=dev FERRIAGE_COMMIT=deadbeef \
+  FERRIAGE_IROH_ADDR="${FERRIAGE_IROH_ADDR:-}" \
+  docker compose -f deploy/docker-compose.yml up -d --build peer 2>&1 | tail -2
+  sleep 4
+  check
+}
+
+case "${1:-check}" in
+  refresh) refresh ;;
+  check)   check ;;
+  diag)    diag ;;
+  -h|--help) sed -n '2,10p' "$0" ;;
+  *) echo "Usage: $0 [refresh|check|diag]" >&2; exit 2 ;;
+esac

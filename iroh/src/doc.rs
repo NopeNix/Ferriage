@@ -312,11 +312,18 @@ impl Substrate {
         }
     }
 
-    /// Ticket string (read capability + our
-    /// endpoint addr hint).
+    /// Ticket string (write capability + our endpoint
+    /// addr hint). Peer auth is the peer_id dial
+    /// gate (ADR 0035): a mesh peer that can dial
+    /// us is trusted with write. A Read ticket
+    /// imports as a read-only replica and the
+    /// joined peer can never publish — its sync
+    /// publish dies on insert (observed live
+    /// 2026-11-28: "Attempted to insert to read
+    /// only replica" every tick).
     pub async fn ticket(&self) -> Result<String> {
         let doc = self.doc.lock().await;
-        let t = doc.share(ShareMode::Read, AddrInfoOptions::RelayAndAddresses)
+        let t = doc.share(ShareMode::Write, AddrInfoOptions::RelayAndAddresses)
             .await.context("share doc")?;
         Ok(t.to_string())
     }
@@ -328,8 +335,33 @@ impl Substrate {
     /// ticket's namespace and starts sync with the
     /// ticket's nodes. Persisted pin makes the
     /// join survive restarts.
+    ///
+    /// Already joined: import_namespace on the
+    /// same namespace just reopens the replica, so
+    /// this is the upgrade path — a peer that
+    /// joined on a Read ticket (read-only replica,
+    /// publish dead) re-imports the Write ticket
+    /// and becomes writable without a store wipe.
     pub async fn join_ticket(&self, ticket: &str) -> Result<String> {
         let ticket: iroh_docs::DocTicket = ticket.trim().parse().context("parse ticket")?;
+        // Fast path: same namespace already open
+        // — drop and re-import so a peer that
+        // joined on a Read ticket (read-only
+        // replica, publish dead) upgrades to
+        // Write without a store wipe. The
+        // drop is best-effort: re-importing an
+        // already-open id may just reopen the
+        // read-only replica, so the drop has to
+        // actually close it first.
+        if self.doc.lock().await.id() == ticket.capability.id() {
+            let old = self.doc.lock().await.id();
+            let _ = self.api.drop_doc(old).await;
+            let doc = self.api.import(ticket.clone()).await.context("import ticket (upgrade)")?;
+            let ns_id = doc.id();
+            pin_namespace_id(ns_id);
+            *self.doc.lock().await = doc;
+            return Ok(ns_id.to_string());
+        }
         let old = self.doc.lock().await.id();
         // Leave the old doc; best-effort (a fresh
         // mint has no peers).

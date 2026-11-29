@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 )
@@ -198,8 +199,28 @@ func streamHeadBytes(req *StreamRequest) []byte {
 			buf = append(buf, []byte(fmt.Sprintf("%s: %s\r\n", k, v))...)
 		}
 	}
+	if !hasContentLength(req.Headers) && req.Body != nil {
+		// The EOF frame delimits the body. Go's
+		// server treats a bodyless POST as a
+		// zero-length body (ContentLength=0) and
+		// Body reads EOF immediately, so streamed
+		// uploads arrive empty and the import's
+		// gzip peek fails with "not a gzip snapshot".
+		// Chunked makes Body read until the sidecar's
+		// socket half-close, i.e. the EOF frame.
+		buf = append(buf, []byte("Transfer-Encoding: chunked\r\n")...)
+	}
 	buf = append(buf, []byte("\r\n")...)
 	return buf
+}
+
+func hasContentLength(h map[string][]string) bool {
+	for k := range h {
+		if strings.EqualFold(k, "Content-Length") {
+			return true
+		}
+	}
+	return false
 }
 
 // frameReader decodes IPC frames from the

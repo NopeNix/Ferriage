@@ -188,6 +188,53 @@ func PublishWithTracker(ctx context.Context, pub *Publisher, fetch Fetcher, peer
 	round := func() {
 		roundPeers := peersOf(peers)
 		log.Printf("sync: round peers=%v", roundPeers)
+		// Mesh join BEFORE publish (ADR 0035
+		// amendment, session 087): a peer that
+		// has not joined yet mints its own doc
+		// with its own namespace on open, and
+		// its first publish fills that solo doc.
+		// When the join then drops it, the
+		// published entries vanish with the
+		// dropped replica — observed live as
+		// "read only replica" publish failures
+		// and a doc head that never grew.
+		if joinOnce && pub != nil && pub.Carrier != nil && pub.Backend != nil {
+			joined := false
+			for _, p := range roundPeers {
+				if !carrier.IsPeerID(p) {
+					log.Printf("sync: skip non-peerid %q", p)
+					continue
+				}
+				if p == pub.Store.PeerID {
+					log.Printf("sync: skip self %s", p)
+					continue
+				}
+				ns, ticket, err := fetchDocTicket(ctx, pub.Carrier, p)
+				log.Printf("sync: fetch ticket from %s: ns=%q ticket-len=%d err=%v", p, ns, len(ticket), err)
+				if err != nil || ticket == "" {
+					continue
+				}
+				if cur, _ := pub.Backend.Namespace(ctx); cur != "" && cur == ns {
+					if _, err := pub.Backend.ImportTicket(ctx, ticket); err != nil {
+						log.Printf("sync: upgrade %s: %v", p, err)
+					} else {
+						log.Printf("sync: upgraded mesh doc %s via %s", ns, p)
+					}
+					joined = true
+					break
+				}
+				if _, err := pub.Backend.ImportTicket(ctx, ticket); err != nil {
+					log.Printf("sync: join %s: %v", p, err)
+					continue
+				}
+				log.Printf("sync: joined mesh doc %s via %s", ns, p)
+				joined = true
+				break
+			}
+			if joined {
+				joinOnce = false
+			}
+		}
 		if pub != nil {
 			// A publish failure must be visible:
 			// silently dropping it made WP-3
@@ -197,48 +244,10 @@ func PublishWithTracker(ctx context.Context, pub *Publisher, fetch Fetcher, peer
 			if err := pub.PublishOnce(ctx); err != nil {
 				log.Printf("sync: publish: %v", err)
 			}
-			// Mesh join (ADR 0035 amendment):
-			// the first sync peer that shares a
-			// doc ticket wins — this peer imports
-			// that ticket's namespace so both
-			// peers open the SAME doc. Without
-			// this, every peer mints its own
-			// namespace and never converges.
-			// Once joined, never re-import
-			// (a peer with entries must not
-			// abandon its doc).
-			if joinOnce && pub.Carrier != nil && pub.Backend != nil {
-				joined := false
-				for _, p := range roundPeers {
-					if !carrier.IsPeerID(p) {
-						log.Printf("sync: skip non-peerid %q", p)
-						continue
-					}
-					if p == pub.Store.PeerID {
-						log.Printf("sync: skip self %s", p)
-						continue
-					}
-					ns, ticket, err := fetchDocTicket(ctx, pub.Carrier, p)
-					log.Printf("sync: fetch ticket from %s: ns=%q ticket-len=%d err=%v", p, ns, len(ticket), err)
-					if err != nil || ticket == "" {
-						continue
-					}
-					if cur, _ := pub.Backend.Namespace(ctx); cur != "" && cur == ns {
-						joined = true
-						break
-					}
-					if _, err := pub.Backend.ImportTicket(ctx, ticket); err != nil {
-						log.Printf("sync: join %s: %v", p, err)
-						continue
-					}
-					log.Printf("sync: joined mesh doc %s via %s", ns, p)
-					joined = true
-					break
-				}
-				if joined {
-					joinOnce = false
-				}
-			}
+			// Mesh join already ran before this
+			// publish (see above); nothing left
+			// here. Kept the send/read split
+			// here for ordering clarity.
 			// Start doc sync over the dial
 			// candidates (WP-3: the sidecar's
 			// start_sync puts these endpoints
