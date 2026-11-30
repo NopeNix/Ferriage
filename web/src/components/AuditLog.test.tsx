@@ -68,14 +68,15 @@ describe("AuditLog", () => {
   it("paginates with total: next/prev move the offset by the page size", async () => {
     auditMock.mockResolvedValue({ entries: ENTRIES, total: 120 });
     render(<AuditLog />);
-    await waitFor(() => expect(screen.getByTestId("audit-count")).toHaveTextContent("Showing 1–50 of 120"));
+    await waitFor(() => expect(screen.getByTestId("audit-count")).toHaveTextContent("Showing 1–100 of 120"));
+    expect(screen.getByTestId("audit-page-size")).toHaveValue(100);
     expect(screen.getByTestId("audit-prev")).toHaveProperty("disabled", true);
     fireEvent.click(screen.getByTestId("audit-next"));
-    await waitFor(() => expect(auditMock.mock.calls.at(-1)?.[0]).toMatchObject({ limit: 50, offset: 50 }));
-    await waitFor(() => expect(screen.getByTestId("audit-count")).toHaveTextContent("Showing 51–100 of 120"));
+    await waitFor(() => expect(auditMock.mock.calls.at(-1)?.[0]).toMatchObject({ limit: 100, offset: 100 }));
+    await waitFor(() => expect(screen.getByTestId("audit-count")).toHaveTextContent("Showing 101–120 of 120"));
     fireEvent.click(screen.getByTestId("audit-prev"));
-    await waitFor(() => expect(auditMock.mock.calls.at(-1)?.[0]).toMatchObject({ limit: 50, offset: 0 }));
-    await waitFor(() => expect(screen.getByTestId("audit-count")).toHaveTextContent("Showing 1–50 of 120"));
+    await waitFor(() => expect(auditMock.mock.calls.at(-1)?.[0]).toMatchObject({ limit: 100, offset: 0 }));
+    await waitFor(() => expect(screen.getByTestId("audit-count")).toHaveTextContent("Showing 1–100 of 120"));
   });
 
   it("sends since for a time-range preset", async () => {

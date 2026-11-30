@@ -11,6 +11,7 @@ import { Progress } from "../components/ui/progress";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "../components/ui/sheet";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../components/ui/tabs";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../components/ui/table";
+import { DataTable } from "../components/DataTable";
 
 function fmtTs(ts?: string): string {
   if (!ts) return "—";
@@ -304,7 +305,7 @@ export function Migrations({ initialSelected, initialTab }: { initialSelected?: 
   }
 
   return (
-    <div data-testid="migrations" className="space-y-4">
+    <div data-testid="migrations" className="flex min-h-0 flex-1 flex-col gap-4">
       <div className="flex flex-wrap items-center gap-3">
         <h2 className="flex items-center gap-2 text-lg font-semibold">
           <ArrowRight className="size-5" /> Migrations
@@ -328,32 +329,29 @@ export function Migrations({ initialSelected, initialTab }: { initialSelected?: 
             <CardTitle>Migrations</CardTitle>
           </CardHeader>
           <CardContent>
-            <Table data-testid="migrations-rows">
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Started</TableHead>
-                  <TableHead>Route</TableHead>
-                  <TableHead>Stacks</TableHead>
-                  <TableHead>Status</TableHead>
-                  <TableHead>Duration</TableHead>
-                  <TableHead>Actor</TableHead>
+            <DataTable<MigrationSummary>
+              testId="migrations-rows"
+              columns={[
+                { id: "started", header: "Started", text: (j) => j.started_at ?? "" },
+                { id: "route", header: "Route", text: (j) => `${peerLabel(j.source)} ${peerLabel(j.target)}` },
+                { id: "stacks", header: "Stacks", text: (j) => j.stacks.map((s) => s.stack).join(", ") },
+                { id: "status", header: "Status", text: (j) => j.status, values: [...new Set(jobs.map((j) => j.status))] },
+                { id: "duration", header: "Duration", text: (j) => fmtDur(j.started_at, j.finished_at), sortable: false, noFilter: true },
+                { id: "actor", header: "Actor", text: (j) => j.actor },
+              ]}
+              rows={jobs}
+              rowKey={(j) => j.id}
+              renderRow={(job) => (
+                <TableRow key={job.id} className="cursor-pointer" onClick={() => setSelectedId(job.id)}>
+                  <TableCell data-testid="migration-started">{fmtTs(job.started_at)}</TableCell>
+                  <TableCell>{peerLabel(job.source)} <ArrowRight className="inline size-3.5" /> {peerLabel(job.target)}</TableCell>
+                  <TableCell data-testid="migration-stacks-cell">{job.stacks.map((s) => s.stack).join(", ")}</TableCell>
+                  <TableCell data-testid="migration-status">{statusBadge(job.status)}</TableCell>
+                  <TableCell>{fmtDur(job.started_at, job.finished_at)}</TableCell>
+                  <TableCell>{job.actor}</TableCell>
                 </TableRow>
-              </TableHeader>
-              <TableBody>
-                {jobs.map((job) => (
-                  <TableRow key={job.id} className="cursor-pointer" onClick={() => setSelectedId(job.id)}>
-                    <TableCell data-testid="migration-started">{fmtTs(job.started_at)}</TableCell>
-                    <TableCell>
-                      {peerLabel(job.source)} <ArrowRight className="inline size-3.5" /> {peerLabel(job.target)}
-                    </TableCell>
-                    <TableCell data-testid="migration-stacks-cell">{job.stacks.map((s) => s.stack).join(", ")}</TableCell>
-                    <TableCell data-testid="migration-status">{statusBadge(job.status)}</TableCell>
-                    <TableCell>{fmtDur(job.started_at, job.finished_at)}</TableCell>
-                    <TableCell>{job.actor}</TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
+              )}
+            />
           </CardContent>
         </Card>
       )}

@@ -173,7 +173,7 @@ export function StackDetail({ stack, onBack, onChanged, host, peerUrl, fill }: S
                 Compose
               </TabsTrigger>
             </TabsList>
-            <TabsContent value="services" data-testid="tab-content-services" className={fill ? "mt-0 min-h-0 flex-1 overflow-auto" : undefined}>
+            <TabsContent value="services" data-testid="tab-content-services" className={fill ? "mt-0 flex min-h-0 flex-1 flex-col overflow-hidden" : undefined}>
               <ServicesTable
                 stack={stack.name}
                 peer={peerUrl}

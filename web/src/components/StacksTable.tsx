@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useState } from "react";
-import { ArrowDown, ArrowUp, ArrowRight, ChevronUp, Container, Loader2, Play, Search, Square, Trash2, X } from "lucide-react";
+import { ArrowRight, Container, Loader2, Play, Search, Square, Trash2, X } from "lucide-react";
 import { api } from "../api/client";
 import type { MigrationSummary, PeerMeshStacks, Stack } from "../api/types";
 import { useLiveTopic } from "../hooks/useLiveTopic";
@@ -8,7 +8,8 @@ import { Button } from "./ui/button";
 import { CardDescription } from "./ui/card";
 import { Checkbox } from "./ui/checkbox";
 import { Input } from "./ui/input";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "./ui/table";
+import { TableCell, TableRow } from "./ui/table";
+import { DataTable } from "./DataTable";
 import { MigrateDialog } from "./MigrateDialog";
 import { RemoveDialog } from "./RemoveDialog";
 
@@ -24,7 +25,6 @@ export interface MeshStackRow {
 
 type OriginFilter = "all" | "state" | "adopted";
 type HealthFilter = "all" | "healthy" | "degraded";
-type SortKey = "name" | "health" | "origin" | "host";
 
 const HEALTHY = (s: Stack) => s.container_count > 0 && s.running_count === s.container_count;
 
@@ -108,8 +108,6 @@ export function StacksTable({
   const [query, setQuery] = useState("");
   const [origin, setOrigin] = useState<OriginFilter>("all");
   const [health, setHealth] = useState<HealthFilter>("all");
-  const [sortKey, setSortKey] = useState<SortKey>("name");
-  const [sortDir, setSortDir] = useState<1 | -1>(1);
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const [migrateOpen, setMigrateOpen] = useState(false);
   const [removeOpen, setRemoveOpen] = useState(false);
@@ -148,7 +146,7 @@ export function StacksTable({
 
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase();
-    const filtered = rows.filter((r) => {
+    return rows.filter((r) => {
       if (origin !== "all" && (r.stack.origin ?? "adopted") !== origin) return false;
       if (health === "healthy" && !HEALTHY(r.stack)) return false;
       if (health === "degraded" && HEALTHY(r.stack)) return false;
@@ -158,41 +156,7 @@ export function StacksTable({
       }
       return true;
     });
-    const sign = sortDir;
-    return filtered.sort((a, b) => {
-      switch (sortKey) {
-        case "health": {
-          const ha = HEALTHY(a.stack) ? 1 : 0;
-          const hb = HEALTHY(b.stack) ? 1 : 0;
-          if (ha !== hb) return (ha - hb) * sign;
-          break;
-        }
-        case "origin":
-          break;
-        case "host": {
-          const c = a.host.localeCompare(b.host);
-          if (c !== 0) return c * sign;
-          break;
-        }
-        default:
-          break;
-      }
-      const base =
-        sortKey === "origin"
-          ? (a.stack.origin ?? "adopted").localeCompare(b.stack.origin ?? "adopted")
-          : a.stack.name.localeCompare(b.stack.name);
-      return base * sign;
-    });
-  }, [rows, query, origin, health, sortKey, sortDir]);
-
-  const toggleSort = (key: SortKey) => {
-    if (key === sortKey) {
-      setSortDir((d) => (d === 1 ? -1 : 1));
-    } else {
-      setSortKey(key);
-      setSortDir(1);
-    }
-  };
+  }, [rows, query, origin, health]);
 
   const toggleSelected = (key: string, on: boolean) => {
     setSelected((cur) => {
@@ -203,7 +167,6 @@ export function StacksTable({
     });
   };
 
-  const allVisibleSelected = visible.length > 0 && visible.every((r) => selected.has(r.key));
   const toggleAllVisible = (on: boolean) => {
     setSelected((cur) => {
       const next = new Set(cur);
@@ -259,15 +222,6 @@ export function StacksTable({
     }
   };
 
-  const sortIcon = (key: SortKey) =>
-    key !== sortKey ? (
-      <ChevronUp className="size-3.5 opacity-40" />
-    ) : sortDir === 1 ? (
-      <ArrowUp className="size-3.5" />
-    ) : (
-      <ArrowDown className="size-3.5" />
-    );
-
   const filterChip = (value: string, active: boolean, onClick: () => void, testId: string) => (
     <Button
       key={value}
@@ -284,7 +238,7 @@ export function StacksTable({
   );
 
   return (
-    <div className="space-y-4" data-testid="stacks-table">
+    <div className="flex min-h-0 flex-1 flex-col gap-4" data-testid="stacks-table">
       <div className="flex flex-wrap items-center gap-3">
         <h2 className="flex items-center gap-2 text-lg font-semibold">
           <Container className="size-5" /> Stacks
@@ -398,131 +352,49 @@ export function StacksTable({
         </p>
       ) : (
   
-            <Table data-testid="stacks-rows">
-              <TableHeader>
-                <TableRow>
-                  <TableHead>
+            <DataTable<MeshStackRow>
+              testId="stacks-rows"
+              columns={[
+                {
+                  id: "select",
+                  header: (
                     <Checkbox
-                      checked={allVisibleSelected}
+                      checked={visible.length > 0 && visible.every((r) => selected.has(r.key))}
                       onCheckedChange={(v) => toggleAllVisible(v === true)}
                       data-testid="stacks-select-all"
                       aria-label="Select all visible stacks"
                     />
-                  </TableHead>
-                  <TableHead>
-                    <button
-                      type="button"
-                      className="flex items-center gap-1"
-                      onClick={() => toggleSort("name")}
-                      data-testid="sort-name"
-                    >
-                      Name {sortIcon("name")}
-                    </button>
-                  </TableHead>
-                  <TableHead>
-                    <button
-                      type="button"
-                      className="flex items-center gap-1"
-                      onClick={() => toggleSort("origin")}
-                      data-testid="sort-origin"
-                    >
-                      Origin {sortIcon("origin")}
-                    </button>
-                  </TableHead>
-                  <TableHead>
-                    <button
-                      type="button"
-                      className="flex items-center gap-1"
-                      onClick={() => toggleSort("health")}
-                      data-testid="sort-health"
-                    >
-                      Health {sortIcon("health")}
-                    </button>
-                  </TableHead>
-                  <TableHead>Services</TableHead>
-                  <TableHead>Images</TableHead>
-                  <TableHead>
-                    <button
-                      type="button"
-                      className="flex items-center gap-1"
-                      onClick={() => toggleSort("host")}
-                      data-testid="sort-host"
-                    >
-                      Host {sortIcon("host")}
-                    </button>
-                  </TableHead>
+                  ),
+                  text: () => "",
+                  noFilter: true,
+                  sortable: false,
+                },
+                { id: "name", header: "Name", text: (r) => r.stack.name, cell: (r) => {
+                  const mig = migrating.get(`${r.peerUrl ?? "self"}|${r.stack.name}`);
+                  return (<><span data-testid="stack-name">{r.stack.name}</span>{mig && (<button type="button" className="ml-2 inline-flex items-center gap-1 align-middle" onClick={(e) => { e.stopPropagation(); onOpenMigration?.(mig.id); }} data-testid={`migrating-badge-${r.key}`} title={`Migration ${mig.id.slice(0, 8)}… is ${mig.status} — open its steps`}><Badge variant="secondary" className="animate-pulse"><Loader2 className="size-3 animate-spin" /> migrating…</Badge></button>)}</>);
+                }},
+                { id: "origin", header: "Origin", text: (r) => r.stack.origin ?? "adopted", values: ["state", "adopted"], cell: (r) => (<>{(r.stack.origin ?? "adopted") === "adopted" ? (<Badge variant="secondary" data-testid="stack-origin">adopted</Badge>) : (<Badge variant="outline">state</Badge>)}</>) },
+                { id: "health", header: "Health", text: (r) => HEALTHY(r.stack) ? "healthy" : "degraded", values: ["healthy", "degraded"], cell: (r) => (<Badge variant={HEALTHY(r.stack) ? "default" : "secondary"}>{r.stack.running_count}/{r.stack.container_count} running</Badge>) },
+                { id: "services", header: "Services", text: (r) => String(r.stack.services.length), sortable: false, noFilter: true, cell: (r) => (<span className="flex items-center gap-1.5">{r.stack.services.map((s) => (<span key={`${s.name}-${s.container}`} title={`${s.name}: ${s.state}`} className={`inline-block size-2 rounded-full ${s.running ? "bg-emerald-500" : "bg-destructive"}`} />))}<span className="text-muted-foreground">{r.stack.services.length}</span></span>) },
+                { id: "images", header: "Images", text: (r) => imagesOf(r.stack), cell: (r) => (<span className="max-w-48 truncate text-muted-foreground" title={imagesOf(r.stack)}>{imagesOf(r.stack)}</span>) },
+                { id: "host", header: "Host", text: (r) => r.host, cell: (r) => (<>{r.host}{r.self && <Badge variant="secondary" className="ml-2">self</Badge>}</>) },
+              ]}
+              rows={visible}
+              rowKey={(r) => r.key}
+              renderRow={(row) => (
+                <TableRow key={row.key} className="cursor-pointer" onClick={() => onOpen(row)}>
+                  <TableCell onClick={(e) => e.stopPropagation()}>
+                    <Checkbox checked={selected.has(row.key)} onCheckedChange={(v) => toggleSelected(row.key, v === true)} data-testid={`stack-select-${row.key}`} aria-label={`Select stack ${row.stack.name}`} />
+                  </TableCell>
+                  <TableCell className="font-medium">{(()=>{ const mig = migrating.get(`${row.peerUrl ?? "self"}|${row.stack.name}`); return (<><span data-testid="stack-name">{row.stack.name}</span>{mig && (<button type="button" className="ml-2 inline-flex items-center gap-1 align-middle" onClick={(e) => { e.stopPropagation(); onOpenMigration?.(mig.id); }} data-testid={`migrating-badge-${row.key}`} title={`Migration ${mig.id.slice(0, 8)}… is ${mig.status} — open its steps`}><Badge variant="secondary" className="animate-pulse"><Loader2 className="size-3 animate-spin" /> migrating…</Badge></button>)}</>); })()}</TableCell>
+                  <TableCell>{(row.stack.origin ?? "adopted") === "adopted" ? (<Badge variant="secondary" data-testid="stack-origin">adopted</Badge>) : (<Badge variant="outline">state</Badge>)}</TableCell>
+                  <TableCell><Badge variant={HEALTHY(row.stack) ? "default" : "secondary"}>{row.stack.running_count}/{row.stack.container_count} running</Badge></TableCell>
+                  <TableCell><span className="flex items-center gap-1.5">{row.stack.services.map((s) => (<span key={`${s.name}-${s.container}`} title={`${s.name}: ${s.state}`} className={`inline-block size-2 rounded-full ${s.running ? "bg-emerald-500" : "bg-destructive"}`} />))}<span className="text-muted-foreground">{row.stack.services.length}</span></span></TableCell>
+                  <TableCell className="max-w-48 truncate text-muted-foreground" title={imagesOf(row.stack)}>{imagesOf(row.stack)}</TableCell>
+                  <TableCell>{row.host}{row.self && <Badge variant="secondary" className="ml-2">self</Badge>}</TableCell>
                 </TableRow>
-              </TableHeader>
-              <TableBody>
-                {visible.map((row) => {
-                  const mig = migrating.get(`${row.peerUrl ?? "self"}|${row.stack.name}`);
-                  return (
-                  <TableRow key={row.key} className="cursor-pointer" onClick={() => onOpen(row)}>
-                    <TableCell onClick={(e) => e.stopPropagation()}>
-                      <Checkbox
-                        checked={selected.has(row.key)}
-                        onCheckedChange={(v) => toggleSelected(row.key, v === true)}
-                        data-testid={`stack-select-${row.key}`}
-                        aria-label={`Select stack ${row.stack.name}`}
-                      />
-                    </TableCell>
-                    <TableCell className="font-medium" data-testid="stack-name">
-                      {row.stack.name}
-                      {mig && (
-                        <button
-                          type="button"
-                          className="ml-2 inline-flex items-center gap-1 align-middle"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onOpenMigration?.(mig.id);
-                          }}
-                          data-testid={`migrating-badge-${row.key}`}
-                          title={`Migration ${mig.id.slice(0, 8)}… is ${mig.status} — open its steps`}
-                        >
-                          <Badge variant="secondary" className="animate-pulse">
-                            <Loader2 className="size-3 animate-spin" /> migrating…
-                          </Badge>
-                        </button>
-                      )}
-                    </TableCell>
-                    <TableCell>
-                      {(row.stack.origin ?? "adopted") === "adopted" ? (
-                        <Badge variant="secondary" data-testid="stack-origin">
-                          adopted
-                        </Badge>
-                      ) : (
-                        <Badge variant="outline">state</Badge>
-                      )}
-                    </TableCell>
-                    <TableCell>
-                      <Badge variant={HEALTHY(row.stack) ? "default" : "secondary"}>
-                        {row.stack.running_count}/{row.stack.container_count} running
-                      </Badge>
-                    </TableCell>
-                    <TableCell>
-                      <span className="flex items-center gap-1.5">
-                        {row.stack.services.map((s) => (
-                          <span
-                            key={`${s.name}-${s.container}`}
-                            title={`${s.name}: ${s.state}`}
-                            className={`inline-block size-2 rounded-full ${s.running ? "bg-emerald-500" : "bg-destructive"}`}
-                          />
-                        ))}
-                        <span className="text-muted-foreground">{row.stack.services.length}</span>
-                      </span>
-                    </TableCell>
-                    <TableCell className="max-w-48 truncate text-muted-foreground" title={imagesOf(row.stack)}>
-                      {imagesOf(row.stack)}
-                    </TableCell>
-                    <TableCell>
-                      {row.host}
-                      {row.self && <Badge variant="secondary" className="ml-2">self</Badge>}
-                    </TableCell>
-                  </TableRow>
-                  );
-                })}
-              </TableBody>
-            </Table>
+              )}
+            />
       )}
 
       {mesh && migrateOpen && (

@@ -155,15 +155,15 @@ describe("StacksTable", () => {
     render(<StacksTable onOpen={vi.fn()} />);
     await waitFor(() => expect(screen.getByTestId("stacks-rows")).toBeInTheDocument());
 
-    fireEvent.click(screen.getByTestId("sort-health"));
+    fireEvent.click(screen.getByTestId("stacks-rows-sort-health"));
     let names = screen.getAllByTestId("stack-name").map((n) => n.textContent);
     expect(names).toEqual(["db", "web"]);
 
-    fireEvent.click(screen.getByTestId("sort-name"));
+    fireEvent.click(screen.getByTestId("stacks-rows-sort-name"));
     names = screen.getAllByTestId("stack-name").map((n) => n.textContent);
     expect(names).toEqual(["db", "web"]);
 
-    fireEvent.click(screen.getByTestId("sort-name"));
+    fireEvent.click(screen.getByTestId("stacks-rows-sort-name"));
     names = screen.getAllByTestId("stack-name").map((n) => n.textContent);
     expect(names).toEqual(["web", "db"]);
   });

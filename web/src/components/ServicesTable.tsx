@@ -5,7 +5,8 @@ import type { ServiceDetail } from "../api/types";
 import { ServiceTools } from "./ServiceTools";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "./ui/table";
+import { TableCell, TableRow } from "./ui/table";
+import { DataTable } from "./DataTable";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "./ui/tooltip";
 
 const ACTION_ICONS = {
@@ -144,137 +145,45 @@ export function ServicesTable({
 
   return (
     <TooltipProvider>
-    <div className="space-y-4">
+    <div className="flex min-h-0 flex-1 flex-col gap-4">
       {actionErr && (
         <p data-testid="services-action-error" className="text-sm text-destructive">
           {actionErr}
         </p>
       )}
-      <Table data-testid="services-table">
-        <TableHeader>
-          <TableRow>
-            <TableHead>State</TableHead>
-            <TableHead>Service</TableHead>
-            <TableHead>Container</TableHead>
-            <TableHead>Image</TableHead>
-            <TableHead>Image ID</TableHead>
-            <TableHead>Health</TableHead>
-            <TableHead>Uptime</TableHead>
-            <TableHead>Restart</TableHead>
-            <TableHead>Ports</TableHead>
-            <TableHead>Network</TableHead>
-            <TableHead>Actions</TableHead>
+      <DataTable<ServiceDetail>
+        testId="services-table"
+        columns={[
+          { id: "state", header: "State", text: (s) => s.state || "—", values: [...new Set(services.map((s) => s.state || "—"))] },
+          { id: "name", header: "Service", text: (s) => s.name },
+          { id: "container", header: "Container", text: (s) => s.container },
+          { id: "image", header: "Image", text: (s) => shortImage(s.image) },
+          { id: "image-id", header: "Image ID", text: (s) => (s.image_id ?? "").slice(0, 12) },
+          { id: "health", header: "Health", text: (s) => (s.has_healthcheck ? (s.health || "unknown") : "—"), values: [...new Set(services.map((s) => (s.has_healthcheck ? (s.health || "unknown") : "—")))] },
+          { id: "uptime", header: "Uptime", text: (s) => uptime(s.started_at), sortable: false, noFilter: true },
+          { id: "restart", header: "Restart", text: (s) => s.restart_policy || "—" },
+          { id: "ports", header: "Ports", text: (s) => portsLabel(s.ports) },
+          { id: "network", header: "Network", text: (s) => s.network_mode || "—" },
+          { id: "actions", header: "Actions", text: () => "", noFilter: true, sortable: false },
+        ]}
+        rows={services}
+        rowKey={(s) => `${s.name}-${s.container}`}
+        renderRow={(s) => (
+          <TableRow key={`${s.name}-${s.container}`} data-testid="service-row">
+            <TableCell><span className="flex items-center gap-1.5"><span className={`inline-block size-2 rounded-full ${s.state === "running" ? "bg-emerald-500" : "bg-destructive"}`} /><span>{s.state === "running" ? "running" : s.state || "—"}</span></span></TableCell>
+            <TableCell className="font-medium" data-testid="service-name">{s.name}</TableCell>
+            <TableCell className="max-w-40 truncate text-muted-foreground" title={s.container}>{s.container}</TableCell>
+            <TableCell title={s.image}>{shortImage(s.image)}</TableCell>
+            <TableCell className="max-w-32 truncate font-mono text-xs text-muted-foreground" title={s.image_id ?? ""}>{s.image_id ? s.image_id.slice(0, 12) : "—"}</TableCell>
+            <TableCell>{s.has_healthcheck ? (<Badge variant={s.health === "healthy" ? "default" : "destructive"}>{s.health || "unknown"}</Badge>) : (<span className="text-muted-foreground">—</span>)}</TableCell>
+            <TableCell>{uptime(s.started_at)}</TableCell>
+            <TableCell className="text-muted-foreground">{s.restart_policy || "—"}</TableCell>
+            <TableCell className="font-mono text-xs">{portsLabel(s.ports)}</TableCell>
+            <TableCell className="text-muted-foreground">{s.network_mode || "—"}</TableCell>
+            <TableCell><div className="flex flex-wrap gap-1">{(["start", "stop", "restart"] as const).map((a) => { const Icon = ACTION_ICONS[a]; return (<Tooltip key={a}><TooltipTrigger asChild><Button size="icon" variant="outline" disabled={busySvc !== null} onClick={() => void runAction(s.name, a)} data-testid={`row-${a}-${s.name}`} aria-label={`${a[0].toUpperCase()}${a.slice(1)} ${s.name}`} title={`${a[0].toUpperCase()}${a.slice(1)} ${s.name}`}><Icon className="size-4" /></Button></TooltipTrigger><TooltipContent><p>{a[0].toUpperCase()}{a.slice(1)} {s.name}</p></TooltipContent></Tooltip>); })}{onUpdate && (<Tooltip><TooltipTrigger asChild><Button size="icon" variant="outline" disabled={busySvc !== null} onClick={onUpdate} data-testid={`row-update-${s.name}`} aria-label={`Update ${s.name} (stack deploy)`} title={`Update ${s.name} (stack deploy)`}><RefreshCw className="size-4" /></Button></TooltipTrigger><TooltipContent><p>Update {s.name} (stack deploy)</p></TooltipContent></Tooltip>)}{(["logs", "exec", "console"] as const).map((tool) => { const Icon = TOOL_ICONS[tool]; return (<Tooltip key={tool}><TooltipTrigger asChild><Button size="icon" variant={panelSvc === s.name && panelTool === tool ? "default" : "outline"} onClick={() => openPanel(s.name, tool)} data-testid={`row-${tool}-${s.name}`} aria-label={`${tool[0].toUpperCase()}${tool.slice(1)} ${s.name}`} title={`${tool[0].toUpperCase()}${tool.slice(1)} ${s.name}`}><Icon className="size-4" /></Button></TooltipTrigger><TooltipContent><p>{tool[0].toUpperCase()}{tool.slice(1)} {s.name}</p></TooltipContent></Tooltip>); })}</div></TableCell>
           </TableRow>
-        </TableHeader>
-        <TableBody>
-          {services.map((s) => (
-            <TableRow key={`${s.name}-${s.container}`} data-testid="service-row">
-              <TableCell>
-                <span className="flex items-center gap-1.5">
-                  <span className={`inline-block size-2 rounded-full ${s.state === "running" ? "bg-emerald-500" : "bg-destructive"}`} />
-                  <span>{s.state === "running" ? "running" : s.state || "—"}</span>
-                </span>
-              </TableCell>
-              <TableCell className="font-medium" data-testid="service-name">
-                {s.name}
-              </TableCell>
-              <TableCell className="max-w-40 truncate text-muted-foreground" title={s.container}>
-                {s.container}
-              </TableCell>
-              <TableCell title={s.image}>{shortImage(s.image)}</TableCell>
-              <TableCell className="max-w-32 truncate font-mono text-xs text-muted-foreground" title={s.image_id ?? ""}>
-                {s.image_id ? s.image_id.slice(0, 12) : "—"}
-              </TableCell>
-              <TableCell>
-                {s.has_healthcheck ? (
-                  <Badge variant={s.health === "healthy" ? "default" : "destructive"}>{s.health || "unknown"}</Badge>
-                ) : (
-                  <span className="text-muted-foreground">—</span>
-                )}
-              </TableCell>
-              <TableCell>{uptime(s.started_at)}</TableCell>
-              <TableCell className="text-muted-foreground">{s.restart_policy || "—"}</TableCell>
-              <TableCell className="font-mono text-xs">{portsLabel(s.ports)}</TableCell>
-              <TableCell className="text-muted-foreground">{s.network_mode || "—"}</TableCell>
-              <TableCell>
-                <div className="flex flex-wrap gap-1">
-                  {(["start", "stop", "restart"] as const).map((a) => {
-                    const Icon = ACTION_ICONS[a];
-                    return (
-                      <Tooltip key={a}>
-                        <TooltipTrigger asChild>
-                          <Button
-                            size="icon"
-                            variant="outline"
-                            disabled={busySvc !== null}
-                            onClick={() => void runAction(s.name, a)}
-                            data-testid={`row-${a}-${s.name}`}
-                            aria-label={`${a[0].toUpperCase()}${a.slice(1)} ${s.name}`}
-                            title={`${a[0].toUpperCase()}${a.slice(1)} ${s.name}`}
-                          >
-                            <Icon className="size-4" />
-                          </Button>
-                        </TooltipTrigger>
-                        <TooltipContent>
-                          <p>
-                            {a[0].toUpperCase()}
-                            {a.slice(1)} {s.name}
-                          </p>
-                        </TooltipContent>
-                      </Tooltip>
-                    );
-                  })}
-                  {onUpdate && (
-                    <Tooltip>
-                      <TooltipTrigger asChild>
-                        <Button
-                          size="icon"
-                          variant="outline"
-                          disabled={busySvc !== null}
-                          onClick={onUpdate}
-                          data-testid={`row-update-${s.name}`}
-                          aria-label={`Update ${s.name} (stack deploy)`}
-                          title={`Update ${s.name} (stack deploy)`}
-                        >
-                          <RefreshCw className="size-4" />
-                        </Button>
-                      </TooltipTrigger>
-                      <TooltipContent>
-                        <p>Update {s.name} (stack deploy)</p>
-                      </TooltipContent>
-                    </Tooltip>
-                  )}
-                  {(["logs", "exec", "console"] as const).map((t) => {
-                    const Icon = TOOL_ICONS[t];
-                    return (
-                      <Tooltip key={t}>
-                        <TooltipTrigger asChild>
-                          <Button
-                            size="icon"
-                            variant={panelSvc === s.name && panelTool === t ? "default" : "outline"}
-                            onClick={() => openPanel(s.name, t)}
-                            data-testid={`row-${t}-${s.name}`}
-                            aria-label={`${t[0].toUpperCase()}${t.slice(1)} ${s.name}`}
-                            title={`${t[0].toUpperCase()}${t.slice(1)} ${s.name}`}
-                          >
-                            <Icon className="size-4" />
-                          </Button>
-                        </TooltipTrigger>
-                        <TooltipContent>
-                          <p>
-                            {t[0].toUpperCase()}
-                            {t.slice(1)} {s.name}
-                          </p>
-                        </TooltipContent>
-                      </Tooltip>
-                    );
-                  })}
-                </div>
-              </TableCell>
-            </TableRow>
-          ))}
-        </TableBody>
-      </Table>
+        )}
+      />
 
       {panelSvc && (
         <div data-testid="service-tools-host">

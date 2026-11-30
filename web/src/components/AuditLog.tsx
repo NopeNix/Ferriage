@@ -6,7 +6,7 @@ import { useLiveTopic } from "../hooks/useLiveTopic";
 import { Button } from "./ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "./ui/card";
 
-const PAGE_SIZE = 50;
+const DEFAULT_PAGE_SIZE = 100;
 
 /** Time-range presets (ROADMAP 5.2 #7): null = no lower bound. */
 const RANGES = [
@@ -39,6 +39,21 @@ function useDebounced(value: string, delayMs = 300): string {
   return debounced;
 }
 
+const AUDIT_LS = "ferriage:table:audit-log";
+function readAuditPrefs(): { pageSize: number; variable: boolean } {
+  try {
+    const raw = window.localStorage.getItem(AUDIT_LS);
+    if (raw) {
+      const p = JSON.parse(raw) as { pageSize?: number; mode?: string };
+      return { pageSize: typeof p.pageSize === "number" && p.pageSize > 0 ? Math.floor(p.pageSize) : DEFAULT_PAGE_SIZE, variable: p.mode === "variable" };
+    }
+  } catch { /* ignore */ }
+  return { pageSize: DEFAULT_PAGE_SIZE, variable: false };
+}
+function writeAuditPrefs(pageSize: number, variable: boolean) {
+  try { window.localStorage.setItem(AUDIT_LS, JSON.stringify({ pageSize, mode: variable ? "variable" : "scroll" })); } catch { /* ignore */ }
+}
+
 // AuditLog is the read-only audit card (ADR 0008): who did
 // what, when. Entries come from the peer's append-only JSONL
 // (one line per mutating operator action, actor reported by
@@ -51,12 +66,16 @@ interface FilterState {
   action: string;
   range: RangeValue;
   page: number;
+  pageSize: number;
 }
 
 export function AuditLog() {
   const [entries, setEntries] = useState<AuditEntry[] | null>(null);
   const [total, setTotal] = useState(0);
-  const [filter, setFilter] = useState<FilterState>({ actor: "", action: "", range: "all", page: 0 });
+  const [prefs, setPrefs] = useState(() => readAuditPrefs());
+  const [variable, setVariable] = useState(() => readAuditPrefs().variable);
+  const [filter, setFilter] = useState<FilterState>({ actor: "", action: "", range: "all", page: 0, pageSize: prefs.pageSize });
+  useEffect(() => { writeAuditPrefs(prefs.pageSize, variable); }, [prefs.pageSize, variable]);
   const [loading, setLoading] = useState(true);
 
   const debouncedActor = useDebounced(filter.actor);
@@ -69,8 +88,8 @@ export function AuditLog() {
     setLoading(true);
     try {
       const resp = await api.auditSearch({
-        limit: PAGE_SIZE,
-        offset: filter.page * PAGE_SIZE,
+        limit: filter.pageSize,
+        offset: filter.page * filter.pageSize,
         actor: debouncedActor.trim() || undefined,
         action: debouncedAction.trim() || undefined,
         since: sinceFor(filter.range, new Date()),
@@ -82,7 +101,7 @@ export function AuditLog() {
     } finally {
       setLoading(false);
     }
-  }, [debouncedActor, debouncedAction, filter.range, filter.page]);
+  }, [debouncedActor, debouncedAction, filter.range, filter.page, filter.pageSize]);
 
   // WP 5.1: the `audit` SSE topic refetches whenever the peer
   // records a mutation; the error state keeps a Retry button
@@ -101,14 +120,14 @@ export function AuditLog() {
   }, [load]);
 
   const page = filter.page;
-  const pageCount = Math.max(1, Math.ceil(total / PAGE_SIZE));
-  const from = total === 0 ? 0 : page * PAGE_SIZE + 1;
-  const to = Math.min(total, page * PAGE_SIZE + PAGE_SIZE);
+  const pageCount = Math.max(1, Math.ceil(total / filter.pageSize));
+  const from = total === 0 ? 0 : page * filter.pageSize + 1;
+  const to = Math.min(total, page * filter.pageSize + filter.pageSize);
   const hasPrev = page > 0;
   const hasNext = page < pageCount - 1;
 
   return (
-    <Card data-testid="audit-log">
+    <Card data-testid="audit-log" className="flex min-h-0 flex-1 flex-col">
       <CardHeader>
         <CardTitle className="flex items-center gap-2">
           <History className="size-5" />
@@ -119,7 +138,7 @@ export function AuditLog() {
           Read-only; the peer appends, nobody edits.
         </CardDescription>
       </CardHeader>
-      <CardContent className="grid gap-3">
+      <CardContent className="flex min-h-0 flex-1 flex-col gap-3">
         <div className="flex flex-wrap items-end gap-2">
           <label className="grid gap-1 text-xs text-muted-foreground">
             Actor
@@ -182,7 +201,7 @@ export function AuditLog() {
           </p>
         ) : (
           <>
-            <div className="grid gap-1">
+            <div className={variable ? "grid min-h-0 flex-1 gap-1 overflow-y-auto" : "grid max-h-[70vh] gap-1 overflow-y-auto"}>
               {entries.map((e, i) => (
                 <div key={`${e.ts}-${i}`} data-testid="audit-entry" className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 text-sm">
                   <span className="font-mono text-xs text-muted-foreground">{e.ts}</span>
@@ -194,10 +213,21 @@ export function AuditLog() {
                 </div>
               ))}
             </div>
-            <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground" data-testid="audit-pager">
+            <div className="flex shrink-0 flex-wrap items-center gap-2 text-sm text-muted-foreground" data-testid="audit-pager">
               <span data-testid="audit-count">
                 Showing {from}–{to} of {total}
               </span>
+              <label className="flex items-center gap-1.5">
+                <span className="text-xs">Rows per page</span>
+                <input type="number" min={1} className="h-8 w-20 rounded-md border border-input bg-background px-2 text-sm text-foreground" value={filter.pageSize} onChange={(e) => { const v = Math.max(1, Math.floor(Number(e.target.value)) || DEFAULT_PAGE_SIZE); setPrefs({ pageSize: v, variable }); setFilter((f) => ({ ...f, pageSize: v, page: 0 })); }} data-testid="audit-page-size" aria-label="Rows per page" />
+              </label>
+              <div className="flex items-center gap-0.5" role="group" aria-label="Page size presets">
+                {[10, 25, 50, 100, 250, 500].map((n) => (<button key={n} type="button" onClick={() => { setPrefs({ pageSize: n, variable }); setFilter((f) => ({ ...f, pageSize: n, page: 0 })); }} data-testid={`audit-page-size-${n}`} aria-pressed={filter.pageSize === n} className={`h-7 rounded-md px-2 text-xs hover:bg-accent ${filter.pageSize === n ? "bg-accent font-medium text-foreground" : ""}`}>{n}</button>))}
+              </div>
+              <div className="flex items-center gap-0.5" role="group" aria-label="Display mode">
+                <button type="button" onClick={() => setVariable(false)} data-testid="audit-mode-scroll" aria-pressed={!variable} className={`h-7 rounded-md px-2 text-xs hover:bg-accent ${!variable ? "bg-accent font-medium text-foreground" : ""}`}>Scroll</button>
+                <button type="button" onClick={() => setVariable(true)} data-testid="audit-mode-variable" aria-pressed={variable} className={`h-7 rounded-md px-2 text-xs hover:bg-accent ${variable ? "bg-accent font-medium text-foreground" : ""}`} title="Variable: fill the page height exactly, no scrollbars">Variable</button>
+              </div>
               <Button
                 variant="outline"
                 size="sm"

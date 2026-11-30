@@ -5,12 +5,12 @@
 > `.openhands/memory/`. Read order: this file → memory index →
 > `AGENTS.md`.
 
-**Updated:** 2026-11-30, session 098 (**bootstrap map
-threaded to every sidecar**: pinned bridge IPs +
-regenerated overlay + dev-peer entry in
-`scripts/test-peers.sh`; p8→p15 adopted-demo migrate
-`done`, the 097 repro. Layer 1 6/0. Detail:
-`handover/2026-11-30-098-bootstrap-map-threading.md`.)
+**Updated:** 2026-11-30, session 099 (**DataTable
+chrome**: shared table with Grafana column filters,
+editable page size default 100, Scroll/Variable fill-height
+on Stacks/Services/Migrations/Audit; layer 1 6/0, web
+186/186, live :8435. Detail:
+`handover/2026-11-30-099-datatable-chrome.md`.)
 
 **Next session:** 1) #6 Defaults (needs operator
 decisions first); 2) #6b Notifications (needs operator
@@ -19,6 +19,9 @@ decision); 3) #4 gap-check, #5. Direction 2
 before first real deployment.
 Carry-overs: `scripts/dev refresh` build-lock hang,
 restic pw / Hub rate limit / stale UI image.
+**Previous:** session 098 (**bootstrap map threaded** —
+pinned bridge IPs + overlay; migrate done. Detail:
+`handover/2026-11-30-098-bootstrap-map-threading.md`.)
 **Previous:** session 097 (**Direction 2 scoped** —
 scoping only, no code. Detail:
 `handover/2026-11-30-097-direction2-relay-dns.md`.)
