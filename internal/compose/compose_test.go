@@ -33,7 +33,7 @@ func TestGetPutRoundTrip(t *testing.T) {
 		t.Fatalf("get: %d %s", rec.Code, rec.Body.String())
 	}
 
-	body := `{"content":"services:\n  app:\n    image: x\n"}`
+	body := `{"content":"services:\n  app:\n    image: x\n","overwrite":true}`
 	rec = httptest.NewRecorder()
 	mux.ServeHTTP(rec, httptest.NewRequest("PUT", "/stacks/s/compose", strings.NewReader(body)))
 	if rec.Code != http.StatusOK {
@@ -178,6 +178,47 @@ func TestPutCreatesNewStack(t *testing.T) {
 	}
 }
 
+// TestPutExistingStackIs409WithoutOverwrite: PUT without
+// overwrite on an existing state stack is a 409 and the
+// file is untouched; overwrite:true replaces it.
+func TestPutExistingStackIs409WithoutOverwrite(t *testing.T) {
+	dir := t.TempDir()
+	stack := filepath.Join(dir, "s")
+	if err := os.MkdirAll(stack, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	original := "services:\n  app:\n    image: nginx\n"
+	if err := os.WriteFile(filepath.Join(stack, "compose.yaml"), []byte(original), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h := &Handler{StateDir: dir, Validate: func(ctx context.Context, content string) error { return nil }}
+	mux := http.NewServeMux()
+	mux.HandleFunc("PUT /stacks/{name}/compose", h.servePut)
+
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("PUT", "/stacks/s/compose", strings.NewReader(`{"content":"services: {app: {image: redis}}"}`)))
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("put without overwrite: status %d (%s), want 409", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "already exists") {
+		t.Fatalf("409 body = %q", rec.Body.String())
+	}
+	data, err := os.ReadFile(filepath.Join(stack, "compose.yaml"))
+	if err != nil || string(data) != original {
+		t.Fatalf("file mutated on 409: %q err=%v", data, err)
+	}
+
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("PUT", "/stacks/s/compose", strings.NewReader(`{"content":"services: {app: {image: redis}}","overwrite":true}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("put with overwrite: status %d (%s)", rec.Code, rec.Body.String())
+	}
+	data, err = os.ReadFile(filepath.Join(stack, "compose.yaml"))
+	if err != nil || !strings.Contains(string(data), "redis") {
+		t.Fatalf("overwrite did not replace file: %q err=%v", data, err)
+	}
+}
+
 // TestPutInvalidComposeRejected: invalid compose is a
 // hard 400 and the on-disk file is untouched. The
 // override models a proven render failure.
@@ -197,7 +238,7 @@ func TestPutInvalidComposeRejected(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("PUT /stacks/{name}/compose", h.servePut)
 
-	broken := `{"content":"  worker:\n    image: alpine:3.20\n"}`
+	broken := `{"content":"  worker:\n    image: alpine:3.20\n","overwrite":true}`
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, httptest.NewRequest("PUT", "/stacks/s/compose", strings.NewReader(broken)))
 	if rec.Code != http.StatusBadRequest {

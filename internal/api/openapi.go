@@ -772,7 +772,7 @@ const Document = `{
       },
       "put": {
         "operationId": "putStackCompose",
-        "summary": "Write a stack's Compose file (full replace, atomic)",
+        "summary": "Write a stack's Compose file (full replace, atomic; creates when the stack is new, 409 when it already exists unless overwrite is set)",
         "parameters": [{ "$ref": "#/components/parameters/StackName" }],
         "requestBody": {
           "required": true,
@@ -1745,7 +1745,8 @@ const Document = `{
         "type": "object",
         "required": ["content"],
         "properties": {
-          "content": { "type": "string" }
+          "content": { "type": "string" },
+          "overwrite": { "type": "boolean", "description": "Replace an existing stack's compose file instead of the default 409 (session 100)" }
         }
       },
       "McpRequest": {

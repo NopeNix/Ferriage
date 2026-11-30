@@ -252,6 +252,12 @@ type ComposeResponse struct {
 // ComposeSaveRequest is the body of PUT /stacks/{name}/compose.
 type ComposeSaveRequest struct {
 	Content string `json:"content"`
+	// Overwrite replaces an existing stack's compose file
+	// instead of the default 409 (session 100). The editor
+	// save carries it for every edit; the Add-stack dialog
+	// sets it only after the operator picked "overwrite" for
+	// that host.
+	Overwrite bool `json:"overwrite,omitempty"`
 }
 
 // OnboardRequest is the body of POST /hosts/onboard (ADR 0006).

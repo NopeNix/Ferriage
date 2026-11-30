@@ -45,6 +45,14 @@ interface HostResult {
   label: string;
   ok: boolean;
   detail: string;
+  // The peer refused the create (409): the name already
+  // exists on this host. Resolved per host — never blocks
+  // the rollout to the other hosts.
+  conflict?: boolean;
+  // A pre-submit warning: the name is already in the mesh
+  // rows for this host. Not a result yet — the peer's 409
+  // is the authoritative signal.
+  preExisting?: boolean;
 }
 
 export function AddStackDialog({
@@ -92,6 +100,46 @@ export function AddStackDialog({
     hosts.filter((h) => h.reachable).length > 0 &&
     hosts.filter((h) => h.reachable).every((h) => selected.has(h.value));
 
+  // Hosts that already list this name in the mesh rows —
+  // a pre-submit warning only; the peer's 409 is the
+  // authoritative signal (rows can be stale).
+  const preExisting = useMemo(() => {
+    const n = name.trim();
+    if (!n) return new Set<string>();
+    const out = new Set<string>();
+    if (mesh.self.stacks.some((s) => s.name === n)) out.add("");
+    for (const peer of mesh.peers) {
+      if (peer.reachable && (peer.stacks ?? []).some((s) => s.name === n)) out.add(peer.url);
+    }
+    return out;
+  }, [mesh, name]);
+
+
+
+  const saveAndDeploy = async (stackName: string, host: AddStackHost, overwrite: boolean): Promise<HostResult> => {
+    const label = host.label;
+    try {
+      await api.saveCompose(stackName, content, host.value || undefined, overwrite);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      // The peer's 409 is what surfaces the conflict —
+      // resolved per host, never fatal to the rollout.
+      if (msg.includes("409")) {
+        return { host: host.value, label, ok: false, detail: msg, conflict: true };
+      }
+      return { host: host.value, label, ok: false, detail: `create: ${msg}` };
+    }
+    if (dontStart) {
+      return { host: host.value, label, ok: true, detail: "created, not started" };
+    }
+    try {
+      await api.deploy(stackName, host.value || undefined);
+      return { host: host.value, label, ok: true, detail: "created + deployed" };
+    } catch (err) {
+      return { host: host.value, label, ok: false, detail: `created, deploy failed: ${err instanceof Error ? err.message : String(err)}` };
+    }
+  };
+
   const submit = async () => {
     if (!canSubmit) return;
     const stackName = name.trim();
@@ -101,29 +149,46 @@ export function AddStackDialog({
     const out: HostResult[] = [];
     let anyOk = false;
     for (const host of hosts.filter((h) => selected.has(h.value))) {
-      const label = host.label;
-      try {
-        await api.saveCompose(stackName, content, host.value || undefined);
-      } catch (err) {
-        out.push({ host: host.value, label, ok: false, detail: `create: ${err instanceof Error ? err.message : String(err)}` });
-        continue;
-      }
-      if (dontStart) {
-        out.push({ host: host.value, label, ok: true, detail: "created, not started" });
-        anyOk = true;
-        continue;
-      }
-      try {
-        await api.deploy(stackName, host.value || undefined);
-        out.push({ host: host.value, label, ok: true, detail: "created + deployed" });
-        anyOk = true;
-      } catch (err) {
-        out.push({ host: host.value, label, ok: false, detail: `created, deploy failed: ${err instanceof Error ? err.message : String(err)}` });
-      }
+      const r = await saveAndDeploy(stackName, host, false);
+      out.push(r);
+      if (r.ok) anyOk = true;
     }
     setResults(out);
     setBusy(false);
     if (anyOk) onDone?.();
+  };
+
+  // Per-host conflict resolution (session 100): the rollout
+  // to the other hosts already finished — only this host is
+  // retried, in the operator's chosen mode.
+  const resolve = async (target: HostResult, mode: "skip" | "overwrite" | "purge") => {
+    const host = hosts.find((h) => h.value === target.host);
+    if (!host) return;
+    const stackName = name.trim();
+    setBusy(true);
+    setError(null);
+    if (mode === "skip") {
+      setResults((cur) => cur.map((r) => (r.host === target.host ? { ...r, ok: true, conflict: false, detail: "skipped — existing stack left untouched" } : r)));
+      setBusy(false);
+      return;
+    }
+    let r: HostResult;
+    if (mode === "overwrite") {
+      r = await saveAndDeploy(stackName, host, true);
+    } else {
+      // Purge: remove the host's existing stack first
+      // (volumes kept — the old stack's data survives),
+      // then create fresh.
+      try {
+        await api.removeStack(stackName, false, host.value || undefined);
+        r = await saveAndDeploy(stackName, host, false);
+      } catch (err) {
+        r = { host: host.value, label: host.label, ok: false, detail: `purge: ${err instanceof Error ? err.message : String(err)}` };
+      }
+    }
+    setResults((cur) => cur.map((x) => (x.host === target.host ? r : x)));
+    setBusy(false);
+    if (r.ok) onDone?.();
   };
 
   return (
@@ -200,6 +265,11 @@ export function AddStackDialog({
                   <span className="font-medium">{h.label}</span>
                   {h.value === "" && <Badge variant="secondary">self</Badge>}
                   {!h.reachable && <Badge variant="outline">offline</Badge>}
+                  {nameValid && preExisting.has(h.value) && (
+                    <Badge variant="secondary" data-testid={`add-stack-exists-${h.value || "self"}`} title="A stack with this name already exists on this host — you'll be asked what to do after submit">
+                      exists
+                    </Badge>
+                  )}
                 </label>
               ))}
             </div>
@@ -216,10 +286,23 @@ export function AddStackDialog({
           {results.length > 0 && (
             <ul className="flex flex-col gap-1.5" data-testid="add-stack-results">
               {results.map((r) => (
-                <li key={r.host || "self"} className="flex items-center gap-2 text-sm" data-testid={`add-stack-result-${r.host || "self"}`}>
+                <li key={r.host || "self"} className="flex flex-wrap items-center gap-2 text-sm" data-testid={`add-stack-result-${r.host || "self"}`}>
                   <Badge variant={r.ok ? "default" : "destructive"}>{r.ok ? "ok" : "failed"}</Badge>
                   <span className="font-medium">{r.label}</span>
                   <span className="text-muted-foreground">{r.detail}</span>
+                  {r.conflict && !busy && (
+                    <span className="flex items-center gap-1.5" data-testid={`add-stack-resolve-${r.host || "self"}`}>
+                      <Button size="sm" variant="outline" onClick={() => void resolve(r, "skip")} data-testid={`add-stack-skip-${r.host || "self"}`}>
+                        Skip
+                      </Button>
+                      <Button size="sm" variant="outline" onClick={() => void resolve(r, "overwrite")} data-testid={`add-stack-overwrite-${r.host || "self"}`} title="Replace this host's compose file with the new one">
+                        Overwrite
+                      </Button>
+                      <Button size="sm" variant="destructive" onClick={() => void resolve(r, "purge")} data-testid={`add-stack-purge-${r.host || "self"}`} title="Remove this host's existing stack (volumes kept), then create fresh">
+                        Purge + recreate
+                      </Button>
+                    </span>
+                  )}
                 </li>
               ))}
             </ul>

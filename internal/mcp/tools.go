@@ -274,7 +274,7 @@ var tools = []tool{
 			if _, ok := args["content"]; !ok {
 				return "", "", nil, fmt.Errorf("save_compose requires argument \"content\"")
 			}
-			body := jsonBody(map[string]any{"content": content})
+			body := jsonBody(map[string]any{"content": content, "overwrite": true})
 			return "PUT", "/stacks/" + url.PathEscape(stack) + "/compose", body, nil
 		},
 	},

@@ -39,7 +39,7 @@ export interface Peer {
   name?: string;
   version: string;
   commit: string;
-  sync_peers?: string[];
+  sync_peers: string[];
   sync_status?: SyncStatus;
 }
 
@@ -467,6 +467,7 @@ export interface PeerConfig {
   max_neighbours: number;
   source: string;
   name?: string;
+  unreachable?: string[];
 }
 
 export interface PeerConfigSet {

@@ -301,13 +301,13 @@ export const api = {
     return (await res.json()) as ExecResult;
   },
   compose: (name: string, peer?: string) => request<ComposeFile>("GET", stackPath(name, peer, "/compose")),
-  saveCompose: async (name: string, content: string, peer?: string): Promise<ComposeFile> => {
+  saveCompose: async (name: string, content: string, peer?: string, overwrite = false): Promise<ComposeFile> => {
     const session = await getSession();
     if (!session) throw new Error("401 Unauthorized");
     const res = await fetch(`/api${stackPath(name, peer, "/compose")}`, {
       method: "PUT",
       headers: { "x-csrf-token": session.csrf, "content-type": "application/json" },
-      body: JSON.stringify({ content }),
+      body: JSON.stringify({ content, overwrite: overwrite || undefined }),
     });
     if (!res.ok) {
       const body = (await res.json().catch(() => null)) as ApiError | null;

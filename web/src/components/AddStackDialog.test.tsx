@@ -3,11 +3,13 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 
 const saveComposeMock = vi.fn();
 const deployMock = vi.fn();
+const removeStackMock = vi.fn();
 
 vi.mock("../api/client", () => ({
   api: {
     saveCompose: (...args: unknown[]) => saveComposeMock(...args),
     deploy: (...args: unknown[]) => deployMock(...args),
+    removeStack: (...args: unknown[]) => removeStackMock(...args),
   },
 }));
 
@@ -54,6 +56,8 @@ describe("AddStackDialog", () => {
     saveComposeMock.mockResolvedValue({ name: "watchtower", file: "compose.yaml", content: "" });
     deployMock.mockReset();
     deployMock.mockResolvedValue({ stack: "watchtower", services: [], healthy: true });
+    removeStackMock.mockReset();
+    removeStackMock.mockResolvedValue({ service: "watchtower", action: "remove", ok: true });
   });
 
   it("creates on the selected hosts then deploys", async () => {
@@ -64,7 +68,7 @@ describe("AddStackDialog", () => {
     fireEvent.click(screen.getByTestId("add-stack-submit"));
     await waitFor(() => expect(screen.getByTestId("add-stack-result-self")).toBeInTheDocument());
     expect(saveComposeMock).toHaveBeenCalledTimes(1);
-    expect(saveComposeMock).toHaveBeenCalledWith("watchtower", expect.stringContaining("services:"), undefined);
+    expect(saveComposeMock).toHaveBeenCalledWith("watchtower", expect.stringContaining("services:"), undefined, false);
     expect(deployMock).toHaveBeenCalledTimes(1);
     expect(deployMock).toHaveBeenCalledWith("watchtower", undefined);
   });
@@ -76,7 +80,7 @@ describe("AddStackDialog", () => {
     fireEvent.click(screen.getByTestId("add-stack-host-self"));
     fireEvent.click(screen.getByTestId("add-stack-submit"));
     await waitFor(() => expect(screen.getByTestId("add-stack-result-http://peer-b:8080")).toBeInTheDocument());
-    expect(saveComposeMock).toHaveBeenCalledWith("watchtower", expect.any(String), "http://peer-b:8080");
+    expect(saveComposeMock).toHaveBeenCalledWith("watchtower", expect.any(String), "http://peer-b:8080", false);
     expect(deployMock).toHaveBeenCalledWith("watchtower", "http://peer-b:8080");
   });
 
@@ -116,5 +120,67 @@ describe("AddStackDialog", () => {
   it("disables offline hosts", () => {
     render(<AddStackDialog open mesh={MESH} onClose={() => {}} />);
     expect(screen.getByTestId("add-stack-host-http://peer-c:8080")).toBeDisabled();
+  });
+
+  // A 409 from one host must not stop the rollout to the
+  // others; the conflict row offers skip / overwrite /
+  // purge+recreate for that host only.
+  it("surfaces 409 per host and resolves with skip, others still created", async () => {
+    saveComposeMock.mockRejectedValueOnce(new Error('409 stack "watchtower" already exists (set overwrite to replace its compose file)'));
+    render(<AddStackDialog open mesh={MESH} onClose={() => {}} />);
+    fireEvent.change(screen.getByTestId("add-stack-name"), { target: { value: "watchtower" } });
+    // Default selection: self + peer-b.
+    fireEvent.click(screen.getByTestId("add-stack-submit"));
+    await waitFor(() => expect(screen.getByTestId("add-stack-result-self")).toBeInTheDocument());
+    // Self conflicted, peer-b still created.
+    expect(screen.getByTestId("add-stack-result-self")).toHaveTextContent("failed");
+    expect(screen.getByTestId("add-stack-result-http://peer-b:8080")).toHaveTextContent("ok");
+    expect(saveComposeMock).toHaveBeenCalledTimes(2);
+    // Skip resolves the conflict row without another write.
+    fireEvent.click(screen.getByTestId("add-stack-skip-self"));
+    await waitFor(() => expect(screen.getByTestId("add-stack-result-self")).toHaveTextContent("skipped"));
+    expect(saveComposeMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("overwrite retries with the flag for that host only", async () => {
+    saveComposeMock
+      .mockRejectedValueOnce(new Error('409 stack "watchtower" already exists'))
+      .mockResolvedValueOnce({ name: "watchtower", file: "compose.yaml", content: "" })
+      .mockResolvedValueOnce({ name: "watchtower", file: "compose.yaml", content: "" });
+    render(<AddStackDialog open mesh={MESH} onClose={() => {}} />);
+    fireEvent.change(screen.getByTestId("add-stack-name"), { target: { value: "watchtower" } });
+    fireEvent.click(screen.getByTestId("add-stack-submit"));
+    await waitFor(() => expect(screen.getByTestId("add-stack-overwrite-self")).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId("add-stack-overwrite-self"));
+    await waitFor(() => expect(screen.getByTestId("add-stack-result-self")).toHaveTextContent("created + deployed"));
+    expect(saveComposeMock).toHaveBeenNthCalledWith(3, "watchtower", expect.any(String), undefined, true);
+  });
+
+  it("purge removes the existing stack then recreates it", async () => {
+    saveComposeMock
+      .mockRejectedValueOnce(new Error('409 stack "watchtower" already exists'))
+      .mockResolvedValueOnce({ name: "watchtower", file: "compose.yaml", content: "" })
+      .mockResolvedValueOnce({ name: "watchtower", file: "compose.yaml", content: "" });
+    render(<AddStackDialog open mesh={MESH} onClose={() => {}} />);
+    fireEvent.change(screen.getByTestId("add-stack-name"), { target: { value: "watchtower" } });
+    fireEvent.click(screen.getByTestId("add-stack-submit"));
+    await waitFor(() => expect(screen.getByTestId("add-stack-purge-self")).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId("add-stack-purge-self"));
+    await waitFor(() => expect(screen.getByTestId("add-stack-result-self")).toHaveTextContent("created + deployed"));
+    expect(removeStackMock).toHaveBeenCalledTimes(1);
+    expect(removeStackMock).toHaveBeenCalledWith("watchtower", false, undefined);
+  });
+
+  it("pre-warns on hosts that already list the name", () => {
+    const meshWithDb = {
+      self: {
+        peer_id: "self",
+        stacks: [{ name: "watchtower", origin: "state", services: [], running_count: 0, container_count: 0 }],
+      },
+      peers: MESH.peers,
+    };
+    render(<AddStackDialog open mesh={meshWithDb} onClose={() => {}} />);
+    fireEvent.change(screen.getByTestId("add-stack-name"), { target: { value: "watchtower" } });
+    expect(screen.getByTestId("add-stack-exists-self")).toBeInTheDocument();
   });
 });

@@ -62,7 +62,9 @@ export function ComposeEditor({ stack, peer, onSaved, fill }: Props) {
     setSaving(true);
     setError(null);
     try {
-      await api.saveCompose(stack, content, peer);
+      // The editor fetched this file, so the save is a
+      // known edit — overwrite:true (session 100).
+      await api.saveCompose(stack, content, peer, true);
       setDirty(false);
       setSavedAt(new Date().toISOString());
       onSaved?.();

@@ -2,7 +2,7 @@ import { render, screen } from "@testing-library/react";
 import { describe, it, expect } from "vitest";
 import { ShellHeader } from "./Shell";
 
-const PEER = { peer_id: "abcdef1234567890abcdef1234567890", version: "v0.1.0", commit: "c0ffee12" };
+const PEER = { peer_id: "abcdef1234567890abcdef1234567890", version: "v0.1.0", commit: "c0ffee12", sync_peers: ["http://peer-b:8080"] };
 
 describe("ShellHeader (WP 5.1 live + theme)", () => {
   it("shows brand, peer + user badges, live indicator and theme switcher — no refresh", () => {

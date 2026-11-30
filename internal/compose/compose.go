@@ -330,22 +330,33 @@ func (h *Handler) servePut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	path := h.file(name)
-	// PUT creates the stack dir on first save (the Add-stack
-	// flow): an adopted-only name still 409s — Ferriage does
-	// not own that file — anything else new is created.
-	creating := false
+	// PUT creates when the name is new (the Add-stack
+	// flow) and edits when the caller knows the stack
+	// exists (`overwrite:"true"` — the editor save and
+	// MCP save_compose). Without the flag an existing
+	// stack 409s: a create that would silently clobber
+	// another stack's file is the failure the add-stack
+	// dialog resolves per host. Adopted-only names 409
+	// regardless — Ferriage does not own that file.
+	exists := false
 	if _, err := os.Stat(path); err != nil {
 		if os.IsNotExist(err) {
 			if h.isAdopted(r.Context(), name) {
 				writeErr(w, http.StatusConflict, state.ErrAdopted(name))
 				return
 			}
-			creating = true
 		} else {
 			writeErr(w, http.StatusInternalServerError, "compose file check failed")
 			return
 		}
+	} else {
+		exists = true
 	}
+	if exists && !req.Overwrite {
+		writeErr(w, http.StatusConflict, fmt.Sprintf("stack %q already exists (set overwrite to replace its compose file)", name))
+		return
+	}
+	creating := !exists
 	// Validation runs BEFORE the atomic rename, so an
 	// invalid compose can never enter state through
 	// the editor/CLI/MCP. A failure where validation
