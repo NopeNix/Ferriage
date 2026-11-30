@@ -297,6 +297,19 @@ func (o *Orchestrator) runStack(ctx context.Context, job Job, item Item, save fu
 	}
 	step("preflight-target", true, "")
 
+	// 2c. Source compose preflight: render validation on
+	// the SOURCE, before any mutation. Sync can write
+	// an invalid compose into state that the PUT gate
+	// never saw; without this, `docker compose stop`
+	// fails late with an opaque 502. An adopted source
+	// is rendered from its checkout via the labelled
+	// file — the same endpoint.
+	if err := src.Render(ctx, item.Stack); err != nil {
+		step("preflight-source", false, "source compose invalid: "+err.Error())
+		return fail("source compose invalid: " + err.Error())
+	}
+	step("preflight-source", true, "")
+
 	// 3. Optional backup of the source before any mutation.
 	if job.Settings.BackupSourceFirst {
 		if err := o.backupSource(ctx, src, item.Stack, origin); err != nil {

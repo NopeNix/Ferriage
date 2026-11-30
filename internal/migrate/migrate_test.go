@@ -657,7 +657,7 @@ func TestVerifyPreflightMatrix(t *testing.T) {
 				for _, st := range got.Results[0].Steps {
 					names = append(names, st.Name)
 				}
-				want := []string{"resolve-source", "preflight-target"}
+				want := []string{"resolve-source", "preflight-target", "preflight-source"}
 				if m.running > 0 {
 					want = append(want, "stop-source")
 				}
@@ -852,5 +852,51 @@ func TestToAPISettingsCarriesVerify(t *testing.T) {
 	out := toAPISettings(in)
 	if out.VerifyRender || out.PullImages {
 		t.Errorf("toAPISettings dropped the switches: %+v", out)
+	}
+}
+
+// TestPreflightSourceInvalidFailsBeforeMutation: a source
+// whose compose does not render fails at preflight-source —
+// no backup, no stop, no transfer, no deploy, no cleanup.
+func TestPreflightSourceInvalidFailsBeforeMutation(t *testing.T) {
+	src := newFakePeer()
+	src.stacks["web"] = &api.Stack{Name: "web", Origin: "state", RunningCount: 1, ContainerCount: 1}
+	// Only the SOURCE renders; the target must never be hit.
+	src.renderErr = "502 docker compose config: additional properties 'worker' not allowed"
+	tgt := newFakePeer()
+	o, store := testOrchestrator(t, src, tgt)
+	srcURL := sourceBase(t, o)
+	s := DefaultSettings()
+	job := Job{ID: "v-src", Actor: "dev", Source: srcURL, Target: "self",
+		Settings: s, StackNames: []string{srcURL + "\x00web"}, Status: StatusQueued}
+	_ = o.Run(context.Background(), job)
+	got, _ := store.Get("v-src")
+	if got.Status != StatusFailed || got.Results[0].Status != StatusFailed {
+		t.Fatalf("job/stack = %s/%s, want failed/failed (%+v)", got.Status, got.Results[0].Status, got.Results)
+	}
+	found := false
+	for _, st := range got.Results[0].Steps {
+		switch st.Name {
+		case "preflight-source":
+			found = st.OK == false && strings.Contains(st.Detail, "source compose invalid")
+		case "stop-source", "snapshot-transfer", "verify-render", "start-target", "cleanup-source":
+			t.Errorf("preflight failure must not reach %s: %+v", st.Name, got.Results[0].Steps)
+		}
+	}
+	if !found {
+		t.Errorf("preflight-source failure step missing: %+v", got.Results[0].Steps)
+	}
+	if len(tgt.imported) != 0 || len(tgt.stacks) != 0 {
+		t.Errorf("target must receive nothing after source preflight failure")
+	}
+	if src.stopped["web"] {
+		t.Errorf("source must not be stopped when preflight fails")
+	}
+	// Source was hit exactly once for Render; target never.
+	if src.renderCalls != 1 {
+		t.Errorf("source render calls = %d, want 1", src.renderCalls)
+	}
+	if tgt.renderCalls != 0 {
+		t.Errorf("target render calls = %d, want 0", tgt.renderCalls)
 	}
 }

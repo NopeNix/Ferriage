@@ -2,6 +2,7 @@ package compose
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -139,5 +140,36 @@ func TestAdoptedComposeFileServed(t *testing.T) {
 	mux2.ServeHTTP(rec, httptest.NewRequest("GET", "/stacks/gone/compose", nil))
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("unreadable label: status %d (%s)", rec.Code, rec.Body.String())
+	}
+}
+
+// TestPutInvalidComposeRejected: invalid compose is a
+// hard 400 and the on-disk file is untouched. The
+// override models a proven render failure.
+func TestPutInvalidComposeRejected(t *testing.T) {
+	dir := t.TempDir()
+	stack := filepath.Join(dir, "s")
+	if err := os.MkdirAll(stack, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	original := "services: {}\n"
+	if err := os.WriteFile(filepath.Join(stack, "compose.yaml"), []byte(original), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h := &Handler{StateDir: dir, Validate: func(ctx context.Context, content string) error {
+		return errors.New("invalid compose: additional properties 'worker' not allowed")
+	}}
+	mux := http.NewServeMux()
+	mux.HandleFunc("PUT /stacks/{name}/compose", h.servePut)
+
+	broken := `{"content":"  worker:\n    image: alpine:3.20\n"}`
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("PUT", "/stacks/s/compose", strings.NewReader(broken)))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("put: status %d (%s), want 400", rec.Code, rec.Body.String())
+	}
+	data, err := os.ReadFile(filepath.Join(stack, "compose.yaml"))
+	if err != nil || string(data) != original {
+		t.Fatalf("file mutated on rejected PUT: %q err=%v", data, err)
 	}
 }

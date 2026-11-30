@@ -11,9 +11,11 @@ import (
 	"archive/tar"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 
@@ -39,6 +41,11 @@ type Handler struct {
 	// Bus receives a stacks-topic invalidation after a
 	// successful PUT (ADR 0013). Set via SetBus; nil = off.
 	Bus interface{ Publish(events.Topic) }
+	// Validate overrides the write-time render check
+	// (tests). Nil = docker compose config in a scratch
+	// dir; when docker is unreachable the check cannot
+	// run and PUT proceeds unvalidated.
+	Validate func(context.Context, string) error
 }
 
 // isAdopted reports whether name is a label-adopted stack.
@@ -325,6 +332,15 @@ func (h *Handler) servePut(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "compose file check failed")
 		return
 	}
+	// Validation runs BEFORE the atomic rename, so an
+	// invalid compose can never enter state through
+	// the editor/CLI/MCP. A failure where validation
+	// cannot run (no docker) must not block, but a
+	// proven render failure is a hard 400.
+	if err := h.validate(r.Context(), name, req.Content); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	tmp := path + ".tmp"
 	if err := os.WriteFile(tmp, []byte(req.Content), 0o644); err != nil {
 		writeErr(w, http.StatusInternalServerError, "write compose file failed")
@@ -345,6 +361,52 @@ func (h *Handler) servePut(w http.ResponseWriter, r *http.Request) {
 		Content:         req.Content,
 		ComposeFileUsed: "compose.yaml",
 	})
+}
+
+// validate renders content with `docker compose config`
+// in a scratch dir. Only a proven render failure — the
+// CLI ran and rejected the file — is returned as an
+// error; an unavailable docker CLI yields nil so a
+// dev host without docker can still store bytes. The
+// scratch dir is removed on return; nothing is
+// deployed or pulled.
+func (h *Handler) validate(ctx context.Context, name, content string) error {
+	if h.Validate != nil {
+		return h.Validate(ctx, content)
+	}
+	dir, err := os.MkdirTemp("", "ferriage-compose-validate-*")
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	if err := os.WriteFile(filepath.Join(dir, "compose.yaml"), []byte(content), 0o644); err != nil {
+		return nil
+	}
+	cmd := exec.CommandContext(ctx, "docker", "compose", "-f", "compose.yaml", "-p", name, "config", "--format", "json")
+	cmd.Dir = dir
+	var stdout, stderr strings.Builder
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err = cmd.Run()
+	if err != nil {
+		if execErr, ok := err.(*exec.Error); ok {
+			// docker CLI missing: validation cannot run.
+			_ = execErr
+			return nil
+		}
+		if exitErr, ok := err.(*exec.ExitError); ok {
+			if exitErr.ExitCode() == 127 {
+				return nil
+			}
+			msg := strings.TrimSpace(stderr.String())
+			if msg == "" {
+				msg = strings.TrimSpace(stdout.String())
+			}
+			return fmt.Errorf("invalid compose: %s", msg)
+		}
+		return nil
+	}
+	return nil
 }
 
 func validName(s string) bool {
