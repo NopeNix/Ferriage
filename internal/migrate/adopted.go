@@ -17,6 +17,10 @@ import (
 func sha256Sum(b []byte) [32]byte { return sha256.Sum256(b) }
 func hexEncode(b [32]byte) string { return hex.EncodeToString(b[:]) }
 
+// backendFor is the snapshot volume backend factory — a var so
+// tests can inject a fake without a daemon.
+var backendFor = snapshot.BackendFor
+
 // captureAdoptedLocal builds a snapshot for a LOCAL adopted
 // stack: the labelled compose (already read) plus its
 // volumes captured through the daemon copy APIs. It reuses
@@ -38,7 +42,7 @@ func (o *Orchestrator) captureAdoptedLocal(ctx context.Context, tgt PeerOps, nam
 	if err := os.WriteFile(filepath.Join(tmpDir, "compose.yaml"), []byte(compose), 0o644); err != nil {
 		return err
 	}
-	backend, done, err := snapshot.BackendFor()
+	backend, done, err := backendFor()
 	if err != nil {
 		return err
 	}
@@ -50,5 +54,11 @@ func (o *Orchestrator) captureAdoptedLocal(ctx context.Context, tgt PeerOps, nam
 	// Export names the archive for tmpName; Restore on the
 	// target names the stack dir by the import URL, so the
 	// manifest stack field is informational only.
-	return tgt.Import(ctx, name, &buf)
+	//
+	// bytes.Reader (not &buf): a *bytes.Reader carries its
+	// length, so the carrier sends Content-Length and the
+	// far handler reads the gzip by count. A bare *bytes.Buffer
+	// goes out chunked and the v1 restore sees a framing it
+	// rejects as "not a gzip snapshot" (live 2026-11-30).
+	return tgt.Import(ctx, name, bytes.NewReader(buf.Bytes()))
 }

@@ -33,6 +33,10 @@ type fakePeer struct {
 	pullCalls   int
 	renderErr   string
 	pullErr     string
+	// composeErr, when non-empty, makes GET
+	// /stacks/{name}/compose fail with that error
+	// (adopted preflight failure path).
+	composeErr string
 	// importManifest, when non-nil, is returned as the import
 	// response body (a manifest with skipped volumes).
 	importManifest *api.SnapshotManifest
@@ -63,6 +67,11 @@ func (f *fakePeer) handler() http.Handler {
 	})
 	mux.HandleFunc("GET /stacks/{name}/compose", func(w http.ResponseWriter, r *http.Request) {
 		name := r.PathValue("name")
+		if f.composeErr != "" {
+			w.WriteHeader(http.StatusConflict)
+			_ = json.NewEncoder(w).Encode(api.ErrorResponse{Error: f.composeErr})
+			return
+		}
 		if _, ok := f.stacks[name]; !ok {
 			w.WriteHeader(http.StatusNotFound)
 			_ = json.NewEncoder(w).Encode(api.ErrorResponse{Error: "not found"})
@@ -898,5 +907,44 @@ func TestPreflightSourceInvalidFailsBeforeMutation(t *testing.T) {
 	}
 	if tgt.renderCalls != 0 {
 		t.Errorf("target render calls = %d, want 0", tgt.renderCalls)
+	}
+}
+
+// TestPreflightAdoptedUnreadableFailsBeforeMutation: an
+// adopted source whose labelled compose cannot be read
+// fails at preflight-source — no stop, no transfer,
+// no render call on either peer.
+func TestPreflightAdoptedUnreadableFailsBeforeMutation(t *testing.T) {
+	src := newFakePeer()
+	src.stacks["web"] = &api.Stack{Name: "web", Origin: "adopted", RunningCount: 1, ContainerCount: 1}
+	src.composeErr = "compose file /tmp/x/docker-compose.yml is not readable"
+	tgt := newFakePeer()
+	o, store := testOrchestrator(t, src, tgt)
+	srcURL := sourceBase(t, o)
+	s := DefaultSettings()
+	job := Job{ID: "v-src-adopted", Actor: "dev", Source: srcURL, Target: "self",
+		Settings: s, StackNames: []string{srcURL + "\x00web"}, Status: StatusQueued}
+	_ = o.Run(context.Background(), job)
+	got, _ := store.Get("v-src-adopted")
+	if got.Status != StatusFailed || got.Results[0].Status != StatusFailed {
+		t.Fatalf("job/stack = %s/%s, want failed/failed (%+v)", got.Status, got.Results[0].Status, got.Results)
+	}
+	found := false
+	for _, st := range got.Results[0].Steps {
+		switch st.Name {
+		case "preflight-source":
+			found = st.OK == false && strings.Contains(st.Detail, "source compose invalid")
+		case "stop-source", "snapshot-transfer", "verify-render", "start-target", "cleanup-source":
+			t.Errorf("preflight failure must not reach %s: %+v", st.Name, got.Results[0].Steps)
+		}
+	}
+	if !found {
+		t.Errorf("preflight-source failure step missing: %+v", got.Results[0].Steps)
+	}
+	if src.renderCalls != 0 {
+		t.Errorf("adopted source must not be Render'd, got %d calls", src.renderCalls)
+	}
+	if len(tgt.imported) != 0 {
+		t.Errorf("target must receive nothing after source preflight failure")
 	}
 }

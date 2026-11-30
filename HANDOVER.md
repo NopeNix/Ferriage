@@ -5,12 +5,12 @@
 > `.openhands/memory/`. Read order: this file → memory index →
 > `AGENTS.md`.
 
-**Updated:** 2026-11-30, session 095 (**compose
-validation gate + migrate source preflight**: PUT
-`/stacks/{name}/compose` renders before atomic rename
-(400 on invalid); migrate `preflight-source` fails fast
-before any mutation; bigdata compose repaired; layer 1
-6/0, live-proved on dev.)
+**Updated:** 2026-11-30, session 096 (**adopted
+migrate from adopted state + host-read fallback**:
+origin-aware `preflight-source`, `HostRead` docker-run
+fallback for `/tmp` checkouts, `captureAdoptedLocal`
+known-length fix; layer 1 6/0, live-proved: adopted-demo
+→ p3 with include_volumes=true done.)
 
 **Next session:** 1) #6 Defaults (needs operator
 decisions first); 2) #6b Notifications (needs
@@ -18,7 +18,10 @@ operator decision); 3) #4 gap-check, #5.
 Carry-overs: `scripts/dev refresh` build-lock hang,
 `FERRIAGE_IROH_ADDR` shell-env-only, restic pw /
 Hub rate limit / stale UI image.
-Detail: `handover/2026-11-30-095-compose-validation-gate.md`.
+Detail: `handover/2026-11-30-096-adopted-migrate-hostread.md`.
+**Previous:** session 095 (**compose validation gate +
+migrate source preflight**: PUT renders before rename,
+preflight-source fails fast; layer 1 6/0.)
 **Previous:** session 094 (**test fleet 14→18**:
 p15–p18 added, mesh 18/18, all peers on identical
 build `8df2ad7`; 1GB `bigdata` stack on p18.)

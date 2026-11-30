@@ -301,12 +301,24 @@ func (o *Orchestrator) runStack(ctx context.Context, job Job, item Item, save fu
 	// the SOURCE, before any mutation. Sync can write
 	// an invalid compose into state that the PUT gate
 	// never saw; without this, `docker compose stop`
-	// fails late with an opaque 502. An adopted source
-	// is rendered from its checkout via the labelled
-	// file — the same endpoint.
-	if err := src.Render(ctx, item.Stack); err != nil {
-		step("preflight-source", false, "source compose invalid: "+err.Error())
-		return fail("source compose invalid: " + err.Error())
+	// fails late with an opaque 502.
+	//
+	// Origin-aware: a state source renders via
+	// POST .../render; an adopted source has no state
+	// dir (/render 409s), so preflight reads the
+	// labelled compose instead — the same call the
+	// transfer will use.
+	var perr error
+	if origin == "adopted" {
+		if _, _, err := src.Compose(ctx, item.Stack); err != nil {
+			perr = fmt.Errorf("source compose unreadable: %w", err)
+		}
+	} else {
+		perr = src.Render(ctx, item.Stack)
+	}
+	if perr != nil {
+		step("preflight-source", false, "source compose invalid: "+perr.Error())
+		return fail("source compose invalid: " + perr.Error())
 	}
 	step("preflight-source", true, "")
 

@@ -170,6 +170,12 @@ func (h *Handler) adoptedCompose(ctx context.Context, name string) (path, conten
 	if data, ok := h.daemonRead(ctx, stack, path); ok {
 		return path, string(data), true
 	}
+	// Host-mediated: a checkout outside the /host-root
+	// mount (e.g. /tmp/…) — the peer still has the
+	// docker socket, so a one-shot helper can read it.
+	if data, ok := adopt.HostRead(ctx, path, MaxBytes); ok {
+		return path, string(data), true
+	}
 	return "", "", false
 }
 

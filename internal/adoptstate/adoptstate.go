@@ -68,8 +68,12 @@ func findStack(ctx context.Context, l lister, name string) (*adopt.Stack, error)
 	return nil, nil
 }
 
-// readLabelled reads the labelled compose file: same-filesystem,
-// then /host-root, then daemon CopyFromContainer (ADR 0022 order).
+// readLabelled reads the labelled compose file, in order:
+// same-filesystem, then /host-root, then daemon
+// CopyFromContainer, then the host-mediated HostRead
+// (a one-shot `docker run` with `/:/host:ro`) for checkouts
+// outside the /host-root mount, e.g. /tmp/… (ADR 0022 order
+// plus the socket-only fallback).
 func readLabelled(ctx context.Context, c dockerClient, s *adopt.Stack) ([]byte, string, error) {
 	path := s.ComposeFile
 	if data, err := os.ReadFile(path); err == nil {
@@ -84,6 +88,9 @@ func readLabelled(ctx context.Context, c dockerClient, s *adopt.Stack) ([]byte, 
 				return data, path, nil
 			}
 		}
+	}
+	if data, ok := adopt.HostRead(ctx, path, maxFileBytes); ok {
+		return data, path, nil
 	}
 	return nil, path, fmt.Errorf("compose file %s is not readable", path)
 }
