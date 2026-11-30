@@ -139,20 +139,29 @@ export function DataTable<T>({
     writePrefs(testId, prefs.pageSize, prefs.mode);
   }, [testId, prefs.pageSize, prefs.mode]);
 
-  // Variable: fit page size to the visible height so the table
-  // always fills the page exactly — no scrollbars, no gap.
+  // Variable: fit page size to the available height so the
+  // table always fills the page exactly — no scrollbars, no gap.
+  // Measure the *parent* (the flex-1 wrapper), not the scroll
+  // area itself: the scroll area's height is what we're solving
+  // for, and reading it back is circular (a collapsed parent
+  // yields 1 row forever). Fall back to the viewport when the
+  // parent has no height yet (e.g. nested Card wrappers that
+  // don't stretch) instead of collapsing to 1 row.
   useLayoutEffect(() => {
     if (mode !== "variable") return;
     const el = scrollRef.current;
     if (!el) return;
     const fit = () => {
-      const h = el.clientHeight || window.innerHeight * 0.5;
-      const n = Math.max(1, Math.floor((h - HEADER_PX) / ROW_PX));
+      const parent = el.parentElement as HTMLElement | null;
+      const avail = parent?.clientHeight ?? 0;
+      const h = avail > 0 ? avail : Math.max(320, window.innerHeight - 240);
+      const n = Math.max(5, Math.floor((h - HEADER_PX) / ROW_PX));
       setVariableSize((cur) => (cur === n ? cur : n));
     };
     fit();
+    const observed = el.parentElement ?? el;
     const ro = new ResizeObserver(fit);
-    ro.observe(el);
+    ro.observe(observed);
     window.addEventListener("resize", fit);
     return () => {
       ro.disconnect();

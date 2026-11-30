@@ -324,11 +324,11 @@ export function Migrations({ initialSelected, initialTab }: { initialSelected?: 
           No migrations yet. Select stacks on the Stacks page and choose <strong>Migrate</strong>.
         </p>
       ) : (
-        <Card>
-          <CardHeader>
+        <Card className="flex min-h-0 flex-1 flex-col">
+          <CardHeader className="shrink-0">
             <CardTitle>Migrations</CardTitle>
           </CardHeader>
-          <CardContent>
+          <CardContent className="flex min-h-0 flex-1 flex-col">
             <DataTable<MigrationSummary>
               testId="migrations-rows"
               columns={[

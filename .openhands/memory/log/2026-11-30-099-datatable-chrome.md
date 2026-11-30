@@ -29,3 +29,12 @@ topics: [ui, tables, grafana, pagination, variable]
 - Live-proved on dev :8435: text filter 7→1, enum filter 7→4,
   Variable scroll area 772px, audit preset 25 → "1–25 of 165",
   migrations pager present. Layer 1 6/0, web 186/186.
+
+- Follow-up (Variable on Migrations fix, same session): the
+  Migrations table sits inside Card/CardContent — neither was
+  a flex column, so Variable had no height to stretch against
+  and collapsed to 1 row/page. Card + CardContent are now
+  flex columns (flex-1), and the Variable fit measures the
+  parent wrapper (not the scroll area itself — circular) with
+  a viewport fallback + 5-row floor instead of 1. Live:
+  17 rows/page filled (scroll 734px of 975px main).
