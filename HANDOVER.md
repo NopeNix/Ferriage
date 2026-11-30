@@ -5,12 +5,11 @@
 > `.openhands/memory/`. Read order: this file → memory index →
 > `AGENTS.md`.
 
-**Updated:** 2026-11-30, session 099 (**DataTable
-chrome**: shared table with Grafana column filters,
-editable page size default 100, Scroll/Variable fill-height
-on Stacks/Services/Migrations/Audit; layer 1 6/0, web
-186/186, live :8435. Detail:
-`handover/2026-11-30-099-datatable-chrome.md`.)
+**Updated:** 2026-11-30, session 100 (**Add stack**:
+Stacks page creates stacks — name + Monaco editor + host
+multiselect + don't-start; PUT compose creates when new,
+409 adopted, no wire change; layer 1 6/0, live-proved on
+:8435. Detail: `handover/2026-11-30-100-add-stack.md`.)
 
 **Next session:** 1) #6 Defaults (needs operator
 decisions first); 2) #6b Notifications (needs operator

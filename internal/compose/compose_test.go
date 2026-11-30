@@ -143,6 +143,41 @@ func TestAdoptedComposeFileServed(t *testing.T) {
 	}
 }
 
+// TestPutCreatesNewStack: PUT on an unknown (non-adopted)
+// name creates the stack dir + compose file. Invalid
+// content on a create is still a hard 400 and leaves
+// nothing behind.
+func TestPutCreatesNewStack(t *testing.T) {
+	dir := t.TempDir()
+	h := &Handler{StateDir: dir, Validate: func(ctx context.Context, content string) error {
+		if strings.Contains(content, "broken") {
+			return errors.New("invalid compose: broken")
+		}
+		return nil
+	}}
+	mux := http.NewServeMux()
+	mux.HandleFunc("PUT /stacks/{name}/compose", h.servePut)
+
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("PUT", "/stacks/newone/compose", strings.NewReader(`{"content":"services:\n  app:\n    image: alpine\n"}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("create put: %d %s", rec.Code, rec.Body.String())
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "newone", "compose.yaml"))
+	if err != nil || !strings.Contains(string(data), "image: alpine") {
+		t.Fatalf("file: %q err=%v", data, err)
+	}
+
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("PUT", "/stacks/brokenone/compose", strings.NewReader(`{"content":"broken"}`)))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("broken create: status %d (%s), want 400", rec.Code, rec.Body.String())
+	}
+	if _, err := os.Stat(filepath.Join(dir, "brokenone")); !os.IsNotExist(err) {
+		t.Fatalf("invalid create left a stack dir behind (stat err=%v)", err)
+	}
+}
+
 // TestPutInvalidComposeRejected: invalid compose is a
 // hard 400 and the on-disk file is untouched. The
 // override models a proven render failure.

@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useState } from "react";
-import { ArrowRight, Container, Loader2, Play, Square, Trash2, X } from "lucide-react";
+import { ArrowRight, Container, Loader2, Play, Plus, Square, Trash2, X } from "lucide-react";
 import { api } from "../api/client";
 import type { MigrationSummary, PeerMeshStacks, Stack } from "../api/types";
 import { useLiveTopic } from "../hooks/useLiveTopic";
@@ -9,6 +9,7 @@ import { CardDescription } from "./ui/card";
 import { Checkbox } from "./ui/checkbox";
 import { TableCell, TableRow } from "./ui/table";
 import { DataTable } from "./DataTable";
+import { AddStackDialog } from "./AddStackDialog";
 import { MigrateDialog } from "./MigrateDialog";
 import { RemoveDialog } from "./RemoveDialog";
 
@@ -102,6 +103,7 @@ export function StacksTable({
   const [mesh, setMesh] = useState<PeerMeshStacks | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
+  const [addOpen, setAddOpen] = useState(false);
   const [migrateOpen, setMigrateOpen] = useState(false);
   const [removeOpen, setRemoveOpen] = useState(false);
   const [lifecycleBusy, setLifecycleBusy] = useState<"start" | "stop" | null>(null);
@@ -220,6 +222,9 @@ export function StacksTable({
             {offlinePeers.length} peer{offlinePeers.length === 1 ? "" : "s"} offline
           </Badge>
         )}
+        <Button size="sm" className="ml-auto" onClick={() => setAddOpen(true)} disabled={mesh === null} data-testid="add-stack-btn">
+          <Plus className="size-4" /> Add stack
+        </Button>
         {selected.size > 0 && (
           <div className="ml-auto flex items-center gap-2" data-testid="stacks-selection-bar">
             <Badge variant="default" data-testid="stacks-selected-count">
@@ -338,6 +343,8 @@ export function StacksTable({
               )}
             />
       )}
+
+      {mesh && addOpen && <AddStackDialog open={addOpen} mesh={mesh} onClose={() => setAddOpen(false)} />}
 
       {mesh && migrateOpen && (
         <MigrateDialog

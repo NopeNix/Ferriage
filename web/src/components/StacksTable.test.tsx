@@ -7,6 +7,8 @@ const migrationsMock = vi.fn();
 const migrationsSummaryMock = vi.fn();
 const stackActionMock = vi.fn();
 const removeStackMock = vi.fn();
+const saveComposeMock = vi.fn();
+const deployMock = vi.fn();
 
 vi.mock("../api/client", () => ({
   api: {
@@ -16,6 +18,8 @@ vi.mock("../api/client", () => ({
     migrationsSummary: () => migrationsSummaryMock(),
     stackAction: (...args: unknown[]) => stackActionMock(...args),
     removeStack: (...args: unknown[]) => removeStackMock(...args),
+    saveCompose: (...args: unknown[]) => saveComposeMock(...args),
+    deploy: (...args: unknown[]) => deployMock(...args),
   },
 }));
 
@@ -116,6 +120,16 @@ describe("StacksTable", () => {
     migrationsSummaryMock.mockReset();
     migrationsSummaryMock.mockResolvedValue({ migrations: [] });
     startMigrationMock.mockReset();
+  });
+
+  it("opens the add-stack dialog from the Add stack button", async () => {
+    render(<StacksTable onOpen={vi.fn()} />);
+    await waitFor(() => expect(screen.getByTestId("stacks-rows")).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId("add-stack-btn"));
+    await waitFor(() => expect(screen.getByTestId("add-stack-dialog")).toBeInTheDocument());
+    expect(screen.getByTestId("add-stack-name")).toBeInTheDocument();
+    expect(screen.getByTestId("add-stack-host-self")).toBeInTheDocument();
+    expect(screen.getByTestId("add-stack-dont-start")).toBeInTheDocument();
   });
 
   it("renders mesh rows with host labels and offline badge", async () => {

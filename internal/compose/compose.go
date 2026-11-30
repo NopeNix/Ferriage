@@ -330,13 +330,21 @@ func (h *Handler) servePut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	path := h.file(name)
+	// PUT creates the stack dir on first save (the Add-stack
+	// flow): an adopted-only name still 409s — Ferriage does
+	// not own that file — anything else new is created.
+	creating := false
 	if _, err := os.Stat(path); err != nil {
 		if os.IsNotExist(err) {
-			h.noStateErr(w, r, name)
+			if h.isAdopted(r.Context(), name) {
+				writeErr(w, http.StatusConflict, state.ErrAdopted(name))
+				return
+			}
+			creating = true
+		} else {
+			writeErr(w, http.StatusInternalServerError, "compose file check failed")
 			return
 		}
-		writeErr(w, http.StatusInternalServerError, "compose file check failed")
-		return
 	}
 	// Validation runs BEFORE the atomic rename, so an
 	// invalid compose can never enter state through
@@ -346,6 +354,12 @@ func (h *Handler) servePut(w http.ResponseWriter, r *http.Request) {
 	if err := h.validate(r.Context(), name, req.Content); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
+	}
+	if creating {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			writeErr(w, http.StatusInternalServerError, "create stack dir failed")
+			return
+		}
 	}
 	tmp := path + ".tmp"
 	if err := os.WriteFile(tmp, []byte(req.Content), 0o644); err != nil {

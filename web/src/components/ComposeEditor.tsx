@@ -1,22 +1,11 @@
 import { useEffect, useRef, useState } from "react";
-import Editor, { loader } from "@monaco-editor/react";
-import type { Monaco } from "@monaco-editor/react";
-import { configureMonacoYaml } from "monaco-yaml";
+import Editor from "@monaco-editor/react";
 import { FileCode2, Save, X } from "lucide-react";
 import { api } from "../api/client";
 import { useTheme } from "../hooks/useTheme";
+import { beforeMountComposeMonaco } from "../lib/composeMonaco";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
-
-// The monaco-editor package is vendored into the UI image at
-// build time (web/scripts/copy-monaco.mjs): no CDN fetch at
-// runtime, the editor works offline on the LAN. loader.config
-// points at the local copy served from the same origin.
-loader.config({ paths: { vs: "/monaco/vs" } });
-
-// The compose JSON schema, bundled so the edit loop works
-// offline in the UI container (no CDN fetch at runtime).
-const COMPOSE_SCHEMA_URL = "https://raw.githubusercontent.com/compose-spec/compose-go/main/docs/reference/schema.json";
 
 interface Props {
   stack: string;
@@ -29,27 +18,6 @@ interface Props {
   // fill: the editor takes the tab's full height
   // (session 059 full-height detail).
   fill?: boolean;
-}
-
-let yamlConfigured = false;
-
-function beforeMount(monaco: Monaco) {
-  if (yamlConfigured) return;
-  yamlConfigured = true;
-  configureMonacoYaml(monaco, {
-    enableSchemaRequest: false,
-    schemas: [
-      {
-        uri: COMPOSE_SCHEMA_URL,
-        fileMatch: ["compose.yaml", "compose.yml"],
-      },
-    ],
-    format: { enable: true },
-    completion: true,
-    hover: true,
-    validate: true,
-
-  });
 }
 
 export function ComposeEditor({ stack, peer, onSaved, fill }: Props) {
@@ -154,7 +122,7 @@ export function ComposeEditor({ stack, peer, onSaved, fill }: Props) {
               setContent(v ?? "");
               if (!readOnly) setDirty(true);
             }}
-            beforeMount={beforeMount}
+            beforeMount={beforeMountComposeMonaco}
             options={{
               minimap: { enabled: false },
               fontSize: 13,
