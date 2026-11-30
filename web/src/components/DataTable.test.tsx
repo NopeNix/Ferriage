@@ -33,9 +33,10 @@ function setup() {
 describe("DataTable", () => {
   beforeEach(() => window.localStorage.clear());
 
-  it("defaults to 100 rows per page", () => {
+  it("defaults to 100 rows per page (no custom input; preset is active)", () => {
     setup();
-    expect(screen.getByTestId("dt-page-size")).toHaveValue(100);
+    expect(screen.queryByTestId("dt-page-size")).toBeNull();
+    expect(screen.getByTestId("dt-page-size-100")).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByTestId("dt-count")).toHaveTextContent("1–3 of 3");
   });
 
@@ -72,7 +73,7 @@ describe("DataTable", () => {
         )}
       />,
     );
-    fireEvent.change(screen.getByTestId("dt2-page-size"), { target: { value: "10" } });
+    fireEvent.click(screen.getByTestId("dt2-page-size-10"));
     expect(screen.getAllByTestId("dt2-name")).toHaveLength(10);
     expect(screen.getByTestId("dt2-page-info")).toHaveTextContent("Page 1 / 3");
     fireEvent.click(screen.getByTestId("dt2-next"));
@@ -81,19 +82,25 @@ describe("DataTable", () => {
     expect(screen.getByTestId("dt2-page-info")).toHaveTextContent("Page 3 / 3");
     fireEvent.click(screen.getByTestId("dt2-first"));
     expect(screen.getByTestId("dt2-page-info")).toHaveTextContent("Page 1 / 3");
-    // Preset buttons set the same value.
+    // Preset buttons set the value.
     fireEvent.click(screen.getByTestId("dt2-page-size-25"));
-    expect(screen.getByTestId("dt2-page-size")).toHaveValue(25);
+    expect(screen.getByTestId("dt2-page-size-25")).toHaveAttribute("aria-pressed", "true");
     expect(screen.getAllByTestId("dt2-name")).toHaveLength(25);
   });
 
-  it("Variable mode fills height; Scroll is the other mode", () => {
+  it("Fill Height mode fills height; Fixed is the other mode; presets hidden in Fill Height", () => {
     setup();
+    expect(screen.getByTestId("dt-mode-scroll")).toHaveTextContent("Fixed");
     expect(screen.getByTestId("dt-mode-scroll")).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByTestId("dt-scroll")).toHaveClass("max-h-[70vh]");
+    expect(screen.getByTestId("dt-page-size-100")).toBeInTheDocument();
     fireEvent.click(screen.getByTestId("dt-mode-variable"));
+    expect(screen.getByTestId("dt-mode-variable")).toHaveTextContent("Fill Height");
     expect(screen.getByTestId("dt-mode-variable")).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByTestId("dt-variable")).toBeInTheDocument();
+    // No page-size selection in Fill Height — only x–x of x.
+    expect(screen.queryByTestId("dt-page-size-100")).toBeNull();
+    expect(screen.getByTestId("dt-count")).toHaveTextContent("1–3 of 3");
   });
 
   it("sorts by column header click", () => {

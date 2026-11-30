@@ -69,7 +69,8 @@ describe("AuditLog", () => {
     auditMock.mockResolvedValue({ entries: ENTRIES, total: 120 });
     render(<AuditLog />);
     await waitFor(() => expect(screen.getByTestId("audit-count")).toHaveTextContent("Showing 1–100 of 120"));
-    expect(screen.getByTestId("audit-page-size")).toHaveValue(100);
+    expect(screen.queryByTestId("audit-page-size")).toBeNull();
+    expect(screen.getByTestId("audit-page-size-100")).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByTestId("audit-prev")).toHaveProperty("disabled", true);
     fireEvent.click(screen.getByTestId("audit-next"));
     await waitFor(() => expect(auditMock.mock.calls.at(-1)?.[0]).toMatchObject({ limit: 100, offset: 100 }));

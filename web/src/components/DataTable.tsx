@@ -337,18 +337,7 @@ export function DataTable<T>({
       <span data-testid={`${testId}-count`}>
         {from}–{to} of {total}
       </span>
-      <label className="flex items-center gap-1.5">
-        <span className="text-xs">Rows per page</span>
-        <Input
-          type="number"
-          min={1}
-          className="h-8 w-20 px-2 text-sm"
-          value={prefs.pageSize}
-          onChange={(e) => setPageSize(Number(e.target.value))}
-          data-testid={`${testId}-page-size`}
-          aria-label="Rows per page"
-        />
-      </label>
+      {mode === "scroll" && (
       <div className="flex items-center gap-0.5" role="group" aria-label="Page size presets">
         {PAGE_SIZE_OPTIONS.map((n) => (
           <button
@@ -366,6 +355,7 @@ export function DataTable<T>({
           </button>
         ))}
       </div>
+      )}
       <div className="ml-auto flex items-center gap-1">
         <Button variant="outline" size="sm" disabled={safePage === 0} onClick={() => setPage(0)} data-testid={`${testId}-first`} aria-label="First page">
           <ChevronsLeft className="size-4" />
@@ -390,9 +380,9 @@ export function DataTable<T>({
           data-testid={`${testId}-mode-scroll`}
           aria-pressed={mode === "scroll"}
           className={cn("h-7 rounded-md px-2 text-xs hover:bg-accent", mode === "scroll" && "bg-accent font-medium text-foreground")}
-          title="Scroll inside the table, page scrolls normally"
+          title="Fixed: scroll inside the table, page scrolls normally"
         >
-          Scroll
+          Fixed
         </button>
         <button
           type="button"
@@ -400,9 +390,9 @@ export function DataTable<T>({
           data-testid={`${testId}-mode-variable`}
           aria-pressed={mode === "variable"}
           className={cn("h-7 rounded-md px-2 text-xs hover:bg-accent", mode === "variable" && "bg-accent font-medium text-foreground")}
-          title="Variable: fill the page height exactly, no scrollbars"
+          title="Fill Height: fill the page height exactly, no scrollbars"
         >
-          Variable
+          Fill Height
         </button>
       </div>
       {activeFilterCount > 0 && (

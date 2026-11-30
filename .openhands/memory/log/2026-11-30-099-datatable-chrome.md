@@ -38,3 +38,9 @@ topics: [ui, tables, grafana, pagination, variable]
   parent wrapper (not the scroll area itself — circular) with
   a viewport fallback + 5-row floor instead of 1. Live:
   17 rows/page filled (scroll 734px of 975px main).
+
+- Follow-up (modes renamed, same session): Scroll -> Fixed,
+  Variable -> Fill Height. Custom rows-per-page number input
+  removed everywhere (presets 10/25/50/100/250/500 kept, Fixed
+  mode only — hidden in Fill Height where size is automatic,
+  pager shows only x-x of x + page nav). Audit pager likewise.

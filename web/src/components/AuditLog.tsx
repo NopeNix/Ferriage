@@ -217,16 +217,14 @@ export function AuditLog() {
               <span data-testid="audit-count">
                 Showing {from}–{to} of {total}
               </span>
-              <label className="flex items-center gap-1.5">
-                <span className="text-xs">Rows per page</span>
-                <input type="number" min={1} className="h-8 w-20 rounded-md border border-input bg-background px-2 text-sm text-foreground" value={filter.pageSize} onChange={(e) => { const v = Math.max(1, Math.floor(Number(e.target.value)) || DEFAULT_PAGE_SIZE); setPrefs({ pageSize: v, variable }); setFilter((f) => ({ ...f, pageSize: v, page: 0 })); }} data-testid="audit-page-size" aria-label="Rows per page" />
-              </label>
+              {!variable && (
               <div className="flex items-center gap-0.5" role="group" aria-label="Page size presets">
                 {[10, 25, 50, 100, 250, 500].map((n) => (<button key={n} type="button" onClick={() => { setPrefs({ pageSize: n, variable }); setFilter((f) => ({ ...f, pageSize: n, page: 0 })); }} data-testid={`audit-page-size-${n}`} aria-pressed={filter.pageSize === n} className={`h-7 rounded-md px-2 text-xs hover:bg-accent ${filter.pageSize === n ? "bg-accent font-medium text-foreground" : ""}`}>{n}</button>))}
               </div>
+              )}
               <div className="flex items-center gap-0.5" role="group" aria-label="Display mode">
-                <button type="button" onClick={() => setVariable(false)} data-testid="audit-mode-scroll" aria-pressed={!variable} className={`h-7 rounded-md px-2 text-xs hover:bg-accent ${!variable ? "bg-accent font-medium text-foreground" : ""}`}>Scroll</button>
-                <button type="button" onClick={() => setVariable(true)} data-testid="audit-mode-variable" aria-pressed={variable} className={`h-7 rounded-md px-2 text-xs hover:bg-accent ${variable ? "bg-accent font-medium text-foreground" : ""}`} title="Variable: fill the page height exactly, no scrollbars">Variable</button>
+                <button type="button" onClick={() => setVariable(false)} data-testid="audit-mode-scroll" aria-pressed={!variable} className={`h-7 rounded-md px-2 text-xs hover:bg-accent ${!variable ? "bg-accent font-medium text-foreground" : ""}`}>Fixed</button>
+                <button type="button" onClick={() => setVariable(true)} data-testid="audit-mode-variable" aria-pressed={variable} className={`h-7 rounded-md px-2 text-xs hover:bg-accent ${variable ? "bg-accent font-medium text-foreground" : ""}`} title="Fill Height: fill the page height exactly, no scrollbars">Fill Height</button>
               </div>
               <Button
                 variant="outline"
