@@ -42,7 +42,7 @@ cd "$REPO_ROOT"
 
 ENTRY="$REPO_ROOT/scripts/test-peers-entry.sh"
 COMPOSE="docker compose -f scripts/test-peers.yml"
-PEERS=(p1 p2 p3 p4 p5 p6 p7 p8 p9 p10 p11 p12 p13 p14)
+PEERS=(p1 p2 p3 p4 p5 p6 p7 p8 p9 p10 p11 p12 p13 p14 p15 p16 p17 p18)
 DEV_PEER_URL="http://127.0.0.1:18080"
 
 mode="${1:-up}"
@@ -93,7 +93,7 @@ overlay() {
     echo "services:"
     local i=1
     for p in "${PEERS[@]}"; do
-      # Hermetic QUIC bind ports, one per peer (19301..19314 —
+      # Hermetic QUIC bind ports, one per peer (19301..19318 —
       # same shape as layer 2.5's 19001/19002). A relay-only
       # fleet cannot converge (N0 relay was how dials died);
       # hermetic binds + the bootstrap-address map below are
@@ -286,8 +286,8 @@ seed_stack ferriage-test-p5 api web nginx:alpine nginx -g "daemon off;"
 # p6: queue — redis alone
 seed_compose ferriage-test-p6 queue sh -c 'printf "  broker:\n    image: redis:alpine\n    command: [\"redis-server\"]\n"'
 seed_stack ferriage-test-p6 queue broker redis:alpine redis-server
-# p7..p14: lightweight alpine workers, distinct project names
-for n in 7 8 9 10 11 12 13 14; do
+# p7..p18: lightweight alpine workers, distinct project names
+for n in 7 8 9 10 11 12 13 14 15 16 17 18; do
   proj="svc$n"
   seed_compose "ferriage-test-p$n" "$proj" sh -c "printf \"  worker:\n    image: alpine:3.20\n    command: ['sh','-c','while true; do sleep 30; done']\n\""
   seed_stack "ferriage-test-p$n" "$proj" worker alpine:3.20 sh -c "while true; do sleep 30; done"

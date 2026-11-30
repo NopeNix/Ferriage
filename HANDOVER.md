@@ -5,11 +5,9 @@
 > `.openhands/memory/`. Read order: this file → memory index →
 > `AGENTS.md`.
 
-**Updated:** 2026-11-29, session 093 (**all six I-091
-P1/P2 fixed**: 05 probe-then-warn Unreachable, 06 ADR
-0040 capability matrix, 07 update prune, 08 409s,
-09 VCS version fallback+stamp+UI, 10 sync_peers always
-present; layer 1 6/0, dev `8df2ad7`, mesh 14/14.)
+**Updated:** 2026-11-29, session 094 (**test fleet
+14→18**: p15–p18 added, mesh 18/18, all peers on
+identical build `8df2ad7`; 1GB `bigdata` stack on p18.)
 
 **Next session:** 1) #6 Defaults (needs operator
 decisions first); 2) #6b Notifications (needs
@@ -17,7 +15,10 @@ operator decision); 3) #4 gap-check, #5.
 Carry-overs: `scripts/dev refresh` build-lock hang,
 `FERRIAGE_IROH_ADDR` shell-env-only, restic pw /
 Hub rate limit / stale UI image.
-Detail: `handover/2026-11-29-093-p1p2-fixes.md`.
+Detail: `handover/2026-11-29-094-fleet-18.md`.
+**Previous:** session 093 (**all six I-091 P1/P2
+fixed**: probe-warn, ADR 0040, prune, 409s, VCS
+fallback, wire stability; layer 1 6/0.)
 **Previous:** session 092 (**all four P0s fixed
 live**: X-Ferriage-Migrate gate, created_by blob
 source, blob-set ungated, self-peer routing; layer

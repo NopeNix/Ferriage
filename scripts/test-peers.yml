@@ -225,6 +225,58 @@ services:
     networks: [deploy_default]
     entrypoint: ["/bin/sh", "/entry.sh"]
 
+  p15:
+    image: docker:dind
+    container_name: ferriage-test-p15
+    privileged: true
+    hostname: test-p15
+    command: --host=unix:///var/run/docker.sock --data-root=/var/lib/docker --tls=false
+    volumes:
+      - test-p15-state:/stacks
+      - test-p15-docker:/var/lib/docker
+      - test-p15-sock:/var/run
+    networks: [deploy_default]
+    entrypoint: ["/bin/sh", "/entry.sh"]
+
+  p16:
+    image: docker:dind
+    container_name: ferriage-test-p16
+    privileged: true
+    hostname: test-p16
+    command: --host=unix:///var/run/docker.sock --data-root=/var/lib/docker --tls=false
+    volumes:
+      - test-p16-state:/stacks
+      - test-p16-docker:/var/lib/docker
+      - test-p16-sock:/var/run
+    networks: [deploy_default]
+    entrypoint: ["/bin/sh", "/entry.sh"]
+
+  p17:
+    image: docker:dind
+    container_name: ferriage-test-p17
+    privileged: true
+    hostname: test-p17
+    command: --host=unix:///var/run/docker.sock --data-root=/var/lib/docker --tls=false
+    volumes:
+      - test-p17-state:/stacks
+      - test-p17-docker:/var/lib/docker
+      - test-p17-sock:/var/run
+    networks: [deploy_default]
+    entrypoint: ["/bin/sh", "/entry.sh"]
+
+  p18:
+    image: docker:dind
+    container_name: ferriage-test-p18
+    privileged: true
+    hostname: test-p18
+    command: --host=unix:///var/run/docker.sock --data-root=/var/lib/docker --tls=false
+    volumes:
+      - test-p18-state:/stacks
+      - test-p18-docker:/var/lib/docker
+      - test-p18-sock:/var/run
+    networks: [deploy_default]
+    entrypoint: ["/bin/sh", "/entry.sh"]
+
 volumes:
   test-p1-state:
   test-p1-docker:
@@ -269,6 +321,18 @@ volumes:
   test-p14-state:
   test-p14-docker:
   test-p14-sock:
+  test-p15-state:
+  test-p15-docker:
+  test-p15-sock:
+  test-p16-state:
+  test-p16-docker:
+  test-p16-sock:
+  test-p17-state:
+  test-p17-docker:
+  test-p17-sock:
+  test-p18-state:
+  test-p18-docker:
+  test-p18-sock:
 
 networks:
   deploy_default:
