@@ -105,6 +105,14 @@ overlay() {
       echo "    volumes:"
       echo "      - $ENTRY:/entry.sh:ro"
       echo "      - $bindir:/opt/ferriage:ro"
+      # Pinned bridge IP (p1=.20 … p18=.37 on
+      # deploy_default 172.21.0.0/16): recreate must not
+      # change IPs, or the bootstrap-address map built
+      # from them goes stale on every recreate. .2 (dev
+      # peer) and .17 (ui) are left dynamic.
+      echo "    networks:"
+      echo "      deploy_default:"
+      echo "        ipv4_address: 172.21.0.$((19 + i))"
       echo "    environment:"
       echo "      FERRIAGE_ADDR: ':8080'"
       echo "      FERRIAGE_STATE_DIR: /stacks"
@@ -114,6 +122,16 @@ overlay() {
       # peer's peer_id — the WP-3 dial substrate.
       echo "      FERRIAGE_IROH_BIND_ADDR: $bind"
       echo "      IROH_RELAY_MODE: disabled"
+      # Bootstrap-address map (peer_id=host:port for every
+      # peer incl. the dev peer): the dial substrate when
+      # relay/DNS discovery is unavailable (hermetic fleet).
+      # Written by the wiring pass below on every up; the
+      # compose pass is the only moment env can be injected
+      # at container creation, so a FRESH map needs a
+      # restart to take effect (the wiring pass handles it).
+      if [ -f /tmp/bootstrap-map.txt ]; then
+        echo "      FERRIAGE_IROH_ADDR: $(cat /tmp/bootstrap-map.txt)"
+      fi
       i=$((i + 1))
     done
   } > "$f"
@@ -316,7 +334,11 @@ if curl -fsS "$DEV_PEER_URL/healthz" >/dev/null 2>&1 && [ "${#peer_ids[@]}" -gt 
   # (bridge IP — loopback inside a DinD netns is
   # unreachable from the dev peer). A relay-only fleet
   # cannot converge; this explicit map is the dial
-  # substrate until every peer has a public addr.
+  # substrate until relay/DNS discovery exists (prod).
+  # It must cover EVERY peer that dials: test peers (blob
+  # downloader resolves the provider id through the
+  # endpoint's address lookup — an id-only dial is the
+  # "Unable to download" failure) and the dev peer.
   i=1
   addrs=""
   for p in "${PEERS[@]}"; do
@@ -330,10 +352,56 @@ if curl -fsS "$DEV_PEER_URL/healthz" >/dev/null 2>&1 && [ "${#peer_ids[@]}" -gt 
     addrs="${addrs:+$addrs,}$id=$addr"
     i=$((i + 1))
   done
+  # The dev peer's own entry: the dev peer is a member of
+  # the fleet (it dials test peers and is dialled by them),
+  # so the map needs its entry too. Its sidecar binds an
+  # ephemeral port (no FERRIAGE_IROH_BIND_ADDR on the dev
+  # peer); discover it from the peer container's UDP
+  # sockets — the one bound to 0.0.0.0 is the QUIC endpoint.
+  dev_id="$(curl -fsS "$DEV_PEER_URL/peer" 2>/dev/null \
+           | python3 -c 'import json,sys; print(json.load(sys.stdin)["peer_id"])' 2>/dev/null || true)"
+  if [ -n "$dev_id" ]; then
+    dev_ip="$(docker inspect deploy-peer-1 --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' 2>/dev/null | head -1)"
+    [ -z "$dev_ip" ] && dev_ip=127.0.0.1
+    dev_port="$(docker exec deploy-peer-1 sh -c 'cat /proc/net/udp 2>/dev/null' \
+               | awk '$2 ~ /^00000000:/ {split($2,a,":"); print a[2]}' | head -1 \
+               | python3 -c 'import sys; print(int(sys.stdin.read().strip(),16))' 2>/dev/null || true)"
+    if [ -n "$dev_port" ] && [ "$dev_port" != "0" ]; then
+      addrs="${addrs:+$addrs,}$dev_id=$dev_ip:$dev_port"
+    else
+      echo "  ! dev peer QUIC port undiscovered (bootstrap hint for dev peer skipped)"
+    fi
+  else
+    echo "  ! dev peer: no peer_id (bootstrap hint skipped)"
+  fi
   if [ -n "$addrs" ]; then
-    echo "bootstrap map: $addrs"
-    echo "NOTE: the dev peer sidecar reads FERRIAGE_IROH_ADDR at boot;"
-    echo "      export FERRIAGE_IROH_ADDR and restart the peer."
+    echo "$addrs" > /tmp/bootstrap-map.txt
+    echo "bootstrap map written to /tmp/bootstrap-map.txt ($(echo "$addrs" | tr ',' '\n' | wc -l) entries)"
+    # Apply the map. Test-peer IPs are pinned in the
+    # overlay, so recreating with the new map keeps IPs
+    # stable and the map stays valid across the recreate.
+    # The dev peer is recreated only when its baked-in
+    # map differs; its own bridge IP may then change,
+    # making its single map entry stale until the next
+    # up (the address cache heals it from the first
+    # successful dial — a hint set, not a lock).
+    echo "recreating test peers with the map baked in..."
+    # The overlay must be regenerated AFTER the map is
+    # written: it bakes FERRIAGE_IROH_ADDR into every
+    # test peer at creation. Regenerating reads the new
+    # file; the old overlay holds the previous map.
+    $COMPOSE -f "$(overlay)" up -d --force-recreate >/dev/null 2>&1 || true
+    echo "recreating dev peer with the map baked in..."
+    NEWO="$(mktemp /tmp/ferriage-dev-map.XXXXXX.yml)"
+    printf 'services:\n  peer:\n    environment:\n      FERRIAGE_IROH_ADDR: %s\n' "$addrs" > "$NEWO"
+    FERRIAGE_TAG="${FERRIAGE_TAG:-skeleton}" FERRIAGE_PORT=18080 FERRIAGE_UI_PORT=8435 \
+    FERRIAGE_VERSION=dev FERRIAGE_COMMIT="${FERRIAGE_COMMIT:-$(git rev-parse --short HEAD 2>/dev/null || echo unknown)}" \
+    docker compose -f deploy/docker-compose.yml -f "$NEWO" up -d --force-recreate peer >/dev/null 2>&1 || true
+    rm -f "$NEWO"
+    for p in "${PEERS[@]}"; do
+      name="ferriage-test-$p"
+      for i in $(seq 1 30); do peer_health "$name" && break; sleep 1; done
+    done
   fi
 else
   echo "dev peer not up at $DEV_PEER_URL — skipped mesh wiring (run PUT /peer/config yourself)"

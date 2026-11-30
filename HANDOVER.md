@@ -5,23 +5,23 @@
 > `.openhands/memory/`. Read order: this file → memory index →
 > `AGENTS.md`.
 
-**Updated:** 2026-11-30, session 097 (**Direction 2
-scoped**: blob-fetch `Unable to download` = dial-by-id
-with no addresses; needs pkarr publish + preset switch +
-reachable relay — all blocked live; scoping only, no
-code. Detail: `handover/2026-11-30-097-direction2-relay-dns.md`.)
+**Updated:** 2026-11-30, session 098 (**bootstrap map
+threaded to every sidecar**: pinned bridge IPs +
+regenerated overlay + dev-peer entry in
+`scripts/test-peers.sh`; p8→p15 adopted-demo migrate
+`done`, the 097 repro. Layer 1 6/0. Detail:
+`handover/2026-11-30-098-bootstrap-map-threading.md`.)
 
-**Next session:** **Direction 2 implementation**:
-pkarr publish on bind (env-gated) + `IROH_PRESET`
-switch in `build_endpoint` + fleet flip + re-run
-p8→p15 migrate proof. Alternative ready if relay
-stalls: thread `FERRIAGE_IROH_ADDR` to every sidecar.
-After that: 1) #6 Defaults (needs operator decisions
-first); 2) #6b Notifications (needs operator
-decision); 3) #4 gap-check, #5.
+**Next session:** 1) #6 Defaults (needs operator
+decisions first); 2) #6b Notifications (needs operator
+decision); 3) #4 gap-check, #5. Direction 2
+(relay/pkarr prod discovery) stays scoped — revisit
+before first real deployment.
 Carry-overs: `scripts/dev refresh` build-lock hang,
-`FERRIAGE_IROH_ADDR` shell-env-only, restic pw /
-Hub rate limit / stale UI image.
+restic pw / Hub rate limit / stale UI image.
+**Previous:** session 097 (**Direction 2 scoped** —
+scoping only, no code. Detail:
+`handover/2026-11-30-097-direction2-relay-dns.md`.)
 **Previous:** session 096 (**adopted migrate from
 adopted state + host-read fallback**: origin-aware
 preflight, `HostRead` for `/tmp` checkouts, known-length
