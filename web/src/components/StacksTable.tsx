@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useState } from "react";
-import { ArrowRight, Container, Loader2, Play, Search, Square, Trash2, X } from "lucide-react";
+import { ArrowRight, Container, Loader2, Play, Square, Trash2, X } from "lucide-react";
 import { api } from "../api/client";
 import type { MigrationSummary, PeerMeshStacks, Stack } from "../api/types";
 import { useLiveTopic } from "../hooks/useLiveTopic";
@@ -7,7 +7,6 @@ import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { CardDescription } from "./ui/card";
 import { Checkbox } from "./ui/checkbox";
-import { Input } from "./ui/input";
 import { TableCell, TableRow } from "./ui/table";
 import { DataTable } from "./DataTable";
 import { MigrateDialog } from "./MigrateDialog";
@@ -22,9 +21,6 @@ export interface MeshStackRow {
   peerUrl?: string;
   self: boolean;
 }
-
-type OriginFilter = "all" | "state" | "adopted";
-type HealthFilter = "all" | "healthy" | "degraded";
 
 const HEALTHY = (s: Stack) => s.container_count > 0 && s.running_count === s.container_count;
 
@@ -105,9 +101,6 @@ export function StacksTable({
 }) {
   const [mesh, setMesh] = useState<PeerMeshStacks | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [query, setQuery] = useState("");
-  const [origin, setOrigin] = useState<OriginFilter>("all");
-  const [health, setHealth] = useState<HealthFilter>("all");
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const [migrateOpen, setMigrateOpen] = useState(false);
   const [removeOpen, setRemoveOpen] = useState(false);
@@ -144,19 +137,10 @@ export function StacksTable({
   const rows = useMemo(() => (mesh ? flattenMeshStacks(mesh) : []), [mesh]);
   const offlinePeers = useMemo(() => (mesh ? mesh.peers.filter((p) => !p.reachable) : []), [mesh]);
 
-  const visible = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return rows.filter((r) => {
-      if (origin !== "all" && (r.stack.origin ?? "adopted") !== origin) return false;
-      if (health === "healthy" && !HEALTHY(r.stack)) return false;
-      if (health === "degraded" && HEALTHY(r.stack)) return false;
-      if (q) {
-        const hay = `${r.stack.name} ${r.host} ${r.stack.origin ?? ""} ${imagesOf(r.stack)}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-      return true;
-    });
-  }, [rows, query, origin, health]);
+  // Filtering/sorting lives in DataTable (per-column Grafana
+  // filters + header sort, session 099) — the legacy global
+  // search + chip line was removed by operator request.
+  const visible = rows;
 
   const toggleSelected = (key: string, on: boolean) => {
     setSelected((cur) => {
@@ -221,21 +205,6 @@ export function StacksTable({
       setLifecycleError(failed.join("; "));
     }
   };
-
-  const filterChip = (value: string, active: boolean, onClick: () => void, testId: string) => (
-    <Button
-      key={value}
-      type="button"
-      size="sm"
-      variant={active ? "default" : "outline"}
-      className="h-7 rounded-full px-2.5 text-xs"
-      data-testid={testId}
-      aria-pressed={active}
-      onClick={onClick}
-    >
-      {value}
-    </Button>
-  );
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-4" data-testid="stacks-table">
@@ -310,29 +279,6 @@ export function StacksTable({
         “offline” on the Peers page, never this table.
       </CardDescription>
 
-      <div className="flex flex-wrap items-center gap-2">
-        <div className="relative min-w-52 flex-1">
-          <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
-          <Input
-            className="pl-8"
-            placeholder="Filter by name, host, image…"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            data-testid="stacks-filter"
-            aria-label="Filter stacks"
-          />
-        </div>
-        <div className="flex flex-wrap items-center gap-1.5" data-testid="origin-chips">
-          {filterChip("All origins", origin === "all", () => setOrigin("all"), "origin-all")}
-          {filterChip("State", origin === "state", () => setOrigin("state"), "origin-state")}
-          {filterChip("Adopted", origin === "adopted", () => setOrigin("adopted"), "origin-adopted")}
-        </div>
-        <div className="flex flex-wrap items-center gap-1.5" data-testid="health-chips">
-          {filterChip("All health", health === "all", () => setHealth("all"), "health-all")}
-          {filterChip("Healthy", health === "healthy", () => setHealth("healthy"), "health-healthy")}
-          {filterChip("Degraded", health === "degraded", () => setHealth("degraded"), "health-degraded")}
-        </div>
-      </div>
 
       {error && mesh === null ? (
         <p data-testid="stacks-error" className="text-sm text-destructive">
@@ -345,10 +291,6 @@ export function StacksTable({
       ) : rows.length === 0 ? (
         <p data-testid="empty" className="text-sm text-muted-foreground">
           No stacks yet. Deploy one with the peer API or <code className="font-mono">docker compose up</code>.
-        </p>
-      ) : visible.length === 0 ? (
-        <p data-testid="stacks-no-match" className="text-sm text-muted-foreground">
-          No stacks match the current filters.
         </p>
       ) : (
   

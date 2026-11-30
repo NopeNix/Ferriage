@@ -23,8 +23,9 @@ topics: [ui, tables, grafana, pagination, variable]
   so the table fills the page with no scrollbars. Page roots
   (Stacks/Migrations/Audit/Services/StackDetail tab) became
   flex columns for this.
-- Operator pre-existing chips (origin/health on Stacks, actor/
-  action/range on Audit) kept alongside column filters.
+- Operator pre-existing chips (origin/health on Stacks) removed same
+  session per operator request — per-column filters replace them.
+  Audit actor/action/range kept (server-side search, no column twin).
 - Live-proved on dev :8435: text filter 7→1, enum filter 7→4,
   Variable scroll area 772px, audit preset 25 → "1–25 of 165",
   migrations pager present. Layer 1 6/0, web 186/186.

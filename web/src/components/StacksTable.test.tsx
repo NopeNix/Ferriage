@@ -127,26 +127,39 @@ describe("StacksTable", () => {
     expect(screen.getByTestId("stacks-offline")).toHaveTextContent("1 peer offline");
   });
 
-  it("filters by text, origin and health chips", async () => {
+  it("filters via per-column Grafana filters (legacy chip line removed)", async () => {
     render(<StacksTable onOpen={vi.fn()} />);
     await waitFor(() => expect(screen.getByTestId("stacks-rows")).toBeInTheDocument());
 
-    fireEvent.change(screen.getByTestId("stacks-filter"), { target: { value: "edge-01" } });
+    // Legacy global search + chip line is gone.
+    expect(screen.queryByTestId("stacks-filter")).toBeNull();
+    expect(screen.queryByTestId("origin-chips")).toBeNull();
+    expect(screen.queryByTestId("health-chips")).toBeNull();
+
+    // Text filter on Host column.
+    fireEvent.change(screen.getByTestId("stacks-rows-filter-host"), { target: { value: "edge-01" } });
     expect(screen.getByTestId("stack-count")).toHaveTextContent("2 stacks");
     expect(screen.getAllByTestId("stack-name")).toHaveLength(1);
     expect(screen.getByTestId("stack-name")).toHaveTextContent("web");
+    fireEvent.click(screen.getByTestId("stacks-rows-clear-filters"));
+    expect(screen.getAllByTestId("stack-name")).toHaveLength(2);
 
-    fireEvent.change(screen.getByTestId("stacks-filter"), { target: { value: "" } });
-    fireEvent.click(screen.getByTestId("origin-adopted"));
+    // Enum multi-select on Origin.
+    fireEvent.click(screen.getByTestId("stacks-rows-filter-origin"));
+    fireEvent.click(screen.getByTestId("stacks-rows-filter-value-origin-adopted"));
     expect(screen.getAllByTestId("stack-name")).toHaveLength(1);
     expect(screen.getByTestId("stack-name")).toHaveTextContent("db");
+    fireEvent.click(screen.getByTestId("stacks-rows-clear-filters"));
 
-    fireEvent.click(screen.getByTestId("origin-all"));
-    fireEvent.click(screen.getByTestId("health-degraded"));
+    // Enum multi-select on Health.
+    fireEvent.click(screen.getByTestId("stacks-rows-filter-health"));
+    fireEvent.click(screen.getByTestId("stacks-rows-filter-value-health-degraded"));
     expect(screen.getAllByTestId("stack-name")).toHaveLength(1);
     expect(screen.getByTestId("stack-name")).toHaveTextContent("db");
+    fireEvent.click(screen.getByTestId("stacks-rows-clear-filters"));
 
-    fireEvent.click(screen.getByTestId("health-healthy"));
+    fireEvent.click(screen.getByTestId("stacks-rows-filter-health"));
+    fireEvent.click(screen.getByTestId("stacks-rows-filter-value-health-healthy"));
     expect(screen.getAllByTestId("stack-name")).toHaveLength(1);
     expect(screen.getByTestId("stack-name")).toHaveTextContent("web");
   });
