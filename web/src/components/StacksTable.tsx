@@ -64,12 +64,18 @@ const ACTIVE_MIGRATION = (s: string) => s === "running" || s === "queued";
  *  row can badge it. Self rows use `self|name`; remote rows
  *  use their configured `peerUrl`. Only running/queued jobs
  *  count — settled jobs are history, not an indicator. */
-/** A row participates in bulk lifecycle actions when it
- *  is state-backed (adopted rows 409 server-side and
- *  are never offered) and not mid-migration (the
- *  orchestrator owns it until the job settles). */
+/** A row participates in bulk lifecycle actions when
+ *  it is not mid-migration (the orchestrator owns it
+ *  until the job settles). Adopted rows are included
+ *  since ADR 0041 (start/stop run in the checkout);
+ *  remove stays state-only and is filtered separately. */
 export const actionableRow = (row: MeshStackRow, migrating: Map<string, MigrationSummary>) =>
-  (row.stack.origin ?? "adopted") !== "adopted" && !migrating.has(`${row.peerUrl ?? "self"}|${row.stack.name}`);
+  !migrating.has(`${row.peerUrl ?? "self"}|${row.stack.name}`);
+
+/** A row participates in Remove when it is state-backed
+ *  (adopted rows 409 server-side) and not migrating. */
+export const removableRow = (row: MeshStackRow, migrating: Map<string, MigrationSummary>) =>
+  actionableRow(row, migrating) && (row.stack.origin ?? "adopted") !== "adopted";
 
 /** Stopped = Ferriage-stopped marker OR no service
  *  running (ADR 0024 marker is the durable fact; the
@@ -185,7 +191,7 @@ export function StacksTable({
     [selectedRows, migrating],
   );
   const removableRows = useMemo(
-    () => selectedRows.filter((r) => actionableRow(r, migrating)),
+    () => selectedRows.filter((r) => removableRow(r, migrating)),
     [selectedRows, migrating],
   );
 

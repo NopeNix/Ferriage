@@ -29,12 +29,16 @@ func TestDeployMissingStack(t *testing.T) {
 	}
 }
 
-// TestDeployAdoptedIs409Not404: a label-adopted stack (no state
-// dir) gets 409 with the import hint; a ghost gets 404.
+// TestDeployAdoptedIs409Not404: a label-adopted stack whose
+// checkout is unreachable from the peer gets 409 with the
+// import hint (ADR 0041 — lifecycle runs in the checkout
+// when reachable; the state dir is never created); a ghost
+// gets 404. The reachable-checkout happy path is covered
+// by TestAdoptedLifecycleRunsInCheckout.
 func TestDeployAdoptedIs409Not404(t *testing.T) {
 	mux := http.NewServeMux()
 	h := &Handler{StateDir: t.TempDir(), Lister: func(context.Context) ([]adopt.Stack, error) {
-		return []adopt.Stack{{Name: "labelonly"}}, nil
+		return []adopt.Stack{{Name: "labelonly", ComposeFile: "/nonexistent/checkout/docker-compose.yml", WorkingDir: "/nonexistent/checkout"}}, nil
 	}}
 	mux.HandleFunc("POST /stacks/{name}/deploy", h.deploy)
 	srv := httptest.NewServer(mux)
@@ -64,6 +68,66 @@ func TestDeployAdoptedIs409Not404(t *testing.T) {
 	}
 }
 
+// TestAdoptedLifecycleRunsInCheckout (ADR 0041): a
+// label-adopted stack with a reachable checkout dir is
+// started/stopped/restarted/rendered/pulled there —
+// the compose file is the labelled basename
+// (docker-compose.yml), the project is the stack name,
+// and no state dir is created. The docker CLI is faked
+// with a shell script recording its args.
+func TestAdoptedLifecycleRunsInCheckout(t *testing.T) {
+	checkout := t.TempDir()
+	if err := os.WriteFile(filepath.Join(checkout, "docker-compose.yml"), []byte("services: {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	log := filepath.Join(t.TempDir(), "calls.log")
+	fake := filepath.Join(t.TempDir(), "docker-fake.sh")
+	script := "#!/bin/sh\necho \"$* @ $PWD\" >> " + log + "\nif [ \"$3\" = config ]; then echo '{}'; fi\nexit 0\n"
+	if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stateDir := t.TempDir()
+	mux := http.NewServeMux()
+	h := &Handler{StateDir: stateDir, Cfg: Config{Compose: fake}, Lister: func(context.Context) ([]adopt.Stack, error) {
+		return []adopt.Stack{{Name: "labelonly", ComposeFile: filepath.Join(checkout, "docker-compose.yml"), WorkingDir: checkout}}, nil
+	}}
+	mux.HandleFunc("POST /stacks/{name}/render", h.render)
+	mux.HandleFunc("POST /stacks/{name}/pull", h.pull)
+	mux.HandleFunc("POST /stacks/{name}/stop", h.stop)
+	mux.HandleFunc("POST /stacks/{name}/restart", h.restart)
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	for _, action := range []string{"render", "pull", "stop", "restart"} {
+		resp, err := http.Post(srv.URL+"/stacks/labelonly/"+action, "application/octet-stream", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Errorf("%s adopted-in-checkout: got %d, want 200", action, resp.StatusCode)
+		}
+	}
+	data, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"compose -f docker-compose.yml -p labelonly config --format json @ " + checkout,
+		"compose -f docker-compose.yml -p labelonly pull @ " + checkout,
+		"compose -f docker-compose.yml -p labelonly stop @ " + checkout,
+		"compose -f docker-compose.yml -p labelonly restart @ " + checkout,
+	} {
+		if !strings.Contains(string(data), want) {
+			t.Errorf("missing %q in calls:\n%s", want, data)
+		}
+	}
+	// No state dir was created (no sync, no adoption).
+	if _, err := os.Stat(filepath.Join(stateDir, "labelonly")); !os.IsNotExist(err) {
+		t.Errorf("state dir created for adopted lifecycle (err=%v)", err)
+	}
+}
+
 func TestDeployLive(t *testing.T) {
 	if os.Getenv("FERRIAGE_LIVE") == "" {
 		t.Skip("set FERRIAGE_LIVE=1 against a real daemon + docker CLI")
@@ -90,10 +154,11 @@ func TestDeployLive(t *testing.T) {
 }
 
 // TestRenderPullRouting: POST /stacks/{name}/render and
-// /pull serve 409 for adopted stacks, 404 for ghosts, and
-// 200 for real state stacks — same discipline as deploy
-// (session 023). The compose CLI is faked with a shell
-// script so no daemon is needed.
+// /pull serve 409 for adopted stacks with an unreachable
+// checkout, 404 for ghosts, and 200 for state stacks and
+// adopted stacks with a reachable checkout (ADR 0041) —
+// same discipline as deploy (session 023). The compose
+// CLI is faked with a shell script so no daemon is needed.
 func TestRenderPullRouting(t *testing.T) {
 	dir := t.TempDir()
 	stackDir := filepath.Join(dir, "web")
@@ -114,7 +179,7 @@ func TestRenderPullRouting(t *testing.T) {
 
 	mux := http.NewServeMux()
 	h := &Handler{StateDir: dir, Cfg: Config{Compose: fake}, Lister: func(context.Context) ([]adopt.Stack, error) {
-		return []adopt.Stack{{Name: "labelonly"}}, nil
+		return []adopt.Stack{{Name: "labelonly", ComposeFile: "/nonexistent/x/docker-compose.yml", WorkingDir: "/nonexistent/x"}}, nil
 	}}
 	mux.HandleFunc("POST /stacks/{name}/render", h.render)
 	mux.HandleFunc("POST /stacks/{name}/pull", h.pull)

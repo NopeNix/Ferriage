@@ -67,7 +67,19 @@ func DefaultConfig() Config {
 
 // composeCmd builds the `docker compose` invocation for a stack dir.
 func composeCmd(compose, stackDir string, args ...string) *exec.Cmd {
-	full := append([]string{"compose", "-f", "compose.yaml", "-p", filepath.Base(stackDir)}, args...)
+	return composeCmdProject(compose, filepath.Base(stackDir), "compose.yaml", stackDir, args...)
+}
+
+// composeCmdProject builds the invocation with an explicit
+// project + compose file. Adopted stacks run in the
+// operator's checkout (ADR 0041), whose dir name is
+// almost never the compose project and whose compose
+// file may be docker-compose.yml, not compose.yaml.
+func composeCmdProject(compose, project, file, stackDir string, args ...string) *exec.Cmd {
+	if file == "" {
+		file = "compose.yaml"
+	}
+	full := append([]string{"compose", "-f", file, "-p", project}, args...)
 	return exec.Command(compose, full...)
 }
 
@@ -87,6 +99,14 @@ func errText(b []byte) string {
 // the returning services; the stack is left running (the operator
 // decides; Ferriage never tears down a failed deploy on its own).
 func Deploy(ctx context.Context, stackDir string, cfg Config) (*Result, error) {
+	return DeployProject(ctx, filepath.Base(stackDir), "compose.yaml", stackDir, cfg)
+}
+
+// DeployProject is Deploy with an explicit compose project
+// (adopted checkouts, ADR 0041). The project — not the dir
+// basename — keys the health gate and `-p`. file is the
+// compose file basename ("" = compose.yaml).
+func DeployProject(ctx context.Context, project, file, stackDir string, cfg Config) (*Result, error) {
 	if cfg.Compose == "" {
 		cfg.Compose = "docker"
 	}
@@ -101,7 +121,7 @@ func Deploy(ctx context.Context, stackDir string, cfg Config) (*Result, error) {
 	defer cancel()
 
 	var stderr bytes.Buffer
-	cmd := composeCmd(cfg.Compose, stackDir, "up", "-d")
+	cmd := composeCmdProject(cfg.Compose, project, file, stackDir, "up", "-d")
 	cmd.Dir = stackDir
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
@@ -111,7 +131,7 @@ func Deploy(ctx context.Context, stackDir string, cfg Config) (*Result, error) {
 		return nil, internal(fmt.Sprintf("docker compose up: %v: %s", err, errText(stderr.Bytes())))
 	}
 
-	return gate(upCtx, stackDir, cfg)
+	return gateProject(upCtx, project, cfg)
 }
 
 // Down runs `docker compose down` for the stack
@@ -188,11 +208,17 @@ func Pull(ctx context.Context, stackDir string, cfg Config) error {
 // Stop runs `docker compose stop` for the stack (ADR
 // 0024): graceful down, containers kept (not removed).
 func Stop(ctx context.Context, stackDir string, cfg Config) error {
+	return StopProject(ctx, filepath.Base(stackDir), "compose.yaml", stackDir, cfg)
+}
+
+// StopProject is Stop with an explicit compose project
+// (adopted checkouts, ADR 0041).
+func StopProject(ctx context.Context, project, file, stackDir string, cfg Config) error {
 	if cfg.Compose == "" {
 		cfg.Compose = "docker"
 	}
 	var stderr bytes.Buffer
-	cmd := composeCmd(cfg.Compose, stackDir, "stop")
+	cmd := composeCmdProject(cfg.Compose, project, file, stackDir, "stop")
 	cmd.Dir = stackDir
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
@@ -201,17 +227,68 @@ func Stop(ctx context.Context, stackDir string, cfg Config) error {
 	return nil
 }
 
-// gate polls container health until all health-checked containers
+// Restart runs `docker compose restart` for the stack
+// (ADR 0041): stop + start every service, containers
+// kept. Project-explicit twin of Stop (adopted stacks).
+func RestartProject(ctx context.Context, project, file, stackDir string, cfg Config) error {
+	if cfg.Compose == "" {
+		cfg.Compose = "docker"
+	}
+	var stderr bytes.Buffer
+	cmd := composeCmdProject(cfg.Compose, project, file, stackDir, "restart")
+	cmd.Dir = stackDir
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return internal(fmt.Sprintf("docker compose restart: %v: %s", err, errText(stderr.Bytes())))
+	}
+	return nil
+}
+
+// PullProject is Pull with an explicit compose project
+// (adopted checkouts, ADR 0041).
+func PullProject(ctx context.Context, project, file, stackDir string, cfg Config) error {
+	if cfg.Compose == "" {
+		cfg.Compose = "docker"
+	}
+	var stderr bytes.Buffer
+	cmd := composeCmdProject(cfg.Compose, project, file, stackDir, "pull")
+	cmd.Dir = stackDir
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return internal(fmt.Sprintf("docker compose pull: %v: %s", err, errText(stderr.Bytes())))
+	}
+	return nil
+}
+
+// RenderProject is Render with an explicit compose project
+// (adopted checkouts, ADR 0041).
+func RenderProject(ctx context.Context, project, file, stackDir string, cfg Config) error {
+	if cfg.Compose == "" {
+		cfg.Compose = "docker"
+	}
+	var stderr bytes.Buffer
+	cmd := composeCmdProject(cfg.Compose, project, file, stackDir, "config", "--format", "json")
+	cmd.Dir = stackDir
+	cmd.Stdout = &bytes.Buffer{}
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return internal(fmt.Sprintf("docker compose config: %v: %s", err, errText(stderr.Bytes())))
+	}
+	return nil
+}
+
+// gateProject polls container health until all health-checked containers
 // are healthy; on context expiry it returns the last observed state
 // as a bad-request error so the caller can report what was sick.
-func gate(ctx context.Context, stackDir string, cfg Config) (*Result, error) {
+// The project — not the dir basename — keys the gate (adopted
+// checkouts, ADR 0041, whose dir name is almost never the project).
+func gateProject(ctx context.Context, project string, cfg Config) (*Result, error) {
 	cli, err := client.NewClientWithOpts(client.FromEnv)
 	if err != nil {
 		return nil, internal(fmt.Sprintf("docker client: %v", err))
 	}
 	defer func() { _ = cli.Close() }()
 
-	project := filepath.Base(stackDir)
 	for {
 		svcs, err := listHealth(ctx, cli, project)
 		if err != nil {

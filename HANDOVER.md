@@ -5,11 +5,12 @@
 > `.openhands/memory/`. Read order: this file → memory index →
 > `AGENTS.md`.
 
-**Updated:** 2026-11-30, session 100 (**Add stack**:
-Stacks page creates stacks — name + Monaco editor + host
-multiselect + don't-start; PUT compose creates when new,
-409 adopted, no wire change; layer 1 6/0, live-proved on
-:8435. Detail: `handover/2026-11-30-100-add-stack.md`.)
+**Updated:** 2026-11-30, session 101 (**Adopted lifecycle
+from the checkout**: ADR 0041 — start/stop/restart/deploy/
+render/pull run in the operator checkout, no adopt-state;
+new POST …/restart; bulk start/stop + migrate reach
+adopted rows; layer 1 6/0, web 200/200, live-proved on
+:8435. Detail: `handover/2026-11-30-101-adopted-lifecycle.md`.)
 
 **Next session:** 1) #6 Defaults (needs operator
 decisions first); 2) #6b Notifications (needs operator
@@ -18,6 +19,11 @@ decision); 3) #4 gap-check, #5. Direction 2
 before first real deployment.
 Carry-overs: `scripts/dev refresh` build-lock hang,
 restic pw / Hub rate limit / stale UI image.
+**Previous:** session 100 (**Add stack**:
+Stacks page creates stacks — name + Monaco editor + host
+multiselect + don't-start; PUT compose creates when new,
+409 adopted, no wire change; layer 1 6/0, live-proved on
+:8435. Detail: `handover/2026-11-30-100-add-stack.md`.)
 **Previous:** session 098 (**bootstrap map threaded** —
 pinned bridge IPs + overlay; migrate done. Detail:
 `handover/2026-11-30-098-bootstrap-map-threading.md`.)

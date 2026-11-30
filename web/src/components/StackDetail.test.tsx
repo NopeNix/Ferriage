@@ -94,7 +94,7 @@ describe("StackDetail", () => {
     unmount();
   });
 
-  it("gates adopted stacks: no deploy/export, compose is read-only, with an explanation", async () => {
+  it("adopted stacks: lifecycle enabled (ADR 0041), export gated, compose read-only", async () => {
     mockFetch((url) => {
       if (url.includes("/compose")) {
         return { ok: true, status: 200, statusText: "OK", json: async () => ({ name: "labelonly", file: "docker-compose.yml", content: "services: {}\n", source: "adopted" }) };
@@ -108,7 +108,13 @@ describe("StackDetail", () => {
     const { unmount } = render(<StackDetail stack={adopted} onBack={() => {}} onChanged={() => {}} />);
     await waitFor(() => expect(screen.getByTestId("detail-name")).toHaveTextContent("labelonly"));
     expect(screen.getByTestId("adopted-note")).toBeInTheDocument();
-    expect(screen.getByTestId("deploy-btn")).toBeDisabled();
+    // ADR 0041: start/stop/restart/deploy run in the
+    // checkout — no adopt-state needed. Export still
+    // gates (needs a Ferriage-owned definition).
+    expect(screen.getByTestId("deploy-btn")).not.toBeDisabled();
+    expect(screen.getByTestId("stack-start-btn")).not.toBeDisabled();
+    expect(screen.getByTestId("stack-stop-btn")).not.toBeDisabled();
+    expect(screen.getByTestId("stack-restart-btn")).not.toBeDisabled();
     expect(screen.getByTestId("export-btn")).toBeDisabled();
     // ADR 0022: adopted compose is served read-only — in
     // the Compose tab, the editor renders with the
@@ -198,7 +204,7 @@ describe("StackDetail", () => {
     unmount();
   });
 
-  it("gates stack start/stop for adopted stacks", async () => {
+  it("enables stack start/stop/restart for adopted stacks (ADR 0041)", async () => {
     mockFetch((url) => {
       if (url.includes("/services") && !url.includes("/services/")) {
         return { ok: true, status: 200, statusText: "OK", json: async () => ({ services: [] }) };
@@ -208,8 +214,10 @@ describe("StackDetail", () => {
     const adopted: Stack = { ...STACK, name: "labelonly", origin: "adopted" };
     const { unmount } = render(<StackDetail stack={adopted} onBack={() => {}} onChanged={() => {}} />);
     await waitFor(() => expect(screen.getByTestId("detail-name")).toHaveTextContent("labelonly"));
-    expect(screen.getByTestId("stack-start-btn")).toBeDisabled();
-    expect(screen.getByTestId("stack-stop-btn")).toBeDisabled();
+    expect(screen.getByTestId("stack-start-btn")).not.toBeDisabled();
+    expect(screen.getByTestId("stack-stop-btn")).not.toBeDisabled();
+    expect(screen.getByTestId("stack-restart-btn")).not.toBeDisabled();
+    expect(screen.getByTestId("export-btn")).toBeDisabled();
     unmount();
   });
 });

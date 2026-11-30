@@ -37,6 +37,7 @@ func RegisterWithPeer(mux *http.ServeMux, stateDir, peerID string, n *notify.Not
 	mux.HandleFunc("POST /stacks/{name}/deploy", h.deploy)
 	mux.HandleFunc("POST /stacks/{name}/start", h.start)
 	mux.HandleFunc("POST /stacks/{name}/stop", h.stop)
+	mux.HandleFunc("POST /stacks/{name}/restart", h.restart)
 	mux.HandleFunc("POST /stacks/{name}/down-v", h.downV)
 	mux.HandleFunc("POST /stacks/{name}/render", h.render)
 	mux.HandleFunc("POST /stacks/{name}/pull", h.pull)
@@ -62,44 +63,148 @@ type Handler struct {
 // isAdopted reports whether name is a label-adopted stack (running
 // under Docker, no Ferriage state dir).
 func (h *Handler) isAdopted(ctx context.Context, name string) bool {
+	_, ok := h.adoptedStack(ctx, name)
+	return ok
+}
+
+// adoptedStack returns the label-adopted stack for name, or false
+// when it is not adopted (or the daemon cannot answer).
+func (h *Handler) adoptedStack(ctx context.Context, name string) (*adopt.Stack, bool) {
+	var stacks []adopt.Stack
 	if h.Lister != nil {
-		stacks, err := h.Lister(ctx)
+		var err error
+		stacks, err = h.Lister(ctx)
 		if err != nil {
-			return false
+			return nil, false
 		}
-		for _, s := range stacks {
-			if s.Name == name {
-				return true
+	} else {
+		c, err := adopt.NewClient()
+		if err != nil {
+			return nil, false
+		}
+		defer func() { _ = c.Close() }()
+		stacks, err = adopt.List(ctx, c)
+		if err != nil {
+			return nil, false
+		}
+	}
+	for i := range stacks {
+		if stacks[i].Name == name {
+			return &stacks[i], true
+		}
+	}
+	return nil, false
+}
+
+// adoptedDir resolves an adopted stack's checkout dir +
+// compose file name (ADR 0041): the label working_dir
+// through /host-root (peer container) else same-fs,
+// and a /host-root path whose host twin also exists.
+// The compose file is the label's basename (it may be
+// docker-compose.yml, not compose.yaml). Returns false
+// when the checkout is not reachable — the caller
+// answers the shared 409 (adopt-state is the fallback).
+func (h *Handler) adoptedDir(ctx context.Context, name string) (dir, file string, ok bool) {
+	s, found := h.adoptedStack(ctx, name)
+	if !found {
+		return "", "", false
+	}
+	candidates := []struct{ dir, file string }{}
+	if s.WorkingDir != "" {
+		candidates = append(candidates, struct{ dir, file string }{s.WorkingDir, composeBase(s)})
+		// Also try the working dir under /host-root
+		// and the host path through the mount root.
+		if p, ok := adopt.HostRootPath(s.WorkingDir); ok {
+			candidates = append(candidates, struct{ dir, file string }{p, composeBase(s)})
+		}
+	}
+	if s.ComposeFile != "" {
+		dir := filepath.Dir(s.ComposeFile)
+		candidates = append(candidates, struct{ dir, file string }{dir, filepath.Base(s.ComposeFile)})
+		if p, ok := adopt.HostRootPath(dir); ok {
+			candidates = append(candidates, struct{ dir, file string }{p, filepath.Base(s.ComposeFile)})
+		}
+	}
+	for _, c := range candidates {
+		if st, err := os.Stat(c.dir); err == nil && st.IsDir() {
+			// Must contain the compose file (or at
+			// least be a dir the operator named).
+			if _, err := os.Stat(filepath.Join(c.dir, c.file)); err == nil {
+				return c.dir, c.file, true
+			}
+			// Dir exists but no compose file: only
+			// accept when it was the label
+			// working_dir (same-fs or /host-root).
+			if c.dir == s.WorkingDir {
+				return c.dir, c.file, true
 			}
 		}
-		return false
 	}
-	c, err := adopt.NewClient()
-	if err != nil {
-		return false
+	return "", "", false
+}
+
+func composeBase(s *adopt.Stack) string {
+	if s.ComposeFile != "" {
+		return filepath.Base(s.ComposeFile)
 	}
-	defer func() { _ = c.Close() }()
-	stacks, err := adopt.List(ctx, c)
-	if err != nil {
-		return false
+	return "compose.yaml"
+}
+
+// composeRun resolves the dir + compose file + project
+// for a lifecycle action. Order (ADR 0041): state dir,
+// then adopted checkout. State stacks keep their old
+// shape (compose.yaml, project = name). Adopted stacks
+// run in the checkout with the labelled file name and
+// project = name. The bool is false when the stack is
+// unknown (404) or adopted-but-unreachable (409) —
+// the caller writes the answer via writeResolveErr.
+func (h *Handler) composeRun(ctx context.Context, name string) (dir, file, project string, ok bool) {
+	stackDir := filepath.Join(h.StateDir, name)
+	if _, err := os.Stat(filepath.Join(stackDir, "compose.yaml")); err == nil {
+		return stackDir, "compose.yaml", name, true
 	}
-	for _, s := range stacks {
-		if s.Name == name {
-			return true
-		}
+	if dir, file, ok := h.adoptedDir(ctx, name); ok {
+		return dir, file, name, true
 	}
-	return false
+	return "", "", "", false
+}
+
+// writeResolveErr answers a failed composeRun: 409 for
+// an adopted-but-unreachable stack, 404 for a ghost.
+func (h *Handler) writeResolveErr(w http.ResponseWriter, r *http.Request, name string) {
+	if h.isAdopted(r.Context(), name) {
+		writeErr(w, http.StatusConflict, state.ErrAdopted(name))
+		return
+	}
+	writeErr(w, http.StatusNotFound, "stack not found")
+}
+
+// nameOf validates the stack name once for every
+// handler that resolves it. All handlers are lifecycle
+// on adopted stacks (ADR 0041) except downV/remove,
+// which stay state-only via stackCompose.
+func nameOf(r *http.Request) (string, bool) {
+	name := r.PathValue("name")
+	if name == "" || name == "." || name == ".." || filepath.Base(name) != name {
+		return "", false
+	}
+	return name, true
 }
 
 // start brings a stack up (POST /stacks/{name}/start,
 // ADR 0024): same health-gated compose up as deploy,
 // and clears the stopped-by marker on success.
 func (h *Handler) start(w http.ResponseWriter, r *http.Request) {
-	name, stackDir, compose, ok := h.stackCompose(r, w)
+	name, ok := nameOf(r)
 	if !ok {
+		writeErr(w, http.StatusBadRequest, "bad stack name")
 		return
 	}
-	_ = compose
+	dir, file, project, ok := h.composeRun(r.Context(), name)
+	if !ok {
+		h.writeResolveErr(w, r, name)
+		return
+	}
 	cfg := h.Cfg
 	if cfg.Compose == "" {
 		cfg.Compose = "docker"
@@ -107,7 +212,7 @@ func (h *Handler) start(w http.ResponseWriter, r *http.Request) {
 	if cfg.Timeout <= 0 {
 		cfg.Timeout = 120 * time.Second
 	}
-	res, err := Deploy(r.Context(), stackDir, cfg)
+	res, err := DeployProject(r.Context(), project, file, dir, cfg)
 	if h.Bus != nil {
 		h.Bus.Publish(events.TopicStacks)
 	}
@@ -138,11 +243,17 @@ func (h *Handler) start(w http.ResponseWriter, r *http.Request) {
 // what outlives a peer restart ("again on the peer
 // itself, in the db").
 func (h *Handler) stop(w http.ResponseWriter, r *http.Request) {
-	name, stackDir, _, ok := h.stackCompose(r, w)
+	name, ok := nameOf(r)
 	if !ok {
+		writeErr(w, http.StatusBadRequest, "bad stack name")
 		return
 	}
-	if err := Stop(r.Context(), stackDir, h.Cfg); err != nil {
+	dir, file, project, ok := h.composeRun(r.Context(), name)
+	if !ok {
+		h.writeResolveErr(w, r, name)
+		return
+	}
+	if err := StopProject(r.Context(), project, file, dir, h.Cfg); err != nil {
 		writeErr(w, http.StatusBadGateway, err.Error())
 		return
 	}
@@ -193,11 +304,17 @@ func (h *Handler) downV(w http.ResponseWriter, r *http.Request) {
 // `docker compose config --format json` only — no
 // containers, no images, no side effects.
 func (h *Handler) render(w http.ResponseWriter, r *http.Request) {
-	name, stackDir, _, ok := h.stackCompose(r, w)
+	name, ok := nameOf(r)
 	if !ok {
+		writeErr(w, http.StatusBadRequest, "bad stack name")
 		return
 	}
-	if err := Render(r.Context(), stackDir, h.Cfg); err != nil {
+	dir, file, project, ok := h.composeRun(r.Context(), name)
+	if !ok {
+		h.writeResolveErr(w, r, name)
+		return
+	}
+	if err := RenderProject(r.Context(), project, file, dir, h.Cfg); err != nil {
 		writeErr(w, http.StatusBadGateway, err.Error())
 		return
 	}
@@ -214,11 +331,17 @@ func (h *Handler) render(w http.ResponseWriter, r *http.Request) {
 // every image for the stack — starts nothing. A missing
 // or private image fails here, before any deploy.
 func (h *Handler) pull(w http.ResponseWriter, r *http.Request) {
-	name, stackDir, _, ok := h.stackCompose(r, w)
+	name, ok := nameOf(r)
 	if !ok {
+		writeErr(w, http.StatusBadRequest, "bad stack name")
 		return
 	}
-	if err := Pull(r.Context(), stackDir, h.Cfg); err != nil {
+	dir, file, project, ok := h.composeRun(r.Context(), name)
+	if !ok {
+		h.writeResolveErr(w, r, name)
+		return
+	}
+	if err := PullProject(r.Context(), project, file, dir, h.Cfg); err != nil {
 		writeErr(w, http.StatusBadGateway, err.Error())
 		return
 	}
@@ -226,6 +349,36 @@ func (h *Handler) pull(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"service": name,
 		"action":  "pull",
+		"ok":      true,
+	})
+}
+
+// restart restarts a stack (POST /stacks/{name}/restart,
+// ADR 0041): `docker compose restart` in the resolved
+// dir (state or adopted checkout). Containers kept.
+func (h *Handler) restart(w http.ResponseWriter, r *http.Request) {
+	name, ok := nameOf(r)
+	if !ok {
+		writeErr(w, http.StatusBadRequest, "bad stack name")
+		return
+	}
+	dir, file, project, ok := h.composeRun(r.Context(), name)
+	if !ok {
+		h.writeResolveErr(w, r, name)
+		return
+	}
+	if err := RestartProject(r.Context(), project, file, dir, h.Cfg); err != nil {
+		writeErr(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	if h.Bus != nil {
+		h.Bus.Publish(events.TopicStacks)
+	}
+	h.Notifier.Notify(r.Context(), notify.EventDeployOK, name, "restarted")
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"service": name,
+		"action":  "restart",
 		"ok":      true,
 	})
 }
@@ -341,21 +494,14 @@ func (h *Handler) stackCompose(r *http.Request, w http.ResponseWriter) (string, 
 }
 
 func (h *Handler) deploy(w http.ResponseWriter, r *http.Request) {
-	name := r.PathValue("name")
-	if name == "" || name == "." || name == ".." || filepath.Base(name) != name {
+	name, ok := nameOf(r)
+	if !ok {
 		writeErr(w, http.StatusBadRequest, "bad stack name")
 		return
 	}
-	stackDir := filepath.Join(h.StateDir, name)
-	compose := filepath.Join(stackDir, "compose.yaml")
-	if _, err := os.Stat(compose); err != nil {
-		// Label-adopted stacks have no state dir: 409, not the
-		// misleading 404 of a stack that does not exist.
-		if h.isAdopted(r.Context(), name) {
-			writeErr(w, http.StatusConflict, state.ErrAdopted(name))
-			return
-		}
-		writeErr(w, http.StatusNotFound, "stack not found")
+	dir, file, project, ok := h.composeRun(r.Context(), name)
+	if !ok {
+		h.writeResolveErr(w, r, name)
 		return
 	}
 	cfg := h.Cfg
@@ -365,7 +511,7 @@ func (h *Handler) deploy(w http.ResponseWriter, r *http.Request) {
 	if cfg.Timeout <= 0 {
 		cfg.Timeout = 120 * time.Second
 	}
-	res, err := Deploy(r.Context(), stackDir, cfg)
+	res, err := DeployProject(r.Context(), project, file, dir, cfg)
 	if h.Bus != nil {
 		h.Bus.Publish(events.TopicStacks)
 	}

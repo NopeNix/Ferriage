@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ArrowLeft, Download, Play, Rocket, Square, Upload, X } from "lucide-react";
+import { ArrowLeft, Download, Play, Rocket, RotateCcw, Square, Upload, X } from "lucide-react";
 import { api } from "../api/client";
 import type { DeployResult, Stack } from "../api/types";
 import { AdoptDialog } from "./AdoptDialog";
@@ -11,7 +11,7 @@ import { Button } from "./ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "./ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "./ui/tabs";
 
-type Action = "deploy" | "export" | "import" | "start" | "stop" | null;
+type Action = "deploy" | "export" | "import" | "start" | "stop" | "restart" | null;
 
 export interface StackDetailProps {
   stack: Stack;
@@ -36,11 +36,12 @@ export function StackDetail({ stack, onBack, onChanged, host, peerUrl, fill }: S
   const [error, setError] = useState<string | null>(null);
   const [file, setFile] = useState<File | null>(null);
   const [adoptOpen, setAdoptOpen] = useState(false);
-  // Label-adopted stacks have no Ferriage state dir: the peer
-  // answers file-backed actions with 409. Compose now reads
-  // the labelled file (ADR 0022, read-only); Deploy/Export
-  // still gate until the stack is adopted into Ferriage
-  // state (ADR 0032) or a snapshot is imported.
+  // Label-adopted stacks have no Ferriage state dir.
+  // Lifecycle (start/stop/restart/deploy) runs in the
+  // operator checkout since ADR 0041 — no adopt-state
+  // needed. Export/edit/remove still gate (they need a
+  // Ferriage-owned definition). Compose reads the
+  // labelled file read-only (ADR 0022).
   const adopted = stack.origin === "adopted";
   const remote = Boolean(peerUrl);
 
@@ -58,8 +59,8 @@ export function StackDetail({ stack, onBack, onChanged, host, peerUrl, fill }: S
         a.download = `${stack.name}.tar.gz`;
         a.click();
         URL.revokeObjectURL(url);
-      } else if (what === "stop") {
-        // Stop answers a ServiceAction, not a DeployResult.
+      } else if (what === "stop" || what === "restart") {
+        // Stop/restart answer a ServiceAction, not a DeployResult.
       } else {
         setResult(out as DeployResult);
       }
@@ -99,24 +100,28 @@ export function StackDetail({ stack, onBack, onChanged, host, peerUrl, fill }: S
           {stack.working_dir && <CardDescription className="truncate">working dir: {stack.working_dir}</CardDescription>}
           {adopted && (
             <CardDescription data-testid="adopted-note">
-              External stack — running under Docker labels, no Ferriage state dir. Import it into Ferriage to manage
-              it here (the original checkout stays untouched); or restore a Ferriage snapshot below. Compose is
-              read-only from its label; logs, stats, and exec still work.
+              External stack — running under Docker labels, no Ferriage state dir. Start, stop, restart, and
+              deploy/update run in its checkout (the original files stay untouched). Import it into Ferriage
+              (adopt-state) to edit its compose, export a snapshot, or remove it; or restore a Ferriage
+              snapshot below. Logs, stats, and exec work either way.
             </CardDescription>
           )}
         </CardHeader>
         <CardContent className={fill ? "flex min-h-0 flex-1 flex-col gap-4 overflow-hidden" : "space-y-4"}>
           <div className="flex flex-wrap items-center gap-2">
-            <Button size="sm" onClick={() => void run("start", () => api.stackAction(stack.name, "start", peerUrl))} disabled={action !== null || adopted} data-testid="stack-start-btn" title="Start the stack (compose up, health-gated)">
+            <Button size="sm" onClick={() => void run("start", () => api.stackAction(stack.name, "start", peerUrl))} disabled={action !== null} data-testid="stack-start-btn" title="Start the stack (compose up, health-gated)">
               <Play className="size-4" /> Start
             </Button>
-            <Button size="sm" variant="outline" onClick={() => void run("stop", () => api.stackAction(stack.name, "stop", peerUrl))} disabled={action !== null || adopted} data-testid="stack-stop-btn" title="Stop the stack (compose stop)">
+            <Button size="sm" variant="outline" onClick={() => void run("stop", () => api.stackAction(stack.name, "stop", peerUrl))} disabled={action !== null} data-testid="stack-stop-btn" title="Stop the stack (compose stop)">
               <Square className="size-4" /> Stop
             </Button>
-            <Button size="sm" onClick={() => void run("deploy", () => api.deploy(stack.name, peerUrl))} disabled={action !== null || adopted} data-testid="deploy-btn" title="Deploy / update the stack (pull + recreate + health gate)">
+            <Button size="sm" variant="outline" onClick={() => void run("restart", () => api.stackAction(stack.name, "restart", peerUrl))} disabled={action !== null} data-testid="stack-restart-btn" title="Restart the stack (compose restart)">
+              <RotateCcw className="size-4" /> Restart
+            </Button>
+            <Button size="sm" onClick={() => void run("deploy", () => api.deploy(stack.name, peerUrl))} disabled={action !== null} data-testid="deploy-btn" title={adopted ? "Update the stack (pull + recreate + health gate, in its checkout)" : "Deploy / update the stack (pull + recreate + health gate)"}>
               <Rocket className="size-4" /> Deploy / update
             </Button>
-            <Button size="sm" variant="outline" onClick={() => void run("export", () => api.exportStack(stack.name, peerUrl))} disabled={action !== null || adopted} data-testid="export-btn">
+            <Button size="sm" variant="outline" onClick={() => void run("export", () => api.exportStack(stack.name, peerUrl))} disabled={action !== null || adopted} data-testid="export-btn" title={adopted ? "Import it into Ferriage first (adopt-state) to export a snapshot" : undefined}>
               <Download className="size-4" /> Export snapshot
             </Button>
             <span className="inline-flex items-center gap-2">

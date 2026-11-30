@@ -18,7 +18,12 @@
 //	GET|PUT /peer/config             mutable sync-peer list, file-backed (internal/peerconfig, ADR 0016); peer display name (ADR 0038)
 //	GET  /hosts/known                read-only TOFU host keys (ADR 0038)
 //	GET  /stacks                     adopted stacks (internal/stacks)
-//	POST /stacks/{name}/deploy       deploy + health gate (internal/deploy)
+//	POST /stacks/{name}/deploy       deploy + health gate (internal/deploy; adopted via checkout, ADR 0041)
+//	POST /stacks/{name}/start        compose up health-gated (ADR 0024/0041)
+//	POST /stacks/{name}/stop         compose stop (ADR 0024/0041)
+//	POST /stacks/{name}/restart      compose restart (ADR 0041)
+//	POST /stacks/{name}/render       compose config check (ADR 0031/0041)
+//	POST /stacks/{name}/pull         compose pull (ADR 0031/0041)
 //	GET|POST /stacks/{name}/services/{svc}/logs  tails; POST carries the window in the body (ADR 0033) (internal/logs)
 //	POST /peer/stats/range    mesh range proxy, filter in body (ADR 0033)
 //	GET  /stacks/{name}/stats        live stats (internal/stats)
@@ -428,6 +433,19 @@ const Document = `{
         "parameters": [{ "$ref": "#/components/parameters/StackName" }],
         "responses": {
           "200": { "description": "Stopped", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ServiceAction" } } } },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "502": { "$ref": "#/components/responses/UpstreamError" }
+        }
+      }
+    },
+    "/stacks/{name}/restart": {
+      "post": {
+        "operationId": "restartStack",
+        "summary": "Restart a stack with compose restart (ADR 0041 — works on adopted stacks via the checkout)",
+        "parameters": [{ "$ref": "#/components/parameters/StackName" }],
+        "responses": {
+          "200": { "description": "Restarted", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ServiceAction" } } } },
           "404": { "$ref": "#/components/responses/NotFound" },
           "409": { "$ref": "#/components/responses/Conflict" },
           "502": { "$ref": "#/components/responses/UpstreamError" }
