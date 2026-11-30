@@ -5,20 +5,27 @@
 > `.openhands/memory/`. Read order: this file → memory index →
 > `AGENTS.md`.
 
-**Updated:** 2026-11-30, session 096 (**adopted
-migrate from adopted state + host-read fallback**:
-origin-aware `preflight-source`, `HostRead` docker-run
-fallback for `/tmp` checkouts, `captureAdoptedLocal`
-known-length fix; layer 1 6/0, live-proved: adopted-demo
-→ p3 with include_volumes=true done.)
+**Updated:** 2026-11-30, session 097 (**Direction 2
+scoped**: blob-fetch `Unable to download` = dial-by-id
+with no addresses; needs pkarr publish + preset switch +
+reachable relay — all blocked live; scoping only, no
+code. Detail: `handover/2026-11-30-097-direction2-relay-dns.md`.)
 
-**Next session:** 1) #6 Defaults (needs operator
-decisions first); 2) #6b Notifications (needs
-operator decision); 3) #4 gap-check, #5.
+**Next session:** **Direction 2 implementation**:
+pkarr publish on bind (env-gated) + `IROH_PRESET`
+switch in `build_endpoint` + fleet flip + re-run
+p8→p15 migrate proof. Alternative ready if relay
+stalls: thread `FERRIAGE_IROH_ADDR` to every sidecar.
+After that: 1) #6 Defaults (needs operator decisions
+first); 2) #6b Notifications (needs operator
+decision); 3) #4 gap-check, #5.
 Carry-overs: `scripts/dev refresh` build-lock hang,
 `FERRIAGE_IROH_ADDR` shell-env-only, restic pw /
 Hub rate limit / stale UI image.
-Detail: `handover/2026-11-30-096-adopted-migrate-hostread.md`.
+**Previous:** session 096 (**adopted migrate from
+adopted state + host-read fallback**: origin-aware
+preflight, `HostRead` for `/tmp` checkouts, known-length
+fix; layer 1 6/0, live-proved.)
 **Previous:** session 095 (**compose validation gate +
 migrate source preflight**: PUT renders before rename,
 preflight-source fails fast; layer 1 6/0.)
