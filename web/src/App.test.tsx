@@ -1,8 +1,14 @@
-import { render, screen, waitFor, fireEvent } from "@testing-library/react";
+import { render, screen, waitFor, fireEvent, within } from "@testing-library/react";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import App from "./App";
 import { Placeholder } from "./nav/Placeholder";
 import { Boxes } from "lucide-react";
+
+// Session 111: leaf ids exist twice in the DOM (expanded
+// row + collapsed icon). Queries target the expanded
+// subtree ("app-nav"); the icon lane is its own nav.
+const expandedLeaf = (id: string) =>
+  within(screen.getByTestId("app-nav")).getByTestId(`nav-leaf-${id}`);
 
 const STACKS = {
   stacks: [
@@ -124,7 +130,7 @@ describe("App", () => {
     await waitFor(() => expect(screen.getByTestId("stacks-rows")).toBeInTheDocument());
     // Mesh section starts folded; unfold it first.
     fireEvent.click(screen.getByTestId("nav-toggle-mesh"));
-    fireEvent.click(screen.getByTestId("nav-leaf-mesh-peers"));
+    fireEvent.click(expandedLeaf("mesh-peers"));
     await waitFor(() => expect(screen.getByTestId("peer-list")).toBeInTheDocument());
     expect(screen.getByTestId("peer-single")).toBeInTheDocument();
     expect(screen.queryByTestId("stacks-rows")).toBeNull();
@@ -136,7 +142,7 @@ describe("App", () => {
     const { unmount } = render(<App />);
     await waitFor(() => expect(screen.getByTestId("stacks-rows")).toBeInTheDocument());
     fireEvent.click(screen.getByTestId("nav-toggle-settings"));
-    fireEvent.click(screen.getByTestId("nav-leaf-settings-audit"));
+    fireEvent.click(expandedLeaf("settings-audit"));
     await waitFor(() => expect(screen.getByTestId("audit-log")).toBeInTheDocument());
     expect(screen.queryByTestId("stacks-rows")).toBeNull();
     unmount();
@@ -147,7 +153,7 @@ describe("App", () => {
     const { unmount } = render(<App />);
     await waitFor(() => expect(screen.getByTestId("stacks-rows")).toBeInTheDocument());
     fireEvent.click(screen.getByTestId("nav-toggle-settings"));
-    fireEvent.click(screen.getByTestId("nav-leaf-settings-defaults"));
+    fireEvent.click(expandedLeaf("settings-defaults"));
     await waitFor(() => expect(screen.getByTestId("defaults-page")).toBeInTheDocument());
     expect(screen.getByTestId("backup-status")).toBeInTheDocument();
     expect(screen.getByTestId("notify-status")).toBeInTheDocument();
@@ -160,7 +166,7 @@ describe("App", () => {
     const { unmount } = render(<App />);
     await waitFor(() => expect(screen.getByTestId("stacks-rows")).toBeInTheDocument());
     fireEvent.click(screen.getByTestId("nav-toggle-settings"));
-    fireEvent.click(screen.getByTestId("nav-leaf-settings-about"));
+    fireEvent.click(expandedLeaf("settings-about"));
     await waitFor(() => expect(screen.getByTestId("about-page")).toBeInTheDocument());
     expect(screen.getByTestId("about-peer-version")).toHaveTextContent("dev");
     expect(screen.getByTestId("about-peer-id")).toHaveTextContent("abcdef1234567890");
@@ -183,7 +189,7 @@ describe("App", () => {
     const { unmount } = render(<App />);
     await waitFor(() => expect(screen.getByTestId("stacks-rows")).toBeInTheDocument());
     fireEvent.click(screen.getByTestId("nav-toggle-settings"));
-    fireEvent.click(screen.getByTestId("nav-leaf-settings-audit"));
+    fireEvent.click(expandedLeaf("settings-audit"));
     await waitFor(() => expect(screen.getByTestId("audit-log")).toBeInTheDocument());
     expect(window.localStorage.getItem("ferriage:nav:leaf")).toBe("settings-audit");
     // Session 110: hash mirror is best-effort in jsdom
@@ -224,7 +230,7 @@ describe("App", () => {
     const { unmount } = render(<App />);
     await waitFor(() => expect(screen.getByTestId("stacks-rows")).toBeInTheDocument());
     fireEvent.click(screen.getByTestId("nav-toggle-mesh"));
-    fireEvent.click(screen.getByTestId("nav-leaf-mesh-map"));
+    fireEvent.click(expandedLeaf("mesh-map"));
     await waitFor(() => expect(screen.getByTestId("mesh-map")).toBeInTheDocument());
     // Session 108: the headline lives in the header above the
     // <hr>, not inside the page body.

@@ -1,8 +1,16 @@
-import { render, screen, fireEvent } from "@testing-library/react";
+import { render, screen, fireEvent, within } from "@testing-library/react";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { AppSidebar } from "./AppSidebar";
 import { ALL_LEAVES, NAV } from "./model";
 import { SECTION_KEY } from "./persistence";
+
+// Session 111: leaf ids exist twice in the DOM (expanded
+// row + collapsed icon). Queries target the expanded
+// subtree ("app-nav"); the icon lane is its own nav.
+const expandedLeaf = (id: string) =>
+  within(screen.getByTestId("app-nav")).getByTestId(`nav-leaf-${id}`);
+const expandedQuery = (id: string) =>
+  within(screen.getByTestId("app-nav")).queryByTestId(`nav-leaf-${id}`);
 
 describe("AppSidebar", () => {
   beforeEach(() => {
@@ -19,10 +27,12 @@ describe("AppSidebar", () => {
       expect(screen.getByTestId(`nav-toggle-${section.id}`)).toBeInTheDocument();
     }
     // Stacks is open by default (it holds the active leaf).
-    expect(screen.getByTestId("nav-leaf-stacks-list")).toBeInTheDocument();
-    // Folded sections keep their leaves out of the DOM until unfolded.
-    expect(screen.queryByTestId("nav-leaf-mesh-peers")).toBeNull();
-    expect(screen.queryByTestId("nav-leaf-settings-audit")).toBeNull();
+    expect(expandedLeaf("stacks-list")).toBeInTheDocument();
+    // Folded sections keep their leaves out of the expanded
+    // subtree until unfolded (the icon lane carries them
+    // separately).
+    expect(expandedQuery("mesh-peers")).toBeNull();
+    expect(expandedQuery("settings-audit")).toBeNull();
     expect(screen.getByTestId("app-shell")).toBeInTheDocument();
     expect(screen.getByTestId("app-nav")).toBeInTheDocument();
     expect(screen.getByTestId("app-content")).toHaveTextContent("child");
@@ -37,12 +47,12 @@ describe("AppSidebar", () => {
     // Stacks is open by default; every other section starts folded.
     // Unfold each folded section, then assert all leaves are present.
     for (const section of NAV) {
-      if (screen.queryByTestId(`nav-leaf-${section.children[0].id}`) === null) {
+      if (expandedQuery(section.children[0].id) === null) {
         fireEvent.click(screen.getByTestId(`nav-toggle-${section.id}`));
       }
     }
     for (const leaf of ALL_LEAVES) {
-      expect(screen.getByTestId(`nav-leaf-${leaf.id}`)).toBeInTheDocument();
+      expect(expandedLeaf(leaf.id)).toBeInTheDocument();
     }
   });
 
@@ -54,7 +64,7 @@ describe("AppSidebar", () => {
       </AppSidebar>,
     );
     fireEvent.click(screen.getByTestId("nav-toggle-settings"));
-    fireEvent.click(screen.getByTestId("nav-leaf-settings-audit"));
+    fireEvent.click(expandedLeaf("settings-audit"));
     expect(onSelect).toHaveBeenCalledWith("settings-audit");
   });
 
@@ -66,8 +76,8 @@ describe("AppSidebar", () => {
     );
     // Session 110: active state rides data-active (the
     // SidebarMenuSubButton primitive), not a font class.
-    expect(screen.getByTestId("nav-leaf-settings-defaults")).toHaveAttribute("data-active", "true");
-    expect(screen.getByTestId("nav-leaf-stacks-list")).toHaveAttribute("data-active", "false");
+    expect(expandedLeaf("settings-defaults")).toHaveAttribute("data-active", "true");
+    expect(expandedLeaf("stacks-list")).toHaveAttribute("data-active", "false");
   });
 
   it("persists section folds across remounts", () => {
@@ -77,7 +87,7 @@ describe("AppSidebar", () => {
       </AppSidebar>,
     );
     fireEvent.click(screen.getByTestId("nav-toggle-mesh"));
-    expect(screen.getByTestId("nav-leaf-mesh-peers")).toBeInTheDocument();
+    expect(expandedLeaf("mesh-peers")).toBeInTheDocument();
     expect(JSON.parse(window.localStorage.getItem(SECTION_KEY) ?? "{}")).toMatchObject({ mesh: true });
     unmount();
 
@@ -87,7 +97,7 @@ describe("AppSidebar", () => {
       </AppSidebar>,
     );
     // The fold survived the "refresh" (remount with same storage).
-    expect(screen.getByTestId("nav-leaf-mesh-peers")).toBeInTheDocument();
+    expect(expandedLeaf("mesh-peers")).toBeInTheDocument();
   });
 
   it("restores the outer sidebar fold from the stored preference", () => {
@@ -124,14 +134,14 @@ describe("AppSidebar", () => {
         <p>child</p>
       </AppSidebar>,
     );
-    expect(screen.queryByTestId("nav-leaf-mesh-peers")).toBeNull();
+    expect(expandedQuery("mesh-peers")).toBeNull();
     rerender(
       <AppSidebar {...props} active="mesh-peers">
         <p>child</p>
       </AppSidebar>,
     );
-    expect(screen.getByTestId("nav-leaf-mesh-peers")).toBeInTheDocument();
-    expect(screen.getByTestId("nav-leaf-mesh-peers")).toHaveAttribute("data-active", "true");
+    expect(expandedLeaf("mesh-peers")).toBeInTheDocument();
+    expect(expandedLeaf("mesh-peers")).toHaveAttribute("data-active", "true");
   });
 
   it("folds and unfolds a section via its toggle", () => {
@@ -141,10 +151,10 @@ describe("AppSidebar", () => {
       </AppSidebar>,
     );
     // Mesh starts closed (active leaf is stacks-list).
-    expect(screen.queryByTestId("nav-leaf-mesh-peers")).toBeNull();
+    expect(expandedQuery("mesh-peers")).toBeNull();
     fireEvent.click(screen.getByTestId("nav-toggle-mesh"));
-    expect(screen.getByTestId("nav-leaf-mesh-peers")).toBeInTheDocument();
+    expect(expandedLeaf("mesh-peers")).toBeInTheDocument();
     fireEvent.click(screen.getByTestId("nav-toggle-mesh"));
-    expect(screen.queryByTestId("nav-leaf-mesh-peers")).toBeNull();
+    expect(expandedQuery("mesh-peers")).toBeNull();
   });
 });

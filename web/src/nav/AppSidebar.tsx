@@ -21,11 +21,13 @@ import { getStoredSections, persistSections } from "../nav/persistence";
 import { getStoredSidebarOpen, persistSidebarOpen } from "../lib/sidebarState";
 
 /**
- * App sidebar — collapsible tree (explorer / File Tree pattern).
- * The chosen shell (operator decision, session 024). Each section
- * is a Radix Collapsible: chevron rotates on expand, subitems
- * indented with a threading border-l. Uses the full shadcn
- * Sidebar chrome + Collapsible.
+ * App sidebar — collapsible icon rail (session 024 shell,
+ * 110 icon mode, 111 collapsed):
+ *  - Expanded: section header + page rows (submenu leaves),
+ *    sections divided by an <hr>.
+ *  - Collapsed: only the real pages' icons (the sections
+ *    are just headlines, never pages). The Ferriage logo
+ *    alone rides in the head — no peer/build info.
  */
 export function AppSidebar({
   active,
@@ -89,25 +91,22 @@ export function AppSidebar({
               peer badge + user, in the menu area, with the
               <hr> under it — not in the main area. */}
           <SidebarHeader>
-            {/* Session 110: in icon mode the primitives hide
-                only overwrites via overflow, not ad-hoc divs —
-                the brand text must be hidden, not clipped,
-                or it overlaps the main header. */}
+            {/* Session 111: collapsed head = logo only.
+                Peer/build info is expanded-only. */}
             <div className="flex items-center gap-2 px-2 py-1.5 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0" data-testid="sidebar-peer-head">
               <Ship className="size-5 shrink-0" />
               <span className="text-base font-semibold tracking-tight group-data-[collapsible=icon]:hidden">Ferriage</span>
             </div>
-            {peerBadge}
+            <div className="group-data-[collapsible=icon]:hidden">{peerBadge}</div>
             <SidebarSeparator />
           </SidebarHeader>
           <SidebarContent>
-            {/* Session 110: the menu is built from the shadcn
-                SidebarMenu primitives so the `icon` collapse
-                mode works as designed — expanded: section
-                label + leaf rows; collapsed: icon-only
-                buttons with tooltips. Sections are divided
-                by an <hr> in both modes (the primitives hide
-                sub-rows/labels when collapsed). */}
+            {/* Session 111: collapsed shows ONLY the real
+                pages — the submenu (leaf) icons, one button
+                each, with tooltips. The section rows are
+                headlines (Stacks/Mesh/Settings) and must
+                never appear in the icon lane; <hr>
+                separators still divide the page groups. */}
             <nav data-testid="app-nav" aria-label="Sections">
               <SidebarMenu>
                 {NAV.map((s, si) => {
@@ -116,7 +115,10 @@ export function AppSidebar({
                   return (
                     <Fragment key={s.id}>
                       {si > 0 && <SidebarSeparator className="my-1" />}
-                      <SidebarMenuItem>
+                      {/* Section headline — expanded only:
+                          in icon mode it would show an icon
+                          for a non-page. */}
+                      <SidebarMenuItem className="group-data-[collapsible=icon]:hidden">
                         <Collapsible
                           open={isOpen}
                           onOpenChange={(v) => toggleSection(s.id, v)}
@@ -138,10 +140,11 @@ export function AppSidebar({
                               {s.children.map((c) => {
                                 const Icon = c.icon;
                                 const isActive = c.id === active;
-                                return (
+                                const leaf = (
                                   <SidebarMenuSubItem key={c.id}>
                                     <SidebarMenuSubButton
                                       data-testid={`nav-leaf-${c.id}`}
+                                      data-layout="expanded"
                                       isActive={isActive}
                                       onClick={() => onSelect(c.id)}
                                     >
@@ -150,6 +153,7 @@ export function AppSidebar({
                                     </SidebarMenuSubButton>
                                   </SidebarMenuSubItem>
                                 );
+                                return leaf;
                               })}
                             </SidebarMenuSub>
                           </CollapsibleContent>
@@ -158,6 +162,38 @@ export function AppSidebar({
                     </Fragment>
                   );
                 })}
+              </SidebarMenu>
+            </nav>
+            {/* Collapsed pages: one icon button per real
+                page, in section order across the <hr>s.
+                The expanded subtree above hides these via
+                the same primitives' icon-mode rules inverted:
+                below we use the button primitive with its
+                built-in icon-mode sizing. */}
+            <nav data-testid="app-nav-pages" aria-label="Pages" className="hidden group-data-[collapsible=icon]:block">
+              <SidebarMenu>
+                {NAV.map((s, si) => (
+                  <Fragment key={s.id}>
+                    {si > 0 && <SidebarSeparator className="my-1" />}
+                    {s.children.map((c) => {
+                      const Icon = c.icon;
+                      const isActive = c.id === active;
+                      return (
+                        <SidebarMenuItem key={c.id}>
+                          <SidebarMenuButton
+                            data-testid={`nav-leaf-${c.id}`}
+                            data-layout="icon"
+                            isActive={isActive}
+                            tooltip={c.label}
+                            onClick={() => onSelect(c.id)}
+                          >
+                            <Icon />
+                          </SidebarMenuButton>
+                        </SidebarMenuItem>
+                      );
+                    })}
+                  </Fragment>
+                ))}
               </SidebarMenu>
             </nav>
           </SidebarContent>
