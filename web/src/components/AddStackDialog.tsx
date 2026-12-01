@@ -27,6 +27,32 @@ export function addStackHosts(mesh: PeerMeshStacks): AddStackHost[] {
   return hosts;
 }
 
+// Default hosts (session 105 #8): the operator's standing
+// "deploy here unless I say otherwise" set — presentation
+// only, localStorage, like the table prefs. Any number of
+// hosts can be defaults; none is the initial state.
+const DEFAULT_HOSTS_KEY = "ferriage:add-stack:default-hosts";
+
+export function readDefaultHosts(): Set<string> {
+  try {
+    const raw = window.localStorage.getItem(DEFAULT_HOSTS_KEY);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return new Set();
+    return new Set(parsed.filter((v): v is string => typeof v === "string"));
+  } catch {
+    return new Set();
+  }
+}
+
+export function writeDefaultHosts(hosts: ReadonlySet<string>) {
+  try {
+    window.localStorage.setItem(DEFAULT_HOSTS_KEY, JSON.stringify([...hosts]));
+  } catch {
+    // private mode — in-session defaults still work
+  }
+}
+
 // Mirrors the peer-side validName (internal/compose): a-zA-Z0-9-_.
 const VALID_NAME = /^[a-zA-Z0-9-_.]+$/;
 
@@ -70,10 +96,13 @@ export function AddStackDialog({
   const hosts = useMemo(() => addStackHosts(mesh), [mesh]);
   const [name, setName] = useState("");
   const [content, setContent] = useState(STARTER);
-  // Default: deploy everywhere reachable (watchtower-style helpers).
-  const [selected, setSelected] = useState<ReadonlySet<string>>(
-    () => new Set(hosts.filter((h) => h.reachable).map((h) => h.value)),
-  );
+  // No host is preselected (session 105 #8, operator):
+  // the dialog starts empty; the operator ticks hosts or
+  // sets standing defaults via the per-host star.
+  const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
+  // Standing defaults (persisted): hosts ticked here are
+  // ticked in the dialog on open. Many hosts allowed.
+  const [defaults, setDefaults] = useState<ReadonlySet<string>>(() => readDefaultHosts());
   const [dontStart, setDontStart] = useState(false);
   const [busy, setBusy] = useState(false);
   const [results, setResults] = useState<HostResult[]>([]);
@@ -88,6 +117,25 @@ export function AddStackDialog({
       const next = new Set(cur);
       if (on) next.add(value);
       else next.delete(value);
+      return next;
+    });
+  };
+
+  // Standing-default toggle (session 105 #8): persists
+  // and ticks the host in this dialog too, so the effect
+  // is visible immediately.
+  const toggleDefault = (value: string) => {
+    setDefaults((cur) => {
+      const next = new Set(cur);
+      if (next.has(value)) next.delete(value);
+      else next.add(value);
+      writeDefaultHosts(next);
+      return next;
+    });
+    setSelected((cur) => {
+      const next = new Set(cur);
+      if (defaults.has(value)) next.delete(value);
+      else next.add(value);
       return next;
     });
   };
@@ -253,25 +301,49 @@ export function AddStackDialog({
               <span className="text-sm text-muted-foreground">All reachable hosts</span>
             </div>
             <div className="flex max-h-44 flex-col gap-1 overflow-y-auto rounded-md border p-2" data-testid="add-stack-hosts">
-              {hosts.map((h) => (
-                <label key={h.value || "self"} className={`flex items-center gap-2.5 text-sm ${h.reachable ? "" : "opacity-50"}`}>
-                  <Checkbox
-                    checked={selected.has(h.value)}
-                    onCheckedChange={(v) => toggleHost(h.value, v === true)}
-                    disabled={!h.reachable || busy}
-                    data-testid={`add-stack-host-${h.value || "self"}`}
-                    aria-label={`Deploy on ${h.label}`}
-                  />
-                  <span className="font-medium">{h.label}</span>
-                  {h.value === "" && <Badge variant="secondary">self</Badge>}
-                  {!h.reachable && <Badge variant="outline">offline</Badge>}
-                  {nameValid && preExisting.has(h.value) && (
-                    <Badge variant="secondary" data-testid={`add-stack-exists-${h.value || "self"}`} title="A stack with this name already exists on this host — you'll be asked what to do after submit">
-                      exists
-                    </Badge>
-                  )}
-                </label>
-              ))}
+              {hosts.map((h) => {
+                const isDefault = defaults.has(h.value);
+                return (
+                  <div key={h.value || "self"} className={`group flex items-center gap-2.5 text-sm ${h.reachable ? "" : "opacity-50"}`}>
+                    <label className="flex cursor-pointer items-center gap-2.5">
+                      <Checkbox
+                        checked={selected.has(h.value)}
+                        onCheckedChange={(v) => toggleHost(h.value, v === true)}
+                        disabled={!h.reachable || busy}
+                        data-testid={`add-stack-host-${h.value || "self"}`}
+                        aria-label={`Deploy on ${h.label}`}
+                      />
+                      <span className="font-medium">{h.label}</span>
+                    </label>
+                    {h.value === "" && <Badge variant="secondary">self</Badge>}
+                    {!h.reachable && <Badge variant="outline">offline</Badge>}
+                    {isDefault && (
+                      <Badge data-testid={`add-stack-default-badge-${h.value || "self"}`} title="This host is a standing default for new stacks">
+                        default
+                      </Badge>
+                    )}
+                    {nameValid && preExisting.has(h.value) && (
+                      <Badge variant="secondary" data-testid={`add-stack-exists-${h.value || "self"}`} title="A stack with this name already exists on this host — you'll be asked what to do after submit">
+                        exists
+                      </Badge>
+                    )}
+                    {/* Standing-default toggle (session 105 #8):
+                        hidden until hover; a default host shows
+                        "Unset default" on hover, any other host
+                        shows "Set as default". Many hosts allowed. */}
+                    <button
+                      type="button"
+                      onClick={() => toggleDefault(h.value)}
+                      disabled={busy || !h.reachable}
+                      data-testid={`add-stack-default-${h.value || "self"}`}
+                      aria-pressed={isDefault}
+                      className="ml-auto rounded px-1.5 py-0.5 text-xs text-muted-foreground opacity-0 transition-opacity hover:bg-accent hover:text-foreground focus:opacity-100 group-hover:opacity-100"
+                    >
+                      {isDefault ? "Unset default" : "Set as default"}
+                    </button>
+                  </div>
+                );
+              })}
             </div>
           </fieldset>
 

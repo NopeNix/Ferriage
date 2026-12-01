@@ -10,21 +10,18 @@ type Props = {
   leaf: NavLeaf;
 };
 
-/** Main-area headline (session 104 #4): the active module's
- *  name + icon, user, live indicator, theme. The peer
- *  identity block itself now lives in the sidebar's
- *  SidebarHeader; this is only the main-area top bar. No
- *  Refresh button (WP 5.1): the SSE live layer refetches;
- *  recovery from errors stays a per-card retry. */
+/** Main-area top bar (session 104 #4, trimmed 105 #4):
+ *  user, live indicator, theme — plus the <hr> under it.
+ *  The module name lives in the sidebar nav (the active
+ *  leaf is highlighted there); a second headline in the
+ *  main area read as a double header (operator 105).
+ *  No Refresh button (WP 5.1): the SSE live layer
+ *  refetches; recovery from errors stays a per-card retry. */
 export function ShellHeader({ sub, lastAt, leaf }: Props) {
-  const Icon = leaf.icon;
+  void leaf;
   return (
     <header className="border-b border-border">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3">
-        <h1 data-testid="page-headline" className="flex items-center gap-2 text-lg font-semibold tracking-tight">
-          <Icon className="size-5" />
-          {leaf.label}
-        </h1>
         {sub && (
           <span className="text-sm text-muted-foreground" data-testid="user-badge">
             {sub}

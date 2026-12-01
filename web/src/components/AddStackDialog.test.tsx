@@ -52,6 +52,7 @@ describe("validStackName", () => {
 
 describe("AddStackDialog", () => {
   beforeEach(() => {
+    window.localStorage.clear();
     saveComposeMock.mockReset();
     saveComposeMock.mockResolvedValue({ name: "watchtower", file: "compose.yaml", content: "" });
     deployMock.mockReset();
@@ -60,11 +61,15 @@ describe("AddStackDialog", () => {
     removeStackMock.mockResolvedValue({ service: "watchtower", action: "remove", ok: true });
   });
 
+  // Session 105 #8: nothing is preselected — tests tick the
+  // hosts they want explicitly.
+  const tickSelf = () => fireEvent.click(screen.getByTestId("add-stack-host-self"));
+  const tickPeerB = () => fireEvent.click(screen.getByTestId("add-stack-host-http://peer-b:8080"));
+
   it("creates on the selected hosts then deploys", async () => {
     render(<AddStackDialog open mesh={MESH} onClose={() => {}} />);
     fireEvent.change(screen.getByTestId("add-stack-name"), { target: { value: "watchtower" } });
-    // Default selection: self + reachable peer-b. Uncheck peer-b.
-    fireEvent.click(screen.getByTestId("add-stack-host-http://peer-b:8080"));
+    tickSelf();
     fireEvent.click(screen.getByTestId("add-stack-submit"));
     await waitFor(() => expect(screen.getByTestId("add-stack-result-self")).toBeInTheDocument());
     expect(saveComposeMock).toHaveBeenCalledTimes(1);
@@ -76,8 +81,7 @@ describe("AddStackDialog", () => {
   it("deploys on a remote host through its peer URL", async () => {
     render(<AddStackDialog open mesh={MESH} onClose={() => {}} />);
     fireEvent.change(screen.getByTestId("add-stack-name"), { target: { value: "watchtower" } });
-    // Default selection: self + peer-b. Uncheck self.
-    fireEvent.click(screen.getByTestId("add-stack-host-self"));
+    tickPeerB();
     fireEvent.click(screen.getByTestId("add-stack-submit"));
     await waitFor(() => expect(screen.getByTestId("add-stack-result-http://peer-b:8080")).toBeInTheDocument());
     expect(saveComposeMock).toHaveBeenCalledWith("watchtower", expect.any(String), "http://peer-b:8080", false);
@@ -87,6 +91,8 @@ describe("AddStackDialog", () => {
   it("don't-start creates but skips deploy", async () => {
     render(<AddStackDialog open mesh={MESH} onClose={() => {}} />);
     fireEvent.change(screen.getByTestId("add-stack-name"), { target: { value: "watchtower" } });
+    tickSelf();
+    tickPeerB();
     fireEvent.click(screen.getByTestId("add-stack-dont-start"));
     fireEvent.click(screen.getByTestId("add-stack-submit"));
     await waitFor(() => expect(screen.getByTestId("add-stack-result-self")).toBeInTheDocument());
@@ -99,6 +105,8 @@ describe("AddStackDialog", () => {
     saveComposeMock.mockRejectedValueOnce(new Error("400 invalid compose: bad"));
     render(<AddStackDialog open mesh={MESH} onClose={() => {}} />);
     fireEvent.change(screen.getByTestId("add-stack-name"), { target: { value: "watchtower" } });
+    tickSelf();
+    tickPeerB();
     fireEvent.click(screen.getByTestId("add-stack-submit"));
     await waitFor(() => expect(screen.getByTestId("add-stack-result-self")).toBeInTheDocument());
     expect(screen.getByTestId("add-stack-result-self")).toHaveTextContent("failed");
@@ -112,6 +120,13 @@ describe("AddStackDialog", () => {
     fireEvent.change(screen.getByTestId("add-stack-name"), { target: { value: "a/b" } });
     expect(screen.getByTestId("add-stack-submit")).toBeDisabled();
     fireEvent.change(screen.getByTestId("add-stack-name"), { target: { value: "watchtower" } });
+    // Still no hosts ticked — submit stays disabled.
+    expect(screen.getByTestId("add-stack-submit")).toBeDisabled();
+    tickSelf();
+    expect(screen.getByTestId("add-stack-submit")).not.toBeDisabled();
+    // host-all toggles to "all reachable" (still enabled),
+    // clicking again clears to none (disabled).
+    fireEvent.click(screen.getByTestId("add-stack-host-all"));
     expect(screen.getByTestId("add-stack-submit")).not.toBeDisabled();
     fireEvent.click(screen.getByTestId("add-stack-host-all"));
     expect(screen.getByTestId("add-stack-submit")).toBeDisabled();
@@ -122,6 +137,29 @@ describe("AddStackDialog", () => {
     expect(screen.getByTestId("add-stack-host-http://peer-c:8080")).toBeDisabled();
   });
 
+  // Session 105 #8: standing defaults. "Set as default" on
+  // hover persists the host; a default host is badged and
+  // shows "Unset default" on hover; both keep working for
+  // any number of hosts.
+  it("sets and unsets standing default hosts", async () => {
+    render(<AddStackDialog open mesh={MESH} onClose={() => {}} />);
+    const btn = screen.getByTestId("add-stack-default-self");
+    expect(btn).toHaveTextContent("Set as default");
+    fireEvent.click(btn);
+    expect(screen.getByTestId("add-stack-default-badge-self")).toBeInTheDocument();
+    expect(screen.getByTestId("add-stack-default-self")).toHaveTextContent("Unset default");
+    // Setting a default also ticks the host for this dialog.
+    expect(screen.getByTestId("add-stack-host-self")).toBeChecked();
+    // Many defaults allowed.
+    fireEvent.click(screen.getByTestId("add-stack-default-http://peer-b:8080"));
+    expect(screen.getByTestId("add-stack-default-badge-http://peer-b:8080")).toBeInTheDocument();
+    // Unset removes it.
+    fireEvent.click(screen.getByTestId("add-stack-default-self"));
+    expect(screen.queryByTestId("add-stack-default-badge-self")).toBeNull();
+    expect(window.localStorage.getItem("ferriage:add-stack:default-hosts")).toContain("http://peer-b:8080");
+    expect(window.localStorage.getItem("ferriage:add-stack:default-hosts")).not.toContain('""');
+  });
+
   // A 409 from one host must not stop the rollout to the
   // others; the conflict row offers skip / overwrite /
   // purge+recreate for that host only.
@@ -129,7 +167,8 @@ describe("AddStackDialog", () => {
     saveComposeMock.mockRejectedValueOnce(new Error('409 stack "watchtower" already exists (set overwrite to replace its compose file)'));
     render(<AddStackDialog open mesh={MESH} onClose={() => {}} />);
     fireEvent.change(screen.getByTestId("add-stack-name"), { target: { value: "watchtower" } });
-    // Default selection: self + peer-b.
+    tickSelf();
+    tickPeerB();
     fireEvent.click(screen.getByTestId("add-stack-submit"));
     await waitFor(() => expect(screen.getByTestId("add-stack-result-self")).toBeInTheDocument());
     // Self conflicted, peer-b still created.
@@ -149,11 +188,13 @@ describe("AddStackDialog", () => {
       .mockResolvedValueOnce({ name: "watchtower", file: "compose.yaml", content: "" });
     render(<AddStackDialog open mesh={MESH} onClose={() => {}} />);
     fireEvent.change(screen.getByTestId("add-stack-name"), { target: { value: "watchtower" } });
+    tickSelf();
     fireEvent.click(screen.getByTestId("add-stack-submit"));
     await waitFor(() => expect(screen.getByTestId("add-stack-overwrite-self")).toBeInTheDocument());
     fireEvent.click(screen.getByTestId("add-stack-overwrite-self"));
     await waitFor(() => expect(screen.getByTestId("add-stack-result-self")).toHaveTextContent("created + deployed"));
-    expect(saveComposeMock).toHaveBeenNthCalledWith(3, "watchtower", expect.any(String), undefined, true);
+    // Only self was ticked: 1 initial (409) + 1 overwrite.
+    expect(saveComposeMock).toHaveBeenNthCalledWith(2, "watchtower", expect.any(String), undefined, true);
   });
 
   it("purge removes the existing stack then recreates it", async () => {
@@ -163,6 +204,7 @@ describe("AddStackDialog", () => {
       .mockResolvedValueOnce({ name: "watchtower", file: "compose.yaml", content: "" });
     render(<AddStackDialog open mesh={MESH} onClose={() => {}} />);
     fireEvent.change(screen.getByTestId("add-stack-name"), { target: { value: "watchtower" } });
+    tickSelf();
     fireEvent.click(screen.getByTestId("add-stack-submit"));
     await waitFor(() => expect(screen.getByTestId("add-stack-purge-self")).toBeInTheDocument());
     fireEvent.click(screen.getByTestId("add-stack-purge-self"));

@@ -6,11 +6,12 @@ import { findLeaf } from "./model";
 const LEAF = findLeaf("stacks-list")!;
 
 describe("ShellHeader (WP 5.1 live + theme)", () => {
-  it("shows the module headline, user badge, live indicator and theme switcher — no refresh", () => {
+  it("shows user badge, live indicator and theme switcher — no refresh, no second headline", () => {
     render(<ShellHeader sub="dev@example.com" lastAt={null} leaf={LEAF} />);
-    // Session 104 #4: the headline is the module name,
-    // not the Ferriage brand.
-    expect(screen.getByTestId("page-headline")).toHaveTextContent("Stacks");
+    // Session 105 #4: the module name double-header was
+    // removed — the sidebar nav carries it; here only the
+    // <hr>-ed live bar remains.
+    expect(screen.queryByTestId("page-headline")).toBeNull();
     expect(screen.getByTestId("user-badge")).toHaveTextContent("dev@example.com");
     expect(screen.getByTestId("live-indicator")).toHaveTextContent("Live");
     expect(screen.getByTestId("theme-switcher")).toBeInTheDocument();
