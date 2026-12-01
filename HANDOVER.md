@@ -5,10 +5,17 @@
 > `.openhands/memory/`. Read order: this file → memory index →
 > `AGENTS.md`.
 
-**Updated:** 2026-12-01, session 111 (**Collapsed =
-real pages only**: 7 leaf icons in the lane, section
-headlines hidden; folded head = logo only, no peer/build
-info; layer 1 6/0, web 203, live :8435.
+**Updated:** 2026-12-01, session 112 (**Scrollbar gone,
+icons centred, one head hr**: `scrollbar-none!` on the
+content primitive; collapsed items `flex justify-center`;
+expanded nav fully hidden in icon mode; sidebar hr
+pixel-aligned to the main border (y=60); layer 1 6/0,
+web 203, live :8435.
+Detail: `handover/2026-12-01-112-scrollbar-center.md`.)
+
+**Previous:** session 111 (**Collapsed = real pages
+only**: 7 leaf icons in the lane, section headlines
+hidden; folded head = logo only; layer 1 6/0, web 203.
 Detail: `handover/2026-12-01-111-collapsed-pages.md`.)
 
 **Previous:** session 110 (**Sidebar icon mode**:

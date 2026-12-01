@@ -118,3 +118,4 @@
 | 2026-12-01 | [109-trigger-rail](log/2026-12-01-109-trigger-rail.md) | ui | stock SidebarTrigger hardcodes children (Collapse dead code since 107); rail must be child of <Sidebar>, sibling-mounted = invisible at x<0; collapsed edge tab; layer 1 6/0 |
 | 2026-12-01 | [110-icon-mode](log/2026-12-01-110-icon-mode.md) | ui | collapsible=offcanvas→icon (real-page icons only when folded, SidebarMenu primitives, sections split by <hr>); brand hidden in icon mode; layer 1 6/0, web 203 |
 | 2026-12-01 | [111-collapsed-pages](log/2026-12-01-111-collapsed-pages.md) | ui | collapsed lane = 7 real-page icons (sections are headlines, hidden); head = logo only; layer 1 6/0 |
+| 2026-12-01 | [112-scrollbar-center](log/2026-12-01-112-scrollbar-center.md) | ui | scrollbar-none! on content primitive; collapsed icons centred (pixel-scanned); expanded nav fully hidden in icon mode → 1 head hr; hr aligns to main border y=60; layer 1 6/0 |
