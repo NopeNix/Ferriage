@@ -406,13 +406,31 @@ func (c *Client) BlobFetch(ctx context.Context, hash, fromID string) (int64, err
 // ctx bounds the whole operation; the sidecar applies
 // its own dial cap underneath.
 func (c *Client) RoundTrip(ctx context.Context, peerID string, req []byte) ([]byte, error) {
+	return c.roundTrip(ctx, peerID, req, c.timeout())
+}
+
+// RoundTripBudget is RoundTrip with an explicit budget.
+// The stack proxy uses it for mutating calls (start/
+// deploy): the far peer's health gate runs up to 120s,
+// so the default 30s probe budget would 502 *after*
+// the far peer already started the stack — the caller
+// saw a failure for a change that went through
+// (session 102). Probes and sync keep the 30s default.
+func (c *Client) RoundTripBudget(ctx context.Context, peerID string, req []byte, budget time.Duration) ([]byte, error) {
+	if budget <= 0 {
+		budget = c.timeout()
+	}
+	return c.roundTrip(ctx, peerID, req, budget)
+}
+
+func (c *Client) roundTrip(ctx context.Context, peerID string, req []byte, budget time.Duration) ([]byte, error) {
 	if !IsPeerID(peerID) {
 		return nil, fmt.Errorf("carrier: %q is not a peer id", peerID)
 	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	ctx, cancel := context.WithTimeout(ctx, c.timeout())
+	ctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 	resp, err := c.call(ctx, request{
 		Op:     "dial",

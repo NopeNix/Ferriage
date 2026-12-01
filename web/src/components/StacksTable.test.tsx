@@ -488,13 +488,17 @@ describe("StacksTable", () => {
         name: "x",
         services: [],
         running_count,
-        container_count: 1,
+        container_count: 2,
         stopped_by,
       });
       expect(isStopped(stack(0, "t"))).toBe(true);
       expect(isStopped(stack(0))).toBe(true);
+      // A stale stopped_by marker on a running (even
+      // partial) stack is NOT stopped (session 102).
+      expect(isStopped(stack(1, "t"))).toBe(false);
       expect(isStopped(stack(1))).toBe(false);
       expect(isRunning(stack(2))).toBe(true);
+      expect(isRunning(stack(1))).toBe(true);
       expect(isRunning(stack(0))).toBe(false);
       const idx = migratingIndex(MIGRATING_WEB.migrations);
       const row = (name: string, origin: string, peerUrl?: string) => ({

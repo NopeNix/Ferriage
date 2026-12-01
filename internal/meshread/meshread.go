@@ -109,6 +109,11 @@ type manifest struct {
 type CarrierFetcher struct {
 	Carrier interface {
 		RoundTrip(ctx context.Context, peerID string, req []byte) ([]byte, error)
+		// RoundTripBudget is RoundTrip with an explicit
+		// budget (mutating stack-proxy calls: the far
+		// peer's 120s health gate outruns the 30s probe
+		// budget — session 102).
+		RoundTripBudget(ctx context.Context, peerID string, req []byte, budget time.Duration) ([]byte, error)
 		RoundTripStream(ctx context.Context, req *carrier.StreamRequest) (*carrier.StreamResponse, error)
 		// DocEntries returns the sidecar's doc head
 		// (WP-3): the manifest for peer-id entries.
@@ -768,6 +773,11 @@ func (a *Aggregator) peerCall(ctx context.Context, peer, method, path string, bo
 // range/stack proxy payloads are mesh-table sized;
 // multi-GB snapshot streams ride migrate's
 // RoundTripStream (WP-2 gap 3), not this path.
+//
+// timeout is the caller's budget (the stack proxy
+// grants mutating calls 180s — the far peer's 120s
+// health gate must fit, session 102); probes pass the
+// 3s probe budget and keep it.
 func (a *Aggregator) carrierCall(ctx context.Context, peer, method, path string, body io.Reader, headers http.Header, timeout time.Duration) (*http.Response, error) {
 	var bodyBytes []byte
 	if body != nil {
@@ -798,7 +808,7 @@ func (a *Aggregator) carrierCall(ctx context.Context, peer, method, path string,
 	if !ok {
 		return nil, fmt.Errorf("peer %s: carrier not wired", peer)
 	}
-	rawResp, err := cf.Carrier.RoundTrip(ctx, peer, raw)
+	rawResp, err := cf.Carrier.RoundTripBudget(ctx, peer, raw, timeout)
 	if err != nil {
 		return nil, err
 	}
@@ -1532,13 +1542,18 @@ func (h *StackProxyHandler) serve(w http.ResponseWriter, r *http.Request) {
 	// a daemon stop can wait out the container's stop
 	// grace (10s default) before answering, which blows
 	// the 3s aggregate probe budget (session 058).
+	// Start/deploy additionally wait out the far peer's
+	// 120s health gate, so the budget must cover it
+	// (session 102: the old budget — and the carrier's
+	// 30s default — 502'd *after* the far peer had
+	// already started the stack).
 	timeout := h.Aggregator.Timeout
 	if timeout <= 0 {
 		timeout = Timeout
 	}
 	if r.Method != http.MethodGet {
-		if timeout < 65*time.Second {
-			timeout = 65 * time.Second
+		if timeout < 180*time.Second {
+			timeout = 180 * time.Second
 		}
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), timeout)

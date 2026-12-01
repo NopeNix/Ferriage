@@ -191,7 +191,14 @@ describe("StackDetail", () => {
       return { ok: true, status: 200, statusText: "OK", json: async () => ({}) };
     });
     const onChanged = vi.fn();
-    const stopped: Stack = { ...STACK, stopped_by: "2026-11-23T17:00:00Z" };
+    // A stale stopped_by marker on a running stack must
+    // not badge (session 102) — only show it when 0 running.
+    const runningStale: Stack = { ...STACK, running_count: 1, stopped_by: "2026-11-23T17:00:00Z" };
+    const { unmount: unmountStale } = render(<StackDetail stack={runningStale} onBack={() => {}} onChanged={() => {}} />);
+    await waitFor(() => expect(screen.getByTestId("detail-name")).toHaveTextContent("demo"));
+    expect(screen.queryByTestId("stopped-by")).toBeNull();
+    unmountStale();
+    const stopped: Stack = { ...STACK, running_count: 0, stopped_by: "2026-11-23T17:00:00Z" };
     const { unmount } = render(<StackDetail stack={stopped} onBack={() => {}} onChanged={onChanged} />);
     await waitFor(() => expect(screen.getByTestId("detail-name")).toHaveTextContent("demo"));
     expect(screen.getByTestId("stopped-by")).toHaveTextContent("2026-11-23T17:00:00Z");

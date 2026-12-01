@@ -171,9 +171,24 @@ func (h *Handler) composeRun(ctx context.Context, name string) (dir, file, proje
 
 // writeResolveErr answers a failed composeRun: 409 for
 // an adopted-but-unreachable stack, 404 for a ghost.
+// When the adopted stack's labels name a checkout dir
+// that does not exist here (session 102: a seeded stack
+// whose state dir was later deleted — bigdata), the
+// 409 names the missing dir so the operator knows the
+// labels are stale, not the action.
 func (h *Handler) writeResolveErr(w http.ResponseWriter, r *http.Request, name string) {
-	if h.isAdopted(r.Context(), name) {
-		writeErr(w, http.StatusConflict, state.ErrAdopted(name))
+	if s, ok := h.adoptedStack(r.Context(), name); ok {
+		msg := state.ErrAdopted(name)
+		dir := s.WorkingDir
+		if dir == "" && s.ComposeFile != "" {
+			dir = filepath.Dir(s.ComposeFile)
+		}
+		if dir != "" {
+			if _, err := os.Stat(dir); os.IsNotExist(err) {
+				msg = "stack \"" + name + "\" is adopted only and its checkout " + dir + " does not exist on this host (stale labels?) — restore the checkout or adopt it into Ferriage first (POST /stacks/{name}/adopt-state) or import a snapshot (POST /stacks/{name}/import)"
+			}
+		}
+		writeErr(w, http.StatusConflict, msg)
 		return
 	}
 	writeErr(w, http.StatusNotFound, "stack not found")

@@ -48,6 +48,10 @@ func (f *fakeCarrier) DocEntries(_ context.Context) ([]carrier.DocEntry, error) 
 	return append([]carrier.DocEntry(nil), f.docHead...), nil
 }
 
+func (f *fakeCarrier) RoundTripBudget(_ context.Context, peerID string, req []byte, _ time.Duration) ([]byte, error) {
+	return f.RoundTrip(context.Background(), peerID, req)
+}
+
 func (f *fakeCarrier) RoundTrip(_ context.Context, peerID string, req []byte) ([]byte, error) {
 	f.mu.Lock()
 	f.calls = append(f.calls, "roundtrip:"+peerID)

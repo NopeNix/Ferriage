@@ -121,7 +121,21 @@ func DeployProject(ctx context.Context, project, file, stackDir string, cfg Conf
 	defer cancel()
 
 	var stderr bytes.Buffer
-	cmd := composeCmdProject(cfg.Compose, project, file, stackDir, "up", "-d")
+	// --remove-orphans: a project can carry containers
+	// compose does not know (seeded by hand, an older
+	// compose file, a previous failed up). They would
+	// stop the health gate forever (an exited orphan
+	// reads as a sick service) and survive `compose
+	// stop` while the list still counts them — the
+	// stop-says-ok-but-running lie (session 102). Up
+	// prunes them so the project converges to exactly
+	// the compose model. Stop/restart get the same
+	// treatment in StopProject/RestartProject: orphan
+	// containers are stopped daemon-direct there, since
+	// --remove-orphans on stop removes instead of
+	// stopping (down -v semantics the operator did not
+	// ask for).
+	cmd := composeCmdProject(cfg.Compose, project, file, stackDir, "up", "-d", "--remove-orphans")
 	cmd.Dir = stackDir
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
@@ -212,7 +226,12 @@ func Stop(ctx context.Context, stackDir string, cfg Config) error {
 }
 
 // StopProject is Stop with an explicit compose project
-// (adopted checkouts, ADR 0041).
+// (adopted checkouts, ADR 0041). After compose stops its
+// own containers, any other containers of the project
+// (seeded by hand, a previous failed up — the list
+// counts them) are stopped daemon-direct, so "stopped"
+// really means 0 running (session 102). Compose stop
+// alone left them running while answering ok.
 func StopProject(ctx context.Context, project, file, stackDir string, cfg Config) error {
 	if cfg.Compose == "" {
 		cfg.Compose = "docker"
@@ -224,12 +243,16 @@ func StopProject(ctx context.Context, project, file, stackDir string, cfg Config
 	if err := cmd.Run(); err != nil {
 		return internal(fmt.Sprintf("docker compose stop: %v: %s", err, errText(stderr.Bytes())))
 	}
-	return nil
+	return stopProjectRemainder(ctx, project, cfg)
 }
 
 // Restart runs `docker compose restart` for the stack
 // (ADR 0041): stop + start every service, containers
 // kept. Project-explicit twin of Stop (adopted stacks).
+// A restart on an exited orphan is a no-op — orphans
+// are stopped only (stopProjectRemainder); compose
+// owns the start, which refuses to adopt orphans it
+// did not create.
 func RestartProject(ctx context.Context, project, file, stackDir string, cfg Config) error {
 	if cfg.Compose == "" {
 		cfg.Compose = "docker"
@@ -241,7 +264,7 @@ func RestartProject(ctx context.Context, project, file, stackDir string, cfg Con
 	if err := cmd.Run(); err != nil {
 		return internal(fmt.Sprintf("docker compose restart: %v: %s", err, errText(stderr.Bytes())))
 	}
-	return nil
+	return stopProjectRemainder(ctx, project, cfg)
 }
 
 // PullProject is Pull with an explicit compose project
@@ -277,11 +300,50 @@ func RenderProject(ctx context.Context, project, file, stackDir string, cfg Conf
 	return nil
 }
 
+// stopProjectRemainder stops every still-running
+// container of the project daemon-direct (session 102):
+// containers compose does not manage (seeded by hand,
+// older models) survive `compose stop` while the list
+// still counts them, so stop answered ok with the stack
+// still running. Already-exited containers are left
+// alone. A daemon without the socket yields no
+// remainder — compose stop alone still stands.
+func stopProjectRemainder(ctx context.Context, project string, cfg Config) error {
+	cli, err := client.NewClientWithOpts(client.FromEnv)
+	if err != nil {
+		return nil // best-effort: compose stop already ran
+	}
+	defer func() { _ = cli.Close() }()
+	containers, err := cli.ContainerList(ctx, container.ListOptions{All: true})
+	if err != nil {
+		return nil
+	}
+	for _, c := range containers {
+		if c.Labels["com.docker.compose.project"] != project {
+			continue
+		}
+		if c.Labels["com.docker.compose.oneoff"] == "True" {
+			continue
+		}
+		if c.State != container.StateRunning {
+			continue
+		}
+		_ = cli.ContainerStop(ctx, c.ID, container.StopOptions{Timeout: intPtr(5)})
+	}
+	return nil
+}
+
+func intPtr(i int) *int { return &i }
+
 // gateProject polls container health until all health-checked containers
 // are healthy; on context expiry it returns the last observed state
 // as a bad-request error so the caller can report what was sick.
 // The project — not the dir basename — keys the gate (adopted
 // checkouts, ADR 0041, whose dir name is almost never the project).
+// Duplicate containers per service (a seeded original next to a
+// compose-created -1) collapse to the newest: compose only
+// manages its own, and an exited duplicate must not fail the
+// gate while `up --remove-orphans` converges the project.
 func gateProject(ctx context.Context, project string, cfg Config) (*Result, error) {
 	cli, err := client.NewClientWithOpts(client.FromEnv)
 	if err != nil {
@@ -335,13 +397,17 @@ func unhealthyNames(svcs []Svc) string {
 }
 
 // listHealth returns one Svc per compose service of the project,
-// from daemon container summaries.
+// from daemon container summaries. Duplicate containers for one
+// service (a seeded original next to a compose-created -1)
+// collapse to the newest: compose only manages its own, and an
+// exited duplicate must not fail the gate while
+// `up --remove-orphans` converges the project.
 func listHealth(ctx context.Context, cli *client.Client, project string) ([]Svc, error) {
 	containers, err := cli.ContainerList(ctx, container.ListOptions{All: true})
 	if err != nil {
 		return nil, fmt.Errorf("list containers: %w", err)
 	}
-	var svcs []Svc
+	newest := map[string]container.Summary{}
 	for _, c := range containers {
 		if c.Labels["com.docker.compose.project"] != project {
 			continue
@@ -349,23 +415,30 @@ func listHealth(ctx context.Context, cli *client.Client, project string) ([]Svc,
 		if c.Labels["com.docker.compose.oneoff"] == "True" {
 			continue
 		}
-		svc := Svc{
-			Name:    c.Labels["com.docker.compose.service"],
+		svc := c.Labels["com.docker.compose.service"]
+		if cur, ok := newest[svc]; !ok || c.Created > cur.Created {
+			newest[svc] = c
+		}
+	}
+	var svcs []Svc
+	for svc, c := range newest {
+		s := Svc{
+			Name:    svc,
 			Running: c.State == container.StateRunning,
 		}
 		if c.State == container.StateRunning {
-			svc.Health = "running"
-			svc.HasHealth = false
+			s.Health = "running"
+			s.HasHealth = false
 		}
 		// Health status needs an inspect; summaries don't carry it.
 		details, err := cli.ContainerInspect(ctx, c.ID)
 		if err == nil && details.State != nil {
 			if details.State.Health != nil {
-				svc.HasHealth = true
-				svc.Health = details.State.Health.Status
+				s.HasHealth = true
+				s.Health = details.State.Health.Status
 			}
 		}
-		svcs = append(svcs, svc)
+		svcs = append(svcs, s)
 	}
 	sort.Slice(svcs, func(i, j int) bool { return svcs[i].Name < svcs[j].Name })
 	return svcs, nil

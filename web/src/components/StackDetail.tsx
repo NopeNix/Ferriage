@@ -91,7 +91,7 @@ export function StackDetail({ stack, onBack, onChanged, host, peerUrl, fill }: S
               {peerUrl ? ` · ${peerUrl}` : " · this peer"}
             </CardDescription>
           )}
-          {stack.stopped_by && (
+          {stack.stopped_by && stack.running_count === 0 && (
             <CardDescription data-testid="stopped-by">
               stopped by Ferriage at {stack.stopped_by}
             </CardDescription>

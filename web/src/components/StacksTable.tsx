@@ -77,12 +77,16 @@ export const actionableRow = (row: MeshStackRow, migrating: Map<string, Migratio
 export const removableRow = (row: MeshStackRow, migrating: Map<string, MigrationSummary>) =>
   actionableRow(row, migrating) && (row.stack.origin ?? "adopted") !== "adopted";
 
-/** Stopped = Ferriage-stopped marker OR no service
- *  running (ADR 0024 marker is the durable fact; the
- *  count covers stacks stopped out-of-band). */
-export const isStopped = (stack: Stack) => Boolean(stack.stopped_by) || stack.running_count === 0;
+/** Stopped = nothing running. The `stopped_by`
+ *  marker alone is not state: a stack stopped by
+ *  Ferriage and later started out-of-band still
+ *  carries it, and a partial (1/2) stack would land
+ *  in BOTH the Start and Stop subsets (session 102).
+ *  The live count is the only honest predicate. */
+export const isStopped = (stack: Stack) => stack.running_count === 0;
 
-/** Running = at least one service up. */
+/** Running = at least one service up (partial
+ *  counts: Stop must be able to reach it). */
 export const isRunning = (stack: Stack) => stack.running_count > 0;
 
 export function migratingIndex(migrations: MigrationSummary[]): Map<string, MigrationSummary> {

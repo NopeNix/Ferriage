@@ -57,6 +57,12 @@ func TestDeployAdoptedIs409Not404(t *testing.T) {
 	if !strings.Contains(string(body[:n]), "is adopted only") {
 		t.Errorf("adopted body = %q, want adopted hint", body[:n])
 	}
+	// Session 102: a checkout dir that does not exist
+	// on this host is named in the 409 (stale labels),
+	// not just the generic hint.
+	if !strings.Contains(string(body[:n]), "/nonexistent/checkout") {
+		t.Errorf("adopted body = %q, want the missing checkout named", body[:n])
+	}
 
 	resp, err = http.Post(srv.URL+"/stacks/ghost/deploy", "application/octet-stream", nil)
 	if err != nil {
