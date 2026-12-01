@@ -140,9 +140,36 @@ through the proxy, never directly. The `localhost:19080` Dex
 flow (ADR 0003) stays the Zone-1 gate test path. Detail:
 `docs/deployment.md` § Dev reverse-proxy entry.
 
-**Fast loop during prototyping:** edit → rebuild → run on home box →
-screenshot. No commits/pushes between micro-iterations, and no full
-`scripts/test.sh` run — that's for "ship it" moments. Full rule: §9.
+**Fast loop during prototyping (session 103 — learn it, keep it):**
+the default loop is tiered, and image rebuilds are the *slow*
+path, not the loop. Measured: a host Go compile is ~3s and a
+host vite build ~2s, while the peer image rebuild re-runs
+Rust (~9 min) and the UI rebuild re-runs npm ci — every
+`docker compose up --build` pays that, even for Go-only changes.
+
+- **Tier 0 (every edit, seconds):** unit tests only —
+  `go test ./internal/<pkg>/`, `npx vitest run <file>`,
+  `scripts/test.sh --fast` when you want the whole layer 1.
+- **Tier 1 (behavior check, ~30s — the default):**
+  `scripts/dev refresh-go` (Go) / `scripts/dev refresh-ui`
+  (web). Host-built binary + `deploy/dev/docker-compose.fast.yml`
+  overlay (dev peer bind-mounts `.test-peers-bin/ferriage-peer`;
+  UI serves host `web/dist`). No Rust, no image, no npm ci.
+  Stamping is automatic (`Version=dev`, `Commit=<short HEAD>`);
+  run `scripts/dev check` if unsure what's live — its hash
+  table is how you beat the stale-binary trap (076/081).
+- **Tier 2 (ship/release only, minutes):** full image builds
+  (`scripts/dev refresh`, `docker compose up -d --build`,
+  full `scripts/test.sh`). The overlay is dev-only, never a
+  release. If Tier 1 and Tier 2 disagree, Tier 2 is right —
+  re-verify there before shipping.
+
+Rules that make this work: never commit/push between
+micro-iterations; never run the full `scripts/test.sh`
+between them (§9); if a Tier-1 result surprises you, check
+`scripts/dev check` hashes before doubting the code — a
+stale binary has faked "bugs" before. Detail:
+`docs/deployment.md` § Dev fast loop.
 
 ## 6. Release & version-control contract
 

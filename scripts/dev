@@ -5,12 +5,24 @@
 # 076/081: issues chased on the wrong end). This script
 # refreshes binaries on demand and prints hash freshness.
 #
-#   scripts/dev refresh   build peer+sidecar, restart peers, update mesh, reload dev peer
-#   scripts/dev check     freshness + health report (no rebuild)
-#   scripts/dev diag      mesh state bundle (health, hashes, docs, logs)
+#   scripts/dev refresh       full: Go binary + sidecar (if iroh/src
+#                             changed) + fleet + dev peer image build
+#   scripts/dev refresh-go    FAST (~30s): host-built Go peer binary
+#                             (stamped via ldflags) + dev peer
+#                             bind-mount overlay + fleet stop/up.
+#                             No Rust, no image build.
+#   scripts/dev refresh-ui    FAST (~30s): host vite build + restart
+#                             the UI container with a dist mount.
+#                             No npm ci in a container.
+#   scripts/dev check         freshness + health report (no rebuild)
+#   scripts/dev diag          mesh state bundle (health, hashes, docs, logs)
 #
 # Rust builds happen in the release image; Go is built
-# static for DinD (CGO_ENABLED=0).
+# static (CGO_ENABLED=0). The fast paths skip the image
+# entirely: no sidecar rebuild (unchanged stamp), no npm
+# ci. See docs/deployment.md § Dev fast loop and
+# AGENTS.md §5 — the default loop is refresh-go/refresh-ui;
+# full `refresh` (image build) is for ship/release moments.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -82,15 +94,21 @@ diag() {
   done
 }
 
-refresh() {
-  echo "== refresh binaries =="
-  mkdir -p "$BINDIR"
-  # Go peers: static, fast.
-  echo "building ferriage-peer (static)..."
-  CGO_ENABLED=0 go build -o "$BINDIR/ferriage-peer" ./cmd/peer
-  CGO_ENABLED=0 go build -o "$BINDIR/ferriage" ./cmd/ferriage 2>/dev/null || true
-  # Sidecar: via the release image (rust stage is heavy);
-  # rebuild only if iroh/src changed since the bindir hash.
+commit_sha() { git rev-parse --short HEAD 2>/dev/null || echo unknown; }
+
+build_go_peer() {
+  echo "building ferriage-peer (static, stamped)..."
+  CGO_ENABLED=0 go build -trimpath \
+    -ldflags="-s -w -X github.com/NopeNix/Ferriage/internal/version.Version=dev -X github.com/NopeNix/Ferriage/internal/version.Commit=$(commit_sha)" \
+    -o "$BINDIR/ferriage-peer" ./cmd/peer
+  CGO_ENABLED=0 go build -trimpath \
+    -ldflags="-s -w -X github.com/NopeNix/Ferriage/internal/version.Version=dev -X github.com/NopeNix/Ferriage/internal/version.Commit=$(commit_sha)" \
+    -o "$BINDIR/ferriage" ./cmd/ferriage 2>/dev/null || true
+  chmod +x "$BINDIR/ferriage-peer" "$BINDIR/ferriage-iroh" 2>/dev/null || true
+  echo "  bindir: peer=$(hash_of "$BINDIR/ferriage-peer") iroh=$(hash_of "$BINDIR/ferriage-iroh") (commit $(commit_sha))"
+}
+
+refresh_sidecar_if_needed() {
   local src_hash
   src_hash="$(find iroh/src -type f | sort | xargs md5sum 2>/dev/null | md5sum | cut -d' ' -f1)"
   local stamp_file="$BINDIR/.iroh-src-hash"
@@ -105,29 +123,87 @@ refresh() {
     local cid
     cid="$(docker create "nopenix/ferriage:$tag")"
     docker cp "$cid:/usr/local/bin/ferriage-iroh" "$BINDIR/ferriage-iroh"
-    docker cp "$cid:/usr/local/bin/ferriage-peer" "$BINDIR/ferriage-peer"
-    docker cp "$cid:/usr/local/bin/ferriage" "$BINDIR/ferriage" 2>/dev/null || true
     docker rm "$cid" >/dev/null
     echo "$src_hash" > "$stamp_file"
   fi
-  chmod +x "$BINDIR/ferriage-peer" "$BINDIR/ferriage-iroh" 2>/dev/null || true
-  echo "  bindir: peer=$(hash_of "$BINDIR/ferriage-peer") iroh=$(hash_of "$BINDIR/ferriage-iroh")"
+}
+
+restart_fleet() {
   echo "== restart test peers =="
   bash scripts/test-peers.sh --stop >/dev/null 2>&1 || true
   bash scripts/test-peers.sh up >/dev/null 2>&1 || true
-  echo "== restart dev peer (compose, same env) =="
+}
+
+# bootstrap_map returns the hermetic QUIC map (or
+# fails loudly): recreating the dev peer without it
+# makes every test peer unreachable (session 103).
+bootstrap_map() {
+  if [ -n "${FERRIAGE_IROH_ADDR:-}" ]; then echo "$FERRIAGE_IROH_ADDR"; return 0; fi
+  if [ -f /tmp/bootstrap-map.txt ] && [ -s /tmp/bootstrap-map.txt ]; then cat /tmp/bootstrap-map.txt; return 0; fi
+  echo "no bootstrap map: set FERRIAGE_IROH_ADDR or run scripts/test-peers.sh up first" >&2
+  return 1
+}
+
+refresh() {
+  echo "== refresh (full) =="
+  mkdir -p "$BINDIR"
+  build_go_peer
+  refresh_sidecar_if_needed
+  restart_fleet
+  echo "== restart dev peer (compose, same env, image build) =="
   FERRIAGE_TAG="${FERRIAGE_TAG:-skeleton}" FERRIAGE_PORT=18080 FERRIAGE_UI_PORT=8435 \
-  FERRIAGE_VERSION=dev FERRIAGE_COMMIT=deadbeef \
-  FERRIAGE_IROH_ADDR="${FERRIAGE_IROH_ADDR:-}" \
+  FERRIAGE_VERSION=dev FERRIAGE_COMMIT=$(commit_sha) \
+  FERRIAGE_IROH_ADDR="$(bootstrap_map)" \
   docker compose -f deploy/docker-compose.yml up -d --build peer 2>&1 | tail -2
   sleep 4
   check
 }
 
+# refresh-go is the DEFAULT loop (session 103): host Go
+# build only, dev peer via the bind-mount overlay, no
+# Rust, no image build. ~30s vs. minutes.
+refresh_go() {
+  echo "== refresh-go (fast) =="
+  mkdir -p "$BINDIR"
+  build_go_peer
+  refresh_sidecar_if_needed
+  restart_fleet
+  # Overlay must already exist (created by this script).
+  if [ ! -f "$REPO_ROOT/deploy/dev/docker-compose.fast.yml" ]; then
+    echo "  missing deploy/dev/docker-compose.fast.yml" >&2; return 1
+  fi
+  echo "== restart dev peer (fast overlay, no image build) =="
+  REPO_ROOT="$REPO_ROOT" FERRIAGE_TAG="${FERRIAGE_TAG:-skeleton}" FERRIAGE_PORT=18080 FERRIAGE_UI_PORT=8435 \
+  FERRIAGE_VERSION=dev FERRIAGE_COMMIT=$(commit_sha) \
+  FERRIAGE_IROH_ADDR="$(bootstrap_map)" \
+  docker compose -f deploy/docker-compose.yml -f deploy/dev/docker-compose.fast.yml up -d --force-recreate peer 2>&1 | tail -2
+  sleep 4
+  check
+  echo "NOTE: dev peer runs the host-built binary (overlay). Ship/releases still use the image."
+}
+
+refresh_ui() {
+  echo "== refresh-ui (fast) =="
+  if [ ! -d "$REPO_ROOT/web/node_modules" ]; then
+    echo "web/node_modules missing — run npm ci in web/ once" >&2; return 1
+  fi
+  (cd "$REPO_ROOT/web" && npm run build 2>&1 | tail -3)
+  # Fresh dist: recreate the UI container with it mounted.
+  # The BFF reads dist/ relative to its CWD (/app).
+  echo "== restart UI (dist from host build) =="
+  REPO_ROOT="$REPO_ROOT" FERRIAGE_TAG="${FERRIAGE_TAG:-skeleton}" FERRIAGE_PORT=18080 FERRIAGE_UI_PORT=8435 \
+  docker compose -f deploy/docker-compose.yml -f deploy/dev/docker-compose.fast.yml up -d --force-recreate ui 2>&1 | tail -2
+  sleep 3
+  curl -s http://127.0.0.1:8435/healthz 2>/dev/null || echo "UI not answering on :8435 yet"
+  echo
+}
+
 case "${1:-check}" in
   refresh) refresh ;;
+  refresh-go) refresh_go ;;
+  refresh-ui) refresh_ui ;;
   check)   check ;;
   diag)    diag ;;
   -h|--help) sed -n '2,10p' "$0" ;;
-  *) echo "Usage: $0 [refresh|check|diag]" >&2; exit 2 ;;
+  *) echo "Usage: $0 [refresh|refresh-go|refresh-ui|check|diag]" >&2; exit 2 ;;
 esac

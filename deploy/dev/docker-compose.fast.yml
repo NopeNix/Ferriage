@@ -1,0 +1,18 @@
+# Fast-loop overlay (session 103): never use for a release.
+# The dev peer mounts the host-built static binary from
+# .test-peers-bin instead of rebuilding the peer image
+# (whose Rust sidecar stage costs ~9 min). The UI
+# mounts the host-built web/dist instead of rebuilding
+# its image (npm ci + vite in a container). Used by
+# `scripts/dev refresh-go` / `refresh-ui` with
+# --force-recreate; the shipped compose file stays the
+# source of truth for everything else. The overlay is
+# applied by the script via -f, never baked into the
+# main file. See docs/deployment.md § Dev fast loop.
+services:
+  peer:
+    volumes:
+      - ${REPO_ROOT:-..}/.test-peers-bin/ferriage-peer:/usr/local/bin/ferriage-peer:ro
+  ui:
+    volumes:
+      - ${REPO_ROOT:-..}/web/dist:/app/dist:ro

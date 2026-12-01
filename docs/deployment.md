@@ -11,6 +11,38 @@
 Dev vs prod discipline: `AGENTS.md` §5. State which host a change was
 tested on in `HANDOVER.md`.
 
+## Dev fast loop (session 103)
+
+The default iteration loop is **not** an image build. Image builds
+(rebuilding Rust + npm in containers) dominated session feedback —
+measured: `cargo build --release` ~9 min × 2 builds, `npm ci` in a
+container minutes, vs. **2.6s** for a host Go compile and **2s** for
+a host `vite build`. Tiers (see `AGENTS.md` §5, `scripts/dev`):
+
+- **Tier 0 — every edit (seconds):** unit tests only.
+  `scripts/test.sh --fast` for Go+web, or the narrowest
+  `go test ./internal/<pkg>/` / `npx vitest run <file>`.
+- **Tier 1 — behavior check (~30s):** `scripts/dev refresh-go`
+  (Go) and/or `scripts/dev refresh-ui` (web). No image, no Rust,
+  no npm ci: the dev peer runs the host-built static binary via
+  the overlay `deploy/dev/docker-compose.fast.yml`, the UI
+  container serves the host-built `web/dist`. Test peers already
+  run host binaries this way (`.test-peers-bin`, also stamped by
+  `refresh-go`). Stamping: host builds carry `-ldflags
+  Version=dev Commit=<short HEAD>` so identity is honest;
+  `scripts/dev check` prints the hashes (stale-binary trap stays
+  detectable — sessions 076/081).
+- **Tier 2 — ship/release only (minutes):** full image builds
+  (`scripts/dev refresh`, `docker compose up -d --build`,
+  `scripts/test.sh` full routine). The overlay is never used for
+  a release; the shipped images remain the source of truth.
+
+Tradeoffs, named: overlay peers don't run bit-identical release
+images (stamping is manual, sidecar reuse depends on the
+`iroh/src` stamp); the UI fast path loses container parity
+(node version, BFF env) — fine for iteration, re-verify the
+container before ship. When in doubt, Tier 2 is the honest one.
+
 ## SSH onboarding (zero-touch)
 
 1. Add a host by **address + SSH key** — nothing else.

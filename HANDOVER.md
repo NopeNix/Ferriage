@@ -5,12 +5,13 @@
 > `.openhands/memory/`. Read order: this file → memory index →
 > `AGENTS.md`.
 
-**Updated:** 2026-12-01, session 102 (**Mixed-bag lifecycle
-fixed**: stop no longer lies about seed containers,
-start no longer 502s late (orphan pruning + gate
-collapse + 180s proxy budget); UI bulk classifies by live
-count only; layer 1 6/0, matrix 6/6+6/6, live :8435.
-Detail: `handover/2026-12-01-102-mixed-bag-lifecycle.md`.)
+**Updated:** 2026-12-01, session 103 (**Dev fast loop
+seeded**: tiered iteration in AGENTS.md §5 +
+docs/deployment.md — `scripts/dev refresh-go`/`refresh-ui`
+(~30–60s, no Rust/npm rebuilds) as the default loop,
+full `refresh` kept for ship/release; layer 1 6/0,
+live-verified. Detail:
+`handover/2026-12-01-103-dev-fast-loop.md`.)
 
 **Next session:** 1) #6 Defaults (needs operator
 decisions first); 2) #6b Notifications (needs operator
@@ -19,6 +20,12 @@ decision); 3) #4 gap-check, #5. Direction 2
 before first real deployment.
 Carry-overs: `scripts/dev refresh` build-lock hang,
 restic pw / Hub rate limit / stale UI image.
+**Previous:** session 102 (**Mixed-bag lifecycle
+fixed**: stop no longer lies about seed containers,
+start no longer 502s late (orphan pruning + gate
+collapse + 180s proxy budget); UI bulk classifies by live
+count only; layer 1 6/0, matrix 6/6+6/6, live :8435.
+Detail: `handover/2026-12-01-102-mixed-bag-lifecycle.md`.)
 **Previous:** session 101 (**Adopted lifecycle
 from the checkout**: ADR 0041 — start/stop/restart/deploy/
 render/pull run in the operator checkout, no adopt-state;
