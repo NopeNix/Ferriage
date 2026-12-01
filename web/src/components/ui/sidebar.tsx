@@ -256,6 +256,7 @@ function Sidebar({
 function SidebarTrigger({
   className,
   onClick,
+  children,
   ...props
 }: React.ComponentProps<typeof Button>) {
   const { toggleSidebar } = useSidebar()
@@ -265,8 +266,8 @@ function SidebarTrigger({
       data-sidebar="trigger"
       data-slot="sidebar-trigger"
       variant="ghost"
-      size="icon"
-      className={cn("size-7", className)}
+      size={children ? "default" : "icon"}
+      className={cn(children ? undefined : "size-7", className)}
       onClick={(event) => {
         onClick?.(event)
         toggleSidebar()
@@ -274,7 +275,9 @@ function SidebarTrigger({
       {...props}
     >
       <PanelLeftIcon />
-      <span className="sr-only">Toggle Sidebar</span>
+      {children ?? (
+        <span className="sr-only">Toggle Sidebar</span>
+      )}
     </Button>
   )
 }
@@ -297,6 +300,13 @@ function SidebarRail({ className, ...props }: React.ComponentProps<"button">) {
         "group-data-[collapsible=offcanvas]:translate-x-0 group-data-[collapsible=offcanvas]:after:left-full hover:group-data-[collapsible=offcanvas]:bg-sidebar",
         "[[data-side=left][data-collapsible=offcanvas]_&]:-right-2",
         "[[data-side=right][data-collapsible=offcanvas]_&]:-left-2",
+        // Session 109: when the sidebar is collapsed the
+        // rail is the only way back — an invisible 16px
+        // strip at x<0 is not a control. Give it a visible
+        // edge tab (same track as the collapsed trigger's
+        // border) so the affordance reads.
+        "group-data-[state=collapsed]:after:bg-sidebar-border",
+        "group-data-[state=collapsed]:hover:after:bg-sidebar-accent-foreground/30",
         className
       )}
       {...props}

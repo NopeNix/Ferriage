@@ -149,6 +149,12 @@ export function AppSidebar({
               menu band (session 104 #4). Session 107 #2:
               labeled "Collapse" when the sidebar is open,
               icon-only when it is folded away. */}
+          {/* Session 109: the rail lives INSIDE <Sidebar> (in
+              the fixed container, under the group) — outside,
+              against the outer group, the off-canvas edge
+              positioning ([[data-side=left][data-collapsible=
+              offcanvas]_&]:-right-2) never applies. */}
+          <SidebarRail />
           <SidebarFooter>
             <SidebarTrigger
               className={sidebarOpen ? "w-full justify-start gap-2 px-2" : undefined}
@@ -157,13 +163,6 @@ export function AppSidebar({
             </SidebarTrigger>
           </SidebarFooter>
         </Sidebar>
-        {/* Session 108: while the sidebar is folded off-canvas
-            (collapsible="offcanvas") the footer trigger travels
-            with it — the rail is the standing way back. It is
-            part of the shadcn chrome, needs a `peer` sibling,
-            and renders inside the sidebar wrapper, so it comes
-            right after <Sidebar> and before the main column. */}
-        <SidebarRail />
         <div className="flex h-screen min-w-0 flex-1 flex-col">
           {header}
           <main className="flex min-h-0 flex-1 flex-col px-4 pb-6" data-testid="app-content">
