@@ -1,13 +1,17 @@
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { ChevronRight, Ship } from "lucide-react";
 import {
   Sidebar,
   SidebarContent,
   SidebarFooter,
-  SidebarGroup,
   SidebarHeader,
+  SidebarMenu,
+  SidebarMenuButton,
+  SidebarMenuItem,
+  SidebarMenuSub,
+  SidebarMenuSubButton,
+  SidebarMenuSubItem,
   SidebarProvider,
-  SidebarRail,
   SidebarSeparator,
   SidebarTrigger,
 } from "../components/ui/sidebar";
@@ -80,81 +84,90 @@ export function AppSidebar({
   return (
     <SidebarProvider open={sidebarOpen} onOpenChange={onSidebarChange}>
       <div className="flex h-screen w-full" data-testid="app-shell">
-        <Sidebar collapsible="offcanvas">
+        <Sidebar collapsible="icon">
           {/* Peer identity head (session 104 #4): brand +
               peer badge + user, in the menu area, with the
               <hr> under it — not in the main area. */}
           <SidebarHeader>
-            <div className="flex items-center gap-2 px-2 py-1.5" data-testid="sidebar-peer-head">
+            {/* Session 110: in icon mode the primitives hide
+                only overwrites via overflow, not ad-hoc divs —
+                the brand text must be hidden, not clipped,
+                or it overlaps the main header. */}
+            <div className="flex items-center gap-2 px-2 py-1.5 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0" data-testid="sidebar-peer-head">
               <Ship className="size-5 shrink-0" />
-              <span className="text-base font-semibold tracking-tight">Ferriage</span>
+              <span className="text-base font-semibold tracking-tight group-data-[collapsible=icon]:hidden">Ferriage</span>
             </div>
             {peerBadge}
             <SidebarSeparator />
           </SidebarHeader>
           <SidebarContent>
-            <SidebarGroup>
-              <nav data-testid="app-nav" aria-label="Sections" className="flex flex-col gap-0.5">
-                {NAV.map((s) => {
+            {/* Session 110: the menu is built from the shadcn
+                SidebarMenu primitives so the `icon` collapse
+                mode works as designed — expanded: section
+                label + leaf rows; collapsed: icon-only
+                buttons with tooltips. Sections are divided
+                by an <hr> in both modes (the primitives hide
+                sub-rows/labels when collapsed). */}
+            <nav data-testid="app-nav" aria-label="Sections">
+              <SidebarMenu>
+                {NAV.map((s, si) => {
                   const SIcon = s.icon;
                   const isOpen = !!open[s.id];
                   return (
-                    <Collapsible
-                      key={s.id}
-                      open={isOpen}
-                      onOpenChange={(v) => toggleSection(s.id, v)}
-                    >
-                      <CollapsibleTrigger
-                        data-testid={`nav-toggle-${s.id}`}
-                        className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-sidebar-accent"
-                      >
-                        <SIcon className="size-4 shrink-0" />
-                        <span className="flex-1 text-left font-medium">{s.label}</span>
-                        <ChevronRight
-                          className={`size-4 shrink-0 transition-transform ${isOpen ? "rotate-90" : ""}`}
-                        />
-                      </CollapsibleTrigger>
-                      <CollapsibleContent>
-                        <ul className="ml-4 flex flex-col gap-0.5 border-l border-sidebar-border py-1 pl-3">
-                          {s.children.map((c) => {
-                            const Icon = c.icon;
-                            const isActive = c.id === active;
-                            return (
-                              <li key={c.id}>
-                                <button
-                                  type="button"
-                                  data-testid={`nav-leaf-${c.id}`}
-                                  onClick={() => onSelect(c.id)}
-                                  className={`flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-sm ${
-                                    isActive
-                                      ? "bg-sidebar-accent font-medium text-sidebar-accent-foreground"
-                                      : "hover:bg-sidebar-accent/60"
-                                  }`}
-                                >
-                                  <Icon className="size-4 shrink-0" />
-                                  {c.label}
-                                </button>
-                              </li>
-                            );
-                          })}
-                        </ul>
-                      </CollapsibleContent>
-                    </Collapsible>
+                    <Fragment key={s.id}>
+                      {si > 0 && <SidebarSeparator className="my-1" />}
+                      <SidebarMenuItem>
+                        <Collapsible
+                          open={isOpen}
+                          onOpenChange={(v) => toggleSection(s.id, v)}
+                        >
+                          <CollapsibleTrigger asChild>
+                            <SidebarMenuButton
+                              data-testid={`nav-toggle-${s.id}`}
+                              tooltip={s.label}
+                            >
+                              <SIcon />
+                              <span>{s.label}</span>
+                              <ChevronRight
+                                className={`size-4 shrink-0 transition-transform ${isOpen ? "rotate-90" : ""}`}
+                              />
+                            </SidebarMenuButton>
+                          </CollapsibleTrigger>
+                          <CollapsibleContent>
+                            <SidebarMenuSub>
+                              {s.children.map((c) => {
+                                const Icon = c.icon;
+                                const isActive = c.id === active;
+                                return (
+                                  <SidebarMenuSubItem key={c.id}>
+                                    <SidebarMenuSubButton
+                                      data-testid={`nav-leaf-${c.id}`}
+                                      isActive={isActive}
+                                      onClick={() => onSelect(c.id)}
+                                    >
+                                      <Icon />
+                                      <span>{c.label}</span>
+                                    </SidebarMenuSubButton>
+                                  </SidebarMenuSubItem>
+                                );
+                              })}
+                            </SidebarMenuSub>
+                          </CollapsibleContent>
+                        </Collapsible>
+                      </SidebarMenuItem>
+                    </Fragment>
                   );
                 })}
-              </nav>
-            </SidebarGroup>
+              </SidebarMenu>
+            </nav>
           </SidebarContent>
           {/* Collapse control at the very bottom of the
               menu band (session 104 #4). Session 107 #2:
               labeled "Collapse" when the sidebar is open,
-              icon-only when it is folded away. */}
-          {/* Session 109: the rail lives INSIDE <Sidebar> (in
-              the fixed container, under the group) — outside,
-              against the outer group, the off-canvas edge
-              positioning ([[data-side=left][data-collapsible=
-              offcanvas]_&]:-right-2) never applies. */}
-          <SidebarRail />
+              icon-only when folded. Session 110: with
+              collapsible="icon" the sidebar never leaves
+              the layout — no rail needed (rail + edge tab
+              from 108/109 removed). */}
           <SidebarFooter>
             <SidebarTrigger
               className={sidebarOpen ? "w-full justify-start gap-2 px-2" : undefined}

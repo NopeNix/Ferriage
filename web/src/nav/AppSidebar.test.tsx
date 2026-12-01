@@ -64,8 +64,10 @@ describe("AppSidebar", () => {
         <p>child</p>
       </AppSidebar>,
     );
-    expect(screen.getByTestId("nav-leaf-settings-defaults")).toHaveClass("font-medium");
-    expect(screen.getByTestId("nav-leaf-stacks-list")).not.toHaveClass("font-medium");
+    // Session 110: active state rides data-active (the
+    // SidebarMenuSubButton primitive), not a font class.
+    expect(screen.getByTestId("nav-leaf-settings-defaults")).toHaveAttribute("data-active", "true");
+    expect(screen.getByTestId("nav-leaf-stacks-list")).toHaveAttribute("data-active", "false");
   });
 
   it("persists section folds across remounts", () => {
@@ -108,10 +110,10 @@ describe("AppSidebar", () => {
       </AppSidebar>,
     );
     expect(screen.getByTestId("app-shell")).toBeInTheDocument();
-    // Controlled provider kept it closed; the rail — the way
-    // back, since the footer trigger travels with the folded
-    // sidebar — reopens and persists "true".
-    fireEvent.click(document.querySelector("[data-sidebar='rail']")!);
+    // Controlled provider kept it collapsed; the footer
+    // trigger stays in the layout (icon mode) and reopens
+    // it, persisting "true".
+    fireEvent.click(document.querySelector("[data-sidebar='trigger']")!);
     expect(window.localStorage.getItem("ferriage:sidebar:open")).toBe("true");
   });
 
@@ -129,7 +131,7 @@ describe("AppSidebar", () => {
       </AppSidebar>,
     );
     expect(screen.getByTestId("nav-leaf-mesh-peers")).toBeInTheDocument();
-    expect(screen.getByTestId("nav-leaf-mesh-peers")).toHaveClass("font-medium");
+    expect(screen.getByTestId("nav-leaf-mesh-peers")).toHaveAttribute("data-active", "true");
   });
 
   it("folds and unfolds a section via its toggle", () => {
