@@ -5,17 +5,22 @@
 > `.openhands/memory/`. Read order: this file → memory index →
 > `AGENTS.md`.
 
-**Updated:** 2026-12-01, session 110 (**Sidebar icon
-mode**: collapsible="icon" — collapsed = real-page icons
-only, sections divided by <hr>, rail gone; brand hidden
-in icon mode; layer 1 6/0, web 203, live :8435.
-Detail: `handover/2026-12-01-110-icon-mode.md`.)
+**Updated:** 2026-12-01, session 111 (**Collapsed =
+real pages only**: 7 leaf icons in the lane, section
+headlines hidden; folded head = logo only, no peer/build
+info; layer 1 6/0, web 203, live :8435.
+Detail: `handover/2026-12-01-111-collapsed-pages.md`.)
+
+**Previous:** session 110 (**Sidebar icon mode**:
+collapsible="icon" — collapsed = real-page icons only,
+sections divided by <hr>, rail gone; layer 1 6/0, web
+203. Detail: `handover/2026-12-01-110-icon-mode.md`.)
 
 **Previous:** session 109 (**Collapse label actually
 renders + rail actually works**: stock
 SidebarTrigger discarded {children} — "Collapse" was dead
 code since 107; rail moved inside <Sidebar> + visible
-collapsed edge tab; layer 1 6/0, web 203, live :8435.
+collapsed edge tab; layer 1 6/0, web 203.
 Detail: `handover/2026-12-01-109-trigger-rail.md`.)
 
 **Next session:** 1) #6 Defaults (needs operator
