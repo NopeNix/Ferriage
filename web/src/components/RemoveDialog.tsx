@@ -73,7 +73,7 @@ export function RemoveDialog({
             <li key={r.key} className="flex items-center gap-2">
               <span className="font-medium">{r.stack.name}</span>
               <span className="text-muted-foreground">{r.host}</span>
-              {(r.stack.origin ?? "adopted") === "adopted" && <Badge variant="secondary">adopted</Badge>}
+              {(r.stack.origin ?? "adopted") === "adopted" && <Badge variant="secondary">external</Badge>}
             </li>
           ))}
         </ul>

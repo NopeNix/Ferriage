@@ -25,6 +25,22 @@ export interface MeshStackRow {
 
 const HEALTHY = (s: Stack) => s.container_count > 0 && s.running_count === s.container_count;
 
+/**
+ * Origin display names (ADR 0042): the wire values stay
+ * `state` / `adopted`; the UI shows `managed` / `external`.
+ */
+export const originLabel = (origin?: string) => (origin === "adopted" ? "external" : "managed");
+
+export function OriginBadge({ origin }: { origin?: string }) {
+  return origin === "adopted" ? (
+    <Badge variant="secondary" data-testid="stack-origin">
+      external
+    </Badge>
+  ) : (
+    <Badge variant="outline">managed</Badge>
+  );
+}
+
 function shortImage(image: string): string {
   const name = image.split("/").pop() ?? image;
   return name.split(":")[0];
@@ -364,7 +380,7 @@ export function StacksTable({
                   const mig = migrating.get(`${r.peerUrl ?? "self"}|${r.stack.name}`);
                   return (<><span data-testid="stack-name">{r.stack.name}</span>{mig && (<button type="button" className="ml-2 inline-flex items-center gap-1 align-middle" onClick={(e) => { e.stopPropagation(); onOpenMigration?.(mig.id); }} data-testid={`migrating-badge-${r.key}`} title={`Migration ${mig.id.slice(0, 8)}… is ${mig.status} — open its steps`}><Badge variant="secondary" className="animate-pulse"><Loader2 className="size-3 animate-spin" /> migrating…</Badge></button>)}</>);
                 }},
-                { id: "origin", header: "Origin", text: (r) => r.stack.origin ?? "adopted", values: ["state", "adopted"], cell: (r) => (<>{(r.stack.origin ?? "adopted") === "adopted" ? (<Badge variant="secondary" data-testid="stack-origin">adopted</Badge>) : (<Badge variant="outline">state</Badge>)}</>) },
+                { id: "origin", header: "Origin", text: (r) => originLabel(r.stack.origin), values: ["external", "managed"], cell: (r) => <OriginBadge origin={r.stack.origin} /> },
                 { id: "health", header: "Health", text: (r) => HEALTHY(r.stack) ? "healthy" : "degraded", values: ["healthy", "degraded"], cell: (r) => (<Badge variant={HEALTHY(r.stack) ? "default" : "secondary"}>{r.stack.running_count}/{r.stack.container_count} running</Badge>) },
                 { id: "services", header: "Services", text: (r) => String(r.stack.services.length), sortable: false, noFilter: true, cell: (r) => (<span className="flex items-center gap-1.5">{r.stack.services.map((s) => (<span key={`${s.name}-${s.container}`} title={`${s.name}: ${s.state}`} className={`inline-block size-2 rounded-full ${s.running ? "bg-emerald-500" : "bg-destructive"}`} />))}<span className="text-muted-foreground">{r.stack.services.length}</span></span>) },
                 { id: "images", header: "Images", text: (r) => imagesOf(r.stack), cell: (r) => (<span className="max-w-48 truncate text-muted-foreground" title={imagesOf(r.stack)}>{imagesOf(r.stack)}</span>) },
@@ -379,7 +395,7 @@ export function StacksTable({
                     <Checkbox checked={selected.has(row.key)} onCheckedChange={(v) => toggleSelected(row.key, v === true)} data-testid={`stack-select-${row.key}`} aria-label={`Select stack ${row.stack.name}`} />
                   </TableCell>
                   <TableCell className="font-medium">{(()=>{ const mig = migrating.get(`${row.peerUrl ?? "self"}|${row.stack.name}`); return (<><span data-testid="stack-name">{row.stack.name}</span>{mig && (<button type="button" className="ml-2 inline-flex items-center gap-1 align-middle" onClick={(e) => { e.stopPropagation(); onOpenMigration?.(mig.id); }} data-testid={`migrating-badge-${row.key}`} title={`Migration ${mig.id.slice(0, 8)}… is ${mig.status} — open its steps`}><Badge variant="secondary" className="animate-pulse"><Loader2 className="size-3 animate-spin" /> migrating…</Badge></button>)}</>); })()}</TableCell>
-                  <TableCell>{(row.stack.origin ?? "adopted") === "adopted" ? (<Badge variant="secondary" data-testid="stack-origin">adopted</Badge>) : (<Badge variant="outline">state</Badge>)}</TableCell>
+                  <TableCell><OriginBadge origin={row.stack.origin} /></TableCell>
                   <TableCell><Badge variant={HEALTHY(row.stack) ? "default" : "secondary"}>{row.stack.running_count}/{row.stack.container_count} running</Badge></TableCell>
                   <TableCell><span className="flex items-center gap-1.5">{row.stack.services.map((s) => (<span key={`${s.name}-${s.container}`} title={`${s.name}: ${s.state}`} className={`inline-block size-2 rounded-full ${s.running ? "bg-emerald-500" : "bg-destructive"}`} />))}<span className="text-muted-foreground">{row.stack.services.length}</span></span></TableCell>
                   <TableCell className="max-w-48 truncate text-muted-foreground" title={imagesOf(row.stack)}>{imagesOf(row.stack)}</TableCell>

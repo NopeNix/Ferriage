@@ -131,7 +131,7 @@ export function MigrateDialog({
                 <span className="text-muted-foreground">
                   {r.host} <ArrowRight className="inline size-3.5" /> {targets.find((t) => t.value === target)?.label ?? "…"}
                 </span>
-                {(r.stack.origin ?? "adopted") === "adopted" && <Badge variant="secondary">adopted</Badge>}
+                {(r.stack.origin ?? "adopted") === "adopted" && <Badge variant="secondary">external</Badge>}
               </li>
             ))}
           </ul>

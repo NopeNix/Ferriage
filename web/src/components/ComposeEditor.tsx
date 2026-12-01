@@ -83,7 +83,7 @@ export function ComposeEditor({ stack, peer, onSaved, fill }: Props) {
         </span>
         {readOnly ? (
           <Badge variant="secondary" data-testid="compose-readonly">
-            adopted — read-only, import to edit
+            external — read-only, import to edit
           </Badge>
         ) : (
           <>

@@ -5,19 +5,17 @@
 > `.openhands/memory/`. Read order: this file → memory index →
 > `AGENTS.md`.
 
-**Updated:** 2026-12-01, session 105 (**Single header +
-standing default hosts**: page-headline dropped (double
-header), add-stack starts with none selected + per-host
-hover "Set as default" persisted; #7 remove-then-adopted
-explained as deleted state dirs; layer 1 6/0, web 202/202,
-live-verified. Detail:
-`handover/2026-12-01-105-header-defaults.md`.)
+**Updated:** 2026-12-01, session 106 (**Origin renamed to
+managed/external**: ADR 0042, display-only — wire stays
+state/adopted; UI badges + filter + detail copy updated;
+layer 1 6/0, live-verified. Detail:
+`handover/2026-12-01-106-origin-names.md`.)
 
-**Next session:** 1) #9 origin rename (proposals sent,
-awaiting operator pick); 2) #6 Defaults; 3) #6b
-Notifications; 4) #4 gap-check, #5. Direction 2 stays
-scoped. Carry-overs: dev-peer recreate env trap (keep
-`FERRIAGE_IROH_ADDR` explicit), `scripts/dev refresh`
+**Next session:** 1) #6 Defaults (needs operator
+decisions); 2) #6b Notifications; 3) #4 gap-check, #5.
+Direction 2 stays scoped. Carry-overs: dev-peer recreate
+env trap (keep `FERRIAGE_IROH_ADDR` explicit; svc7/8
+restart after each peer recreate), `scripts/dev refresh`
 build-lock hang, restic pw / Hub rate limit.
 **Previous:** session 102 (**Mixed-bag lifecycle
 fixed**: stop no longer lies about seed containers,

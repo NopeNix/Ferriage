@@ -36,12 +36,13 @@ export function StackDetail({ stack, onBack, onChanged, host, peerUrl, fill }: S
   const [error, setError] = useState<string | null>(null);
   const [file, setFile] = useState<File | null>(null);
   const [adoptOpen, setAdoptOpen] = useState(false);
-  // Label-adopted stacks have no Ferriage state dir.
-  // Lifecycle (start/stop/restart/deploy) runs in the
-  // operator checkout since ADR 0041 — no adopt-state
+  // External (wire: adopted) stacks have no Ferriage
+  // state dir. Lifecycle (start/stop/restart/deploy) runs
+  // in the operator checkout since ADR 0041 — no adopt-state
   // needed. Export/edit/remove still gate (they need a
   // Ferriage-owned definition). Compose reads the
-  // labelled file read-only (ADR 0022).
+  // labelled file read-only (ADR 0022). ADR 0042: UI says
+  // "external", wire says "adopted".
   const adopted = stack.origin === "adopted";
   const remote = Boolean(peerUrl);
 
@@ -102,7 +103,7 @@ export function StackDetail({ stack, onBack, onChanged, host, peerUrl, fill }: S
             <CardDescription data-testid="adopted-note">
               External stack — running under Docker labels, no Ferriage state dir. Start, stop, restart, and
               deploy/update run in its checkout (the original files stay untouched). Import it into Ferriage
-              (adopt-state) to edit its compose, export a snapshot, or remove it; or restore a Ferriage
+              (adopt-state) to edit its compose or export a snapshot; or restore a Ferriage
               snapshot below. Logs, stats, and exec work either way.
             </CardDescription>
           )}

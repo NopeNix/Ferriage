@@ -23,7 +23,7 @@ vi.mock("../api/client", () => ({
   },
 }));
 
-import { StacksTable, actionableRow, flattenMeshStacks, isRunning, isStopped, migratingIndex, removableRow } from "./StacksTable";
+import { StacksTable, actionableRow, flattenMeshStacks, isRunning, isStopped, migratingIndex, originLabel, removableRow } from "./StacksTable";
 
 const svc = (name: string, running: boolean, image = `${name}:1`) => ({
   name,
@@ -85,6 +85,15 @@ describe("flattenMeshStacks", () => {
       ],
     };
     expect(flattenMeshStacks(mesh)).toHaveLength(2);
+  });
+});
+
+// ADR 0042: UI shows managed/external; wire stays state/adopted.
+describe("originLabel", () => {
+  it("renders the new display names", () => {
+    expect(originLabel("state")).toBe("managed");
+    expect(originLabel("adopted")).toBe("external");
+    expect(originLabel(undefined)).toBe("managed");
   });
 });
 
@@ -158,9 +167,10 @@ describe("StacksTable", () => {
     fireEvent.click(screen.getByTestId("stacks-rows-clear-filters"));
     expect(screen.getAllByTestId("stack-name")).toHaveLength(2);
 
-    // Enum multi-select on Origin.
+    // Enum multi-select on Origin (ADR 0042: filter values
+    // are the display names managed/external).
     fireEvent.click(screen.getByTestId("stacks-rows-filter-origin"));
-    fireEvent.click(screen.getByTestId("stacks-rows-filter-value-origin-adopted"));
+    fireEvent.click(screen.getByTestId("stacks-rows-filter-value-origin-external"));
     expect(screen.getAllByTestId("stack-name")).toHaveLength(1);
     expect(screen.getByTestId("stack-name")).toHaveTextContent("db");
     fireEvent.click(screen.getByTestId("stacks-rows-clear-filters"));
