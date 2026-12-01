@@ -5,17 +5,18 @@
 > `.openhands/memory/`. Read order: this file → memory index →
 > `AGENTS.md`.
 
-**Updated:** 2026-12-01, session 106 (**Origin renamed to
-managed/external**: ADR 0042, display-only — wire stays
-state/adopted; UI badges + filter + detail copy updated;
-layer 1 6/0, live-verified. Detail:
-`handover/2026-12-01-106-origin-names.md`.)
+**Updated:** 2026-12-01, session 107 (**Remove actually
+removes**: compose-down remainder + all-containers direct
+remove + 0-verify; running-remove container confirm;
+headline above the <hr>; "Collapse" label; layer 1 6/0,
+live-proved incl. running svc7. Detail:
+`handover/2026-12-01-107-remove-or-or-simplify.md`.)
 
 **Next session:** 1) #6 Defaults (needs operator
 decisions); 2) #6b Notifications; 3) #4 gap-check, #5.
 Direction 2 stays scoped. Carry-overs: dev-peer recreate
-env trap (keep `FERRIAGE_IROH_ADDR` explicit; svc7/8
-restart after each peer recreate), `scripts/dev refresh`
+env trap (keep `FERRIAGE_IROH_ADDR` explicit), svc7/8
+restart after peer recreates, `scripts/dev refresh`
 build-lock hang, restic pw / Hub rate limit.
 **Previous:** session 102 (**Mixed-bag lifecycle
 fixed**: stop no longer lies about seed containers,

@@ -6,12 +6,12 @@ import { findLeaf } from "./model";
 const LEAF = findLeaf("stacks-list")!;
 
 describe("ShellHeader (WP 5.1 live + theme)", () => {
-  it("shows user badge, live indicator and theme switcher — no refresh, no second headline", () => {
+  it("shows the module headline, user badge, live indicator and theme switcher — no refresh", () => {
     render(<ShellHeader sub="dev@example.com" lastAt={null} leaf={LEAF} />);
-    // Session 105 #4: the module name double-header was
-    // removed — the sidebar nav carries it; here only the
-    // <hr>-ed live bar remains.
-    expect(screen.queryByTestId("page-headline")).toBeNull();
+    // Session 107 #1: the headline sits in the main-area
+    // top bar, above the <hr> (the page's own table headline
+    // was removed instead — no double header).
+    expect(screen.getByTestId("page-headline")).toHaveTextContent("Stacks");
     expect(screen.getByTestId("user-badge")).toHaveTextContent("dev@example.com");
     expect(screen.getByTestId("live-indicator")).toHaveTextContent("Live");
     expect(screen.getByTestId("theme-switcher")).toBeInTheDocument();

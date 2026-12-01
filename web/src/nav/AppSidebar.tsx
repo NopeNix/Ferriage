@@ -145,9 +145,15 @@ export function AppSidebar({
             </SidebarGroup>
           </SidebarContent>
           {/* Collapse control at the very bottom of the
-              menu band (session 104 #4). */}
+              menu band (session 104 #4). Session 107 #2:
+              labeled "Collapse" when the sidebar is open,
+              icon-only when it is folded away. */}
           <SidebarFooter>
-            <SidebarTrigger />
+            <SidebarTrigger
+              className={sidebarOpen ? "w-full justify-start gap-2 px-2" : undefined}
+            >
+              {sidebarOpen && <span className="text-sm">Collapse</span>}
+            </SidebarTrigger>
           </SidebarFooter>
         </Sidebar>
         <div className="flex h-screen min-w-0 flex-1 flex-col">

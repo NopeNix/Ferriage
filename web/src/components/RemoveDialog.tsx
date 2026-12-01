@@ -20,11 +20,17 @@ export function RemoveDialog({
 }) {
   const [volumes, setVolumes] = useState(false);
   const [confirmVolumes, setConfirmVolumes] = useState(false);
+  // Session 107 #3: removing a stack that is still running
+  // needs the per-container confirm below (volumes-style).
+  const [confirmRunning, setConfirmRunning] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [failures, setFailures] = useState<string[]>([]);
 
-  const canSubmit = !busy && (!volumes || confirmVolumes);
+  const runningRows = rows.filter((r) => r.stack.running_count > 0);
+  const runningContainers = runningRows.reduce((n, r) => n + r.stack.running_count, 0);
+
+  const canSubmit = !busy && (!volumes || confirmVolumes) && (runningRows.length === 0 || confirmRunning);
 
   const submit = async () => {
     setBusy(true);
@@ -98,6 +104,25 @@ export function RemoveDialog({
             </span>
           </label>
         </div>
+
+        {runningRows.length > 0 && (
+          <div className="grid gap-2 rounded-md border border-destructive/50 p-3" data-testid="remove-running-confirm">
+            <p className="text-sm text-destructive">
+              {runningRows.length} of these stack{runningRows.length === 1 ? " is" : "s are"} still running (
+              {runningContainers} container{runningContainers === 1 ? "" : "s"}). Removing a running stack stops and
+              deletes its containers — the data in them is gone with the stack.
+            </p>
+            <label className="flex items-start gap-2.5 text-sm">
+              <Checkbox
+                checked={confirmRunning}
+                onCheckedChange={(v) => setConfirmRunning(v === true)}
+                data-testid="remove-confirm-running"
+                className="mt-0.5"
+              />
+              <span className="font-medium">I understand the running containers will be stopped and deleted</span>
+            </label>
+          </div>
+        )}
 
         {volumes && (
           <div className="grid gap-2 rounded-md border border-destructive/50 p-3" data-testid="remove-volumes-confirm">

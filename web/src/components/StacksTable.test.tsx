@@ -472,10 +472,15 @@ describe("StacksTable", () => {
       expect(screen.queryByTestId("remove-volumes-confirm")).toBeNull();
 
       // Volumes on → second confirm gates the submit.
+      // Plex is running — the running-confirm gates too
+      // (session 107 #3, container-base confirm).
+      expect(screen.getByTestId("remove-running-confirm")).toBeInTheDocument();
       fireEvent.click(screen.getByTestId("remove-volumes"));
       expect(screen.getByTestId("remove-volumes-confirm")).toBeInTheDocument();
       expect(screen.getByTestId("remove-submit")).toBeDisabled();
       fireEvent.click(screen.getByTestId("remove-confirm-volumes"));
+      expect(screen.getByTestId("remove-submit")).toBeDisabled();
+      fireEvent.click(screen.getByTestId("remove-confirm-running"));
       expect(screen.getByTestId("remove-submit")).not.toBeDisabled();
 
       fireEvent.click(screen.getByTestId("remove-submit"));

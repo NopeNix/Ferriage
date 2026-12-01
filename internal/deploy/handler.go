@@ -269,6 +269,20 @@ func (h *Handler) lifecycleDirect(ctx context.Context, name, action string, volu
 	for _, t := range bySvc {
 		ordered = append(ordered, t)
 	}
+	// Remove must remove ALL containers, not just the
+	// newest per service (session 107 #3): a seeded
+	// original next to a compose-created twin — removing
+	// only the newest leaves a running container behind
+	// while the state dir is gone.
+	for _, t := range targets {
+		if action != "remove" {
+			break
+		}
+		_ = cli.ContainerStop(ctx, t.id, container.StopOptions{Timeout: intPtr(5)})
+		if err := cli.ContainerRemove(ctx, t.id, container.RemoveOptions{Force: true}); err != nil {
+			return true, fmt.Errorf("docker remove %s: %w", name, err)
+		}
+	}
 	for _, t := range ordered {
 		switch action {
 		case "start":
@@ -311,12 +325,23 @@ func (h *Handler) lifecycleDirect(ctx context.Context, name, action string, volu
 				return true, fmt.Errorf("docker start %s/%s: %w", name, t.svc, err)
 			}
 		case "remove":
-			_ = cli.ContainerStop(ctx, t.id, container.StopOptions{Timeout: intPtr(5)})
-			if err := cli.ContainerRemove(ctx, t.id, container.RemoveOptions{Force: true}); err != nil {
-				return true, fmt.Errorf("docker remove %s/%s: %w", name, t.svc, err)
-			}
+			// Already removed in the all-containers pass
+			// above; this newest-per-service pass is a
+			// no-op for remove.
 		default:
 			return false, nil
+		}
+	}
+	if action == "remove" {
+		// Verify: the stack must have 0 containers left.
+		// A remove that leaves a running container while
+		// its state dir is gone is the session 107
+		// failure — never answer ok on a partial remove.
+		remaining, _ := cli.ContainerList(ctx, container.ListOptions{All: true})
+		for _, c := range remaining {
+			if c.Labels["com.docker.compose.project"] == name && c.Labels["com.docker.compose.oneoff"] != "True" {
+				return true, fmt.Errorf("docker remove %s: container %s still exists", name, c.ID)
+			}
 		}
 	}
 	if action == "remove" && volumes {

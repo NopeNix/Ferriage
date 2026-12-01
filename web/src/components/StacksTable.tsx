@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useState } from "react";
-import { ArrowRight, Container, Loader2, Play, Plus, Square, Trash2, X } from "lucide-react";
+import { ArrowRight, Loader2, Play, Plus, Square, Trash2, X } from "lucide-react";
 import { api } from "../api/client";
 import type { MigrationSummary, PeerMeshStacks, Stack } from "../api/types";
 import { useLiveTopic } from "../hooks/useLiveTopic";
@@ -271,9 +271,9 @@ export function StacksTable({
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-4" data-testid="stacks-table">
       <div className="flex flex-wrap items-center gap-3">
-        <h2 className="flex items-center gap-2 text-lg font-semibold">
-          <Container className="size-5" /> Stacks
-        </h2>
+        {/* Session 107 #1: the module headline lives in the
+            main-area top bar (above the <hr>) — no second
+            "Stacks" here. */}
         <Badge variant="secondary" data-testid="stack-count">
           {rows.length} stack{rows.length === 1 ? "" : "s"}
         </Badge>

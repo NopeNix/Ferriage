@@ -150,7 +150,11 @@ func DeployProject(ctx context.Context, project, file, stackDir string, cfg Conf
 
 // Down runs `docker compose down` for the stack
 // (ADR 0029 remove with volumes kept): containers and
-// networks removed, named volumes kept.
+// networks removed, named volumes kept. After compose
+// owns its share, any container of the project compose
+// does not manage (hand-seeded, session 102) is removed
+// daemon-direct — otherwise remove answers ok while the
+// stack still runs under its labels (session 107 #3).
 func Down(ctx context.Context, stackDir string, cfg Config) error {
 	if cfg.Compose == "" {
 		cfg.Compose = "docker"
@@ -162,7 +166,7 @@ func Down(ctx context.Context, stackDir string, cfg Config) error {
 	if err := cmd.Run(); err != nil {
 		return internal(fmt.Sprintf("docker compose down: %v: %s", err, errText(stderr.Bytes())))
 	}
-	return nil
+	return downRemainder(ctx, filepath.Base(stackDir), cfg)
 }
 
 // DownV runs `docker compose down -v` for the stack
@@ -178,6 +182,36 @@ func DownV(ctx context.Context, stackDir string, cfg Config) error {
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
 		return internal(fmt.Sprintf("docker compose down -v: %v: %s", err, errText(stderr.Bytes())))
+	}
+	return downRemainder(ctx, filepath.Base(stackDir), cfg)
+}
+
+// downRemainder removes every remaining container of the
+// project daemon-direct (session 107 #3): `compose down`
+// only removes the containers compose itself created —
+// a hand-seeded original (the test fleet, session 102)
+// survives it, so remove answered ok while the stack
+// kept running under its labels. Exited remainders are
+// removed too (remove means gone, not stopped).
+func downRemainder(ctx context.Context, project string, cfg Config) error {
+	cli, err := client.NewClientWithOpts(client.FromEnv)
+	if err != nil {
+		return nil // best-effort: compose down already ran
+	}
+	defer func() { _ = cli.Close() }()
+	containers, err := cli.ContainerList(ctx, container.ListOptions{All: true})
+	if err != nil {
+		return nil
+	}
+	for _, c := range containers {
+		if c.Labels["com.docker.compose.project"] != project {
+			continue
+		}
+		if c.Labels["com.docker.compose.oneoff"] == "True" {
+			continue
+		}
+		_ = cli.ContainerStop(ctx, c.ID, container.StopOptions{Timeout: intPtr(5)})
+		_ = cli.ContainerRemove(ctx, c.ID, container.RemoveOptions{Force: true})
 	}
 	return nil
 }
