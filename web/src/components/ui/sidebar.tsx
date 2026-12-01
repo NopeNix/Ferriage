@@ -385,6 +385,10 @@ function SidebarContent({ className, ...props }: React.ComponentProps<"div">) {
       data-sidebar="content"
       className={cn(
         "flex min-h-0 flex-1 flex-col gap-2 overflow-auto group-data-[collapsible=icon]:overflow-hidden",
+        // Session 112: the native chrome scrollbar read as
+        // a second vertical line down the menu. Overflow
+        // stays scrollable (wheel/trackpad), just invisible.
+        "scrollbar-none!",
         className
       )}
       {...props}

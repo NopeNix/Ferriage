@@ -92,13 +92,20 @@ export function AppSidebar({
               <hr> under it — not in the main area. */}
           <SidebarHeader>
             {/* Session 111: collapsed head = logo only.
-                Peer/build info is expanded-only. */}
+                Peer/build info is expanded-only.
+                Session 112: the head <hr> carries extra
+                whitespace (py-4) to set the logo off from
+                the page <hr>s, and the head's top padding
+                is one step shorter than the main header's
+                (py-3 vs py-4-ish) so the sidebar <hr> lands
+                exactly on the main header's bottom border
+                row — verified by pixel scan, not by eye. */}
             <div className="flex items-center gap-2 px-2 py-1.5 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0" data-testid="sidebar-peer-head">
               <Ship className="size-5 shrink-0" />
               <span className="text-base font-semibold tracking-tight group-data-[collapsible=icon]:hidden">Ferriage</span>
             </div>
             <div className="group-data-[collapsible=icon]:hidden">{peerBadge}</div>
-            <SidebarSeparator />
+            <SidebarSeparator className="my-3!" />
           </SidebarHeader>
           <SidebarContent>
             {/* Session 111: collapsed shows ONLY the real
@@ -106,8 +113,13 @@ export function AppSidebar({
                 each, with tooltips. The section rows are
                 headlines (Stacks/Mesh/Settings) and must
                 never appear in the icon lane; <hr>
-                separators still divide the page groups. */}
-            <nav data-testid="app-nav" aria-label="Sections">
+                separators still divide the page groups.
+                Session 112: the whole expanded nav is
+                hidden in icon mode (not just the section
+                rows), so the collapsed lane is exactly one
+                <hr> (the head's) plus the page group <hr>s,
+                and the icons are horizontally centred. */}
+            <nav data-testid="app-nav" aria-label="Sections" className="group-data-[collapsible=icon]:hidden">
               <SidebarMenu>
                 {NAV.map((s, si) => {
                   const SIcon = s.icon;
@@ -169,7 +181,9 @@ export function AppSidebar({
                 The expanded subtree above hides these via
                 the same primitives' icon-mode rules inverted:
                 below we use the button primitive with its
-                built-in icon-mode sizing. */}
+                built-in icon-mode sizing.
+                Session 112: icons are horizontally centred
+                in the 48px lane (mx-auto per item). */}
             <nav data-testid="app-nav-pages" aria-label="Pages" className="hidden group-data-[collapsible=icon]:block">
               <SidebarMenu>
                 {NAV.map((s, si) => (
@@ -179,13 +193,14 @@ export function AppSidebar({
                       const Icon = c.icon;
                       const isActive = c.id === active;
                       return (
-                        <SidebarMenuItem key={c.id}>
+                        <SidebarMenuItem key={c.id} className="flex justify-center">
                           <SidebarMenuButton
                             data-testid={`nav-leaf-${c.id}`}
                             data-layout="icon"
                             isActive={isActive}
                             tooltip={c.label}
                             onClick={() => onSelect(c.id)}
+                            className="w-auto! shrink-0"
                           >
                             <Icon />
                           </SidebarMenuButton>
