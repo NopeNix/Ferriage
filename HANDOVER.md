@@ -5,18 +5,18 @@
 > `.openhands/memory/`. Read order: this file → memory index →
 > `AGENTS.md`.
 
-**Updated:** 2026-12-01, session 109 (**Collapse label
-actually renders + rail actually works**: stock
+**Updated:** 2026-12-01, session 110 (**Sidebar icon
+mode**: collapsible="icon" — collapsed = real-page icons
+only, sections divided by <hr>, rail gone; brand hidden
+in icon mode; layer 1 6/0, web 203, live :8435.
+Detail: `handover/2026-12-01-110-icon-mode.md`.)
+
+**Previous:** session 109 (**Collapse label actually
+renders + rail actually works**: stock
 SidebarTrigger discarded {children} — "Collapse" was dead
 code since 107; rail moved inside <Sidebar> + visible
 collapsed edge tab; layer 1 6/0, web 203, live :8435.
 Detail: `handover/2026-12-01-109-trigger-rail.md`.)
-
-**Previous:** session 108 (**Recovered the errored
-session**: headlines deduplicated on every page
-(About/Defaults/Peers/Migrations/Mesh Map h2s dropped);
-layer 1 6/0, web 203. Detail:
-`handover/2026-12-01-108-headline-rail.md`.)
 
 **Next session:** 1) #6 Defaults (needs operator
 decisions); 2) #6b Notifications; 3) #4 gap-check, #5.
