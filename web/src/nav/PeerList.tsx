@@ -780,9 +780,8 @@ export function PeerList() {
   return (
     <div data-testid="peer-list" className="space-y-4">
       <div className="flex flex-wrap items-center gap-3">
-        <h2 className="flex items-center gap-2 text-lg font-semibold">
-          <Boxes className="size-5" /> Peers
-        </h2>
+        {/* Session 108: the page headline lives in ShellHeader
+            above the <hr>; this line only carries badges/controls. */}
         <Badge variant="secondary" data-testid="peer-count">
           {1 + mesh.peers.length} peer{mesh.peers.length === 0 ? "" : "s"}
         </Badge>

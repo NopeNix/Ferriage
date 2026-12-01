@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { CircleDot, Loader2 } from "lucide-react";
+import { Loader2 } from "lucide-react";
 import { api, getSession } from "../api/client";
 import type { Peer } from "../api/types";
 import { Button } from "../components/ui/button";
@@ -63,19 +63,18 @@ export function AboutPage() {
 
   return (
     <div data-testid="about-page" className="space-y-6">
-      <div className="flex flex-wrap items-center gap-3">
-        <h2 className="flex items-center gap-2 text-lg font-semibold">
-          <CircleDot className="size-5" /> About
-        </h2>
-        {ui && ui.auth === "off" && (
+      {/* Session 108: page headlines live in ShellHeader above
+          the <hr>; this page only carries its own badges. */}
+      {ui && ui.auth === "off" && (
+        <div className="flex flex-wrap items-center gap-3">
           <span
             data-testid="about-dev-badge"
             className="rounded-full border border-amber-500/50 bg-amber-500/10 px-2 py-0.5 text-xs font-medium text-amber-600 dark:text-amber-400"
           >
             Dev mode — auth off
           </span>
-        )}
-      </div>
+        </div>
+      )}
       {state.status === "loading" ? (
         <p className="flex items-center gap-2 text-sm text-muted-foreground" data-testid="about-loading">
           <Loader2 className="size-4 animate-spin" /> Loading…

@@ -24,7 +24,7 @@ import {
   type SimulationLinkDatum,
   type SimulationNodeDatum,
 } from "d3-force";
-import { AlertTriangle, ChevronDown, Loader2, Network, Pause, Play, RefreshCw, Timer, X } from "lucide-react";
+import { AlertTriangle, ChevronDown, Loader2, Pause, Play, RefreshCw, Timer, X } from "lucide-react";
 import { api } from "../api/client";
 import type { PeerMesh } from "../api/types";
 import { useLiveTopic } from "../hooks/useLiveTopic";
@@ -659,9 +659,8 @@ export function MeshMap() {
     return (
       <div data-testid="mesh-map" className="space-y-4">
         <div className="flex flex-wrap items-center gap-3">
-          <h2 className="flex items-center gap-2 text-lg font-semibold">
-            <Network className="size-5" /> Mesh Map
-          </h2>
+          {/* Session 108: the page headline lives in ShellHeader
+              above the <hr>; this line only carries controls. */}
           <Legend />
           <UpdateControls prefs={updatePrefs} onChange={applyUpdatePrefs} onRefresh={() => void refreshNow()} refreshing={phase !== null} />
         </div>
@@ -711,9 +710,8 @@ export function MeshMap() {
           old prose description is gone — the explainer
           below covers it, and the map itself is the point. */}
       <div className="flex flex-wrap items-center gap-3">
-        <h2 className="flex items-center gap-2 text-lg font-semibold">
-          <Network className="size-5" /> Mesh Map
-        </h2>
+        {/* Session 108: the page headline lives in ShellHeader
+            above the <hr>; this line only carries controls. */}
         <Legend />
         <UpdateControls prefs={updatePrefs} onChange={applyUpdatePrefs} onRefresh={() => void refreshNow()} refreshing={phase !== null} />
       </div>

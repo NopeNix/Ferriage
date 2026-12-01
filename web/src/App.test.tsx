@@ -222,7 +222,9 @@ describe("App", () => {
     fireEvent.click(screen.getByTestId("nav-toggle-mesh"));
     fireEvent.click(screen.getByTestId("nav-leaf-mesh-map"));
     await waitFor(() => expect(screen.getByTestId("mesh-map")).toBeInTheDocument());
-    expect(screen.getByTestId("mesh-map")).toHaveTextContent("Mesh Map");
+    // Session 108: the headline lives in the header above the
+    // <hr>, not inside the page body.
+    expect(screen.getByTestId("page-headline")).toHaveTextContent("Mesh Map");
     expect(screen.queryByTestId("placeholder-page")).toBeNull();
     expect(screen.queryByTestId("stacks-rows")).toBeNull();
     unmount();

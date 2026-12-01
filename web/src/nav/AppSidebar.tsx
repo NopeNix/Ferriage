@@ -7,6 +7,7 @@ import {
   SidebarGroup,
   SidebarHeader,
   SidebarProvider,
+  SidebarRail,
   SidebarSeparator,
   SidebarTrigger,
 } from "../components/ui/sidebar";
@@ -156,6 +157,13 @@ export function AppSidebar({
             </SidebarTrigger>
           </SidebarFooter>
         </Sidebar>
+        {/* Session 108: while the sidebar is folded off-canvas
+            (collapsible="offcanvas") the footer trigger travels
+            with it — the rail is the standing way back. It is
+            part of the shadcn chrome, needs a `peer` sibling,
+            and renders inside the sidebar wrapper, so it comes
+            right after <Sidebar> and before the main column. */}
+        <SidebarRail />
         <div className="flex h-screen min-w-0 flex-1 flex-col">
           {header}
           <main className="flex min-h-0 flex-1 flex-col px-4 pb-6" data-testid="app-content">

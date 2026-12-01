@@ -94,8 +94,11 @@ describe("AppSidebar", () => {
         <p>child</p>
       </AppSidebar>,
     );
-    // Collapse via the sidebar trigger (outer offcanvas, not sections).
-    fireEvent.click(screen.getByRole("button", { name: /toggle sidebar/i }));
+    // Collapse via the footer trigger (outer offcanvas, not
+    // sections). The footer trigger's accessible name is its
+    // sr-only "Toggle Sidebar" span (session 108: the rail
+    // also carries that aria-label, so scope to the footer).
+    fireEvent.click(document.querySelector("[data-sidebar='trigger']")!);
     expect(window.localStorage.getItem("ferriage:sidebar:open")).toBe("false");
     unmount();
 
@@ -105,8 +108,10 @@ describe("AppSidebar", () => {
       </AppSidebar>,
     );
     expect(screen.getByTestId("app-shell")).toBeInTheDocument();
-    // Controlled provider kept it closed; reopening persists "true".
-    fireEvent.click(screen.getByRole("button", { name: /toggle sidebar/i }));
+    // Controlled provider kept it closed; the rail — the way
+    // back, since the footer trigger travels with the folded
+    // sidebar — reopens and persists "true".
+    fireEvent.click(document.querySelector("[data-sidebar='rail']")!);
     expect(window.localStorage.getItem("ferriage:sidebar:open")).toBe("true");
   });
 

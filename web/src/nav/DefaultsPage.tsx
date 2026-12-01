@@ -1,4 +1,4 @@
-import { ArrowRightLeft, Bell, Database } from "lucide-react";
+import { ArrowRightLeft, Bell } from "lucide-react";
 import { BackupStatus } from "../components/BackupStatus";
 import { NotifyStatus } from "../components/NotifyStatus";
 import { UpdateStatus } from "../components/UpdateStatus";
@@ -11,15 +11,12 @@ import { UpdateStatus } from "../components/UpdateStatus";
 export function DefaultsPage() {
   return (
     <div data-testid="defaults-page" className="space-y-6">
-      <div>
-        <h2 className="flex items-center gap-2 text-lg font-semibold">
-          <Database className="size-5" /> Defaults
-        </h2>
-        <p className="text-sm text-muted-foreground">
-          Global defaults for backup, notifications, and auto-update. These are not separate menu pages —
-          they are configured here.
-        </p>
-      </div>
+      {/* Session 108: the page headline lives in ShellHeader
+          above the <hr>; this page carries only its explainer. */}
+      <p className="text-sm text-muted-foreground">
+        Global defaults for backup, notifications, and auto-update. These are not separate menu pages —
+        they are configured here.
+      </p>
       <section aria-label="Backups">
         <BackupStatus />
       </section>

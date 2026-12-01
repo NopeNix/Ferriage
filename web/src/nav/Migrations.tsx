@@ -307,9 +307,8 @@ export function Migrations({ initialSelected, initialTab }: { initialSelected?: 
   return (
     <div data-testid="migrations" className="flex min-h-0 flex-1 flex-col gap-4">
       <div className="flex flex-wrap items-center gap-3">
-        <h2 className="flex items-center gap-2 text-lg font-semibold">
-          <ArrowRight className="size-5" /> Migrations
-        </h2>
+        {/* Session 108: the page headline lives in ShellHeader
+            above the <hr>; this line only carries badges/controls. */}
         <Badge variant="secondary" data-testid="migration-count">
           {jobs.length} migration{jobs.length === 1 ? "" : "s"}
         </Badge>
