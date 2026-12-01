@@ -5,24 +5,20 @@
 > `.openhands/memory/`. Read order: this file → memory index →
 > `AGENTS.md`.
 
-**Updated:** 2026-12-01, session 104 (**Stacked-table + adopted
-fixes**: select-all respects filters, unconditional source
-reload + instant post-action refetch, sidebar header/headline
-rework, menu re-click refresh, pushState back button, adopted
-start/stop/restart/deploy/remove/update all daemon-direct;
-layer 1 6/0, web 201/201, live-proved incl. a genuinely
-adopted svc9. Detail:
-`handover/2026-12-01-104-mixed-bag-7.md`.)
+**Updated:** 2026-12-01, session 105 (**Single header +
+standing default hosts**: page-headline dropped (double
+header), add-stack starts with none selected + per-host
+hover "Set as default" persisted; #7 remove-then-adopted
+explained as deleted state dirs; layer 1 6/0, web 202/202,
+live-verified. Detail:
+`handover/2026-12-01-105-header-defaults.md`.)
 
-**Next session:** 1) #6 Defaults (needs operator
-decisions first); 2) #6b Notifications (needs operator
-decision); 3) #4 gap-check, #5. Direction 2
-(relay/pkarr prod discovery) stays scoped — revisit
-before first real deployment.
-Carry-overs: `scripts/dev refresh-go` env trap (recreate
-dev peer with `FERRIAGE_IROH_ADDR` explicit),
-`scripts/dev refresh` build-lock hang, restic pw / Hub
-rate limit / stale UI image.
+**Next session:** 1) #9 origin rename (proposals sent,
+awaiting operator pick); 2) #6 Defaults; 3) #6b
+Notifications; 4) #4 gap-check, #5. Direction 2 stays
+scoped. Carry-overs: dev-peer recreate env trap (keep
+`FERRIAGE_IROH_ADDR` explicit), `scripts/dev refresh`
+build-lock hang, restic pw / Hub rate limit.
 **Previous:** session 102 (**Mixed-bag lifecycle
 fixed**: stop no longer lies about seed containers,
 start no longer 502s late (orphan pruning + gate
