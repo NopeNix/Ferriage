@@ -5,12 +5,12 @@
 > `.openhands/memory/`. Read order: this file → memory index →
 > `AGENTS.md`.
 
-**Updated:** 2026-12-01, session 107 (**Remove actually
-removes**: compose-down remainder + all-containers direct
-remove + 0-verify; running-remove container confirm;
-headline above the <hr>; "Collapse" label; layer 1 6/0,
-live-proved incl. running svc7. Detail:
-`handover/2026-12-01-107-remove-or-or-simplify.md`.)
+**Updated:** 2026-12-01, session 108 (**Recovered the
+errored session**: headlines deduplicated on every page
+(About/Defaults/Peers/Migrations/Mesh Map h2s dropped,
+badges+controls stay); sidebar rail = way back after
+off-canvas fold; layer 1 6/0, web 203, live :8435.
+Detail: `handover/2026-12-01-108-headline-rail.md`.)
 
 **Next session:** 1) #6 Defaults (needs operator
 decisions); 2) #6b Notifications; 3) #4 gap-check, #5.
