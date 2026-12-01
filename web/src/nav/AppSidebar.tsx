@@ -1,10 +1,13 @@
 import { useEffect, useState } from "react";
-import { ChevronRight } from "lucide-react";
+import { ChevronRight, Ship } from "lucide-react";
 import {
   Sidebar,
   SidebarContent,
+  SidebarFooter,
   SidebarGroup,
+  SidebarHeader,
   SidebarProvider,
+  SidebarSeparator,
   SidebarTrigger,
 } from "../components/ui/sidebar";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "../components/ui/collapsible";
@@ -24,11 +27,16 @@ export function AppSidebar({
   onSelect,
   children,
   header,
+  peerBadge,
 }: {
   active: string;
   onSelect: (id: string) => void;
   children: React.ReactNode;
   header: React.ReactNode;
+  /** Peer identity block for the sidebar head (session
+   *  104 #4): brand + peer badge live in the menu area,
+   *  above the nav, with the <hr> under it. */
+  peerBadge?: React.ReactNode;
 }) {
   // Section folds persist (localStorage): the fold the operator
   // left survives a refresh. The section holding the active page
@@ -72,6 +80,17 @@ export function AppSidebar({
     <SidebarProvider open={sidebarOpen} onOpenChange={onSidebarChange}>
       <div className="flex h-screen w-full" data-testid="app-shell">
         <Sidebar collapsible="offcanvas">
+          {/* Peer identity head (session 104 #4): brand +
+              peer badge + user, in the menu area, with the
+              <hr> under it — not in the main area. */}
+          <SidebarHeader>
+            <div className="flex items-center gap-2 px-2 py-1.5" data-testid="sidebar-peer-head">
+              <Ship className="size-5 shrink-0" />
+              <span className="text-base font-semibold tracking-tight">Ferriage</span>
+            </div>
+            {peerBadge}
+            <SidebarSeparator />
+          </SidebarHeader>
           <SidebarContent>
             <SidebarGroup>
               <nav data-testid="app-nav" aria-label="Sections" className="flex flex-col gap-0.5">
@@ -125,13 +144,14 @@ export function AppSidebar({
               </nav>
             </SidebarGroup>
           </SidebarContent>
+          {/* Collapse control at the very bottom of the
+              menu band (session 104 #4). */}
+          <SidebarFooter>
+            <SidebarTrigger />
+          </SidebarFooter>
         </Sidebar>
         <div className="flex h-screen min-w-0 flex-1 flex-col">
           {header}
-          <div className="flex items-center gap-2 px-4 py-2">
-            <SidebarTrigger />
-            <span className="text-xs text-muted-foreground">Sections fold, subitems threaded</span>
-          </div>
           <main className="flex min-h-0 flex-1 flex-col px-4 pb-6" data-testid="app-content">
             {children}
           </main>

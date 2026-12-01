@@ -34,8 +34,14 @@ func TestRemoveMissingIs404(t *testing.T) {
 	}
 }
 
-// TestRemoveAdoptedIs409Not404: an adopted stack (no state
-// dir) gets the same 409 as deploy/start/stop.
+// TestRemoveAdoptedIs409Not404: an adopted stack with
+// no services at all (labels only, nothing to remove)
+// still 409s. The daemon-direct remove path (session
+// 104 #7) handles adopted stacks with containers —
+// covered live, since the direct path needs a real
+// daemon; here the Lister reports a project with no
+// services, so lifecycleDirect declines and the 409
+// stands for a ghost-adjacent adopted stack.
 func TestRemoveAdoptedIs409Not404(t *testing.T) {
 	mux := http.NewServeMux()
 	h := &Handler{StateDir: t.TempDir(), Lister: func(context.Context) ([]adopt.Stack, error) {

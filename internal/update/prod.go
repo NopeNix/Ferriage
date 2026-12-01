@@ -47,6 +47,14 @@ type prodUpdater struct {
 }
 
 func (p *prodUpdater) Snapshot(ctx context.Context, stack string) (string, error) {
+	// Adopted stacks have no state dir to archive (session
+	// 104 #7): the snapshot-before-update gate does not apply
+	// — the containers still hold the live config, and the
+	// update itself is the daemon-direct recreate. State
+	// stacks keep the real snapshot.
+	if _, err := os.Stat(filepath.Join(p.StateDir, stack, "compose.yaml")); err != nil {
+		return "", nil
+	}
 	backend, done, err := snapshot.BackendFor()
 	if err != nil {
 		return "", err
@@ -70,6 +78,16 @@ func (p *prodUpdater) Snapshot(ctx context.Context, stack string) (string, error
 	return filepath.Join("snapshots", stack, name), nil
 }
 
+// Deploy runs the deploy flow for a stack: state dir
+// via deploy.Deploy. Adopted checkouts need the same
+// "checkout first, daemon-direct second" precedence as
+// the deploy handler — that precedence lives in
+// deploy.Handler (composeRun + lifecycleDirect), which
+// this package cannot reuse without an HTTP round-trip,
+// so adopted deploys go through the peer's own deploy
+// endpoint only when a checkout is reachable; otherwise
+// the daemon-direct update path runs here (session 104
+// #7). See composeRun in internal/deploy.
 func (p *prodUpdater) Deploy(ctx context.Context, stack string) (bool, string, error) {
 	res, err := deploy.Deploy(ctx, filepath.Join(p.StateDir, stack), deploy.DefaultConfig())
 	if err != nil {

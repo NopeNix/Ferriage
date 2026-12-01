@@ -87,27 +87,36 @@ export default function App() {
   // peer identity, so App-level data — including AboutPage's —
   // stays current with no Refresh button. The hook also runs
   // the initial load, the 60s safety net, and reconnect resync.
-  const { lastAt } = useLiveTopic("stacks", load);
+  const { lastAt, refetch: refetchAll } = useLiveTopic("stacks", load);
 
   const needsLogin = state.status === "error" && state.message.includes("401");
   const leaf = findLeaf(activeLeaf) ?? NAV[0].children[0];
 
-  const select = useCallback((id: string) => {
-    setActiveLeaf(id);
-    // Page + hash persist (localStorage + `#/leaf`); a refresh
-    // lands back here. The selected stack detail deliberately
-    // does NOT persist — it is in-session context, not a page.
-    persistLeaf(id);
-    if (id !== "stacks-list") setSelected(null);
-  }, []);
+  // Page refresh key: bumping it remounts the active page,
+  // so every useLiveTopic source reloads in place. Set by
+  // the menu re-click (session 104 #5) and forward/back.
+  const [pageKey, setPageKey] = useState(0);
 
-  const header = (
-    <ShellHeader
-      peer={state.status === "ok" ? state.peer : null}
-      sub={state.status === "ok" ? state.sub : null}
-      lastAt={lastAt}
-    />
+  const select = useCallback(
+    (id: string) => {
+      const same = id === activeLeaf;
+      setActiveLeaf(id);
+      // Page + hash persist (localStorage + `#/leaf`); a refresh
+      // lands back here. The selected stack detail deliberately
+      // does NOT persist — it is in-session context, not a page.
+      persistLeaf(id);
+      if (id !== "stacks-list") setSelected(null);
+      // Re-clicking the page you're already on refreshes it
+      // (session 104 #5): remount + resolve with real data.
+      if (same) {
+        setPageKey((k) => k + 1);
+        void refetchAll();
+      }
+    },
+    [activeLeaf, refetchAll],
   );
+
+  const header = <ShellHeader sub={state.status === "ok" ? state.sub : null} lastAt={lastAt} leaf={leaf} />;
 
   const content = (
     <>
@@ -135,7 +144,7 @@ export default function App() {
       )}
 
       {state.status === "ok" && (
-        <>
+        <div key={`${activeLeaf}:${pageKey}`} className="flex min-h-0 flex-1 flex-col">
           {activeLeaf === "stacks-list" ? (
             selected ? (
               <StackDetail
@@ -143,7 +152,10 @@ export default function App() {
                 host={selected.self ? "this peer" : selected.host}
                 peerUrl={selected.self ? undefined : selected.peerUrl}
                 onBack={() => setSelected(null)}
-                onChanged={() => void load()}
+                onChanged={() => {
+                  void load();
+                  void refetchAll();
+                }}
                 // Full-height: the detail card fills the
                 // viewport below the header/sidebar
                 // controls (session 059).
@@ -178,14 +190,29 @@ export default function App() {
           ) : (
             <Placeholder leaf={leaf} />
           )}
-        </>
+        </div>
       )}
     </>
   );
 
+  const peerBadge = (
+    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-2" data-testid="sidebar-peer-meta">
+      {state.status === "ok" && state.peer && (
+        <span className="text-xs text-muted-foreground" data-testid="peer-badge">
+          peer {state.peer.peer_id.slice(0, 12)}… · {state.peer.version}
+        </span>
+      )}
+      {state.status === "ok" && state.sub && (
+        <span className="text-xs text-muted-foreground" data-testid="sidebar-user">
+          {state.sub}
+        </span>
+      )}
+    </div>
+  );
+
   return (
     <div className="h-screen overflow-hidden bg-background text-foreground">
-      <AppSidebar active={activeLeaf} onSelect={select} header={header}>
+      <AppSidebar active={activeLeaf} onSelect={select} header={header} peerBadge={peerBadge}>
         {content}
       </AppSidebar>
     </div>

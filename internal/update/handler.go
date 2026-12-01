@@ -84,16 +84,33 @@ func (h *handler) check(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(st)
 }
 
-// noState reports 409 for a label-adopted stack (running, no
-// state dir) and 404 for a stack that exists nowhere.
-func (h *handler) noState(w http.ResponseWriter, r *http.Request, name string) {
+// knownStack reports whether name is a state stack or a
+// label-adopted stack (running, no state dir). Session
+// 104 #7: adopted stacks get update policy/run like any
+// other — the policy file lives in .ferriage/ (peer-local,
+// synced as metadata), and run deploys via the checkout
+// when reachable, daemon-direct when it is not.
+func (h *handler) knownStack(r *http.Request, name string) bool {
+	if stackExists(h.m.StateDir, name) {
+		return true
+	}
 	if stacks, err := h.m.Peers.List(r.Context()); err == nil {
 		for _, s := range stacks {
 			if s.Name == name {
-				writeErr(w, http.StatusConflict, state.ErrAdopted(name))
-				return
+				return true
 			}
 		}
+	}
+	return false
+}
+
+// noState is retained for the 404 case only: a stack that
+// exists nowhere (no state dir, no daemon containers) is a
+// ghost. Adopted stacks are known (see knownStack).
+func (h *handler) noState(w http.ResponseWriter, r *http.Request, name string) {
+	if h.knownStack(r, name) {
+		writeErr(w, http.StatusConflict, state.ErrAdopted(name))
+		return
 	}
 	writeErr(w, http.StatusNotFound, "stack not found")
 }
@@ -107,7 +124,7 @@ func (h *handler) setPolicy(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "bad stack name")
 		return
 	}
-	if !stackExists(h.m.StateDir, name) {
+	if !h.knownStack(r, name) {
 		h.noState(w, r, name)
 		return
 	}
@@ -170,7 +187,7 @@ func (h *handler) run(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "bad stack name")
 		return
 	}
-	if !stackExists(h.m.StateDir, name) {
+	if !h.knownStack(r, name) {
 		h.noState(w, r, name)
 		return
 	}

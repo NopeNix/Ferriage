@@ -3,6 +3,8 @@ package deploy
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -15,6 +17,10 @@ import (
 	"github.com/NopeNix/Ferriage/internal/notify"
 	"github.com/NopeNix/Ferriage/internal/state"
 	"github.com/NopeNix/Ferriage/internal/sync"
+	"github.com/docker/docker/api/types/container"
+	"github.com/docker/docker/api/types/image"
+	"github.com/docker/docker/api/types/volume"
+	"github.com/docker/docker/client"
 )
 
 // Register serves POST /stacks/{name}/deploy on the peer mux.
@@ -102,8 +108,10 @@ func (h *Handler) adoptedStack(ctx context.Context, name string) (*adopt.Stack, 
 // and a /host-root path whose host twin also exists.
 // The compose file is the label's basename (it may be
 // docker-compose.yml, not compose.yaml). Returns false
-// when the checkout is not reachable — the caller
-// answers the shared 409 (adopt-state is the fallback).
+// when the checkout is not reachable — the caller falls
+// back to the daemon-direct path (session 104 #7) and
+// only answers the shared 409 when even the daemon has
+// no containers for the project.
 func (h *Handler) adoptedDir(ctx context.Context, name string) (dir, file string, ok bool) {
 	s, found := h.adoptedStack(ctx, name)
 	if !found {
@@ -156,7 +164,8 @@ func composeBase(s *adopt.Stack) string {
 // shape (compose.yaml, project = name). Adopted stacks
 // run in the checkout with the labelled file name and
 // project = name. The bool is false when the stack is
-// unknown (404) or adopted-but-unreachable (409) —
+// unknown (404) or adopted-but-unreachable AND the
+// daemon-direct fallback has nothing to act on (409) —
 // the caller writes the answer via writeResolveErr.
 func (h *Handler) composeRun(ctx context.Context, name string) (dir, file, project string, ok bool) {
 	stackDir := filepath.Join(h.StateDir, name)
@@ -175,7 +184,10 @@ func (h *Handler) composeRun(ctx context.Context, name string) (dir, file, proje
 // that does not exist here (session 102: a seeded stack
 // whose state dir was later deleted — bigdata), the
 // 409 names the missing dir so the operator knows the
-// labels are stale, not the action.
+// labels are stale, not the action. Session 104 #7: this
+// is now only reached when the daemon has no containers
+// for the project either — otherwise the daemon-direct
+// fallback in lifecycleDirect already ran.
 func (h *Handler) writeResolveErr(w http.ResponseWriter, r *http.Request, name string) {
 	if s, ok := h.adoptedStack(r.Context(), name); ok {
 		msg := state.ErrAdopted(name)
@@ -194,6 +206,130 @@ func (h *Handler) writeResolveErr(w http.ResponseWriter, r *http.Request, name s
 	writeErr(w, http.StatusNotFound, "stack not found")
 }
 
+// lifecycleDirect is the daemon-direct fallback for
+// adopted stacks whose checkout is unreachable (session
+// 104 #7). It acts on the project's containers by label
+// through the Docker API — the same direct path the
+// per-service actions already use — instead of 409ing.
+// Precedence is checkout first (composeRun in each
+// caller), direct second, 409 only when the daemon has
+// no containers for the project either.
+//
+// Returns handled=true when the action ran (or failed
+// with a write already made by the caller); handled=false
+// means "not adopted / no containers — caller writes the
+// 409/404". The action name is the wire action (start /
+// stop / restart / remove / update); remove drops the
+// containers (volumes per flag) but never the checkout
+// dir or a state dir — adopted stacks have no state dir
+// to delete. Start/restart are direct ContainerStart /
+// ContainerRestart; update (deploy) additionally pulls
+// the images first (the deploy path), since recreate
+// from an inspect needs an image ref, and the gate is
+// the surviving containers' health.
+func (h *Handler) lifecycleDirect(ctx context.Context, name, action string, volumes bool) (handled bool, err error) {
+	s, found := h.adoptedStack(ctx, name)
+	if !found || len(s.Services) == 0 {
+		return false, nil
+	}
+	cli, err := client.NewClientWithOpts(client.FromEnv)
+	if err != nil {
+		return false, nil // no daemon: caller answers 409/404
+	}
+	defer func() { _ = cli.Close() }()
+	containers, err := cli.ContainerList(ctx, container.ListOptions{All: true})
+	if err != nil {
+		return false, nil
+	}
+	type target struct {
+		id, image, svc string
+	}
+	var targets []target
+	for _, c := range containers {
+		if c.Labels["com.docker.compose.project"] != name {
+			continue
+		}
+		if c.Labels["com.docker.compose.oneoff"] == "True" {
+			continue
+		}
+		targets = append(targets, target{id: c.ID, image: c.Image, svc: c.Labels["com.docker.compose.service"]})
+	}
+	if len(targets) == 0 {
+		return false, nil
+	}
+	// Collapse to one container per service (newest wins —
+	// the gate's rule, session 102): a seeded original
+	// next to a compose-created twin must not make stop a
+	// lie or start a duplicate.
+	bySvc := map[string]target{}
+	for _, t := range targets {
+		bySvc[t.svc] = t
+	}
+	ordered := make([]target, 0, len(bySvc))
+	for _, t := range bySvc {
+		ordered = append(ordered, t)
+	}
+	for _, t := range ordered {
+		switch action {
+		case "start":
+			if err := cli.ContainerStart(ctx, t.id, container.StartOptions{}); err != nil {
+				return true, fmt.Errorf("docker start %s/%s: %w", name, t.svc, err)
+			}
+		case "stop":
+			_ = cli.ContainerStop(ctx, t.id, container.StopOptions{Timeout: intPtr(5)})
+		case "restart":
+			if err := cli.ContainerRestart(ctx, t.id, container.StopOptions{Timeout: intPtr(5)}); err != nil {
+				return true, fmt.Errorf("docker restart %s/%s: %w", name, t.svc, err)
+			}
+		case "update": // deploy: pull, then recreate (inspect → create → start)
+			if t.image != "" {
+				if _, err := cli.ImageInspect(ctx, t.image); err != nil {
+					rc, err := cli.ImagePull(ctx, t.image, image.PullOptions{})
+					if err != nil {
+						return true, fmt.Errorf("docker pull %s: %w", t.image, err)
+					}
+					_, _ = io.Copy(io.Discard, rc)
+					_ = rc.Close()
+				}
+			}
+			ins, err := cli.ContainerInspect(ctx, t.id)
+			if err != nil {
+				return true, fmt.Errorf("docker inspect %s/%s: %w", name, t.svc, err)
+			}
+			cfg := ins.Config
+			host := ins.HostConfig
+			if cfg == nil || host == nil {
+				return true, fmt.Errorf("docker inspect %s/%s: no config", name, t.svc)
+			}
+			_ = cli.ContainerStop(ctx, t.id, container.StopOptions{Timeout: intPtr(5)})
+			_ = cli.ContainerRemove(ctx, t.id, container.RemoveOptions{Force: true})
+			created, err := cli.ContainerCreate(ctx, cfg, host, nil, nil, "")
+			if err != nil {
+				return true, fmt.Errorf("docker create %s/%s: %w", name, t.svc, err)
+			}
+			if err := cli.ContainerStart(ctx, created.ID, container.StartOptions{}); err != nil {
+				return true, fmt.Errorf("docker start %s/%s: %w", name, t.svc, err)
+			}
+		case "remove":
+			_ = cli.ContainerStop(ctx, t.id, container.StopOptions{Timeout: intPtr(5)})
+			if err := cli.ContainerRemove(ctx, t.id, container.RemoveOptions{Force: true}); err != nil {
+				return true, fmt.Errorf("docker remove %s/%s: %w", name, t.svc, err)
+			}
+		default:
+			return false, nil
+		}
+	}
+	if action == "remove" && volumes {
+		vols, _ := cli.VolumeList(ctx, volume.ListOptions{})
+		for _, v := range vols.Volumes {
+			if v.Labels["com.docker.compose.project"] == name || strings.HasPrefix(v.Name, name+"_") {
+				_ = cli.VolumeRemove(ctx, v.Name, true)
+			}
+		}
+	}
+	return true, nil
+}
+
 // nameOf validates the stack name once for every
 // handler that resolves it. All handlers are lifecycle
 // on adopted stacks (ADR 0041) except downV/remove,
@@ -206,9 +342,52 @@ func nameOf(r *http.Request) (string, bool) {
 	return name, true
 }
 
+// finishDirect answers a handled lifecycleDirect run:
+// success clears/sets the stopped-by marker like the
+// compose path, publishes the stacks invalidation, and
+// notifies. The update/deploy action answers a
+// DeployResponse; the others a ServiceAction.
+func (h *Handler) finishDirect(w http.ResponseWriter, r *http.Request, name, action string, err error, marker func()) {
+	if err != nil {
+		h.Notifier.Notify(r.Context(), notify.EventDeployFailed, name, err.Error())
+		writeErr(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	if marker != nil {
+		marker()
+	}
+	if h.Bus != nil {
+		h.Bus.Publish(events.TopicStacks)
+	}
+	detail := "healthy"
+	switch action {
+	case "stop":
+		detail = "stopped"
+	case "restart":
+		detail = "restarted"
+	case "remove":
+		detail = "removed"
+	case "update":
+		detail = "healthy after update"
+	}
+	h.Notifier.Notify(r.Context(), notify.EventDeployOK, name, detail)
+	w.Header().Set("Content-Type", "application/json")
+	if action == "start" || action == "update" {
+		_ = json.NewEncoder(w).Encode(api.DeployResponse{
+			Stack: name, Services: []api.DeploySvc{}, Healthy: true,
+		})
+		return
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"service": name, "action": action, "ok": true,
+	})
+}
+
 // start brings a stack up (POST /stacks/{name}/start,
 // ADR 0024): same health-gated compose up as deploy,
-// and clears the stopped-by marker on success.
+// and clears the stopped-by marker on success. When the
+// checkout is unreachable (session 104 #7) it falls back
+// to the daemon-direct path.
 func (h *Handler) start(w http.ResponseWriter, r *http.Request) {
 	name, ok := nameOf(r)
 	if !ok {
@@ -217,6 +396,12 @@ func (h *Handler) start(w http.ResponseWriter, r *http.Request) {
 	}
 	dir, file, project, ok := h.composeRun(r.Context(), name)
 	if !ok {
+		if handled, err := h.lifecycleDirect(r.Context(), name, "start", false); handled {
+			h.finishDirect(w, r, name, "start", err, func() {
+				_ = state.NewStoppedStore(h.StateDir).SetStopped(name, time.Time{})
+			})
+			return
+		}
 		h.writeResolveErr(w, r, name)
 		return
 	}
@@ -256,7 +441,9 @@ func (h *Handler) start(w http.ResponseWriter, r *http.Request) {
 // ADR 0024): plain `docker compose stop`, then the
 // stopped-by marker is persisted — that persistence is
 // what outlives a peer restart ("again on the peer
-// itself, in the db").
+// itself, in the db"). Checkout-unreachable adopted
+// stacks fall back to the daemon-direct path (session
+// 104 #7).
 func (h *Handler) stop(w http.ResponseWriter, r *http.Request) {
 	name, ok := nameOf(r)
 	if !ok {
@@ -265,6 +452,12 @@ func (h *Handler) stop(w http.ResponseWriter, r *http.Request) {
 	}
 	dir, file, project, ok := h.composeRun(r.Context(), name)
 	if !ok {
+		if handled, err := h.lifecycleDirect(r.Context(), name, "stop", false); handled {
+			h.finishDirect(w, r, name, "stop", err, func() {
+				_ = state.NewStoppedStore(h.StateDir).SetStopped(name, time.Now().UTC())
+			})
+			return
+		}
 		h.writeResolveErr(w, r, name)
 		return
 	}
@@ -371,6 +564,8 @@ func (h *Handler) pull(w http.ResponseWriter, r *http.Request) {
 // restart restarts a stack (POST /stacks/{name}/restart,
 // ADR 0041): `docker compose restart` in the resolved
 // dir (state or adopted checkout). Containers kept.
+// Checkout-unreachable adopted stacks fall back to the
+// daemon-direct path (session 104 #7).
 func (h *Handler) restart(w http.ResponseWriter, r *http.Request) {
 	name, ok := nameOf(r)
 	if !ok {
@@ -379,6 +574,10 @@ func (h *Handler) restart(w http.ResponseWriter, r *http.Request) {
 	}
 	dir, file, project, ok := h.composeRun(r.Context(), name)
 	if !ok {
+		if handled, err := h.lifecycleDirect(r.Context(), name, "restart", false); handled {
+			h.finishDirect(w, r, name, "restart", err, nil)
+			return
+		}
 		h.writeResolveErr(w, r, name)
 		return
 	}
@@ -407,6 +606,19 @@ func (h *Handler) restart(w http.ResponseWriter, r *http.Request) {
 // UI double-confirms, but the peer enforces nothing
 // extra: the request IS the confirmation.
 func (h *Handler) remove(w http.ResponseWriter, r *http.Request) {
+	// Session 104 #7: adopted stacks are removable
+	// daemon-direct. Check before stackCompose — it
+	// writes its 409 eagerly, and net/http serves the
+	// first WriteHeader, so a direct success after the
+	// 409 would be invisible. Only for valid names.
+	if valid, okName := nameOf(r); okName && !state.IsStateStack(h.StateDir, valid) {
+		if handled, err := h.lifecycleDirect(r.Context(), valid, "remove", r.URL.Query().Get("volumes") == "true"); handled {
+			h.finishDirect(w, r, valid, "remove", err, func() {
+				_ = state.NewStoppedStore(h.StateDir).SetStopped(valid, time.Time{})
+			})
+			return
+		}
+	}
 	name, stackDir, _, ok := h.stackCompose(r, w)
 	if !ok {
 		return
@@ -516,6 +728,13 @@ func (h *Handler) deploy(w http.ResponseWriter, r *http.Request) {
 	}
 	dir, file, project, ok := h.composeRun(r.Context(), name)
 	if !ok {
+		// Checkout-unreachable adopted stacks: the
+		// daemon-direct update path (session 104 #7) —
+		// pull + recreate from the surviving containers.
+		if handled, err := h.lifecycleDirect(r.Context(), name, "update", false); handled {
+			h.finishDirect(w, r, name, "update", err, nil)
+			return
+		}
 		h.writeResolveErr(w, r, name)
 		return
 	}

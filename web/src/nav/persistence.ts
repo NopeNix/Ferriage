@@ -69,7 +69,13 @@ export function persistLeaf(id: string): void {
   }
   try {
     const next = `#/${id}`;
-    if (window.location.hash !== next) window.history.replaceState(null, "", next);
+    // pushState, never replaceState (session 104 #6): the
+    // mouse back button must walk the operator's in-app
+    // history. replaceState overwrote every entry, so Back
+    // always landed on the page before Ferriage entirely.
+    // Re-clicking the current page is a no-op here (same
+    // hash): #5's refresh is the pageKey bump in App.
+    if (window.location.hash !== next) window.history.pushState(null, "", next);
   } catch {
     // jsdom / sandboxed frames — hash is a nicety, not the store.
   }

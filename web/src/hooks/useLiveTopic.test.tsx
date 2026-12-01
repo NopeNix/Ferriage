@@ -95,13 +95,33 @@ describe("useLiveTopic", () => {
     await waitFor(() => expect(refetch).toHaveBeenCalledTimes(2)); // one coalesced re-run
   });
 
-  it("is inert while disabled: no mount refetch, no SSE subscription, no timer", async () => {
+  it("is inert while disabled: no mount refetch, no SSE subscription, but the safety net still fires", async () => {
     vi.useFakeTimers();
     try {
       const refetch = vi.fn(async () => undefined);
       render(<ControlledProbe refetch={refetch} enabled={false} safetyNetMs={1000} />);
       expect(refetch).not.toHaveBeenCalled();
       expect(MockEventSource.instances).toHaveLength(0);
+      // Session 104 #2: the safety net is unconditional —
+      // filters/dialogs must never pause the source
+      // reload, so the timer still runs while disabled.
+      // (Async refetches coalesce under fake timers, so
+      // the count is "ran", not "10".)
+      await act(async () => {
+        vi.advanceTimersByTime(10_000);
+      });
+      expect(refetch).toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("has no timer while disabled when the safety net is off", async () => {
+    vi.useFakeTimers();
+    try {
+      const refetch = vi.fn(async () => undefined);
+      render(<ControlledProbe refetch={refetch} enabled={false} safetyNetMs={false} />);
+      expect(refetch).not.toHaveBeenCalled();
       await act(async () => {
         vi.advanceTimersByTime(10_000);
       });

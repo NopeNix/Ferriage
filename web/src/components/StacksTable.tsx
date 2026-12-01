@@ -72,10 +72,12 @@ const ACTIVE_MIGRATION = (s: string) => s === "running" || s === "queued";
 export const actionableRow = (row: MeshStackRow, migrating: Map<string, MigrationSummary>) =>
   !migrating.has(`${row.peerUrl ?? "self"}|${row.stack.name}`);
 
-/** A row participates in Remove when it is state-backed
- *  (adopted rows 409 server-side) and not migrating. */
-export const removableRow = (row: MeshStackRow, migrating: Map<string, MigrationSummary>) =>
-  actionableRow(row, migrating) && (row.stack.origin ?? "adopted") !== "adopted";
+/** A row participates in Remove when it is not migrating.
+ *  Adopted rows are removable too (session 104 #7): the
+ *  daemon-direct remove drops the containers (the checkout
+ *  dir itself is never deleted — it may be the operator's
+ *  own directory). */
+export const removableRow = (row: MeshStackRow, migrating: Map<string, MigrationSummary>) => actionableRow(row, migrating);
 
 /** Stopped = nothing running. The `stopped_by`
  *  marker alone is not state: a stack stopped by
@@ -118,6 +120,10 @@ export function StacksTable({
   const [removeOpen, setRemoveOpen] = useState(false);
   const [lifecycleBusy, setLifecycleBusy] = useState<"start" | "stop" | null>(null);
   const [lifecycleError, setLifecycleError] = useState<string | null>(null);
+  // Rows the DataTable currently shows (after its column
+  // filters). The header select-all covers exactly these —
+  // never the unfiltered set, never just the current page.
+  const [filteredRows, setFilteredRows] = useState<MeshStackRow[]>([]);
 
   const load = useCallback(async () => {
     try {
@@ -143,7 +149,7 @@ export function StacksTable({
     }
   }, []);
 
-  useLiveTopic("stacks", load);
+  const { refetch: refetchStacks } = useLiveTopic("stacks", load);
   useLiveTopic("migrations", loadMigrations);
 
   const rows = useMemo(() => (mesh ? flattenMeshStacks(mesh) : []), [mesh]);
@@ -151,8 +157,12 @@ export function StacksTable({
 
   // Filtering/sorting lives in DataTable (per-column Grafana
   // filters + header sort, session 099) — the legacy global
-  // search + chip line was removed by operator request.
+  // search + chip line was removed by operator request. The
+  // table reports the filtered rows back via onFilteredRows;
+  // the header select-all below covers exactly that set
+  // (session 104: filters applied → only those rows check).
   const visible = rows;
+  const onFilteredRows = useCallback((rs: MeshStackRow[]) => setFilteredRows(rs), []);
 
   const toggleSelected = (key: string, on: boolean) => {
     setSelected((cur) => {
@@ -166,7 +176,7 @@ export function StacksTable({
   const toggleAllVisible = (on: boolean) => {
     setSelected((cur) => {
       const next = new Set(cur);
-      for (const r of visible) {
+      for (const r of filteredRows) {
         if (on) next.add(r.key);
         else next.delete(r.key);
       }
@@ -199,6 +209,28 @@ export function StacksTable({
     [selectedRows, migrating],
   );
 
+  // Optimistic row drop: a row the operator just deleted (or
+  // started/stopped) must disappear/update immediately —
+  // the action already happened server-side, so waiting for
+  // the next 60s safety net (or a slow mesh aggregate) is
+  // the 3-second "why is the deleted stack still here" lag
+  // (session 104). The refetch below reconciles with real
+  // data; the optimistic drop just removes the lag.
+  const optimisticDrop = useCallback((targets: MeshStackRow[]) => {
+    const keys = new Set(targets.map((r) => r.key));
+    setMesh((cur) => {
+      if (!cur) return cur;
+      return {
+        ...cur,
+        self: { ...cur.self, stacks: cur.self.stacks.filter((s) => !keys.has(`self:${s.name}`)) },
+        peers: cur.peers.map((p) => ({
+          ...p,
+          stacks: p.stacks?.filter((s) => !keys.has(`${p.url}:${s.name}`)) ?? p.stacks,
+        })),
+      };
+    });
+  }, []);
+
   const runLifecycle = async (action: "start" | "stop", targets: MeshStackRow[]) => {
     setLifecycleBusy(action);
     setLifecycleError(null);
@@ -216,6 +248,8 @@ export function StacksTable({
     } else {
       setLifecycleError(failed.join("; "));
     }
+    // Real data, right now — not the next SSE tick.
+    void refetchStacks();
   };
 
   return (
@@ -316,7 +350,7 @@ export function StacksTable({
                   id: "select",
                   header: (
                     <Checkbox
-                      checked={visible.length > 0 && visible.every((r) => selected.has(r.key))}
+                      checked={filteredRows.length > 0 && filteredRows.every((r) => selected.has(r.key))}
                       onCheckedChange={(v) => toggleAllVisible(v === true)}
                       data-testid="stacks-select-all"
                       aria-label="Select all visible stacks"
@@ -337,6 +371,7 @@ export function StacksTable({
                 { id: "host", header: "Host", text: (r) => r.host, cell: (r) => (<>{r.host}{r.self && <Badge variant="secondary" className="ml-2">self</Badge>}</>) },
               ]}
               rows={visible}
+              onFilteredRows={onFilteredRows}
               rowKey={(r) => r.key}
               renderRow={(row) => (
                 <TableRow key={row.key} className="cursor-pointer" onClick={() => onOpen(row)}>
@@ -374,7 +409,11 @@ export function StacksTable({
           open={removeOpen}
           rows={removableRows}
           onClose={() => setRemoveOpen(false)}
-          onDone={() => setSelected(new Set())}
+          onDone={() => {
+            optimisticDrop(removableRows);
+            setSelected(new Set());
+            void refetchStacks();
+          }}
         />
       )}
     </div>

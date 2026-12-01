@@ -393,27 +393,28 @@ describe("StacksTable", () => {
       expect(screen.getByTestId("stack-stop-btn")).toBeInTheDocument();
     });
 
-    it("adopted rows get lifecycle + migrate, migrating rows get nothing (ADR 0041)", async () => {
+    it("adopted rows get lifecycle + migrate + remove, migrating rows get nothing (ADR 0041, session 104)", async () => {
       render(<StacksTable onOpen={vi.fn()} />);
       await waitFor(() => expect(screen.getByTestId("stacks-rows")).toBeInTheDocument());
 
       // db is adopted (stopped, 0/1) — lifecycle runs in
-      // the checkout, remove stays gated. web is migrating
-      // — the orchestrator owns it, no actions at all.
+      // the checkout, and remove works too (session 104
+      // #7: daemon-direct drops the containers). web is
+      // migrating — the orchestrator owns it, no actions.
       fireEvent.click(screen.getByTestId("stack-select-http://peer-b:8080:db"));
       await waitFor(() => expect(screen.getByTestId("stacks-selected-count")).toHaveTextContent("1 selected"));
       expect(screen.getByTestId("stack-start-btn")).toBeInTheDocument();
       expect(screen.queryByTestId("stack-stop-btn")).toBeNull();
-      expect(screen.queryByTestId("stack-remove-btn")).toBeNull();
+      expect(screen.getByTestId("stack-remove-btn")).toBeInTheDocument();
       expect(screen.getByTestId("migrate-open-btn")).toBeInTheDocument();
 
       fireEvent.click(screen.getByTestId("stack-select-http://peer-b:8080:web"));
       await waitFor(() => expect(screen.getByTestId("stacks-selected-count")).toHaveTextContent("2 selected"));
       // The migrating row adds nothing new; the bar still
-      // only offers db's start.
+      // only offers db's start (+ remove).
       expect(screen.getByTestId("stack-start-btn")).toBeInTheDocument();
       expect(screen.queryByTestId("stack-stop-btn")).toBeNull();
-      expect(screen.queryByTestId("stack-remove-btn")).toBeNull();
+      expect(screen.getByTestId("stack-remove-btn")).toBeInTheDocument();
       expect(screen.getByTestId("migrate-open-btn")).toBeInTheDocument();
     });
 
@@ -452,9 +453,11 @@ describe("StacksTable", () => {
       await selectAll();
       fireEvent.click(screen.getByTestId("stack-remove-btn"));
       await waitFor(() => expect(screen.getByTestId("remove-dialog")).toBeInTheDocument());
-      // db (adopted) and web (migrating) are not listed.
+      // web (migrating) is not listed; db (adopted) is
+      // removable since session 104 #7.
       expect(screen.getByTestId("remove-rows")).toHaveTextContent("media");
       expect(screen.getByTestId("remove-rows")).toHaveTextContent("plex");
+      expect(screen.getByTestId("remove-rows")).toHaveTextContent("db");
       expect(screen.getByTestId("remove-rows")).not.toHaveTextContent("web");
       expect(screen.queryByTestId("remove-volumes-confirm")).toBeNull();
 
@@ -466,9 +469,10 @@ describe("StacksTable", () => {
       expect(screen.getByTestId("remove-submit")).not.toBeDisabled();
 
       fireEvent.click(screen.getByTestId("remove-submit"));
-      await waitFor(() => expect(removeStackMock).toHaveBeenCalledTimes(2));
+      await waitFor(() => expect(removeStackMock).toHaveBeenCalledTimes(3));
       expect(removeStackMock).toHaveBeenCalledWith("media", true, undefined);
       expect(removeStackMock).toHaveBeenCalledWith("plex", true, undefined);
+      expect(removeStackMock).toHaveBeenCalledWith("db", true, "http://peer-b:8080");
     });
 
     it("Remove without volumes keeps them (volumes=false)", async () => {
@@ -511,7 +515,9 @@ describe("StacksTable", () => {
       expect(actionableRow(row("a", "state"), idx)).toBe(true);
       expect(actionableRow(row("db", "adopted"), idx)).toBe(true);
       expect(actionableRow(row("web", "state", "http://peer-b:8080"), idx)).toBe(false);
-      expect(removableRow(row("db", "adopted"), idx)).toBe(false);
+      // Session 104 #7: adopted rows are removable too
+      // (daemon-direct remove drops the containers).
+      expect(removableRow(row("db", "adopted"), idx)).toBe(true);
       expect(removableRow(row("a", "state"), idx)).toBe(true);
     });
   });

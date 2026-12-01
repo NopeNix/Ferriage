@@ -70,6 +70,14 @@ export interface DataTableProps<T> {
   onRowClick?: (row: T) => void;
   /** Fixed header row rendered above the column headers (e.g. select-all checkbox row is part of renderRow). */
   className?: string;
+  /**
+   * Reports the rows visible *after* column filters (and
+   * external search), across all pages — not just the
+   * current page. Tables with a leading select column use
+   * this for the header select-all: "select all" must mean
+   * "everything the filter shows", never the unfiltered set.
+   */
+  onFilteredRows?: (rows: T[]) => void;
 }
 
 const DEFAULT_PAGE_SIZE = 100;
@@ -117,6 +125,7 @@ export function DataTable<T>({
   searchText,
   emptyLabel = "No rows match the current filters.",
   onRowClick,
+  onFilteredRows,
 }: DataTableProps<T>) {
   void onRowClick;
   void _rowKey;
@@ -196,7 +205,28 @@ export function DataTable<T>({
       }
     }
     return out;
-  }, [rows, textFilters, multiFilters, sort, columns]);
+  }, [rows, textFilters, multiFilters, sort, columns, searchText]);
+
+  // Keep the parent's "filtered" view in step with the
+  // filters/sort — it drives the header select-all. The
+  // ref guard matters: `filtered` is a fresh array every
+  // render, and the parent's setState re-renders us — an
+  // unguarded effect would loop.
+  const onFilteredRowsRef = useRef(onFilteredRows);
+  onFilteredRowsRef.current = onFilteredRows;
+  const lastReportedRef = useRef<T[] | null>(null);
+  useEffect(() => {
+    const last = lastReportedRef.current;
+    if (
+      last !== null &&
+      last.length === filtered.length &&
+      last.every((r, i) => r === filtered[i])
+    ) {
+      return;
+    }
+    lastReportedRef.current = filtered;
+    onFilteredRowsRef.current?.(filtered);
+  }, [filtered]);
 
   const total = filtered.length;
   const pageCount = Math.max(1, Math.ceil(total / pageSize));

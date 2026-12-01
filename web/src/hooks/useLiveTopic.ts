@@ -61,8 +61,18 @@ export function useLiveTopic(topic: Topic, refetch: () => Promise<unknown> | unk
   const enabled = opts?.enabled ?? true;
   const safetyNetMs = opts?.safetyNetMs === false ? null : (opts?.safetyNetMs ?? SAFETY_NET_MS);
 
+  // The safety net is unconditional: filters, folds, and
+  // dialog state must never pause the source reload. A
+  // delete that lands while a filter is applied must still
+  // show up — the table's `rows` prop is the source of
+  // truth, and it reloads on every trigger regardless of
+  // what the operator is looking at.
   useEffect(() => {
-    if (!enabled) return;
+    if (!enabled) {
+      if (safetyNetMs === null) return;
+      const id = setInterval(() => void run(), safetyNetMs);
+      return () => clearInterval(id);
+    }
     void run();
     const unsub = subscribeEvents(topic, () => void run());
     // Reconnect resync: the singleton replays nothing, so an

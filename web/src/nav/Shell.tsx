@@ -1,33 +1,30 @@
-import { Ship } from "lucide-react";
-import { Badge } from "../components/ui/badge";
 import { LiveIndicator } from "../components/LiveIndicator";
 import { ThemeSwitcher } from "../components/ThemeSwitcher";
-import type { Peer } from "../api/types";
+import type { NavLeaf } from "./model";
 
 type Props = {
-  peer: Peer | null;
   sub: string | null;
   lastAt: number | null;
+  /** Active page — the headline is the module name + icon
+   *  (session 104 #4), not the Ferriage brand. */
+  leaf: NavLeaf;
 };
 
-/** Top bar: brand, peer badge, user, live indicator, theme.
- *  Rendered inside the sidebar layout (Sidebar is
- *  position:fixed — a header above it would slide underneath
- *  and clip). No Refresh button (WP 5.1): the SSE live layer
- *  refetches; recovery from errors stays a per-card retry. */
-export function ShellHeader({ peer, sub, lastAt }: Props) {
+/** Main-area headline (session 104 #4): the active module's
+ *  name + icon, user, live indicator, theme. The peer
+ *  identity block itself now lives in the sidebar's
+ *  SidebarHeader; this is only the main-area top bar. No
+ *  Refresh button (WP 5.1): the SSE live layer refetches;
+ *  recovery from errors stays a per-card retry. */
+export function ShellHeader({ sub, lastAt, leaf }: Props) {
+  const Icon = leaf.icon;
   return (
     <header className="border-b border-border">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3">
-        <h1 className="flex items-center gap-2 text-lg font-semibold tracking-tight">
-          <Ship className="size-5" />
-          Ferriage
+        <h1 data-testid="page-headline" className="flex items-center gap-2 text-lg font-semibold tracking-tight">
+          <Icon className="size-5" />
+          {leaf.label}
         </h1>
-        {peer && (
-          <Badge variant="secondary" data-testid="peer-badge">
-            peer {peer.peer_id.slice(0, 12)}… · {peer.version}
-          </Badge>
-        )}
         {sub && (
           <span className="text-sm text-muted-foreground" data-testid="user-badge">
             {sub}

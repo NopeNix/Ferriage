@@ -5,21 +5,24 @@
 > `.openhands/memory/`. Read order: this file → memory index →
 > `AGENTS.md`.
 
-**Updated:** 2026-12-01, session 103 (**Dev fast loop
-seeded**: tiered iteration in AGENTS.md §5 +
-docs/deployment.md — `scripts/dev refresh-go`/`refresh-ui`
-(~30–60s, no Rust/npm rebuilds) as the default loop,
-full `refresh` kept for ship/release; layer 1 6/0,
-live-verified. Detail:
-`handover/2026-12-01-103-dev-fast-loop.md`.)
+**Updated:** 2026-12-01, session 104 (**Stacked-table + adopted
+fixes**: select-all respects filters, unconditional source
+reload + instant post-action refetch, sidebar header/headline
+rework, menu re-click refresh, pushState back button, adopted
+start/stop/restart/deploy/remove/update all daemon-direct;
+layer 1 6/0, web 201/201, live-proved incl. a genuinely
+adopted svc9. Detail:
+`handover/2026-12-01-104-mixed-bag-7.md`.)
 
 **Next session:** 1) #6 Defaults (needs operator
 decisions first); 2) #6b Notifications (needs operator
 decision); 3) #4 gap-check, #5. Direction 2
 (relay/pkarr prod discovery) stays scoped — revisit
 before first real deployment.
-Carry-overs: `scripts/dev refresh` build-lock hang,
-restic pw / Hub rate limit / stale UI image.
+Carry-overs: `scripts/dev refresh-go` env trap (recreate
+dev peer with `FERRIAGE_IROH_ADDR` explicit),
+`scripts/dev refresh` build-lock hang, restic pw / Hub
+rate limit / stale UI image.
 **Previous:** session 102 (**Mixed-bag lifecycle
 fixed**: stop no longer lies about seed containers,
 start no longer 502s late (orphan pruning + gate
