@@ -445,12 +445,20 @@ export function DataTable<T>({
         data-testid={`${testId}-scroll`}
         className={cn(
           "relative w-full overflow-auto rounded-md border",
-          mode === "variable" ? "min-h-0 flex-1" : "max-h-[70vh]",
+          "min-h-0 flex-1",
         )}
       >
         {/* Sticky header is handled by TableHeader's sticky class;
-            this wrapper only scrolls. */}
-        <Table data-testid={testId}>
+            this wrapper only scrolls. table-fixed + col widths
+            from ColumnDef keep wide tables inside narrow panes
+            (session 113: no horizontal scroll, cells truncate).
+            ColumnDef.className carries the <col> width. */}
+        <Table data-testid={testId} className="table-fixed">
+          <colgroup>
+            {columns.map((col) => (
+              <col key={col.id} className={col.className} />
+            ))}
+          </colgroup>
           <TableHeader>
             <TableRow>
               {columns.map((col) => (
@@ -490,8 +498,14 @@ export function DataTable<T>({
       </div>
     );
   }
+  // Scroll mode declares a height budget, not a vh
+  // request (session 115): a max-h-[70vh] on a 18-row
+  // stack eats the whole detail pane and pushed the
+  // tools drawer below the fold — the original 114 bug.
+  // Sized by the parent, the table body scrolls inside
+  // whatever height it is given.
   return (
-    <div data-testid={`${testId}-scroll-mode`} className="space-y-2">
+    <div data-testid={`${testId}-scroll-mode`} className="flex min-h-0 flex-1 flex-col">
       {body}
     </div>
   );

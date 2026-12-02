@@ -256,6 +256,7 @@ export interface ComposeFile {
 
 export interface ComposeSave {
   content: string;
+  overwrite?: boolean;
 }
 
 export interface ContainerStats {
@@ -266,6 +267,8 @@ export interface ContainerStats {
   memory_percent: number;
   net_rx_bytes: number;
   net_tx_bytes: number;
+  blkio_read_bytes: number;
+  blkio_write_bytes: number;
 }
 
 export interface EventEnvelope {

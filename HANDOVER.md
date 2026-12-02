@@ -5,12 +5,34 @@
 > `.openhands/memory/`. Read order: this file → memory index →
 > `AGENTS.md`.
 
-**Updated:** 2026-12-01, session 112 (**Scrollbar gone,
-icons centred, one head hr**: `scrollbar-none!` on the
-content primitive; collapsed items `flex justify-center`;
-expanded nav fully hidden in icon mode; sidebar hr
-pixel-aligned to the main border (y=60); layer 1 6/0,
-web 203, live :8435.
+**Updated:** 2026-12-02, session 115 (**Tools drawer +
+real console + awesome logs shipped**: bottom-of-pane
+drawer (collapsed, tabs, one container), `@xterm/xterm`
+v6 console (fit + search), `react-logviewer` LazyLog
+(follow + search), editor Save & Deploy; DataTable
+scroll mode parent-sized (the 70vh cap was the real
+fold cause); scripts repro fixed — drawer in viewport
+(top=551, vh=937); layer 1 6/0, web 210, live :8435).
+Detail: `handover/2026-12-02-115-tools-drawer-console-logs.md`.
+
+**Previous:** session 114 (**Plan only** — the brief for
+115: drawer + xterm + logviewer + save&deploy; root cause
+of "console/log does nothing on scripts" = panel below
+the fold, WS/BFF healthy.
+Detail: `handover/2026-12-02-114-tools-drawer-console-logs.md`.)
+
+**Previous:** session 113 (**Stack detail redesign**:
+split ≥1600px (services left, compose right) / tabs
+below; inline CPU/mem/IO/net sparkline cells; blkio
+additive on /stats; DataTable `table-fixed` + `<col>`
+widths; layer 1 6/0, 1920 938/938 no overflow, live :8435.
+Detail: `handover/2026-12-02-113-stack-detail-redesign.md`.)
+
+**Previous:** session 112 (**Scrollbar gone, icons
+centred, one head hr**: `scrollbar-none!` on the content
+primitive; collapsed items `flex justify-center`; expanded
+nav fully hidden in icon mode; sidebar hr pixel-aligned to
+the main border (y=60); layer 1 6/0, web 203, live :8435.
 Detail: `handover/2026-12-01-112-scrollbar-center.md`.)
 
 **Previous:** session 111 (**Collapsed = real pages

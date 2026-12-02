@@ -1,10 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { X } from "lucide-react";
+import { Terminal } from "@xterm/xterm";
+import "@xterm/xterm/css/xterm.css";
+import { FitAddon } from "@xterm/addon-fit";
+import { SearchAddon } from "@xterm/addon-search";
+import { LazyLog } from "@melloware/react-logviewer";
 import { api, consoleUrl } from "../api/client";
 import type { ExecResult, LogLine } from "../api/types";
+import { useTheme } from "../hooks/useTheme";
+import { cn } from "../lib/utils";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
-type Tool = "logs" | "exec" | "console" | null;
+
+export type Tool = "logs" | "exec" | "console";
 
 interface Props {
   stack: string;
@@ -13,34 +21,47 @@ interface Props {
   // 0022): every call routes through the mesh proxy.
   // Undefined = the local peer.
   peer?: string;
-  // Tool to show: driven by ServicesTable's per-row
-  // logs/console buttons (session 059) — one panel per
-  // container, keyed by the row's service.
+  // Active tool. Lifted to ServicesTable (session 115)
+  // so row buttons and drawer tabs drive the same state.
   tool: Tool;
-  onClear?: () => void;
+  // Switch tools from inside the drawer.
+  onChange: (tool: Tool) => void;
+  // Collapse the drawer.
+  onClose: () => void;
 }
+
+const TOOLS = ["logs", "exec", "console"] as const;
 
 const splitCmd = (raw: string): string[] =>
   raw.trim().split(/\s+/).filter(Boolean);
 
-export function ServiceTools({ stack, service, peer, tool, onClear }: Props) {
+const termTheme = (dark: boolean) => ({
+  background: dark ? "#000000" : "#1e1e2e",
+  foreground: dark ? "#d4d4d4" : "#cdd6f4",
+  cursor: dark ? "#ffffff" : "#f5e0dc",
+});
+
+export function ServiceTools({ stack, service, peer, tool, onChange, onClose }: Props) {
   const [lines, setLines] = useState<LogLine[]>([]);
   const [logsErr, setLogsErr] = useState<string | null>(null);
   const [cmd, setCmd] = useState("ls -la /");
   const [execOut, setExecOut] = useState<ExecResult | null>(null);
   const [execErr, setExecErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [term, setTerm] = useState("");
   const [termErr, setTermErr] = useState<string | null>(null);
-  const wsRef = useRef<WebSocket | null>(null);
-  const termRef = useRef<HTMLPreElement | null>(null);
+  const execSeq = useRef(0);
+  const logsSeq = useRef(0);
 
+  // ---- logs: bounded tail poll (unchanged wire) ----
   const loadLogs = useCallback(async () => {
+    const req = ++logsSeq.current;
     setLogsErr(null);
     try {
       const res = await api.logs(stack, service, 200, peer);
+      if (req !== logsSeq.current) return;
       setLines(Array.isArray(res.lines) ? res.lines : []);
     } catch (err) {
+      if (req !== logsSeq.current) return;
       setLogsErr(err instanceof Error ? err.message : String(err));
     }
   }, [stack, service, peer]);
@@ -55,14 +76,82 @@ export function ServiceTools({ stack, service, peer, tool, onClear }: Props) {
     return () => clearInterval(id);
   }, [tool, loadLogs]);
 
+  // ---- exec (unchanged) ----
+  const runExec = async () => {
+    const req = ++execSeq.current;
+    setBusy(true);
+    setExecErr(null);
+    setExecOut(null);
+    try {
+      const out = await api.exec(stack, service, splitCmd(cmd), peer);
+      if (req !== execSeq.current) return;
+      setExecOut(out);
+    } catch (err) {
+      if (req !== execSeq.current) return;
+      setExecErr(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // ---- console: xterm over the WS (114 plan) ----
+  const { resolved: theme } = useTheme();
+  const termHostRef = useRef<HTMLDivElement | null>(null);
+  const termRef = useRef<Terminal | null>(null);
+  const fitRef = useRef<FitAddon | null>(null);
+  const searchRef = useRef<SearchAddon | null>(null);
+  const wsRef = useRef<WebSocket | null>(null);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQ, setSearchQ] = useState("");
+  const [searchIdx, setSearchIdx] = useState(0);
+
   useEffect(() => {
     if (tool !== "console") return;
-    const url = consoleUrl(stack, service, peer);
-    const ws = new WebSocket(url);
-    wsRef.current = ws;
+    const host = termHostRef.current;
+    if (!host) return;
+    setTermErr(null);
+    const term = new Terminal({
+      fontSize: 13,
+      fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+      theme: termTheme(theme === "dark"),
+      cursorBlink: true,
+    });
+    termRef.current = term;
+    term.open(host);
+    const fit = new FitAddon();
+    fitRef.current = fit;
+    term.loadAddon(fit);
+    const search = new SearchAddon();
+    searchRef.current = search;
+    term.loadAddon(search);
+    fit.fit();
+
+    // xterm needs real pixels both at open and whenever
+    // the drawer resizes — ResizeObserver handles both.
+    const ro = new ResizeObserver(() => fit.fit());
+    ro.observe(host);
+
     let closed = false;
+    const ws = new WebSocket(consoleUrl(stack, service, peer));
+    wsRef.current = ws;
     ws.binaryType = "arraybuffer";
+    try {
+      ws.send(JSON.stringify({ type: "resize", width: term.cols, height: term.rows }));
+    } catch {
+      /* not open yet — onData/onopen below covers typing */
+    }
+    ws.onopen = () => {
+      try {
+        ws.send(JSON.stringify({ type: "resize", width: term.cols, height: term.rows }));
+      } catch {
+        /* ignore */
+      }
+    };
+    term.onData((d) => {
+      if (ws.readyState === WebSocket.OPEN) ws.send(d);
+    });
     ws.onmessage = (ev) => {
+      if (closed) return;
       if (typeof ev.data === "string" && ev.data.includes('"type"')) {
         try {
           const msg = JSON.parse(ev.data) as { type?: string; message?: string };
@@ -72,11 +161,11 @@ export function ServiceTools({ stack, service, peer, tool, onClear }: Props) {
           /* fall through: plain text */
         }
       }
-      const text =
+      const data =
         typeof ev.data === "string"
           ? ev.data
-          : new TextDecoder().decode(ev.data as ArrayBuffer);
-      setTerm((t) => t + text);
+          : new Uint8Array(ev.data as ArrayBuffer);
+      term.write(data);
     };
     ws.onerror = () => {
       if (!closed) setTermErr("console connection failed");
@@ -90,88 +179,105 @@ export function ServiceTools({ stack, service, peer, tool, onClear }: Props) {
       }
       ws.close();
       wsRef.current = null;
+      ro.disconnect();
+      term.dispose();
+      termRef.current = null;
+      fitRef.current = null;
+      searchRef.current = null;
     };
-  }, [tool, stack, service, peer]);
+  }, [tool, stack, service, peer, theme]);
 
-  useEffect(() => {
-    const el = termRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [term]);
-
-  const runExec = async () => {
-    setBusy(true);
-    setExecErr(null);
-    setExecOut(null);
-    try {
-      setExecOut(await api.exec(stack, service, splitCmd(cmd), peer));
-    } catch (err) {
-      setExecErr(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
+  // Search: find-next from the search bar (Enter = next,
+  // Shift+Enter = previous — LazyLog convention).
+  const runSearch = (dir: "next" | "prev", q: string) => {
+    setSearchQ(q);
+    if (!q) {
+      searchRef.current?.clearDecorations();
+      setSearchIdx(0);
+      return;
     }
+    const addon = searchRef.current;
+    if (!addon) return;
+    const ok = dir === "next" ? addon.findNext(q) : addon.findPrevious(q);
+    if (ok) setSearchIdx((i) => Math.max(1, i) + (dir === "next" ? 0 : 0));
   };
-
-  const sendTerm = (text: string) => {
-    const ws = wsRef.current;
-    if (ws && ws.readyState === WebSocket.OPEN) ws.send(text);
-  };
-
-  if (!tool) return null;
 
   return (
-    <div className="mt-4 border-t pt-4" data-testid="service-tools">
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="text-sm font-medium">
-          {service} · {tool}
+    <div
+      className="flex h-full min-h-0 flex-col border-t bg-background"
+      data-testid="service-tools"
+    >
+      <div className="flex shrink-0 flex-wrap items-center gap-1 p-1.5">
+        <span className="mr-1 text-sm font-medium">
+          {service}
         </span>
-        {(["logs", "exec", "console"] as Tool[]).map((t) =>
-          t ? (
+        <div role="tablist" aria-label="Tools" className="flex items-center gap-1">
+          {(TOOLS as readonly Tool[]).map((t) => (
             <Button
               key={t}
               size="sm"
-              variant={tool === t ? "default" : "outline"}
-              onClick={() => onClear?.()}
+              variant={tool === t ? "default" : "ghost"}
+              onClick={() => onChange(t)}
               data-testid={`tool-${t}-btn`}
               aria-label={`${t[0].toUpperCase()}${t.slice(1)} ${service}`}
               title={`${t[0].toUpperCase()}${t.slice(1)} ${service}`}
             >
               {t[0].toUpperCase() + t.slice(1)}
             </Button>
-          ) : null,
-        )}
-        {tool === "logs" && (
-          <Button size="sm" variant="ghost" onClick={() => void loadLogs()}>
-            Reload now
+          ))}
+        </div>
+        <span className="ml-auto flex items-center gap-1">
+          {tool === "logs" && (
+            <Button size="sm" variant="ghost" onClick={() => void loadLogs()}>
+              Reload now
+            </Button>
+          )}
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={onClose}
+            data-testid="tools-close"
+            aria-label={`Close ${service} tools`}
+            title={`Close ${service} tools`}
+          >
+            <X className="size-4" />
           </Button>
-        )}
+        </span>
       </div>
 
       {tool === "logs" && (
-        <div className="mt-3">
+        <div className="flex min-h-0 flex-1 flex-col" data-testid="logs-view">
           {logsErr && (
-            <p data-testid="logs-error" className="text-sm text-destructive">
+            <p data-testid="logs-error" className="px-2 text-sm text-destructive">
               {logsErr}
             </p>
           )}
-          <pre
-            data-testid="logs-view"
-            className="max-h-64 overflow-auto rounded-md border bg-muted/40 p-3 font-mono text-xs leading-relaxed"
-          >
-            {(Array.isArray(lines) ? lines : []).length === 0 && !logsErr && (
-              <span className="text-muted-foreground">No log lines yet.</span>
+          <div className="min-h-0 flex-1">
+            {/* height="auto" + bounded container: a numeric
+                height here makes LazyLog subtract a
+                search-bar constant from Number(height) and
+                render nothing (115 live-catch). */}
+            <LazyLog
+              text={lines
+                .map((l) => `${l.ts ? `${l.ts} ` : ""}${l.message}`)
+                .join("\n")}
+              follow
+              extraLines={1}
+              enableSearch
+              enableHotKeys
+              searchBarClassName="px-2 py-1"
+              height="auto"
+              rowHeight={18}
+            />
+            {lines.length === 0 && !logsErr && (
+              <p className="px-2 text-xs text-muted-foreground">No log lines yet.</p>
             )}
-            {(Array.isArray(lines) ? lines : []).map((l, i) => (
-              <div key={i} className="whitespace-pre-wrap break-all">
-                {l.ts && <span className="text-muted-foreground">{l.ts} </span>}
-                <span className={l.stream === "stderr" ? "text-destructive" : undefined}>{l.message}</span>
-              </div>
-            ))}
-          </pre>
+          </div>
         </div>
       )}
 
       {tool === "exec" && (
-        <div className="mt-3" data-testid="exec-panel">
+        <div className="flex min-h-0 flex-1 flex-col overflow-auto p-2" data-testid="exec-panel">
           <div className="flex gap-2">
             <input
               className="h-9 flex-1 rounded-md border bg-background px-3 font-mono text-sm"
@@ -207,35 +313,50 @@ export function ServiceTools({ stack, service, peer, tool, onClear }: Props) {
       )}
 
       {tool === "console" && (
-        <div className="mt-3" data-testid="console-panel">
+        <div className="flex min-h-0 flex-1 flex-col" data-testid="console-panel">
           {termErr && (
-            <p data-testid="console-error" className="mb-2 text-sm text-destructive">
+            <p data-testid="console-error" className="px-2 text-sm text-destructive">
               {termErr}
             </p>
           )}
-          <pre
-            ref={termRef}
-            data-testid="console-view"
-            className="h-64 overflow-auto rounded-md border bg-black p-3 font-mono text-xs leading-relaxed text-green-300"
-          >
-            {term || "Connecting… (type to interact)"}
-          </pre>
-          <div className="mt-2 flex gap-2">
-            <input
-              className="h-9 flex-1 rounded-md border bg-background px-3 font-mono text-sm"
-              placeholder="type + Enter (\\n sent)"
-              onKeyDown={(e) => {
-                if (e.key === "Enter") {
-                  sendTerm(e.currentTarget.value + "\n");
-                  e.currentTarget.value = "";
-                }
-              }}
-              data-testid="console-input"
-              aria-label="console input"
+          <div className="flex min-h-0 flex-1 items-stretch gap-1">
+            <div
+              ref={termHostRef}
+              className={cn("min-w-0 flex-1", "overflow-hidden")}
+              data-testid="console-view"
             />
-            <Button size="sm" variant="outline" onClick={() => setTerm("")}>
-              <X className="size-4" /> Clear
-            </Button>
+            <div className="flex w-10 shrink-0 flex-col items-center gap-1 py-1">
+              <Button
+                size="sm"
+                variant={searchOpen ? "secondary" : "ghost"}
+                onClick={() => setSearchOpen((v) => !v)}
+                data-testid="console-search-toggle"
+                aria-label="Toggle console search"
+                title="Console search"
+              >
+                <span className="text-xs font-medium">⌕</span>
+              </Button>
+              {searchOpen && (
+                <div className="flex w-44 flex-col gap-1">
+                  <input
+                    className="h-8 rounded-md border bg-background px-2 font-mono text-xs"
+                    value={searchQ}
+                    onChange={(e) => runSearch("next", e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") runSearch(e.shiftKey ? "prev" : "next", searchQ);
+                    }}
+                    placeholder="Find in terminal…"
+                    data-testid="console-search-input"
+                    aria-label="console search"
+                  />
+                  {searchQ && (
+                    <span className="text-[11px] text-muted-foreground">
+                      {searchIdx > 0 ? `match ${searchIdx}` : "no match"}
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
         </div>
       )}

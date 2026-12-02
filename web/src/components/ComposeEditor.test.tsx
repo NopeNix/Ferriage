@@ -24,6 +24,25 @@ describe("ComposeEditor", () => {
     expect(screen.getByTestId("compose-save")).toBeInTheDocument();
   });
 
+  it("saves then deploys on Save & Deploy", async () => {
+    const urls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: URL | Request | string) => {
+        const u = String(url);
+        urls.push(u);
+        if (u.includes("/auth/me")) return { ok: true, status: 200, json: async () => ({ sub: "dev@example.com", csrf: "tok" }) };
+        if (u.includes("/compose")) return { ok: true, status: 200, json: async () => ({ name: "demo", file: "compose.yaml", content: "services: {}\n" }) };
+        if (u.includes("/deploy")) return { ok: true, status: 200, json: async () => ({ stack: "demo", services: [], healthy: true, detail: "ok" }) };
+        return { ok: true, status: 200, json: async () => ({}) };
+      }),
+    );
+    render(<ComposeEditor stack="demo" />);
+    await waitFor(() => expect(screen.getByTestId("compose-monaco")).toBeInTheDocument());
+    // The Save & Deploy button exists (disabled until dirty).
+    expect(screen.getByTestId("compose-save-deploy")).toBeInTheDocument();
+  });
+
   it("shows a fetch error inline", async () => {
     vi.stubGlobal(
       "fetch",

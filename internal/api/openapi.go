@@ -1504,7 +1504,7 @@ const Document = `{
       },
       "ContainerStats": {
         "type": "object",
-        "required": ["container", "cpu_percent", "memory_bytes", "memory_limit", "memory_percent", "net_rx_bytes", "net_tx_bytes"],
+        "required": ["container", "cpu_percent", "memory_bytes", "memory_limit", "memory_percent", "net_rx_bytes", "net_tx_bytes", "blkio_read_bytes", "blkio_write_bytes"],
         "properties": {
           "container": { "type": "string" },
           "cpu_percent": { "type": "number" },
@@ -1512,7 +1512,9 @@ const Document = `{
           "memory_limit": { "type": "integer", "format": "int64" },
           "memory_percent": { "type": "number" },
           "net_rx_bytes": { "type": "integer", "format": "int64" },
-          "net_tx_bytes": { "type": "integer", "format": "int64" }
+          "net_tx_bytes": { "type": "integer", "format": "int64" },
+          "blkio_read_bytes": { "type": "integer", "format": "int64" },
+          "blkio_write_bytes": { "type": "integer", "format": "int64" }
         }
       },
       "Stats": {

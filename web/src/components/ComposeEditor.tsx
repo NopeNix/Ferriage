@@ -75,6 +75,26 @@ export function ComposeEditor({ stack, peer, onSaved, fill }: Props) {
     }
   };
 
+  // Session 115: Save & Deploy — save, then deploy so the
+  // edit goes live in one click. Deploy errors surface in
+  // the same inline error slot.
+  const saveDeploy = async () => {
+    if (content === null) return;
+    setSaving(true);
+    setError(null);
+    try {
+      await api.saveCompose(stack, content, peer, true);
+      setDirty(false);
+      setSavedAt(new Date().toISOString());
+      await api.deploy(stack, peer);
+      onSaved?.();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
   return (
     <div className={fill ? "flex min-h-0 flex-1 flex-col" : "mt-4 border-t pt-4"} data-testid="compose-editor">
       <div className="flex flex-wrap items-center gap-2">
@@ -97,9 +117,14 @@ export function ComposeEditor({ stack, peer, onSaved, fill }: Props) {
               <Save className="size-4" /> Save
             </Button>
           ) : (
-            <Button size="sm" onClick={() => void save()} disabled={saving || content === null || !dirty} data-testid="compose-save">
-              <Save className="size-4" /> {saving ? "Saving…" : "Save"}
-            </Button>
+            <>
+              <Button size="sm" onClick={() => void save()} disabled={saving || content === null || !dirty} data-testid="compose-save">
+                <Save className="size-4" /> {saving ? "Saving…" : "Save"}
+              </Button>
+              <Button size="sm" variant="outline" onClick={() => void saveDeploy()} disabled={saving || content === null || !dirty} data-testid="compose-save-deploy" title="Save, then deploy (pull + recreate + health gate)">
+                <Save className="size-4" /> {saving ? "Working…" : "Save & Deploy"}
+              </Button>
+            </>
           )}
         </span>
       </div>

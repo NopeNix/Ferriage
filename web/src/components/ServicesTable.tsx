@@ -2,7 +2,10 @@ import { useCallback, useEffect, useState } from "react";
 import { Play, RotateCcw, Square, RefreshCw, ScrollText, Terminal, SquareTerminal } from "lucide-react";
 import { api, consoleUrl } from "../api/client";
 import type { ServiceDetail } from "../api/types";
-import { ServiceTools } from "./ServiceTools";
+import { useContainerStats, normContainer, rate } from "../hooks/useContainerStats";
+import { fmtBytes, pctClass } from "../nav/statsfmt";
+import { ServiceTools, type Tool } from "./ServiceTools";
+import { StatCell, fmtRateCell } from "./StatCell";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { TableCell, TableRow } from "./ui/table";
@@ -20,8 +23,6 @@ const TOOL_ICONS = {
   exec: SquareTerminal,
   console: Terminal,
 } as const;
-
-type Tool = "logs" | "exec" | "console" | null;
 
 function shortImage(image: string): string {
   const name = image.split("/").pop() ?? image;
@@ -47,6 +48,10 @@ function portsLabel(p?: ServiceDetail["ports"]): string {
     .map((x) => `${x.host ? `${x.host}→` : ""}${x.container}${x.proto ? `/${x.proto}` : ""}`)
     .join(" ");
 }
+
+// Ports were dropped from the visible columns in session
+// 113 (split-pane width) — they remain on the service name's
+// title tooltip via portsLabel, and as column filter text.
 
 /**
  * ServicesTable — the StackDetail Services tab (ADR 0023).
@@ -80,9 +85,14 @@ export function ServicesTable({
   const [actionErr, setActionErr] = useState<string | null>(null);
   // Which container's panel is open, and which tool.
   // Per-container: the row's logs/console buttons set
-  // this; one panel at a time (session 059).
+  // this; one panel at a time (session 059). State is
+  // lifted here (session 115) so the drawer shell in
+  // StackDetail and the row buttons share it.
   const [panelSvc, setPanelSvc] = useState<string | null>(null);
   const [panelTool, setPanelTool] = useState<Tool>("logs");
+  // Session 113: inline stats — one shared 3s poll feeds
+  // the CPU/mem/IO/net cells below.
+  const { byContainer, history } = useContainerStats(stack, peer, containerCount);
 
   const load = useCallback(async () => {
     try {
@@ -118,30 +128,27 @@ export function ServicesTable({
     [stack, peer, load, onChanged],
   );
 
-  const openPanel = (svc: string, tool: Exclude<Tool, null>) => {
+  const openPanel = (svc: string, tool: Tool) => {
     setPanelSvc(svc);
     setPanelTool(tool);
   };
 
-  if (error && (services === null || services.length === 0)) {
-    return (
+  const emptyState =
+    error && (services === null || services.length === 0) ? (
       <p data-testid="services-error" className="text-sm text-destructive">
         services: {error}
       </p>
-    );
-  }
-  if (services === null) {
-    return <p data-testid="services-loading" className="text-sm text-muted-foreground">Loading services…</p>;
-  }
-  if (services.length === 0) {
-    return containerCount === 0 ? (
-      <p data-testid="services-empty" className="text-sm text-muted-foreground">
-        No containers — the stack is stopped. Start it above to bring it up.
-      </p>
-    ) : (
-      <p data-testid="services-empty" className="text-sm text-muted-foreground">No services in this stack.</p>
-    );
-  }
+    ) : services === null ? (
+      <p data-testid="services-loading" className="text-sm text-muted-foreground">Loading services…</p>
+    ) : services.length === 0 ? (
+      containerCount === 0 ? (
+        <p data-testid="services-empty" className="text-sm text-muted-foreground">
+          No containers — the stack is stopped. Start it above to bring it up.
+        </p>
+      ) : (
+        <p data-testid="services-empty" className="text-sm text-muted-foreground">No services in this stack.</p>
+      )
+    ) : null;
 
   return (
     <TooltipProvider>
@@ -151,49 +158,64 @@ export function ServicesTable({
           {actionErr}
         </p>
       )}
+      {emptyState ?? (
       <DataTable<ServiceDetail>
         testId="services-table"
         columns={[
-          { id: "state", header: "State", text: (s) => s.state || "—", values: [...new Set(services.map((s) => s.state || "—"))] },
-          { id: "name", header: "Service", text: (s) => s.name },
-          { id: "container", header: "Container", text: (s) => s.container },
-          { id: "image", header: "Image", text: (s) => shortImage(s.image) },
-          { id: "image-id", header: "Image ID", text: (s) => (s.image_id ?? "").slice(0, 12) },
-          { id: "health", header: "Health", text: (s) => (s.has_healthcheck ? (s.health || "unknown") : "—"), values: [...new Set(services.map((s) => (s.has_healthcheck ? (s.health || "unknown") : "—")))] },
-          { id: "uptime", header: "Uptime", text: (s) => uptime(s.started_at), sortable: false, noFilter: true },
-          { id: "restart", header: "Restart", text: (s) => s.restart_policy || "—" },
-          { id: "ports", header: "Ports", text: (s) => portsLabel(s.ports) },
-          { id: "network", header: "Network", text: (s) => s.network_mode || "—" },
-          { id: "actions", header: "Actions", text: () => "", noFilter: true, sortable: false },
+          { id: "state", header: "State", text: (s) => s.state || "—", values: [...new Set((services ?? []).map((s) => s.state || "—"))], className: "w-[76px]", headClassName: "px-1.5! [&>button]:px-0.5" },
+          { id: "name", header: "Service", text: (s) => s.name, className: "w-[88px]", headClassName: "px-1.5! [&>button]:px-0.5" },
+          { id: "image", header: "Image", text: (s) => shortImage(s.image), className: "w-[72px]", headClassName: "px-1.5! [&>button]:px-0.5" },
+          { id: "health", header: "Health", text: (s) => (s.has_healthcheck ? (s.health || "unknown") : "—"), values: [...new Set((services ?? []).map((s) => (s.has_healthcheck ? (s.health || "unknown") : "—")))], className: "w-[84px]", headClassName: "px-1.5! [&>button]:px-0.5" },
+          { id: "cpu", header: "CPU", text: (s) => { const st = byContainer.get(normContainer(s.container)); return st ? `${st.cpu_percent.toFixed(1)}%` : "—"; }, sortable: false, noFilter: true, className: "w-[84px]", headClassName: "px-1.5!" },
+          { id: "mem", header: "Memory", text: (s) => { const st = byContainer.get(normContainer(s.container)); return st ? st.memory_percent.toFixed(0) : "—"; }, sortable: false, noFilter: true, className: "w-[96px]", headClassName: "px-1.5!" },
+          { id: "io", header: "IO", text: (s) => { const h = history.get(normContainer(s.container)); return h ? `${fmtRateCell(rate(h, "blkioRead"))} ${fmtRateCell(rate(h, "blkioWrite"))}` : "—"; }, sortable: false, noFilter: true, className: "w-[64px]", headClassName: "px-1.5!" },
+          { id: "net", header: "Network", text: (s) => { const h = history.get(normContainer(s.container)); return h ? `${fmtRateCell(rate(h, "netRx"))} ${fmtRateCell(rate(h, "netTx"))}` : "—"; }, sortable: false, noFilter: true, className: "w-[96px]", headClassName: "px-1.5!" },
+          { id: "uptime", header: "Uptime", text: (s) => uptime(s.started_at), sortable: false, noFilter: true, className: "w-[52px]", headClassName: "px-1.5!" },
+          { id: "actions", header: "Actions", text: () => "", noFilter: true, sortable: false, className: "w-[208px]", headClassName: "px-1.5!" },
         ]}
-        rows={services}
+        rows={services ?? []}
         rowKey={(s) => `${s.name}-${s.container}`}
-        renderRow={(s) => (
+        renderRow={(s) => {
+          const key = normContainer(s.container);
+          const st = byContainer.get(key);
+          const h = history.get(key);
+          const cpuH = h ? [...h].reverse().map((x) => x.cpu) : [];
+          const memH = h ? [...h].reverse().map((x) => x.memPct) : [];
+          const ioRx = h ? [...h].reverse().map((x) => x.blkioRead) : [];
+          const netRx = h ? [...h].reverse().map((x) => x.netRx) : [];
+          const iconBtn = "size-8 [&_svg]:size-3.5";
+          const pad = "px-1.5!";
+          return (
           <TableRow key={`${s.name}-${s.container}`} data-testid="service-row">
-            <TableCell><span className="flex items-center gap-1.5"><span className={`inline-block size-2 rounded-full ${s.state === "running" ? "bg-emerald-500" : "bg-destructive"}`} /><span>{s.state === "running" ? "running" : s.state || "—"}</span></span></TableCell>
-            <TableCell className="font-medium" data-testid="service-name">{s.name}</TableCell>
-            <TableCell className="max-w-40 truncate text-muted-foreground" title={s.container}>{s.container}</TableCell>
-            <TableCell title={s.image}>{shortImage(s.image)}</TableCell>
-            <TableCell className="max-w-32 truncate font-mono text-xs text-muted-foreground" title={s.image_id ?? ""}>{s.image_id ? s.image_id.slice(0, 12) : "—"}</TableCell>
-            <TableCell>{s.has_healthcheck ? (<Badge variant={s.health === "healthy" ? "default" : "destructive"}>{s.health || "unknown"}</Badge>) : (<span className="text-muted-foreground">—</span>)}</TableCell>
-            <TableCell>{uptime(s.started_at)}</TableCell>
-            <TableCell className="text-muted-foreground">{s.restart_policy || "—"}</TableCell>
-            <TableCell className="font-mono text-xs">{portsLabel(s.ports)}</TableCell>
-            <TableCell className="text-muted-foreground">{s.network_mode || "—"}</TableCell>
-            <TableCell><div className="flex flex-wrap gap-1">{(["start", "stop", "restart"] as const).map((a) => { const Icon = ACTION_ICONS[a]; return (<Tooltip key={a}><TooltipTrigger asChild><Button size="icon" variant="outline" disabled={busySvc !== null} onClick={() => void runAction(s.name, a)} data-testid={`row-${a}-${s.name}`} aria-label={`${a[0].toUpperCase()}${a.slice(1)} ${s.name}`} title={`${a[0].toUpperCase()}${a.slice(1)} ${s.name}`}><Icon className="size-4" /></Button></TooltipTrigger><TooltipContent><p>{a[0].toUpperCase()}{a.slice(1)} {s.name}</p></TooltipContent></Tooltip>); })}{onUpdate && (<Tooltip><TooltipTrigger asChild><Button size="icon" variant="outline" disabled={busySvc !== null} onClick={onUpdate} data-testid={`row-update-${s.name}`} aria-label={`Update ${s.name} (stack deploy)`} title={`Update ${s.name} (stack deploy)`}><RefreshCw className="size-4" /></Button></TooltipTrigger><TooltipContent><p>Update {s.name} (stack deploy)</p></TooltipContent></Tooltip>)}{(["logs", "exec", "console"] as const).map((tool) => { const Icon = TOOL_ICONS[tool]; return (<Tooltip key={tool}><TooltipTrigger asChild><Button size="icon" variant={panelSvc === s.name && panelTool === tool ? "default" : "outline"} onClick={() => openPanel(s.name, tool)} data-testid={`row-${tool}-${s.name}`} aria-label={`${tool[0].toUpperCase()}${tool.slice(1)} ${s.name}`} title={`${tool[0].toUpperCase()}${tool.slice(1)} ${s.name}`}><Icon className="size-4" /></Button></TooltipTrigger><TooltipContent><p>{tool[0].toUpperCase()}{tool.slice(1)} {s.name}</p></TooltipContent></Tooltip>); })}</div></TableCell>
+            <TableCell className={pad}><span className="flex items-center gap-1.5"><span className={`inline-block size-2 rounded-full ${s.state === "running" ? "bg-emerald-500" : "bg-destructive"}`} /><span>{s.state === "running" ? "running" : s.state || "—"}</span></span></TableCell>
+            <TableCell className={`font-medium ${pad}`} data-testid="service-name" title={`${s.container} · ${portsLabel(s.ports)}`}>{s.name}</TableCell>
+            <TableCell className={`max-w-36 truncate ${pad}`} title={s.image}>{shortImage(s.image)}</TableCell>
+            <TableCell className={pad}>{s.has_healthcheck ? (<Badge variant={s.health === "healthy" ? "default" : "destructive"}>{s.health || "unknown"}</Badge>) : (<span className="text-muted-foreground">—</span>)}</TableCell>
+            <TableCell className={pad}>{st ? (<StatCell testId={`stat-cpu-${s.name}`} values={cpuH} max={100} label={`${st.cpu_percent.toFixed(1)}%`} labelClass={pctClass(st.cpu_percent)} />) : (<span className="text-muted-foreground">—</span>)}</TableCell>
+            <TableCell className={pad}>{st ? (<StatCell testId={`stat-mem-${s.name}`} values={memH} max={100} label={`${st.memory_percent.toFixed(0)}%`} sub={`${fmtBytes(st.memory_bytes)} / ${fmtBytes(st.memory_limit)}`} labelClass={pctClass(st.memory_percent)} />) : (<span className="text-muted-foreground">—</span>)}</TableCell>
+            <TableCell className={pad}>{h ? (<StatCell testId={`stat-io-${s.name}`} values={ioRx} label={`↓${fmtRateCell(rate(h, "blkioRead"))}`} sub={`↑${fmtRateCell(rate(h, "blkioWrite"))}`} />) : (<span className="text-muted-foreground">—</span>)}</TableCell>
+            <TableCell className={pad}>{h ? (<StatCell testId={`stat-net-${s.name}`} values={netRx} label={`↓${fmtRateCell(rate(h, "netRx"))}`} sub={`↑${fmtRateCell(rate(h, "netTx"))}`} />) : (<span className="text-muted-foreground">—</span>)}</TableCell>
+            <TableCell className={pad}>{uptime(s.started_at)}</TableCell>
+            <TableCell><div className="flex items-center gap-0.5">{(["start", "stop", "restart"] as const).map((a) => { const Icon = ACTION_ICONS[a]; return (<Tooltip key={a}><TooltipTrigger asChild><Button size="icon" variant="ghost" className={iconBtn} disabled={busySvc !== null} onClick={() => void runAction(s.name, a)} data-testid={`row-${a}-${s.name}`} aria-label={`${a[0].toUpperCase()}${a.slice(1)} ${s.name}`} title={`${a[0].toUpperCase()}${a.slice(1)} ${s.name}`}><Icon /></Button></TooltipTrigger><TooltipContent><p>{a[0].toUpperCase()}{a.slice(1)} {s.name}</p></TooltipContent></Tooltip>); })}<span className="mx-1 h-4 w-px bg-border" />{onUpdate && (<Tooltip><TooltipTrigger asChild><Button size="icon" variant="ghost" className={iconBtn} disabled={busySvc !== null} onClick={onUpdate} data-testid={`row-update-${s.name}`} aria-label={`Update ${s.name} (stack deploy)`} title={`Update ${s.name} (stack deploy)`}><RefreshCw /></Button></TooltipTrigger><TooltipContent><p>Update {s.name} (stack deploy)</p></TooltipContent></Tooltip>)}<span className="mx-1 h-4 w-px bg-border" />{(["logs", "exec", "console"] as const).map((tool) => { const Icon = TOOL_ICONS[tool]; return (<Tooltip key={tool}><TooltipTrigger asChild><Button size="icon" variant={panelSvc === s.name && panelTool === tool ? "secondary" : "ghost"} className={iconBtn} onClick={() => openPanel(s.name, tool)} data-testid={`row-${tool}-${s.name}`} aria-label={`${tool[0].toUpperCase()}${tool.slice(1)} ${s.name}`} title={`${tool[0].toUpperCase()}${tool.slice(1)} ${s.name}`}><Icon /></Button></TooltipTrigger><TooltipContent><p>{tool[0].toUpperCase()}{tool.slice(1)} {s.name}</p></TooltipContent></Tooltip>); })}</div></TableCell>
           </TableRow>
-        )}
+          );
+        }}
       />
+      )}
 
+      {/* Tools drawer (session 115): pinned to the
+          bottom of the left pane — never below the fold.
+          The previous in-flow panel rendered at
+          y=1001px on an 18-row stack (114 root cause). */}
       {panelSvc && (
-        <div data-testid="service-tools-host">
+        <div data-testid="service-tools-host" className="h-56 shrink-0">
           <ServiceTools
-            key={`${panelSvc}-${panelTool}`}
             stack={stack}
             service={panelSvc}
             peer={peer}
             tool={panelTool}
-            onClear={() => setPanelSvc(null)}
+            onChange={(t) => openPanel(panelSvc, t)}
+            onClose={() => setPanelSvc(null)}
           />
         </div>
       )}

@@ -207,13 +207,15 @@ type LogsResponse struct {
 
 // ContainerStats is one container's live resource snapshot.
 type ContainerStats struct {
-	Container     string  `json:"container"`
-	CPUPercent    float64 `json:"cpu_percent"`
-	MemoryBytes   uint64  `json:"memory_bytes"`
-	MemoryLimit   uint64  `json:"memory_limit"`
-	MemoryPercent float64 `json:"memory_percent"`
-	NetRxBytes    uint64  `json:"net_rx_bytes"`
-	NetTxBytes    uint64  `json:"net_tx_bytes"`
+	Container       string  `json:"container"`
+	CPUPercent      float64 `json:"cpu_percent"`
+	MemoryBytes     uint64  `json:"memory_bytes"`
+	MemoryLimit     uint64  `json:"memory_limit"`
+	MemoryPercent   float64 `json:"memory_percent"`
+	NetRxBytes      uint64  `json:"net_rx_bytes"`
+	NetTxBytes      uint64  `json:"net_tx_bytes"`
+	BlkioReadBytes  uint64  `json:"blkio_read_bytes"`
+	BlkioWriteBytes uint64  `json:"blkio_write_bytes"`
 }
 
 // StatsResponse is the body of GET /stacks/{name}/stats.

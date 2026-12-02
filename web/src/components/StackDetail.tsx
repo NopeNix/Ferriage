@@ -2,10 +2,10 @@ import { useState } from "react";
 import { ArrowLeft, Download, Play, Rocket, RotateCcw, Square, Upload, X } from "lucide-react";
 import { api } from "../api/client";
 import type { DeployResult, Stack } from "../api/types";
+import { useMedia, WIDE_QUERY } from "../hooks/useMedia";
 import { AdoptDialog } from "./AdoptDialog";
 import { ComposeEditor } from "./ComposeEditor";
 import { ServicesTable } from "./ServicesTable";
-import { StatsPanel } from "./StatsPanel";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "./ui/card";
@@ -45,6 +45,10 @@ export function StackDetail({ stack, onBack, onChanged, host, peerUrl, fill }: S
   // "external", wire says "adopted".
   const adopted = stack.origin === "adopted";
   const remote = Boolean(peerUrl);
+  // Session 113: ≥1280px shows services + compose
+  // side-by-side; below that, tabs (one editor instance
+  // either way — no remount, no lost edits on resize).
+  const wide = useMedia(WIDE_QUERY);
 
   const run = async (what: Action, fn: () => Promise<DeployResult | Blob | unknown>) => {
     setAction(what);
@@ -170,29 +174,45 @@ export function StackDetail({ stack, onBack, onChanged, host, peerUrl, fill }: S
             {action && <span className="text-sm text-muted-foreground">{action}ing…</span>}
           </div>
 
-          <Tabs defaultValue="services" data-testid="detail-tabs" className={fill ? "flex min-h-0 flex-1 flex-col overflow-hidden" : undefined}>
-            <TabsList className="self-start shrink-0">
-              <TabsTrigger value="services" data-testid="tab-services">
-                Services
-              </TabsTrigger>
-              <TabsTrigger value="compose" data-testid="tab-compose">
-                Compose
-              </TabsTrigger>
-            </TabsList>
-            <TabsContent value="services" data-testid="tab-content-services" className={fill ? "mt-0 flex min-h-0 flex-1 flex-col overflow-hidden" : undefined}>
-              <ServicesTable
-                stack={stack.name}
-                peer={peerUrl}
-                onChanged={onChanged}
-                containerCount={stack.container_count}
-                onUpdate={() => void run("deploy", () => api.deploy(stack.name, peerUrl))}
-              />
-              <StatsPanel stack={stack.name} peer={peerUrl} containerCount={stack.container_count} />
-            </TabsContent>
-            <TabsContent value="compose" data-testid="tab-content-compose" className={fill ? "mt-0 flex min-h-0 flex-1 flex-col overflow-hidden" : undefined}>
-              <ComposeEditor stack={stack.name} peer={peerUrl} onSaved={onChanged} fill={fill} />
-            </TabsContent>
-          </Tabs>
+          {wide ? (
+            <div data-testid="detail-split" className={fill ? "grid min-h-0 flex-1 grid-cols-[minmax(0,3fr)_minmax(0,2fr)] gap-4 overflow-hidden" : "grid gap-4 md:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]"}>
+              <div data-testid="split-services" className="flex min-h-0 min-w-0 flex-col overflow-hidden">
+                <ServicesTable
+                  stack={stack.name}
+                  peer={peerUrl}
+                  onChanged={onChanged}
+                  containerCount={stack.container_count}
+                  onUpdate={() => void run("deploy", () => api.deploy(stack.name, peerUrl))}
+                />
+              </div>
+              <div data-testid="split-compose" className="flex min-h-0 min-w-0 flex-col overflow-hidden">
+                <ComposeEditor stack={stack.name} peer={peerUrl} onSaved={onChanged} fill={fill} />
+              </div>
+            </div>
+          ) : (
+            <Tabs defaultValue="services" data-testid="detail-tabs" className={fill ? "flex min-h-0 flex-1 flex-col overflow-hidden" : undefined}>
+              <TabsList className="self-start shrink-0">
+                <TabsTrigger value="services" data-testid="tab-services">
+                  Services
+                </TabsTrigger>
+                <TabsTrigger value="compose" data-testid="tab-compose">
+                  Compose
+                </TabsTrigger>
+              </TabsList>
+              <TabsContent value="services" data-testid="tab-content-services" className={fill ? "mt-0 flex min-h-0 flex-1 flex-col overflow-hidden" : undefined}>
+                <ServicesTable
+                  stack={stack.name}
+                  peer={peerUrl}
+                  onChanged={onChanged}
+                  containerCount={stack.container_count}
+                  onUpdate={() => void run("deploy", () => api.deploy(stack.name, peerUrl))}
+                />
+              </TabsContent>
+              <TabsContent value="compose" data-testid="tab-content-compose" className={fill ? "mt-0 flex min-h-0 flex-1 flex-col overflow-hidden" : undefined}>
+                <ComposeEditor stack={stack.name} peer={peerUrl} onSaved={onChanged} fill={fill} />
+              </TabsContent>
+            </Tabs>
+          )}
 
           {result && (
             <div data-testid="deploy-result" className="rounded-md border p-3 text-sm">

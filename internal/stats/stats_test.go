@@ -42,6 +42,12 @@ func mk(cpu, sys, preCpu, preSys, mem, memLimit uint64) container.StatsResponse 
 	s.MemoryStats.Usage = mem
 	s.MemoryStats.Limit = memLimit
 	s.Networks = map[string]container.NetworkStats{"eth0": {RxBytes: 10, TxBytes: 20}}
+	s.BlkioStats.IoServiceBytesRecursive = []container.BlkioStatEntry{
+		{Op: "Read", Value: 1000},
+		{Op: "Write", Value: 2000},
+		{Op: "Total", Value: 3000},
+		{Op: "Read", Value: 500},
+	}
 	return s
 }
 
@@ -69,6 +75,10 @@ func TestCollectSortsAndWraps(t *testing.T) {
 	}
 	if snaps[1].NetRxBytes != 10 || snaps[1].NetTxBytes != 20 {
 		t.Fatalf("net: %+v", snaps[1])
+	}
+	// Blkio sums per-op Read/Write only (Total excluded).
+	if snaps[1].BlkioReadBytes != 1500 || snaps[1].BlkioWriteBytes != 2000 {
+		t.Fatalf("blkio: %+v", snaps[1])
 	}
 	if snaps[0].MemoryPercent != 25 {
 		t.Fatalf("mem pct: %+v", snaps[0])

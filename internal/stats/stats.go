@@ -25,13 +25,15 @@ type Client interface {
 
 // Snapshot is one container's live resource snapshot.
 type Snapshot struct {
-	Container     string
-	CPUPercent    float64
-	MemoryBytes   uint64
-	MemoryLimit   uint64
-	MemoryPercent float64
-	NetRxBytes    uint64
-	NetTxBytes    uint64
+	Container       string
+	CPUPercent      float64
+	MemoryBytes     uint64
+	MemoryLimit     uint64
+	MemoryPercent   float64
+	NetRxBytes      uint64
+	NetTxBytes      uint64
+	BlkioReadBytes  uint64
+	BlkioWriteBytes uint64
 }
 
 // cpuPercent computes CPU% from two consecutive stats readings,
@@ -52,6 +54,18 @@ func cpuPercent(s container.StatsResponse) float64 {
 	return (cpuDelta / sysDelta) * online * 100
 }
 
+// blkioBytes sums IoServiceBytesRecursive entries for one op
+// ("Read"/"Write"); absent entries mean no traffic counted.
+func blkioBytes(entries []container.BlkioStatEntry, op string) uint64 {
+	var total uint64
+	for _, e := range entries {
+		if e.Op == op {
+			total += e.Value
+		}
+	}
+	return total
+}
+
 // snapshotOne reads one stats response and converts it.
 func snapshotOne(r container.StatsResponseReader) (Snapshot, error) {
 	dec := json.NewDecoder(r.Body)
@@ -69,13 +83,15 @@ func snapshotOne(r container.StatsResponseReader) (Snapshot, error) {
 		memPct = float64(s.MemoryStats.Usage) / float64(s.MemoryStats.Limit) * 100
 	}
 	return Snapshot{
-		Container:     s.Name,
-		CPUPercent:    cpuPercent(s),
-		MemoryBytes:   s.MemoryStats.Usage,
-		MemoryLimit:   s.MemoryStats.Limit,
-		MemoryPercent: memPct,
-		NetRxBytes:    rx,
-		NetTxBytes:    tx,
+		Container:       s.Name,
+		CPUPercent:      cpuPercent(s),
+		MemoryBytes:     s.MemoryStats.Usage,
+		MemoryLimit:     s.MemoryStats.Limit,
+		MemoryPercent:   memPct,
+		NetRxBytes:      rx,
+		NetTxBytes:      tx,
+		BlkioReadBytes:  blkioBytes(s.BlkioStats.IoServiceBytesRecursive, "Read"),
+		BlkioWriteBytes: blkioBytes(s.BlkioStats.IoServiceBytesRecursive, "Write"),
 	}, nil
 }
 
@@ -190,13 +206,15 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request) {
 	out := make([]api.ContainerStats, 0, len(snaps))
 	for _, s := range snaps {
 		out = append(out, api.ContainerStats{
-			Container:     s.Container,
-			CPUPercent:    s.CPUPercent,
-			MemoryBytes:   s.MemoryBytes,
-			MemoryLimit:   s.MemoryLimit,
-			MemoryPercent: s.MemoryPercent,
-			NetRxBytes:    s.NetRxBytes,
-			NetTxBytes:    s.NetTxBytes,
+			Container:       s.Container,
+			CPUPercent:      s.CPUPercent,
+			MemoryBytes:     s.MemoryBytes,
+			MemoryLimit:     s.MemoryLimit,
+			MemoryPercent:   s.MemoryPercent,
+			NetRxBytes:      s.NetRxBytes,
+			NetTxBytes:      s.NetTxBytes,
+			BlkioReadBytes:  s.BlkioReadBytes,
+			BlkioWriteBytes: s.BlkioWriteBytes,
 		})
 	}
 	w.Header().Set("Content-Type", "application/json")

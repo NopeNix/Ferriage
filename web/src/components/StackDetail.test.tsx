@@ -35,7 +35,44 @@ function mockFetch(impl: (url: string) => unknown) {
 }
 
 describe("StackDetail", () => {
-  beforeEach(() => vi.unstubAllGlobals());
+  beforeEach(() => {
+    vi.unstubAllGlobals();
+    // Narrow by default (tabs): each test re-installs the
+    // matches:false matcher, so a wide test's matches:true
+    // stub from a previous test can never leak forward.
+    Object.defineProperty(window, "matchMedia", {
+      value: (query: string) => ({
+        matches: false, media: query, onchange: null,
+        addEventListener: () => {}, removeEventListener: () => {},
+        addListener: () => {}, removeListener: () => {}, dispatchEvent: () => false,
+      }),
+      writable: true, configurable: true,
+    });
+  });
+
+  it("wide viewport: split layout, no tabs, both panes mounted", async () => {
+    Object.defineProperty(window, "matchMedia", {
+      value: (query: string) => ({
+        matches: true, media: query, onchange: null,
+        addEventListener: () => {}, removeEventListener: () => {},
+        addListener: () => {}, removeListener: () => {}, dispatchEvent: () => false,
+      }),
+      writable: true, configurable: true,
+    });
+    mockFetch((url) => {
+      if (url.includes("/compose")) return { ok: true, status: 200, statusText: "OK", json: async () => ({ name: "demo", file: "compose.yaml", content: "services: {}\n", source: "state" }) };
+      if (url.includes("/services") && !url.includes("/services/")) return { ok: true, status: 200, statusText: "OK", json: async () => ({ services: [] }) };
+      return { ok: true, status: 200, statusText: "OK", json: async () => ({}) };
+    });
+    const { unmount } = render(<StackDetail stack={STACK} onBack={() => {}} onChanged={() => {}} fill />);
+    await waitFor(() => expect(screen.getByTestId("detail-split")).toBeInTheDocument());
+    expect(screen.queryByTestId("detail-tabs")).toBeNull();
+    expect(screen.queryByTestId("tab-services")).toBeNull();
+    await waitFor(() => expect(screen.getByTestId("split-services")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByTestId("split-compose")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByTestId("compose-editor")).toBeInTheDocument());
+    unmount();
+  });
 
   it("deploys and reports the health gate result", async () => {
     mockFetch((url) => {
@@ -116,10 +153,10 @@ describe("StackDetail", () => {
     expect(screen.getByTestId("stack-stop-btn")).not.toBeDisabled();
     expect(screen.getByTestId("stack-restart-btn")).not.toBeDisabled();
     expect(screen.getByTestId("export-btn")).toBeDisabled();
-    // ADR 0022: adopted compose is served read-only — in
-    // the Compose tab, the editor renders with the
-    // read-only badge and the native read-only lock on
-    // instead of being hidden.
+    // ADR 0022: adopted compose is served read-only.
+    // Narrow viewport (tabs) — the Compose tab must be
+    // activated before the editor mounts.
+    expect(screen.getByTestId("detail-tabs")).toBeInTheDocument();
     activateTab("compose");
     await waitFor(() => expect(screen.getByTestId("compose-editor")).toBeInTheDocument());
     await waitFor(() => expect(screen.getByTestId("compose-readonly")).toBeInTheDocument());

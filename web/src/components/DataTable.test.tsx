@@ -92,7 +92,10 @@ describe("DataTable", () => {
     setup();
     expect(screen.getByTestId("dt-mode-scroll")).toHaveTextContent("Fixed");
     expect(screen.getByTestId("dt-mode-scroll")).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByTestId("dt-scroll")).toHaveClass("max-h-[70vh]");
+    // Session 115: scroll mode is parent-sized (no vh
+    // cap) — the 70vh cap ate the detail pane and pushed
+    // the tools drawer below the fold.
+    expect(screen.getByTestId("dt-scroll")).toHaveClass("flex-1");
     expect(screen.getByTestId("dt-page-size-100")).toBeInTheDocument();
     fireEvent.click(screen.getByTestId("dt-mode-variable"));
     expect(screen.getByTestId("dt-mode-variable")).toHaveTextContent("Fill Height");

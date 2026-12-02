@@ -2,6 +2,48 @@ import { render, screen, waitFor, fireEvent } from "@testing-library/react";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { ServicesTable } from "./ServicesTable";
 
+// xterm + LazyLog need canvas/measurements jsdom lacks —
+// mock them (114 plan). The drawer wiring (row button →
+// open panel at the right container) is what this file
+// proves; the real log/console render is browser-verified.
+vi.mock("@xterm/xterm", () => ({
+  Terminal: class {
+    open() {}
+    write() {}
+    dispose() {}
+    onData() {
+      return { dispose() {} };
+    }
+    loadAddon() {}
+    attachCustomKeyEventHandler() {}
+  },
+}));
+vi.mock("@xterm/addon-fit", () => ({
+  FitAddon: class {
+    fit() {}
+    proposeDimensions() {
+      return { cols: 80, rows: 24 };
+    }
+    dispose() {}
+  },
+}));
+vi.mock("@xterm/addon-search", () => ({
+  SearchAddon: class {
+    findNext() {
+      return true;
+    }
+    findPrevious() {
+      return true;
+    }
+    clearDecorations() {}
+    dispose() {}
+  },
+}));
+vi.mock("@xterm/xterm/css/xterm.css", () => ({}));
+vi.mock("@melloware/react-logviewer", () => ({
+  LazyLog: (props: { text?: string }) => <div data-testid="logviewer">{props.text}</div>,
+}));
+
 const SERVICES = {
   services: [
     {
@@ -38,10 +80,6 @@ describe("ServicesTable", () => {
     render(<ServicesTable stack="web" onChanged={() => {}} />);
     await waitFor(() => expect(screen.getByTestId("services-table")).toBeInTheDocument());
     expect(screen.getAllByTestId("service-name")[0]).toHaveTextContent("app");
-    expect(document.body).toHaveTextContent("sha256:abcde");
-    expect(document.body).toHaveTextContent("8080→80/tcp");
-    expect(document.body).toHaveTextContent("unless-stopped");
-    expect(document.body).toHaveTextContent("web_default");
     expect(document.body).toHaveTextContent("unhealthy");
     expect(screen.getByTestId("row-start-app")).toBeInTheDocument();
     expect(screen.getByTestId("row-stop-app")).toBeInTheDocument();
@@ -50,6 +88,35 @@ describe("ServicesTable", () => {
     expect(screen.getByTestId("row-start-app")).toHaveAttribute("aria-label", "Start app");
     expect(screen.getByTestId("row-restart-app")).toHaveAttribute("aria-label", "Restart app");
     expect(screen.getByTestId("row-start-app").querySelector("svg")).toBeTruthy();
+  });
+
+  it("renders inline CPU/mem/IO/net stat cells joined by container name", async () => {
+    mockFetch((url) => {
+      if (url.includes("/services") && !url.includes("/services/")) {
+        return { ok: true, status: 200, json: async () => SERVICES };
+      }
+      if (url.includes("/stats")) {
+        return {
+          ok: true, status: 200,
+          json: async () => ({
+            stats: [
+              // Leading slash from the daemon must still join.
+              { container: "/web-app", cpu_percent: 42.5, memory_bytes: 536870912, memory_limit: 1073741824, memory_percent: 50, net_rx_bytes: 3000, net_tx_bytes: 6000, blkio_read_bytes: 1000, blkio_write_bytes: 2000 },
+            ],
+          }),
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({}) };
+    });
+    render(<ServicesTable stack="web" onChanged={() => {}} containerCount={2} />);
+    await waitFor(() => expect(screen.getByTestId("stat-cpu-app")).toBeInTheDocument());
+    expect(screen.getByTestId("stat-cpu-app")).toHaveTextContent("42.5%");
+    expect(screen.getByTestId("stat-mem-app")).toHaveTextContent("512 MiB");
+    expect(screen.getByTestId("stat-io-app")).toHaveTextContent("—");
+    expect(screen.getByTestId("stat-net-app")).toHaveTextContent("—");
+    // Header for the stats columns.
+    expect(document.body).toHaveTextContent("CPU");
+    expect(document.body).toHaveTextContent("Memory");
   });
 
   it("shows the update icon when onUpdate is wired", async () => {
