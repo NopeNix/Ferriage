@@ -145,6 +145,7 @@ describe("StackDetail", () => {
     const { unmount } = render(<StackDetail stack={adopted} onBack={() => {}} onChanged={() => {}} />);
     await waitFor(() => expect(screen.getByTestId("detail-name")).toHaveTextContent("labelonly"));
     expect(screen.getByTestId("adopted-note")).toBeInTheDocument();
+    expect(screen.getByTestId("adopted-badge")).toHaveTextContent("external");
     // ADR 0041: start/stop/restart/deploy run in the
     // checkout — no adopt-state needed. Export still
     // gates (needs a Ferriage-owned definition).

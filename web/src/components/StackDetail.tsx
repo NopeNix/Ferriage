@@ -5,11 +5,18 @@ import type { DeployResult, Stack } from "../api/types";
 import { useMedia, WIDE_QUERY } from "../hooks/useMedia";
 import { AdoptDialog } from "./AdoptDialog";
 import { ComposeEditor } from "./ComposeEditor";
+import { ResizableHandle } from "./ResizableHandle";
 import { ServicesTable } from "./ServicesTable";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "./ui/card";
+import { Card, CardContent, CardHeader, CardTitle } from "./ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "./ui/tabs";
+import {
+  SPLIT_MIN_FR,
+  SPLIT_MAX_FR,
+  getSplitFr,
+  persistSplitFr,
+} from "../lib/sizes";
 
 type Action = "deploy" | "export" | "import" | "start" | "stop" | "restart" | null;
 
@@ -49,6 +56,14 @@ export function StackDetail({ stack, onBack, onChanged, host, peerUrl, fill }: S
   // side-by-side; below that, tabs (one editor instance
   // either way — no remount, no lost edits on resize).
   const wide = useMedia(WIDE_QUERY);
+  // Session 116: split ratio is drag-resizable and
+  // persisted (lib/sizes). fr = left pane's share.
+  const [splitFr, setSplitFr] = useState<number>(() => getSplitFr());
+  const onSplitFr = (fr: number) => {
+    const c = Math.min(SPLIT_MAX_FR, Math.max(SPLIT_MIN_FR, fr));
+    setSplitFr(c);
+    persistSplitFr(c);
+  };
 
   const run = async (what: Action, fn: () => Promise<DeployResult | Blob | unknown>) => {
     setAction(what);
@@ -83,34 +98,48 @@ export function StackDetail({ stack, onBack, onChanged, host, peerUrl, fill }: S
         <ArrowLeft className="size-4" /> All stacks
       </Button>
       <Card className={fill ? "mt-2 flex min-h-0 flex-1 flex-col" : "mt-2"}>
-        <CardHeader>
+        <CardHeader className="gap-1 pb-3">
           <div className="flex items-center justify-between gap-2">
-            <CardTitle data-testid="detail-name">{stack.name}</CardTitle>
+            <div className="flex min-w-0 items-center gap-2">
+              <CardTitle data-testid="detail-name">{stack.name}</CardTitle>
+              {host && (
+                <span className="truncate text-sm text-muted-foreground" data-testid="detail-host">
+                  {host}
+                  {peerUrl ? ` · ${peerUrl}` : " · this peer"}
+                </span>
+              )}
+              {stack.stopped_by && stack.running_count === 0 && (
+                <span className="text-sm text-muted-foreground" data-testid="stopped-by">
+                  stopped by Ferriage at {stack.stopped_by}
+                </span>
+              )}
+            </div>
             <Badge variant="secondary">
               {stack.running_count}/{stack.container_count} running
             </Badge>
           </div>
-          {host && (
-            <CardDescription data-testid="detail-host">
-              host: {host}
-              {peerUrl ? ` · ${peerUrl}` : " · this peer"}
-            </CardDescription>
-          )}
-          {stack.stopped_by && stack.running_count === 0 && (
-            <CardDescription data-testid="stopped-by">
-              stopped by Ferriage at {stack.stopped_by}
-            </CardDescription>
-          )}
-          {stack.compose_file && <CardDescription className="truncate">{stack.compose_file}</CardDescription>}
-          {stack.working_dir && <CardDescription className="truncate">working dir: {stack.working_dir}</CardDescription>}
-          {adopted && (
-            <CardDescription data-testid="adopted-note">
-              External stack — running under Docker labels, no Ferriage state dir. Start, stop, restart, and
-              deploy/update run in its checkout (the original files stay untouched). Import it into Ferriage
-              (adopt-state) to edit its compose or export a snapshot; or restore a Ferriage
-              snapshot below. Logs, stats, and exec work either way.
-            </CardDescription>
-          )}
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
+            {stack.working_dir && (
+              <span className="truncate">
+                workdir: <code className="font-mono">{stack.working_dir}</code>
+              </span>
+            )}
+            {stack.compose_file && (
+              <span className="truncate">
+                compose: <code className="font-mono">{stack.compose_file}</code>
+              </span>
+            )}
+            {adopted && (
+              <Badge variant="secondary" data-testid="adopted-badge">
+                external
+              </Badge>
+            )}
+            <span data-testid="adopted-note" className="text-xs text-muted-foreground">
+              {adopted
+                ? "External stack — runs under Docker labels, no Ferriage state dir. Lifecycle runs in its checkout; import to edit/export."
+                : "Managed stack — state is Ferriage's compose files."}
+            </span>
+          </div>
         </CardHeader>
         <CardContent className={fill ? "flex min-h-0 flex-1 flex-col gap-4 overflow-hidden" : "space-y-4"}>
           <div className="flex flex-wrap items-center gap-2">
@@ -175,8 +204,8 @@ export function StackDetail({ stack, onBack, onChanged, host, peerUrl, fill }: S
           </div>
 
           {wide ? (
-            <div data-testid="detail-split" className={fill ? "grid min-h-0 flex-1 grid-cols-[minmax(0,3fr)_minmax(0,2fr)] gap-4 overflow-hidden" : "grid gap-4 md:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]"}>
-              <div data-testid="split-services" className="flex min-h-0 min-w-0 flex-col overflow-hidden">
+            <div data-testid="detail-split" className={fill ? "flex min-h-0 flex-1 gap-2 overflow-hidden" : "flex gap-2"}>
+              <div data-testid="split-services" className="flex min-h-0 min-w-0 flex-col overflow-hidden" style={{ flex: `${splitFr} 1 0` }}>
                 <ServicesTable
                   stack={stack.name}
                   peer={peerUrl}
@@ -185,7 +214,22 @@ export function StackDetail({ stack, onBack, onChanged, host, peerUrl, fill }: S
                   onUpdate={() => void run("deploy", () => api.deploy(stack.name, peerUrl))}
                 />
               </div>
-              <div data-testid="split-compose" className="flex min-h-0 min-w-0 flex-col overflow-hidden">
+              {/* Session 116: drag-resizable split (px →
+                  fr via the drag's delta / pane width). */}
+              <ResizableHandle
+                testId="split-resize"
+                orientation="vertical"
+                ariaLabel="Resize split panes"
+                value={Math.round(splitFr * 100)}
+                onChange={(px) => {
+                  const host = document.querySelector('[data-testid="detail-split"]');
+                  const w = host?.getBoundingClientRect().width ?? 0;
+                  if (w > 0) onSplitFr(px / 100);
+                }}
+                min={Math.round(SPLIT_MIN_FR * 100)}
+                max={Math.round(SPLIT_MAX_FR * 100)}
+              />
+              <div data-testid="split-compose" className="flex min-h-0 min-w-0 flex-col overflow-hidden" style={{ flex: `${1 - splitFr} 1 0` }}>
                 <ComposeEditor stack={stack.name} peer={peerUrl} onSaved={onChanged} fill={fill} />
               </div>
             </div>

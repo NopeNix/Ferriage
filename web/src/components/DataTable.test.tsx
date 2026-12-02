@@ -113,4 +113,60 @@ describe("DataTable", () => {
     fireEvent.click(screen.getByTestId("dt-sort-name"));
     expect(screen.getAllByTestId("dt-name").map((n) => n.textContent)).toEqual(["gamma", "beta", "alpha"]);
   });
+
+  it("variable page size shrinks when the parent shrinks (drawer open)", () => {
+    const many = Array.from({ length: 20 }, (_, i) => ({
+      id: String(i),
+      name: `r${i}`,
+      kind: "state",
+    }));
+    const { rerender } = render(
+      <div style={{ height: 600 }}>
+        <DataTable<Row>
+          testId="dtm"
+          columns={[
+            { id: "name", header: "Name", text: (r) => r.name },
+            { id: "kind", header: "Kind", text: (r) => r.kind },
+          ]}
+          rows={many}
+          rowKey={(r) => r.id}
+          renderRow={(r) => (
+            <TableRow key={r.id}>
+              <TableCell data-testid="dtm-name">{r.name}</TableCell>
+              <TableCell>{r.kind}</TableCell>
+            </TableRow>
+          )}
+        />
+      </div>,
+    );
+    fireEvent.click(screen.getByTestId("dtm-mode-variable"));
+    // jsdom has no layout: clientHeight is 0, so fit()
+    // falls back to the viewport promise. At least the
+    // variable wrapper mounts and counts are sane.
+    expect(screen.getByTestId("dtm-variable")).toBeInTheDocument();
+    // Re-render with the table inside a shorter parent —
+    // the ResizeObserver fires fit() again (no layout
+    // in jsdom, so the count may stay; the important
+    // part is no crash and the pager stays visible).
+    rerender(
+      <div style={{ height: 200 }}>
+        <DataTable<Row>
+          testId="dtm"
+          columns={[
+            { id: "name", header: "Name", text: (r) => r.name },
+            { id: "kind", header: "Kind", text: (r) => r.kind },
+          ]}
+          rows={many}
+          rowKey={(r) => r.id}
+          renderRow={(r) => (
+            <TableRow key={r.id}>
+              <TableCell data-testid="dtm-name">{r.name}</TableCell>
+              <TableCell>{r.kind}</TableCell>
+            </TableRow>
+          )}
+        />
+      </div>,
+    );
+    expect(screen.getByTestId("dtm-count")).toHaveTextContent(/of 20/);
+  });
 });

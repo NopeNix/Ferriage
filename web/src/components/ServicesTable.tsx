@@ -1,16 +1,24 @@
-import { useCallback, useEffect, useState } from "react";
-import { Play, RotateCcw, Square, RefreshCw, ScrollText, Terminal, SquareTerminal } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Play, RotateCcw, Square, RefreshCw, ScrollText, Terminal, SquareTerminal, X } from "lucide-react";
 import { api, consoleUrl } from "../api/client";
 import type { ServiceDetail } from "../api/types";
 import { useContainerStats, normContainer, rate } from "../hooks/useContainerStats";
 import { fmtBytes, pctClass } from "../nav/statsfmt";
+import { ResizableHandle } from "./ResizableHandle";
 import { ServiceTools, type Tool } from "./ServiceTools";
 import { StatCell, fmtRateCell } from "./StatCell";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
+import { Checkbox } from "./ui/checkbox";
 import { TableCell, TableRow } from "./ui/table";
 import { DataTable } from "./DataTable";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "./ui/tooltip";
+import {
+  DRAWER_MIN,
+  DRAWER_MAX,
+  getDrawerHeight,
+  persistDrawerHeight,
+} from "../lib/sizes";
 
 const ACTION_ICONS = {
   start: Play,
@@ -90,9 +98,65 @@ export function ServicesTable({
   // StackDetail and the row buttons share it.
   const [panelSvc, setPanelSvc] = useState<string | null>(null);
   const [panelTool, setPanelTool] = useState<Tool>("logs");
-  // Session 113: inline stats — one shared 3s poll feeds
-  // the CPU/mem/IO/net cells below.
-  const { byContainer, history } = useContainerStats(stack, peer, containerCount);
+  // Session 116: drawer height is drag-resizable and
+  // persisted (lib/sizes) — the handle sits on the
+  // drawer's top edge, inside the pane's flex column.
+  const [drawerHeight, setDrawerHeight] = useState<number>(() =>
+    getDrawerHeight(),
+  );
+  const onDrawerHeight = (px: number) => {
+    setDrawerHeight(px);
+    persistDrawerHeight(px);
+  };
+
+  // Session 116: service selection (mirrors StacksTable):
+  // select column + header select-all over the filtered
+  // rows + bulk lifecycle bar.
+  const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
+  // Rows the DataTable currently shows (after its column
+  // filters). The header select-all covers exactly these.
+  const [filteredRows, setFilteredRows] = useState<ServiceDetail[]>([]);
+
+  // Select-all over filtered rows; the row checkbox
+  // stops propagation so selecting never opens a row.
+  const toggleSelected = (name: string, on: boolean) => {
+    setSelected((cur) => {
+      const next = new Set(cur);
+      if (on) next.add(name);
+      else next.delete(name);
+      return next;
+    });
+  };
+  const toggleAllVisible = (on: boolean) => {
+    setSelected((cur) => {
+      const next = new Set(cur);
+      for (const r of filteredRows) {
+        if (on) next.add(r.name);
+        else next.delete(r.name);
+      }
+      return next;
+    });
+  };
+  const onFilteredRows = useCallback(
+    (rs: ServiceDetail[]) => setFilteredRows(rs),
+    [],
+  );
+
+  // Selected rows' live states (for bulk stop/start
+  // gating mirroring StacksTable: stop only running,
+  // start only stopped).
+  const selectedRows = useMemo(
+    () => (services ?? []).filter((s) => selected.has(s.name)),
+    [services, selected],
+  );
+  const stoppable = useMemo(
+    () => selectedRows.filter((s) => s.state === "running"),
+    [selectedRows],
+  );
+  const startable = useMemo(
+    () => selectedRows.filter((s) => s.state !== "running"),
+    [selectedRows],
+  );
 
   const load = useCallback(async () => {
     try {
@@ -104,6 +168,27 @@ export function ServicesTable({
       setServices((cur) => cur ?? []);
     }
   }, [stack, peer]);
+
+  // Session 113: inline stats — one shared 3s poll feeds
+  // the CPU/mem/IO/net cells below.
+  const { byContainer, history } = useContainerStats(stack, peer, containerCount);
+
+  // Bulk lifecycle: run per service through the same
+  // per-service action the row buttons use, then reload.
+  const runBulk = useCallback(
+    async (action: "start" | "stop" | "restart") => {
+      for (const svc of selectedRows) {
+        try {
+          await api.serviceAction(stack, svc.name, action, peer);
+        } catch (err) {
+          setActionErr(err instanceof Error ? err.message : String(err));
+        }
+      }
+      await load();
+      onChanged();
+    },
+    [selectedRows, stack, peer, load, onChanged],
+  );
 
   useEffect(() => {
     void load();
@@ -152,16 +237,51 @@ export function ServicesTable({
 
   return (
     <TooltipProvider>
-    <div className="flex min-h-0 flex-1 flex-col gap-4">
+    <div className="flex min-h-0 flex-1 flex-col gap-2">
       {actionErr && (
         <p data-testid="services-action-error" className="text-sm text-destructive">
           {actionErr}
         </p>
       )}
+      {/* Session 116: bulk selection bar — mirrors the
+          Stacks table. Visible only when ≥1 service is
+          checked; actions gate on live state. */}
+      {selected.size > 0 && (
+        <div className="flex flex-wrap items-center gap-2" data-testid="services-selection-bar">
+          <Badge variant="default" data-testid="services-selected-count">
+            {selected.size} selected
+          </Badge>
+          <Button size="sm" variant="ghost" onClick={() => setSelected(new Set())} data-testid="services-clear-selection" aria-label="Clear selection">
+            <X className="size-4" />
+          </Button>
+          {startable.length > 0 && (
+            <Button size="sm" onClick={() => void runBulk("start")} disabled={busySvc !== null} data-testid="services-bulk-start" title={`Start ${startable.length} stopped service${startable.length === 1 ? "" : "s"}`}>
+              <Play className="size-4" /> Start
+            </Button>
+          )}
+          {stoppable.length > 0 && (
+            <Button size="sm" variant="outline" onClick={() => void runBulk("stop")} disabled={busySvc !== null} data-testid="services-bulk-stop" title={`Stop ${stoppable.length} running service${stoppable.length === 1 ? "" : "s"}`}>
+              <Square className="size-4" /> Stop
+            </Button>
+          )}
+          {selectedRows.length > 0 && (
+            <Button size="sm" variant="outline" onClick={() => void runBulk("restart")} disabled={busySvc !== null} data-testid="services-bulk-restart" title={`Restart ${selectedRows.length} selected service${selectedRows.length === 1 ? "" : "s"}`}>
+              <RotateCcw className="size-4" /> Restart
+            </Button>
+          )}
+        </div>
+      )}
       {emptyState ?? (
       <DataTable<ServiceDetail>
         testId="services-table"
+        onFilteredRows={onFilteredRows}
         columns={[
+          { id: "select", header: (    <Checkbox
+              checked={filteredRows.length > 0 && filteredRows.every((r) => selected.has(r.name))}
+              onCheckedChange={(v) => toggleAllVisible(v === true)}
+              data-testid="services-select-all"
+              aria-label="Select all visible services"
+            />), text: () => "", noFilter: true, sortable: false, className: "w-[36px]", headClassName: "px-1.5! [&>button]:px-0.5" },
           { id: "state", header: "State", text: (s) => s.state || "—", values: [...new Set((services ?? []).map((s) => s.state || "—"))], className: "w-[76px]", headClassName: "px-1.5! [&>button]:px-0.5" },
           { id: "name", header: "Service", text: (s) => s.name, className: "w-[88px]", headClassName: "px-1.5! [&>button]:px-0.5" },
           { id: "image", header: "Image", text: (s) => shortImage(s.image), className: "w-[72px]", headClassName: "px-1.5! [&>button]:px-0.5" },
@@ -187,6 +307,7 @@ export function ServicesTable({
           const pad = "px-1.5!";
           return (
           <TableRow key={`${s.name}-${s.container}`} data-testid="service-row">
+            <TableCell onClick={(e) => e.stopPropagation()} className={pad}><Checkbox checked={selected.has(s.name)} onCheckedChange={(v) => toggleSelected(s.name, v === true)} data-testid={`service-select-${s.name}`} aria-label={`Select service ${s.name}`} /></TableCell>
             <TableCell className={pad}><span className="flex items-center gap-1.5"><span className={`inline-block size-2 rounded-full ${s.state === "running" ? "bg-emerald-500" : "bg-destructive"}`} /><span>{s.state === "running" ? "running" : s.state || "—"}</span></span></TableCell>
             <TableCell className={`font-medium ${pad}`} data-testid="service-name" title={`${s.container} · ${portsLabel(s.ports)}`}>{s.name}</TableCell>
             <TableCell className={`max-w-36 truncate ${pad}`} title={s.image}>{shortImage(s.image)}</TableCell>
@@ -206,17 +327,30 @@ export function ServicesTable({
       {/* Tools drawer (session 115): pinned to the
           bottom of the left pane — never below the fold.
           The previous in-flow panel rendered at
-          y=1001px on an 18-row stack (114 root cause). */}
+          y=1001px on an 18-row stack (114 root cause).
+          Session 116: height is drag-resizable via the
+          handle on its top edge (persisted, lib/sizes). */}
       {panelSvc && (
-        <div data-testid="service-tools-host" className="h-56 shrink-0">
-          <ServiceTools
-            stack={stack}
-            service={panelSvc}
-            peer={peer}
-            tool={panelTool}
-            onChange={(t) => openPanel(panelSvc, t)}
-            onClose={() => setPanelSvc(null)}
+        <div data-testid="service-tools-host" className="flex shrink-0 flex-col" style={{ height: drawerHeight }}>
+          <ResizableHandle
+            testId="drawer-resize"
+            orientation="horizontal"
+            ariaLabel="Resize console height"
+            value={drawerHeight}
+            onChange={onDrawerHeight}
+            min={DRAWER_MIN}
+            max={DRAWER_MAX}
           />
+          <div className="flex min-h-0 flex-1 flex-col">
+            <ServiceTools
+              stack={stack}
+              service={panelSvc}
+              peer={peer}
+              tool={panelTool}
+              onChange={(t) => openPanel(panelSvc, t)}
+              onClose={() => setPanelSvc(null)}
+            />
+          </div>
         </div>
       )}
     </div>

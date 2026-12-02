@@ -185,4 +185,78 @@ describe("ServicesTable", () => {
     await waitFor(() => expect(screen.getByTestId("services-empty")).toBeInTheDocument());
     expect(screen.getByTestId("services-empty")).toHaveTextContent("No containers — the stack is stopped");
   });
+
+  it("select column + bulk bar mirror the Stacks table", async () => {
+    mockFetch((url) => {
+      if (url.includes("/services") && !url.includes("/services/")) {
+        return { ok: true, status: 200, json: async () => SERVICES };
+      }
+      return { ok: true, status: 200, json: async () => ({}) };
+    });
+    render(<ServicesTable stack="web" onChanged={() => {}} />);
+    await waitFor(() => expect(screen.getByTestId("services-table")).toBeInTheDocument());
+    // Header select-all over the filtered rows.
+    expect(screen.getByTestId("services-select-all")).toBeInTheDocument();
+    expect(screen.getByTestId("service-select-app")).toHaveAttribute("aria-label", "Select service app");
+    // Header select-all checks every row.
+    fireEvent.click(screen.getByTestId("services-select-all"));
+    await waitFor(() => expect(screen.getByTestId("services-selection-bar")).toBeInTheDocument());
+    expect(screen.getByTestId("services-selected-count")).toHaveTextContent("2 selected");
+    // Bulk actions gate on live state: app is running → stop
+    // offered. app = running (see SERVICES).
+    expect(screen.getByTestId("services-bulk-stop")).toBeInTheDocument();
+    // Clear selection hides the bar.
+    fireEvent.click(screen.getByTestId("services-clear-selection"));
+    expect(screen.queryByTestId("services-selection-bar")).toBeNull();
+  });
+
+  it("selecting a row does not open its tools panel", async () => {
+    mockFetch((url) => {
+      if (url.includes("/services") && !url.includes("/services/")) {
+        return { ok: true, status: 200, json: async () => SERVICES };
+      }
+      return { ok: true, status: 200, json: async () => ({}) };
+    });
+    render(<ServicesTable stack="web" onChanged={() => {}} />);
+    await waitFor(() => expect(screen.getByTestId("services-table")).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId("service-select-app"));
+    await waitFor(() => expect(screen.getByTestId("services-selection-bar")).toBeInTheDocument());
+    expect(screen.queryByTestId("service-tools")).toBeNull();
+  });
+
+  it("bulk stop runs per-service actions and reloads", async () => {
+    const urls: string[] = [];
+    mockFetch((url) => {
+      urls.push(url);
+      if (url.includes("/services") && !url.includes("/services/")) {
+        return { ok: true, status: 200, json: async () => SERVICES };
+      }
+      return { ok: true, status: 200, json: async () => ({ service: "app", action: "stop", ok: true }) };
+    });
+    render(<ServicesTable stack="web" onChanged={() => {}} />);
+    await waitFor(() => expect(screen.getByTestId("services-table")).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId("service-select-app"));
+    await waitFor(() => expect(screen.getByTestId("services-bulk-stop")).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId("services-bulk-stop"));
+    await waitFor(() => expect(urls.some((u) => u.includes("/services/app/stop"))).toBe(true));
+    await waitFor(() => expect(urls.filter((u) => u.includes("/services")).length).toBeGreaterThan(1));
+  });
+
+  it("drawer resize handle mounts with the drawer", async () => {
+    mockFetch((url) => {
+      if (url.includes("/services") && !url.includes("/services/")) {
+        return { ok: true, status: 200, json: async () => SERVICES };
+      }
+      if (url.includes("/logs")) {
+        return { ok: true, status: 200, json: async () => ({ container: "cid", lines: [{ stream: "stdout", message: "hello logs" }], truncated: false }) };
+      }
+      return { ok: true, status: 200, json: async () => ({}) };
+    });
+    render(<ServicesTable stack="web" onChanged={() => {}} />);
+    await waitFor(() => expect(screen.getByTestId("services-table")).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId("row-logs-app"));
+    await waitFor(() => expect(screen.getByTestId("service-tools")).toBeInTheDocument());
+    expect(screen.getByTestId("drawer-resize")).toHaveAttribute("aria-label", "Resize console height");
+    expect(screen.getByTestId("drawer-resize")).toHaveAttribute("aria-orientation", "horizontal");
+  });
 });

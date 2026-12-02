@@ -5,21 +5,22 @@
 > `.openhands/memory/`. Read order: this file → memory index →
 > `AGENTS.md`.
 
-**Updated:** 2026-12-02, session 115 (**Tools drawer +
-real console + awesome logs shipped**: bottom-of-pane
-drawer (collapsed, tabs, one container), `@xterm/xterm`
-v6 console (fit + search), `react-logviewer` LazyLog
-(follow + search), editor Save & Deploy; DataTable
-scroll mode parent-sized (the 70vh cap was the real
-fold cause); scripts repro fixed — drawer in viewport
-(top=551, vh=937); layer 1 6/0, web 210, live :8435).
-Detail: `handover/2026-12-02-115-tools-drawer-console-logs.md`.
+**Updated:** 2026-12-02, session 116 (**Resizable panes
++ compact header + services select shipped**: drag
+handles for sidebar width / drawer height / split ratio
+(all persisted in localStorage); compact stack header
+(`name (host)`, `workdir:/compose:` line, `external`
+badge); services select column + bulk lifecycle
+(start/stop/restart) mirroring Stacks; Fill Height +
+open console no longer overshoots (variable rows refit);
+table→drawer gap halved; layer 1 6/0, web 228, live
+:8435). Detail:
+`handover/2026-12-02-116-resizable-panes-header-select.md`.
 
-**Previous:** session 114 (**Plan only** — the brief for
-115: drawer + xterm + logviewer + save&deploy; root cause
-of "console/log does nothing on scripts" = panel below
-the fold, WS/BFF healthy.
-Detail: `handover/2026-12-02-114-tools-drawer-console-logs.md`.)
+**Previous:** session 115 (**Tools drawer + xterm +
+LazyLog + save&deploy shipped**; DataTable 70vh was the
+real fold cause; scripts repro fixed.
+Detail: `handover/2026-12-02-115-tools-drawer-console-logs.md`.)
 
 **Previous:** session 113 (**Stack detail redesign**:
 split ≥1600px (services left, compose right) / tabs

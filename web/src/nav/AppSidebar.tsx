@@ -16,9 +16,16 @@ import {
   SidebarTrigger,
 } from "../components/ui/sidebar";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "../components/ui/collapsible";
+import { ResizableHandle } from "../components/ResizableHandle";
 import { NAV } from "../nav/model";
 import { getStoredSections, persistSections } from "../nav/persistence";
 import { getStoredSidebarOpen, persistSidebarOpen } from "../lib/sidebarState";
+import {
+  SIDEBAR_MIN,
+  SIDEBAR_MAX,
+  getSidebarWidth,
+  persistSidebarWidth,
+} from "../lib/sizes";
 
 /**
  * App sidebar — collapsible icon rail (session 024 shell,
@@ -73,6 +80,18 @@ export function AppSidebar({
     });
   };
 
+  // Session 116: drag-resizable sidebar width (expanded
+  // only). The handle sits on the sidebar's right edge;
+  // the size persists in localStorage (lib/sizes) and is
+  // applied via --sidebar-width on the provider wrapper.
+  const [sidebarWidth, setSidebarWidth] = useState<number>(() =>
+    getSidebarWidth(),
+  );
+  const onSidebarWidth = (px: number) => {
+    setSidebarWidth(px);
+    persistSidebarWidth(px);
+  };
+
   // `open`/`onOpenChange` make the provider controlled, so
   // SidebarTrigger (and Cmd/Ctrl+B, SidebarRail) flow through
   // `sidebarOpen`. `defaultOpen` is intentionally NOT used —
@@ -83,8 +102,28 @@ export function AppSidebar({
     persistSidebarOpen(v);
   };
 
+  // Draggable width handle (expanded sidebar only):
+  // on the right edge, always on top (z-20 comes from
+  // the handle itself). Overflow-hidden so its 8px
+  // strip doesn't push the main area.
+  const widthHandle = sidebarOpen ? (
+    <ResizableHandle
+      testId="sidebar-resize"
+      orientation="vertical"
+      ariaLabel="Resize sidebar width"
+      value={sidebarWidth}
+      onChange={onSidebarWidth}
+      min={SIDEBAR_MIN}
+      max={SIDEBAR_MAX}
+    />
+  ) : null;
+
   return (
-    <SidebarProvider open={sidebarOpen} onOpenChange={onSidebarChange}>
+    <SidebarProvider
+      open={sidebarOpen}
+      onOpenChange={onSidebarChange}
+      style={{ "--sidebar-width": `${sidebarWidth}px` } as React.CSSProperties}
+    >
       <div className="flex h-screen w-full" data-testid="app-shell">
         <Sidebar collapsible="icon">
           {/* Peer identity head (session 104 #4): brand +
@@ -227,6 +266,7 @@ export function AppSidebar({
             </SidebarTrigger>
           </SidebarFooter>
         </Sidebar>
+        {widthHandle}
         <div className="flex h-screen min-w-0 flex-1 flex-col">
           {header}
           <main className="flex min-h-0 flex-1 flex-col px-4 pb-6" data-testid="app-content">
