@@ -74,8 +74,11 @@ describe("StackDetail", () => {
     unmount();
   });
 
-  it("deploys and reports the health gate result", async () => {
+  it("deploys and reports the health gate result (selection bar only)", async () => {
     mockFetch((url) => {
+      if (url.includes("/services") && !url.includes("/services/")) {
+        return { ok: true, status: 200, statusText: "OK", json: async () => ({ services: [{ name: "app", container: "demo-app-1", image: "alpine:3.20", state: "running", has_healthcheck: false }] }) };
+      }
       if (url.includes("/deploy")) {
         return {
           ok: true,
@@ -89,6 +92,12 @@ describe("StackDetail", () => {
     const onChanged = vi.fn();
     const { unmount } = render(<StackDetail stack={STACK} onBack={() => {}} onChanged={onChanged} />);
     await waitFor(() => expect(screen.getByTestId("detail-name")).toHaveTextContent("demo"));
+    // Session 117: no always-visible stack action bar —
+    // it appears only with a ServicesTable selection.
+    expect(screen.queryByTestId("stack-action-bar")).toBeNull();
+    expect(screen.queryByTestId("deploy-btn")).toBeNull();
+    fireEvent.click(screen.getByTestId("service-select-app"));
+    await waitFor(() => expect(screen.getByTestId("stack-action-bar")).toBeInTheDocument());
     fireEvent.click(screen.getByTestId("deploy-btn"));
     await waitFor(() => expect(screen.getByTestId("deploy-result")).toBeInTheDocument());
     expect(screen.getByTestId("deploy-result")).toHaveTextContent("healthy");
@@ -96,34 +105,17 @@ describe("StackDetail", () => {
     unmount();
   });
 
-  it("exports a snapshot blob to a download", async () => {
-    const click = vi.fn();
-    const createEl = document.createElement.bind(document);
-    vi.spyOn(document, "createElement").mockImplementation(((tag: string) => {
-      const el = createEl(tag);
-      if (tag === "a") el.click = click;
-      return el;
-    }) as typeof document.createElement);
+  it("shows an error when the peer rejects the deploy", async () => {
     mockFetch((url) => {
-      if (url.includes("/export")) {
-        return { ok: true, status: 200, statusText: "OK", blob: async () => new Blob(["x"]) };
+      if (url.includes("/services") && !url.includes("/services/")) {
+        return { ok: true, status: 200, statusText: "OK", json: async () => ({ services: [{ name: "app", container: "demo-app-1", image: "alpine:3.20", state: "running", has_healthcheck: false }] }) };
       }
-      return { ok: true, status: 200, statusText: "OK", json: async () => ({}) };
+      return { ok: false, status: 404, statusText: "Not Found", json: async () => ({ error: "stack not found" }) };
     });
     const { unmount } = render(<StackDetail stack={STACK} onBack={() => {}} onChanged={() => {}} />);
-    fireEvent.click(screen.getByTestId("export-btn"));
-    await waitFor(() => expect(click).toHaveBeenCalled());
-    unmount();
-  });
-
-  it("shows an error when the peer rejects the deploy", async () => {
-    mockFetch(() => ({
-      ok: false,
-      status: 404,
-      statusText: "Not Found",
-      json: async () => ({ error: "stack not found" }),
-    }));
-    const { unmount } = render(<StackDetail stack={STACK} onBack={() => {}} onChanged={() => {}} />);
+    await waitFor(() => expect(screen.getByTestId("detail-name")).toHaveTextContent("demo"));
+    fireEvent.click(screen.getByTestId("service-select-app"));
+    await waitFor(() => expect(screen.getByTestId("deploy-btn")).toBeInTheDocument());
     fireEvent.click(screen.getByTestId("deploy-btn"));
     await waitFor(() => expect(screen.getByTestId("detail-error")).toBeInTheDocument());
     expect(screen.getByTestId("detail-error")).toHaveTextContent("404");
@@ -131,13 +123,13 @@ describe("StackDetail", () => {
     unmount();
   });
 
-  it("adopted stacks: lifecycle enabled (ADR 0041), export gated, compose read-only", async () => {
+  it("adopted stacks: lifecycle enabled (ADR 0041), compose read-only, no snapshot UI (117)", async () => {
     mockFetch((url) => {
       if (url.includes("/compose")) {
         return { ok: true, status: 200, statusText: "OK", json: async () => ({ name: "labelonly", file: "docker-compose.yml", content: "services: {}\n", source: "adopted" }) };
       }
       if (url.includes("/services") && !url.includes("/services/")) {
-        return { ok: true, status: 200, statusText: "OK", json: async () => ({ services: [] }) };
+        return { ok: true, status: 200, statusText: "OK", json: async () => ({ services: [{ name: "app", container: "labelonly-app-1", image: "alpine:3.20", state: "running", has_healthcheck: false }] }) };
       }
       return { ok: true, status: 200, statusText: "OK", json: async () => ({}) };
     });
@@ -147,13 +139,16 @@ describe("StackDetail", () => {
     expect(screen.getByTestId("adopted-note")).toBeInTheDocument();
     expect(screen.getByTestId("adopted-badge")).toHaveTextContent("external");
     // ADR 0041: start/stop/restart/deploy run in the
-    // checkout — no adopt-state needed. Export still
-    // gates (needs a Ferriage-owned definition).
+    // checkout — no adopt-state needed. Export was
+    // gated; session 117 removes the snapshot UI entirely.
+    expect(screen.queryByTestId("export-btn")).toBeNull();
+    expect(screen.queryByTestId("adopt-btn")).toBeNull();
+    fireEvent.click(screen.getByTestId("service-select-app"));
+    await waitFor(() => expect(screen.getByTestId("stack-action-bar")).toBeInTheDocument());
     expect(screen.getByTestId("deploy-btn")).not.toBeDisabled();
     expect(screen.getByTestId("stack-start-btn")).not.toBeDisabled();
     expect(screen.getByTestId("stack-stop-btn")).not.toBeDisabled();
     expect(screen.getByTestId("stack-restart-btn")).not.toBeDisabled();
-    expect(screen.getByTestId("export-btn")).toBeDisabled();
     // ADR 0022: adopted compose is served read-only.
     // Narrow viewport (tabs) — the Compose tab must be
     // activated before the editor mounts.
@@ -215,7 +210,7 @@ describe("StackDetail", () => {
   it("starts and stops the stack and shows the stopped-by marker", async () => {
     mockFetch((url) => {
       if (url.includes("/services") && !url.includes("/services/")) {
-        return { ok: true, status: 200, statusText: "OK", json: async () => ({ services: [] }) };
+        return { ok: true, status: 200, statusText: "OK", json: async () => ({ services: [{ name: "app", container: "demo-app-1", image: "alpine:3.20", state: "running", has_healthcheck: false }] }) };
       }
       if (url.includes("/stats")) {
         return { ok: true, status: 200, statusText: "OK", json: async () => ({ stats: [] }) };
@@ -240,6 +235,10 @@ describe("StackDetail", () => {
     const { unmount } = render(<StackDetail stack={stopped} onBack={() => {}} onChanged={onChanged} />);
     await waitFor(() => expect(screen.getByTestId("detail-name")).toHaveTextContent("demo"));
     expect(screen.getByTestId("stopped-by")).toHaveTextContent("2026-11-23T17:00:00Z");
+    // Session 117: actions behind the selection bar.
+    expect(screen.queryByTestId("stack-action-bar")).toBeNull();
+    fireEvent.click(screen.getByTestId("service-select-app"));
+    await waitFor(() => expect(screen.getByTestId("stack-action-bar")).toBeInTheDocument());
     expect(screen.getByTestId("stack-start-btn")).toBeInTheDocument();
     expect(screen.getByTestId("stack-stop-btn")).toBeInTheDocument();
     fireEvent.click(screen.getByTestId("stack-stop-btn"));
@@ -249,20 +248,41 @@ describe("StackDetail", () => {
     unmount();
   });
 
-  it("enables stack start/stop/restart for adopted stacks (ADR 0041)", async () => {
+  it("enables stack start/stop/restart for adopted stacks (ADR 0041) behind selection", async () => {
     mockFetch((url) => {
       if (url.includes("/services") && !url.includes("/services/")) {
-        return { ok: true, status: 200, statusText: "OK", json: async () => ({ services: [] }) };
+        return { ok: true, status: 200, statusText: "OK", json: async () => ({ services: [{ name: "app", container: "labelonly-app-1", image: "alpine:3.20", state: "running", has_healthcheck: false }] }) };
       }
       return { ok: true, status: 200, statusText: "OK", json: async () => ({}) };
     });
     const adopted: Stack = { ...STACK, name: "labelonly", origin: "adopted" };
     const { unmount } = render(<StackDetail stack={adopted} onBack={() => {}} onChanged={() => {}} />);
     await waitFor(() => expect(screen.getByTestId("detail-name")).toHaveTextContent("labelonly"));
+    expect(screen.queryByTestId("stack-action-bar")).toBeNull();
+    fireEvent.click(screen.getByTestId("service-select-app"));
+    await waitFor(() => expect(screen.getByTestId("stack-action-bar")).toBeInTheDocument());
     expect(screen.getByTestId("stack-start-btn")).not.toBeDisabled();
     expect(screen.getByTestId("stack-stop-btn")).not.toBeDisabled();
     expect(screen.getByTestId("stack-restart-btn")).not.toBeDisabled();
-    expect(screen.getByTestId("export-btn")).toBeDisabled();
+    expect(screen.getByTestId("deploy-btn")).not.toBeDisabled();
+    expect(screen.queryByTestId("export-btn")).toBeNull();
+    expect(screen.queryByTestId("adopt-btn")).toBeNull();
+    unmount();
+  });
+
+  it("back button is inline with the stack name (117)", async () => {
+    mockFetch(() => ({ ok: true, status: 200, statusText: "OK", json: async () => ({ services: [] }) }));
+    const onBack = vi.fn();
+    const { unmount } = render(<StackDetail stack={STACK} onBack={onBack} onChanged={() => {}} />);
+    await waitFor(() => expect(screen.getByTestId("detail-name")).toHaveTextContent("demo"));
+    const btn = screen.getByTestId("detail-back");
+    expect(btn).toHaveAttribute("aria-label", "Back to all stacks");
+    // Inline with the title — same row, no separate line.
+    expect(btn.closest("[data-testid='stack-detail-root']")).not.toBeNull();
+    fireEvent.click(btn);
+    expect(onBack).toHaveBeenCalledTimes(1);
+    // The old standalone "All stacks" line is gone.
+    expect(screen.queryByText("All stacks")).toBeNull();
     unmount();
   });
 });

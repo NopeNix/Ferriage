@@ -375,6 +375,12 @@ export function StacksTable({
                   text: () => "",
                   noFilter: true,
                   sortable: false,
+                  // Session 117: the select column is
+                  // just a box — pin it to its <col> width
+                  // so table-fixed doesn't hand it the
+                  // leftover (was ~wide).
+                  className: "w-[36px]",
+                  headClassName: "px-1.5! [&>button]:px-0.5",
                 },
                 { id: "name", header: "Name", text: (r) => r.stack.name, cell: (r) => {
                   const mig = migrating.get(`${r.peerUrl ?? "self"}|${r.stack.name}`);
@@ -391,9 +397,7 @@ export function StacksTable({
               rowKey={(r) => r.key}
               renderRow={(row) => (
                 <TableRow key={row.key} className="cursor-pointer" onClick={() => onOpen(row)}>
-                  <TableCell onClick={(e) => e.stopPropagation()}>
-                    <Checkbox checked={selected.has(row.key)} onCheckedChange={(v) => toggleSelected(row.key, v === true)} data-testid={`stack-select-${row.key}`} aria-label={`Select stack ${row.stack.name}`} />
-                  </TableCell>
+                  <TableCell onClick={(e) => e.stopPropagation()} className="px-1.5!"><Checkbox checked={selected.has(row.key)} onCheckedChange={(v) => toggleSelected(row.key, v === true)} data-testid={`stack-select-${row.key}`} aria-label={`Select stack ${row.stack.name}`} /></TableCell>
                   <TableCell className="font-medium">{(()=>{ const mig = migrating.get(`${row.peerUrl ?? "self"}|${row.stack.name}`); return (<><span data-testid="stack-name">{row.stack.name}</span>{mig && (<button type="button" className="ml-2 inline-flex items-center gap-1 align-middle" onClick={(e) => { e.stopPropagation(); onOpenMigration?.(mig.id); }} data-testid={`migrating-badge-${row.key}`} title={`Migration ${mig.id.slice(0, 8)}… is ${mig.status} — open its steps`}><Badge variant="secondary" className="animate-pulse"><Loader2 className="size-3 animate-spin" /> migrating…</Badge></button>)}</>); })()}</TableCell>
                   <TableCell><OriginBadge origin={row.stack.origin} /></TableCell>
                   <TableCell><Badge variant={HEALTHY(row.stack) ? "default" : "secondary"}>{row.stack.running_count}/{row.stack.container_count} running</Badge></TableCell>

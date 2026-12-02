@@ -94,9 +94,15 @@ describe("App", () => {
     fireEvent.click(screen.getAllByTestId("stack-name")[0]);
     await waitFor(() => expect(screen.getByTestId("detail-name")).toBeInTheDocument());
     expect(screen.getByTestId("detail-name")).toHaveTextContent("demo");
-    expect(screen.getByTestId("deploy-btn")).toBeInTheDocument();
-    expect(screen.getByTestId("export-btn")).toBeInTheDocument();
-    expect(screen.getByTestId("import-btn")).toBeInTheDocument();
+    // Session 117: stack actions live behind the services
+    // selection bar (one action bar). The always-visible
+    // Start/Stop/Deploy/Export/Import/Import-into-Ferriage
+    // buttons are gone — none of them render by default.
+    expect(screen.queryByTestId("deploy-btn")).toBeNull();
+    expect(screen.queryByTestId("export-btn")).toBeNull();
+    expect(screen.queryByTestId("import-btn")).toBeNull();
+    expect(screen.queryByTestId("adopt-btn")).toBeNull();
+    expect(screen.getByTestId("detail-back")).toBeInTheDocument();
     fireEvent.click(screen.getByTestId("detail-back"));
     await waitFor(() => expect(screen.getByTestId("stacks-rows")).toBeInTheDocument());
     expect(screen.getByTestId("stack-name")).toHaveTextContent("demo");

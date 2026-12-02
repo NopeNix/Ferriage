@@ -72,24 +72,41 @@ if (!text.includes(waitText)) {
 // 1. click the stack row
 await evaluate(stackExpr, sessionId);
 console.log("stack row clicked, waiting for detail…");
+const skipConsole = process.env.CDP_SKIP_CONSOLE === "1";
+if (skipConsole) {
+  // Sidebar/split drags need the detail mounted; the
+  // split (wide layout) only renders after the row
+  // click settles. Poll for detail-name.
+  for (let i = 0; i < 40; i++) {
+    const ready = await evaluate("!!document.querySelector('[data-testid=detail-name]')", sessionId);
+    if (ready) break;
+    await new Promise((r) => setTimeout(r, 250));
+  }
+}
 
 // 2. poll for the console button (detail mounts async)
-let clicked = false;
-for (let i = 0; i < 40; i++) {
-  const found = await evaluate(
-    `(() => { const b = document.querySelector('[data-testid="row-console-p15"]') || [...document.querySelectorAll('[data-testid^="row-console-"]')][0]; if (!b) return null; b.click(); return b.getAttribute('data-testid'); })()`,
-    sessionId,
-  );
-  if (found) {
-    console.log(`console button clicked: ${found}`);
-    clicked = true;
-    break;
+// — optional: only for drawer drags. Sidebar/split
+// drags skip this phase (pass handle-first poll).
+if (!skipConsole) {
+  let clicked = false;
+  for (let i = 0; i < 40; i++) {
+    const found = await evaluate(
+      `(() => { const b = document.querySelector('[data-testid="row-console-p15"]') || [...document.querySelectorAll('[data-testid^="row-console-"]')][0]; if (!b) return null; b.click(); return b.getAttribute('data-testid'); })()`,
+      sessionId,
+    );
+    if (found) {
+      console.log(`console button clicked: ${found}`);
+      clicked = true;
+      break;
+    }
+    await new Promise((r) => setTimeout(r, 250));
   }
-  await new Promise((r) => setTimeout(r, 250));
-}
-if (!clicked) {
-  console.error("console button never appeared");
-  process.exit(1);
+  if (!clicked) {
+    console.error("console button never appeared");
+    process.exit(1);
+  }
+} else {
+  console.log("console phase skipped");
 }
 
 // 3. poll for the handle and drag

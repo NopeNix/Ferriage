@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { ArrowLeft, Download, Play, Rocket, RotateCcw, Square, Upload, X } from "lucide-react";
+import { useRef, useState } from "react";
+import { ArrowLeft, Play, Rocket, RotateCcw, Square, X } from "lucide-react";
 import { api } from "../api/client";
 import type { DeployResult, Stack } from "../api/types";
 import { useMedia, WIDE_QUERY } from "../hooks/useMedia";
@@ -41,8 +41,16 @@ export function StackDetail({ stack, onBack, onChanged, host, peerUrl, fill }: S
   const [action, setAction] = useState<Action>(null);
   const [result, setResult] = useState<DeployResult | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [file, setFile] = useState<File | null>(null);
+  // Session 117: stack actions live on the services
+  // table's selection (bulk bar). StackDetail keeps the
+  // deploy/run wiring and hands onUpdate + the deploy
+  // callback down; export/import/adopt UI is removed
+  // (operator: pick up snapshot features later).
   const [adoptOpen, setAdoptOpen] = useState(false);
+  // selected services from ServicesTable (same lifted
+  // selection the bulk bar uses); StackDetail's stack
+  // bar renders only when something is selected.
+  const [selectedSvcs, setSelectedSvcs] = useState<ReadonlySet<string>>(new Set());
   // External (wire: adopted) stacks have no Ferriage
   // state dir. Lifecycle (start/stop/restart/deploy) runs
   // in the operator checkout since ADR 0041 — no adopt-state
@@ -58,28 +66,28 @@ export function StackDetail({ stack, onBack, onChanged, host, peerUrl, fill }: S
   const wide = useMedia(WIDE_QUERY);
   // Session 116: split ratio is drag-resizable and
   // persisted (lib/sizes). fr = left pane's share.
+  // Session 117: the handle tracks the cursor 1:1 in
+  // px — the old fr*100 reporting made a 1px drag jump
+  // ~16px, so the divider ran ahead of the mouse. The
+  // parent converts px → fr against the host width
+  // frozen at drag start (no feedback loop).
   const [splitFr, setSplitFr] = useState<number>(() => getSplitFr());
-  const onSplitFr = (fr: number) => {
+  const splitHostRef = useRef<HTMLDivElement | null>(null);
+  // 1:1 px drag: parent converts px → fr (the old
+  // fr*100 reporting made a 1px drag jump ~16px).
+  const setSplitFrClamped = (fr: number) => {
     const c = Math.min(SPLIT_MAX_FR, Math.max(SPLIT_MIN_FR, fr));
     setSplitFr(c);
     persistSplitFr(c);
   };
 
-  const run = async (what: Action, fn: () => Promise<DeployResult | Blob | unknown>) => {
+  const run = async (what: Action, fn: () => Promise<DeployResult | unknown>) => {
     setAction(what);
     setError(null);
     setResult(null);
     try {
       const out = await fn();
-      if (what === "export") {
-        const blob = out as Blob;
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement("a");
-        a.href = url;
-        a.download = `${stack.name}.tar.gz`;
-        a.click();
-        URL.revokeObjectURL(url);
-      } else if (what === "stop" || what === "restart") {
+      if (what === "stop" || what === "restart") {
         // Stop/restart answer a ServiceAction, not a DeployResult.
       } else {
         setResult(out as DeployResult);
@@ -94,13 +102,13 @@ export function StackDetail({ stack, onBack, onChanged, host, peerUrl, fill }: S
 
   return (
     <div data-testid="stack-detail-root" className={fill ? "flex min-h-0 flex-1 flex-col" : undefined}>
-      <Button variant="ghost" size="sm" onClick={onBack} data-testid="detail-back" className="self-start shrink-0">
-        <ArrowLeft className="size-4" /> All stacks
-      </Button>
       <Card className={fill ? "mt-2 flex min-h-0 flex-1 flex-col" : "mt-2"}>
-        <CardHeader className="gap-1 pb-3">
+        <CardHeader className="gap-1 px-4 pt-4 pb-2">
           <div className="flex items-center justify-between gap-2">
             <div className="flex min-w-0 items-center gap-2">
+              <Button variant="ghost" size="icon" onClick={onBack} data-testid="detail-back" className="shrink-0" aria-label="Back to all stacks" title="All stacks">
+                <ArrowLeft className="size-4" />
+              </Button>
               <CardTitle data-testid="detail-name">{stack.name}</CardTitle>
               {host && (
                 <span className="truncate text-sm text-muted-foreground" data-testid="detail-host">
@@ -141,70 +149,42 @@ export function StackDetail({ stack, onBack, onChanged, host, peerUrl, fill }: S
             </span>
           </div>
         </CardHeader>
-        <CardContent className={fill ? "flex min-h-0 flex-1 flex-col gap-4 overflow-hidden" : "space-y-4"}>
-          <div className="flex flex-wrap items-center gap-2">
-            <Button size="sm" onClick={() => void run("start", () => api.stackAction(stack.name, "start", peerUrl))} disabled={action !== null} data-testid="stack-start-btn" title="Start the stack (compose up, health-gated)">
-              <Play className="size-4" /> Start
-            </Button>
-            <Button size="sm" variant="outline" onClick={() => void run("stop", () => api.stackAction(stack.name, "stop", peerUrl))} disabled={action !== null} data-testid="stack-stop-btn" title="Stop the stack (compose stop)">
-              <Square className="size-4" /> Stop
-            </Button>
-            <Button size="sm" variant="outline" onClick={() => void run("restart", () => api.stackAction(stack.name, "restart", peerUrl))} disabled={action !== null} data-testid="stack-restart-btn" title="Restart the stack (compose restart)">
-              <RotateCcw className="size-4" /> Restart
-            </Button>
-            <Button size="sm" onClick={() => void run("deploy", () => api.deploy(stack.name, peerUrl))} disabled={action !== null} data-testid="deploy-btn" title={adopted ? "Update the stack (pull + recreate + health gate, in its checkout)" : "Deploy / update the stack (pull + recreate + health gate)"}>
-              <Rocket className="size-4" /> Deploy / update
-            </Button>
-            <Button size="sm" variant="outline" onClick={() => void run("export", () => api.exportStack(stack.name, peerUrl))} disabled={action !== null || adopted} data-testid="export-btn" title={adopted ? "Import it into Ferriage first (adopt-state) to export a snapshot" : undefined}>
-              <Download className="size-4" /> Export snapshot
-            </Button>
-            <span className="inline-flex items-center gap-2">
-              <input
-                type="file"
-                accept=".tar.gz,.tgz,application/gzip"
-                className="hidden"
-                data-testid="import-input"
-                onChange={(e) => setFile(e.target.files?.[0] ?? null)}
-              />
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={action !== null}
-                onClick={() => document.querySelector<HTMLInputElement>('[data-testid="import-input"]')?.click()}
-              >
-                <Upload className="size-4" /> {file ? file.name : "Import snapshot…"}
+        <CardContent className={fill ? "flex min-h-0 flex-1 flex-col gap-2 px-4 pt-0 pb-4 overflow-hidden" : "space-y-4 px-4 pt-0 pb-4"}>
+          {/* Session 117: stack actions live on the
+              ServicesTable selection bar (operator: one
+              action bar, like Stacks). This bar renders
+              only when the ServicesTable has a selection
+              (selectedSvcs lifted from ServicesTable);
+              it shows ALL stack actions except "Import
+              into Ferriage". */}
+          {selectedSvcs.size > 0 && (
+            <div className="flex flex-wrap items-center gap-2" data-testid="stack-action-bar">
+              <Badge variant="default" data-testid="stack-selected-count">
+                {selectedSvcs.size} selected
+              </Badge>
+              <Button size="sm" onClick={() => void run("start", () => api.stackAction(stack.name, "start", peerUrl))} disabled={action !== null} data-testid="stack-start-btn" title="Start the stack (compose up, health-gated)">
+                <Play className="size-4" /> Start
               </Button>
-            </span>
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={action !== null || !file}
-              data-testid="import-btn"
-              onClick={() => file && void run("import", () => api.importStack(stack.name, file, peerUrl))}
-            >
-              Import
-            </Button>
-            {adopted && (
-              <Button
-                size="sm"
-                disabled={action !== null}
-                data-testid="adopt-btn"
-                onClick={() => setAdoptOpen(true)}
-                title="Copy this external stack into Ferriage state (checkout untouched)"
-              >
-                Import into Ferriage
+              <Button size="sm" variant="outline" onClick={() => void run("stop", () => api.stackAction(stack.name, "stop", peerUrl))} disabled={action !== null} data-testid="stack-stop-btn" title="Stop the stack (compose stop)">
+                <Square className="size-4" /> Stop
               </Button>
-            )}
-            {remote && (
-              <span className="text-xs text-muted-foreground">
-                Actions run on {host ?? peerUrl} via the mesh proxy.
-              </span>
-            )}
-            {action && <span className="text-sm text-muted-foreground">{action}ing…</span>}
-          </div>
+              <Button size="sm" variant="outline" onClick={() => void run("restart", () => api.stackAction(stack.name, "restart", peerUrl))} disabled={action !== null} data-testid="stack-restart-btn" title="Restart the stack (compose restart)">
+                <RotateCcw className="size-4" /> Restart
+              </Button>
+              <Button size="sm" onClick={() => void run("deploy", () => api.deploy(stack.name, peerUrl))} disabled={action !== null} data-testid="deploy-btn" title={adopted ? "Update the stack (pull + recreate + health gate, in its checkout)" : "Deploy / update the stack (pull + recreate + health gate)"}>
+                <Rocket className="size-4" /> Deploy / update
+              </Button>
+              {remote && (
+                <span className="text-xs text-muted-foreground">
+                  Actions run on {host ?? peerUrl} via the mesh proxy.
+                </span>
+              )}
+              {action && <span className="text-sm text-muted-foreground">{action}ing…</span>}
+            </div>
+          )}
 
           {wide ? (
-            <div data-testid="detail-split" className={fill ? "flex min-h-0 flex-1 gap-2 overflow-hidden" : "flex gap-2"}>
+            <div ref={splitHostRef} data-testid="detail-split" className={fill ? "flex min-h-0 flex-1 gap-2 overflow-hidden" : "flex gap-2"}>
               <div data-testid="split-services" className="flex min-h-0 min-w-0 flex-col overflow-hidden" style={{ flex: `${splitFr} 1 0` }}>
                 <ServicesTable
                   stack={stack.name}
@@ -212,22 +192,25 @@ export function StackDetail({ stack, onBack, onChanged, host, peerUrl, fill }: S
                   onChanged={onChanged}
                   containerCount={stack.container_count}
                   onUpdate={() => void run("deploy", () => api.deploy(stack.name, peerUrl))}
+                  onSelectionChange={setSelectedSvcs}
                 />
               </div>
-              {/* Session 116: drag-resizable split (px →
-                  fr via the drag's delta / pane width). */}
+              {/* Session 116: drag-resizable split.
+                  Session 117: 1:1 px tracking — the
+                  parent converts with the host width
+                  frozen at drag start. */}
               <ResizableHandle
                 testId="split-resize"
                 orientation="vertical"
                 ariaLabel="Resize split panes"
-                value={Math.round(splitFr * 100)}
+                value={Math.round((splitHostRef.current?.getBoundingClientRect().width ?? 0) * splitFr)}
                 onChange={(px) => {
-                  const host = document.querySelector('[data-testid="detail-split"]');
+                  const host = splitHostRef.current;
                   const w = host?.getBoundingClientRect().width ?? 0;
-                  if (w > 0) onSplitFr(px / 100);
+                  if (w > 0) setSplitFrClamped(px / w);
                 }}
-                min={Math.round(SPLIT_MIN_FR * 100)}
-                max={Math.round(SPLIT_MAX_FR * 100)}
+                min={64}
+                max={100000}
               />
               <div data-testid="split-compose" className="flex min-h-0 min-w-0 flex-col overflow-hidden" style={{ flex: `${1 - splitFr} 1 0` }}>
                 <ComposeEditor stack={stack.name} peer={peerUrl} onSaved={onChanged} fill={fill} />
@@ -250,6 +233,7 @@ export function StackDetail({ stack, onBack, onChanged, host, peerUrl, fill }: S
                   onChanged={onChanged}
                   containerCount={stack.container_count}
                   onUpdate={() => void run("deploy", () => api.deploy(stack.name, peerUrl))}
+                  onSelectionChange={setSelectedSvcs}
                 />
               </TabsContent>
               <TabsContent value="compose" data-testid="tab-content-compose" className={fill ? "mt-0 flex min-h-0 flex-1 flex-col overflow-hidden" : undefined}>

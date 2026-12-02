@@ -73,6 +73,7 @@ export function ServicesTable({
   onChanged,
   onUpdate,
   containerCount,
+  onSelectionChange,
 }: {
   stack: string;
   peer?: string;
@@ -86,6 +87,10 @@ export function ServicesTable({
   // truthfully answers [], and the UI must say so
   // instead of a bare empty table.
   containerCount?: number;
+  // Session 117: the lifted selection is reported so
+  // StackDetail's stack-level action bar can render when
+  // (and only when) services are selected.
+  onSelectionChange?: (selected: ReadonlySet<string>) => void;
 }) {
   const [services, setServices] = useState<ServiceDetail[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -137,6 +142,13 @@ export function ServicesTable({
       return next;
     });
   };
+
+  // Report the selection up (StackDetail's stack-level
+  // action bar renders only when this is non-empty).
+  useEffect(() => {
+    onSelectionChange?.(selected);
+  }, [selected, onSelectionChange]);
+
   const onFilteredRows = useCallback(
     (rs: ServiceDetail[]) => setFilteredRows(rs),
     [],

@@ -33,7 +33,7 @@ export function ResizableHandle({
   min: number;
   max: number;
 }): ReactElement {
-  const dragRef = useRef<{ anchor: number; start: number; startValue: number } | null>(null);
+  const dragRef = useRef<{ start: number; startValue: number; parentWidth: number } | null>(null);
 
   const clamp = useCallback(
     (px: number) => Math.min(max, Math.max(min, Math.round(px))),
@@ -43,23 +43,19 @@ export function ResizableHandle({
   const onPointerDown = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
       const handle = e.currentTarget;
-      // Bounds source = the bordered parent (the pane
-      // the resize lives in). jsdom has no layout, so the
-      // parent's rect is only consulted — deltas come from
-      // raw pointer coordinates, which are layout-free.
-      const parent = handle.parentElement;
-      const parentRect = parent
-        ? parent.getBoundingClientRect()
-        : null;
+      // Session 117: the drag math is 1:1 pixels — the
+      // handle tracks the cursor exactly. The previous
+      // split handle reported fr*100 (~1600px host) so a
+      // 1px drag jumped 16px (operator: "super strange,
+      // non-linear"). Now `value`/`onChange` are the
+      // parent's real px and the PARENT converts to fr
+      // using its own width at drag start (frozen for the
+      // whole gesture — no feedback loop).
+      const parentRect = handle.parentElement?.getBoundingClientRect();
       dragRef.current = {
-        // For a horizontal (height) top-edge handle:
-        // the parent's bottom edge anchors the growth.
-        anchor:
-          orientation === "horizontal"
-            ? (parentRect?.bottom ?? e.clientY)
-            : (parentRect?.right ?? e.clientX),
         start: orientation === "horizontal" ? e.clientY : e.clientX,
         startValue: value,
+        parentWidth: parentRect?.width ?? 0,
       };
       try {
         handle.setPointerCapture?.(e.pointerId);
