@@ -242,6 +242,55 @@ describe("ServicesTable", () => {
     await waitFor(() => expect(urls.filter((u) => u.includes("/services")).length).toBeGreaterThan(1));
   });
 
+  it("bulk remove asks first, then calls down-v per service", async () => {
+    const urls: string[] = [];
+    mockFetch((url) => {
+      urls.push(url);
+      if (url.includes("/services") && !url.includes("/services/")) {
+        return { ok: true, status: 200, json: async () => SERVICES };
+      }
+      return { ok: true, status: 200, json: async () => ({ service: "app", action: "down-v", ok: true }) };
+    });
+    render(<ServicesTable stack="web" onChanged={() => {}} />);
+    await waitFor(() => expect(screen.getByTestId("services-table")).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId("service-select-app"));
+    await waitFor(() => expect(screen.getByTestId("services-bulk-remove")).toBeInTheDocument());
+    // Clicking Remove shows the confirm, does not call yet.
+    fireEvent.click(screen.getByTestId("services-bulk-remove"));
+    await waitFor(() => expect(screen.getByTestId("services-remove-confirm")).toBeInTheDocument());
+    expect(urls.some((u) => u.includes("/down-v"))).toBe(false);
+    // Cancel hides it, still no call.
+    fireEvent.click(screen.getByTestId("services-remove-cancel-btn"));
+    expect(urls.some((u) => u.includes("/down-v"))).toBe(false);
+    // Confirm removes the selected service.
+    fireEvent.click(screen.getByTestId("services-bulk-remove"));
+    await waitFor(() => expect(screen.getByTestId("services-remove-confirm")).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId("services-remove-confirm-btn"));
+    await waitFor(() => expect(urls.some((u) => u.includes("/services/app/down-v"))).toBe(true));
+  });
+
+  it("bar shows service-only options (119): no stack actions", async () => {
+    mockFetch((url) => {
+      if (url.includes("/services") && !url.includes("/services/")) {
+        return { ok: true, status: 200, json: async () => SERVICES };
+      }
+      return { ok: true, status: 200, json: async () => ({}) };
+    });
+    render(<ServicesTable stack="web" onChanged={() => {}} onUpdate={() => {}} />);
+    await waitFor(() => expect(screen.getByTestId("services-table")).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId("service-select-app"));
+    await waitFor(() => expect(screen.getByTestId("services-selection-bar")).toBeInTheDocument());
+    // Service options present (per-state gating).
+    expect(screen.getByTestId("services-bulk-stop")).toBeInTheDocument();
+    expect(screen.getByTestId("services-bulk-restart")).toBeInTheDocument();
+    expect(screen.getByTestId("services-bulk-remove")).toBeInTheDocument();
+    expect(screen.getByTestId("services-bulk-update")).toBeInTheDocument();
+    // No full-stack options anywhere.
+    expect(screen.queryByTestId("services-bulk-start-stack")).toBeNull();
+    expect(screen.queryByTestId("services-bulk-deploy-stack")).toBeNull();
+    expect(screen.queryByTestId("services-bulk-stop-stack")).toBeNull();
+  });
+
   it("drawer resize handle mounts with the drawer", async () => {
     mockFetch((url) => {
       if (url.includes("/services") && !url.includes("/services/")) {

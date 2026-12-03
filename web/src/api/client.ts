@@ -287,6 +287,23 @@ export const api = {
     }
     return (await res.json()) as ServiceAction;
   },
+  // Session 119: per-service remove (stop + container
+  // remove + volumes) — the backend's down-v endpoint
+  // (ADR 0025: direct operator calls get 409 on adopted
+  // stacks; the mesh/migrate orchestrator is exempt).
+  removeService: async (name: string, svc: string, peer?: string): Promise<ServiceAction> => {
+    const session = await getSession();
+    if (!session) throw new Error("401 Unauthorized");
+    const res = await fetch(`/api${stackPath(name, peer, `/services/${enc(svc)}/down-v`)}`, {
+      method: "POST",
+      headers: { "x-csrf-token": session.csrf },
+    });
+    if (!res.ok) {
+      const body = (await res.json().catch(() => null)) as ApiError | null;
+      throw new Error(`${res.status} ${body?.error ?? res.statusText}`);
+    }
+    return (await res.json()) as ServiceAction;
+  },
   exec: async (name: string, svc: string, cmd: string[], peer?: string): Promise<ExecResult> => {
     const session = await getSession();
     if (!session) throw new Error("401 Unauthorized");

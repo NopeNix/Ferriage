@@ -5,24 +5,21 @@
 > `.openhands/memory/`. Read order: this file → memory index →
 > `AGENTS.md`.
 
-**Updated:** 2026-12-02, session 118 (**One unified
-selection bar + Deploy dirty-warning shipped**: the
-"double bar" (stack bar + service bar) merged into
-ONE bar inside ServicesTable — `N selected ✕ |
-Start stack Stop stack Restart stack Deploy/update |
-Start Restart` (stack-level first, service-level
-state-gated); StackDetail's bar + AdoptDialog state
-removed; ComposeEditor gains a Deploy button that
-warns when the editor is dirty ("unsaved changes —
-Deploy runs the last saved compose") before running;
-layer 1 6/0, web 230, live :8435). Detail:
-`handover/2026-12-02-118-one-bar-deploy-warn.md`.
+**Updated:** 2026-12-02, session 119 (**Service-only
+selection bar + Save & Deploy emphasis shipped**: the
+services bar lost full-stack actions entirely (no
+Deploy-update/stack Start-Stop-Restart there) — only
+selected-container options: Start, Stop, Restart,
+Remove (new `down-v` client, confirm-first), Update —
+each state-gated like Start/Stop; Save & Deploy is now
+the white primary, Save is outline; layer 1 6/0, web
+232, live :8435). Detail:
+`handover/2026-12-02-119-service-only-actions.md`.
 
-**Previous:** session 117 (**Selection-only action bar
-+ linear split drag**; split was fr×100 = ×16
-non-linear — now 1:1 px; editor band reclaimed 115px
-→ 59px. Detail:
-`handover/2026-12-02-117-selection-linear-drag.md`.)
+**Previous:** session 118 (**One unified selection bar
++ Deploy dirty-warning**; Deploy warns when the editor
+is dirty. Detail:
+`handover/2026-12-02-118-one-bar-deploy-warn.md`.)
 
 **Previous:** session 113 (**Stack detail redesign**:
 split ≥1600px (services left, compose right) / tabs

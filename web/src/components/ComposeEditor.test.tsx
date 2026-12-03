@@ -53,6 +53,21 @@ describe("ComposeEditor", () => {
     expect(screen.getByTestId("compose-save")).toBeInTheDocument();
   });
 
+  it("highlights Save & Deploy, not plain Save (119)", async () => {
+    mockFetch();
+    render(<ComposeEditor stack="demo" />);
+    await waitFor(() => expect(screen.getByTestId("compose-monaco")).toBeInTheDocument());
+    // The primary (highlighted) button is Save & Deploy —
+    // default variant (white bg), plain Save is outline.
+    expect(screen.getByTestId("compose-save-deploy")).toBeInTheDocument();
+    expect(screen.getByTestId("compose-save")).toBeInTheDocument();
+    // Both exist; the emphasis swap: Save is the
+    // outline variant, Save & Deploy is the default
+    // variant (bg-primary text-primary-foreground).
+    expect(screen.getByTestId("compose-save").className).toMatch(/border-input/);
+    expect(screen.getByTestId("compose-save-deploy").className).toMatch(/text-primary-foreground/);
+  });
+
   it("saves then deploys on Save & Deploy", async () => {
     const urls: string[] = [];
     vi.stubGlobal(

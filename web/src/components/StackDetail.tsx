@@ -151,10 +151,6 @@ export function StackDetail({ stack, onBack, onChanged, host, peerUrl, fill }: S
                   onChanged={onChanged}
                   containerCount={stack.container_count}
                   onUpdate={() => void run("deploy", () => api.deploy(stack.name, peerUrl))}
-                  onStackAction={(a) => {
-                    if (a === "deploy") void run("deploy", () => api.deploy(stack.name, peerUrl));
-                    else void run(a, () => api.stackAction(stack.name, a, peerUrl));
-                  }}
                 />
               </div>
               {/* Session 116: drag-resizable split.
@@ -195,10 +191,6 @@ export function StackDetail({ stack, onBack, onChanged, host, peerUrl, fill }: S
                   onChanged={onChanged}
                   containerCount={stack.container_count}
                   onUpdate={() => void run("deploy", () => api.deploy(stack.name, peerUrl))}
-                  onStackAction={(a) => {
-                    if (a === "deploy") void run("deploy", () => api.deploy(stack.name, peerUrl));
-                    else void run(a, () => api.stackAction(stack.name, a, peerUrl));
-                  }}
                 />
               </TabsContent>
               <TabsContent value="compose" data-testid="tab-content-compose" className={fill ? "mt-0 flex min-h-0 flex-1 flex-col overflow-hidden" : undefined}>

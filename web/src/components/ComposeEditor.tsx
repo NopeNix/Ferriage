@@ -138,10 +138,14 @@ export function ComposeEditor({ stack, peer, onSaved, fill }: Props) {
             </Button>
           ) : (
             <>
-              <Button size="sm" onClick={() => void save()} disabled={saving || content === null || !dirty} data-testid="compose-save">
+              <Button size="sm" variant="outline" onClick={() => void save()} disabled={saving || content === null || !dirty} data-testid="compose-save">
                 <Save className="size-4" /> {saving ? "Saving…" : "Save"}
               </Button>
-              <Button size="sm" variant="outline" onClick={() => void saveDeploy()} disabled={saving || content === null || !dirty} data-testid="compose-save-deploy" title="Save, then deploy (pull + recreate + health gate)">
+              {/* Session 119: the Save & Deploy button
+                  is the highlighted one (operator — the
+                  primary action was incorrectly on plain
+                  Save). Order unchanged. */}
+              <Button size="sm" onClick={() => void saveDeploy()} disabled={saving || content === null || !dirty} data-testid="compose-save-deploy" title="Save, then deploy (pull + recreate + health gate)">
                 <Save className="size-4" /> {saving ? "Working…" : "Save & Deploy"}
               </Button>
               <Button size="sm" variant="outline" onClick={() => dirty ? setConfirmDeploy(true) : void deployOnly()} disabled={saving || deploying || content === null} data-testid="compose-deploy" title="Deploy the last saved compose (pull + recreate + health gate)">

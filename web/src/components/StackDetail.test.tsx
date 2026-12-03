@@ -74,7 +74,7 @@ describe("StackDetail", () => {
     unmount();
   });
 
-  it("deploys and reports the health gate result (selection bar only)", async () => {
+  it("service actions behind the selection bar (119: no stack bar)", async () => {
     mockFetch((url) => {
       if (url.includes("/services") && !url.includes("/services/")) {
         return { ok: true, status: 200, statusText: "OK", json: async () => ({ services: [{ name: "app", container: "demo-app-1", image: "alpine:3.20", state: "running", has_healthcheck: false }] }) };
@@ -92,13 +92,17 @@ describe("StackDetail", () => {
     const onChanged = vi.fn();
     const { unmount } = render(<StackDetail stack={STACK} onBack={() => {}} onChanged={onChanged} />);
     await waitFor(() => expect(screen.getByTestId("detail-name")).toHaveTextContent("demo"));
-    // Session 117: no always-visible stack action bar —
-    // it appears only with a ServicesTable selection.
-    expect(screen.queryByTestId("services-selection-bar")).toBeNull();
+    // Session 119: no full-stack actions in the services
+    // list at all — the bar is service-only.
     expect(screen.queryByTestId("services-bulk-deploy-stack")).toBeNull();
+    expect(screen.queryByTestId("services-bulk-start-stack")).toBeNull();
+    await waitFor(() => expect(screen.getByTestId("services-table")).toBeInTheDocument());
     fireEvent.click(screen.getByTestId("service-select-app"));
     await waitFor(() => expect(screen.getByTestId("services-selection-bar")).toBeInTheDocument());
-    fireEvent.click(screen.getByTestId("services-bulk-deploy-stack"));
+    // Update (stack deploy) is the only stack-flavored
+    // action left, and it lives on the service bar.
+    expect(screen.getByTestId("services-bulk-update")).not.toBeDisabled();
+    fireEvent.click(screen.getByTestId("services-bulk-update"));
     await waitFor(() => expect(screen.getByTestId("deploy-result")).toBeInTheDocument());
     expect(screen.getByTestId("deploy-result")).toHaveTextContent("healthy");
     expect(onChanged).toHaveBeenCalled();
@@ -115,8 +119,8 @@ describe("StackDetail", () => {
     const { unmount } = render(<StackDetail stack={STACK} onBack={() => {}} onChanged={() => {}} />);
     await waitFor(() => expect(screen.getByTestId("detail-name")).toHaveTextContent("demo"));
     fireEvent.click(screen.getByTestId("service-select-app"));
-    await waitFor(() => expect(screen.getByTestId("services-bulk-deploy-stack")).toBeInTheDocument());
-    fireEvent.click(screen.getByTestId("services-bulk-deploy-stack"));
+    await waitFor(() => expect(screen.getByTestId("services-bulk-update")).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId("services-bulk-update"));
     await waitFor(() => expect(screen.getByTestId("detail-error")).toBeInTheDocument());
     expect(screen.getByTestId("detail-error")).toHaveTextContent("404");
     expect(screen.getByTestId("detail-error")).toHaveTextContent("stack not found");
@@ -143,12 +147,12 @@ describe("StackDetail", () => {
     // gated; session 117 removes the snapshot UI entirely.
     expect(screen.queryByTestId("export-btn")).toBeNull();
     expect(screen.queryByTestId("adopt-btn")).toBeNull();
-    fireEvent.click(screen.getByTestId("service-select-app"));
-    await waitFor(() => expect(screen.getByTestId("services-selection-bar")).toBeInTheDocument());
-    expect(screen.getByTestId("services-bulk-deploy-stack")).not.toBeDisabled();
-    expect(screen.getByTestId("services-bulk-start-stack")).not.toBeDisabled();
-    expect(screen.getByTestId("services-bulk-stop-stack")).not.toBeDisabled();
-    expect(screen.getByTestId("services-bulk-restart-stack")).not.toBeDisabled();
+    // Session 119: no stack-level actions in the
+    // services list at all.
+    expect(screen.queryByTestId("services-bulk-deploy-stack")).toBeNull();
+    expect(screen.queryByTestId("services-bulk-start-stack")).toBeNull();
+    expect(screen.queryByTestId("services-bulk-stop-stack")).toBeNull();
+    expect(screen.queryByTestId("services-bulk-restart-stack")).toBeNull();
     // ADR 0022: adopted compose is served read-only.
     // Narrow viewport (tabs) — the Compose tab must be
     // activated before the editor mounts.
@@ -218,6 +222,9 @@ describe("StackDetail", () => {
       if (url.includes("/stop")) {
         return { ok: true, status: 200, statusText: "OK", json: async () => ({ service: "demo", action: "stop", ok: true }) };
       }
+      if (url.includes("/deploy")) {
+        return { ok: true, status: 200, statusText: "OK", json: async () => ({ stack: "demo", healthy: true, services: [] }) };
+      }
       if (url.includes("/start")) {
         return { ok: true, status: 200, statusText: "OK", json: async () => ({ stack: "demo", healthy: true, services: [] }) };
       }
@@ -239,16 +246,20 @@ describe("StackDetail", () => {
     expect(screen.queryByTestId("services-selection-bar")).toBeNull();
     fireEvent.click(screen.getByTestId("service-select-app"));
     await waitFor(() => expect(screen.getByTestId("services-selection-bar")).toBeInTheDocument());
-    expect(screen.getByTestId("services-bulk-start-stack")).toBeInTheDocument();
-    expect(screen.getByTestId("services-bulk-stop-stack")).toBeInTheDocument();
-    fireEvent.click(screen.getByTestId("services-bulk-stop-stack"));
-    await waitFor(() => expect(onChanged).toHaveBeenCalled());
-    fireEvent.click(screen.getByTestId("services-bulk-start-stack"));
+    // Session 119: the service is RUNNING (the mock
+    // services list reports state: "running"), so the
+    // stop-side buttons show; start shows only when a
+    // stopped container is selected.
+    expect(screen.getByTestId("services-bulk-stop")).not.toBeDisabled();
+    expect(screen.getByTestId("services-bulk-restart")).not.toBeDisabled();
+    expect(screen.getByTestId("services-bulk-remove")).not.toBeDisabled();
+    expect(screen.getByTestId("services-bulk-update")).not.toBeDisabled();
+    fireEvent.click(screen.getByTestId("services-bulk-update"));
     await waitFor(() => expect(screen.getByTestId("deploy-result")).toBeInTheDocument());
     unmount();
   });
 
-  it("enables stack start/stop/restart for adopted stacks (ADR 0041) behind selection", async () => {
+  it("adopted stacks: service bar shows per-service options (ADR 0041) (119)", async () => {
     mockFetch((url) => {
       if (url.includes("/services") && !url.includes("/services/")) {
         return { ok: true, status: 200, statusText: "OK", json: async () => ({ services: [{ name: "app", container: "labelonly-app-1", image: "alpine:3.20", state: "running", has_healthcheck: false }] }) };
@@ -261,10 +272,15 @@ describe("StackDetail", () => {
     expect(screen.queryByTestId("services-selection-bar")).toBeNull();
     fireEvent.click(screen.getByTestId("service-select-app"));
     await waitFor(() => expect(screen.getByTestId("services-selection-bar")).toBeInTheDocument());
-    expect(screen.getByTestId("services-bulk-start-stack")).not.toBeDisabled();
-    expect(screen.getByTestId("services-bulk-stop-stack")).not.toBeDisabled();
-    expect(screen.getByTestId("services-bulk-restart-stack")).not.toBeDisabled();
-    expect(screen.getByTestId("services-bulk-deploy-stack")).not.toBeDisabled();
+    // Running service: Start is NOT offered (only
+    // stopped containers get it). The mock service is
+    // "running", so Start is suppressed, Stop is not.
+    expect(screen.queryByTestId("services-bulk-start")).toBeNull();
+    expect(screen.getByTestId("services-bulk-stop")).not.toBeDisabled();
+    expect(screen.getByTestId("services-bulk-restart")).not.toBeDisabled();
+    expect(screen.getByTestId("services-bulk-remove")).not.toBeDisabled();
+    expect(screen.getByTestId("services-bulk-update")).not.toBeDisabled();
+    expect(screen.queryByTestId("services-bulk-deploy-stack")).toBeNull();
     expect(screen.queryByTestId("export-btn")).toBeNull();
     expect(screen.queryByTestId("adopt-btn")).toBeNull();
     unmount();
