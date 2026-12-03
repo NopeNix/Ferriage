@@ -5,16 +5,37 @@
 > `.openhands/memory/`. Read order: this file → memory index →
 > `AGENTS.md`.
 
-**Updated:** 2026-12-02, session 119 (**Service-only
-selection bar + Save & Deploy emphasis shipped**: the
-services bar lost full-stack actions entirely (no
-Deploy-update/stack Start-Stop-Restart there) — only
-selected-container options: Start, Stop, Restart,
-Remove (new `down-v` client, confirm-first), Update —
-each state-gated like Start/Stop; Save & Deploy is now
-the white primary, Save is outline; layer 1 6/0, web
-232, live :8435). Detail:
-`handover/2026-12-02-119-service-only-actions.md`.
+**Updated:** 2026-12-03, session 124 (**Pinned consoles
+actually rejoin** — finishing 120's plan): the BFF pin path
+had four live-proved defects — create path never sent a 101
+(the peer's head is head-stripped), client→upstream input
+was never wired, and forwarded `0x8` close frames killed
+the exec on detach (peer `readFrame` dies on any close
+frame). Fixes: synthesized 101 on create, wired
+socket→upstream with backpressure, `filterClientFrames`
+drops `0x8` (text control frames, opcode 0x1, untouched),
+never destroy the client socket on a pin path. BFF 19/19,
+layer 1 6/0, live proof 10/10 ×3 vs :8435; whole 120–124
+stack committed locally (not pushed). Detail:
+`handover/2026-12-03-124-pin-rejoin-fixes.md`.
+
+**Previous:** session 123 (**Layout restore**:
+session 120–122's one-tree rewrite left three sibling-flex
+bugs — drawer slot sizing an empty box (inverted drags),
+splitFr read from a resizing container (first drag jumped
+compose to max), keep-alive slots crushing the console on
+many-row stacks. `StackDetail` reverted to the 117 shape
+(flex row wide, Radix forceMount tabs narrow); keep-alives
+now take zero layout; pins/keep-alive semantics kept.
+Real-Chrome proof on scripts (18) + deploy (2); touched
+suites 38/38. Detail:
+`handover/2026-12-03-123-layout-restore.md`.
+
+**Previous:** session 120 (**Console survive resize /
+service switch / pinned tabs**; see below for 119/118.)
+
+**Previous:** session 119 (**Service-only selection bar +
+Save & Deploy emphasis**; see below for 118/113/112.)
 
 **Previous:** session 118 (**One unified selection bar
 + Deploy dirty-warning**; Deploy warns when the editor

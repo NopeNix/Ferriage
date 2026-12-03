@@ -23,6 +23,24 @@ func TestWsAccept(t *testing.T) {
 	}
 }
 
+func TestOfferedProtocol(t *testing.T) {
+	if got := offeredProtocol("ferriage-console-pin.pin.abc"); got != "ferriage-console-pin.pin.abc" {
+		t.Fatalf("got %q", got)
+	}
+	if got := offeredProtocol("a, b, c"); got != "a" {
+		t.Fatalf("list: got %q", got)
+	}
+	if got := offeredProtocol("  spaced  "); got != "spaced" {
+		t.Fatalf("spaced: got %q", got)
+	}
+	if got := offeredProtocol(""); got != "" {
+		t.Fatalf("empty: got %q", got)
+	}
+	if got := offeredProtocol(" , ,"); got != "" {
+		t.Fatalf("blank tokens: got %q", got)
+	}
+}
+
 func maskedFrame(opcode byte, payload []byte) []byte {
 	mask := []byte{0x11, 0x22, 0x33, 0x44}
 	out := []byte{0x80 | opcode}

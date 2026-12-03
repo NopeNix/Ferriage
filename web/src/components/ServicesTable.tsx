@@ -73,6 +73,7 @@ export function ServicesTable({
   onChanged,
   onUpdate,
   containerCount,
+  hidden,
 }: {
   stack: string;
   peer?: string;
@@ -86,6 +87,13 @@ export function ServicesTable({
   // truthfully answers [], and the UI must say so
   // instead of a bare empty table.
   containerCount?: number;
+  // Session 120: keep-alive mode — when StackDetail's
+  // tab hides this pane, we must KEEP polling state
+  // quiet but NOT unmount: the console xterm + WS
+  // inside the drawer has to survive a tab switch.
+  // `hidden` freezes list/stats polling (see the
+  // useContainerStats guard).
+  hidden?: boolean;
 }) {
   const [services, setServices] = useState<ServiceDetail[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -96,8 +104,22 @@ export function ServicesTable({
   // this; one panel at a time (session 059). State is
   // lifted here (session 115) so the drawer shell in
   // StackDetail and the row buttons share it.
+  // Session 120: `mountedSvcs` is the keep-alive set —
+  // a service whose ServiceTools has been opened stays
+  // mounted (hidden) even after the panel moves to a
+  // different service, so its console xterm + WS keeps
+  // living while the stack is open. It unmounts only
+  // when ServicesTable itself unmounts — i.e. when
+  // StackDetail unmounts, which happens on the way
+  // back to the Stacks overview.
   const [panelSvc, setPanelSvc] = useState<string | null>(null);
   const [panelTool, setPanelTool] = useState<Tool>("logs");
+  // Session 120: each mounted service keeps its own
+  // tool, so returning to it lands on the tab it was
+  // left on (the shared panelTool would always reopen
+  // on whatever the other service last picked).
+  const [toolBySvc, setToolBySvc] = useState<Record<string, Tool>>({});
+  const [mountedSvcs, setMountedSvcs] = useState<ReadonlySet<string>>(new Set());
   // Session 116: drawer height is drag-resizable and
   // persisted (lib/sizes) — the handle sits on the
   // drawer's top edge, inside the pane's flex column.
@@ -181,7 +203,7 @@ export function ServicesTable({
 
   // Session 113: inline stats — one shared 3s poll feeds
   // the CPU/mem/IO/net cells below.
-  const { byContainer, history } = useContainerStats(stack, peer, containerCount);
+  const { byContainer, history } = useContainerStats(stack, peer, containerCount, hidden);
 
   // Bulk lifecycle: run per service through the same
   // per-service action the row buttons use, then reload.
@@ -230,10 +252,15 @@ export function ServicesTable({
   );
 
   useEffect(() => {
+    // Keep-alive: skip fetching while this pane is hidden
+    // (tab switched away) so we don't burn peer calls on a
+    // stack the operator isn't looking at. The list
+    // refreshes as soon as the pane is visible again.
+    if (hidden) return;
     void load();
     const id = setInterval(() => void load(), 5000);
     return () => clearInterval(id);
-  }, [load]);
+  }, [load, hidden]);
 
   const runAction = useCallback(
     async (svc: string, action: "start" | "stop" | "restart") => {
@@ -252,9 +279,33 @@ export function ServicesTable({
     [stack, peer, load, onChanged],
   );
 
-  const openPanel = (svc: string, tool: Tool) => {
+  const openPanel = (svc: string, tool?: Tool) => {
     setPanelSvc(svc);
-    setPanelTool(tool);
+    // A caller that names a tool (row button, tab switch
+    // inside the drawer) sets it for that service; a
+    // bare open keeps the remembered tool.
+    if (tool !== undefined) {
+      setPanelTool(tool);
+      setToolBySvc((cur) => (cur[svc] === tool ? cur : { ...cur, [svc]: tool }));
+    } else {
+      setPanelTool(toolBySvc[svc] ?? "logs");
+    }
+    // Session 120: opening a panel mounts it for good
+    // (while the stack is open) — switching away must
+    // not tear down its console session.
+    setMountedSvcs((cur) => {
+      if (cur.has(svc)) return cur;
+      const next = new Set(cur);
+      next.add(svc);
+      return next;
+    });
+  };
+
+  const closePanel = () => {
+    // Session 120: closing the drawer hides every panel
+    // but keeps them mounted, so a console stays alive
+    // invisibly until StackDetail unmounts (overview).
+    setPanelSvc(null);
   };
 
   const emptyState =
@@ -276,7 +327,7 @@ export function ServicesTable({
 
   return (
     <TooltipProvider>
-    <div className="flex min-h-0 flex-1 flex-col gap-2">
+    <div className="relative flex min-h-0 flex-1 flex-col gap-2">
       {actionErr && (
         <p data-testid="services-action-error" className="text-sm text-destructive">
           {actionErr}
@@ -403,7 +454,15 @@ export function ServicesTable({
           The previous in-flow panel rendered at
           y=1001px on an 18-row stack (114 root cause).
           Session 116: height is drag-resizable via the
-          handle on its top edge (persisted, lib/sizes). */}
+          handle on its top edge (persisted, lib/sizes).
+          Session 123: keep-alive ServiceTools slots
+          stay OUTSIDE the layout flow (position: absolute
+          in a relative container BELOW the visible
+          content) so the drawer + table flex maths is
+          byte-identical to the working session-117
+          version — one visible slot inside the sized
+          shell, everything else `display: none` but
+          mounted. */}
       {panelSvc && (
         <div data-testid="service-tools-host" className="flex shrink-0 flex-col" style={{ height: drawerHeight }}>
           <ResizableHandle
@@ -416,17 +475,60 @@ export function ServicesTable({
             max={DRAWER_MAX}
           />
           <div className="flex min-h-0 flex-1 flex-col">
-            <ServiceTools
-              stack={stack}
-              service={panelSvc}
-              peer={peer}
-              tool={panelTool}
-              onChange={(t) => openPanel(panelSvc, t)}
-              onClose={() => setPanelSvc(null)}
-            />
+            {[...mountedSvcs]
+              .filter((s) => s === panelSvc)
+              .map((s) => (
+                <div
+                  key={s}
+                  data-testid={`service-tools-slot-${s}`}
+                  className="flex min-h-0 flex-1 flex-col"
+                >
+                  <ServiceTools
+                    stack={stack}
+                    service={s}
+                    peer={peer}
+                    tool={panelTool}
+                    onChange={(t) => openPanel(s, t)}
+                    onClose={closePanel}
+                  />
+                </div>
+              ))}
           </div>
         </div>
       )}
+
+      {/* Session 120/123: INACTIVE keep-alives — mounted
+          but taken out of layout entirely (absolute,
+          zero-size, `display: none`). They receive no
+          layout budget, so the table + drawer sizing is
+          identical to the working version. The console
+          effect treats them as a detach (no `close`
+          control frame). */}
+      <div className="pointer-events-none absolute bottom-0 left-0 size-0 overflow-hidden" aria-hidden>
+        {[...mountedSvcs]
+          .filter((s) => s !== panelSvc)
+          .map((s) => (
+            <div
+              key={s}
+              data-testid={`service-tools-slot-${s}`}
+              style={{ display: "none" }}
+            >
+              <ServiceTools
+                stack={stack}
+                service={s}
+                peer={peer}
+                tool={toolBySvc[s] ?? "logs"}
+                onChange={(t) => openPanel(s, t)}
+                onClose={closePanel}
+                keepAlive
+              />
+            </div>
+          ))}
+      </div>
+      {/* Session 123: the layout is the old linear one —
+          table wrapper (shrinks), drawer shell (fixed
+          drawerHeight), and nothing else in flow. The
+          keep-alive slots above take no layout space. */}
     </div>
     </TooltipProvider>
   );

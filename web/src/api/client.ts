@@ -19,6 +19,27 @@ export function consoleUrl(stack: string, svc: string, peer?: string): string {
   return `${proto}//${window.location.host}/api${base}/${encodeURIComponent(stack)}/services/${encodeURIComponent(svc)}/console${qs}`;
 }
 
+// Session 120, fix 3: pin addressing rides a WebSocket
+// subprotocol — payload data in a header, per ADR 0033
+// — instead of the query string. The BFF consumes it
+// before forwarding; the peer never sees it.
+const PIN_PROTOCOL_PREFIX = "ferriage-console-pin.";
+
+export function pinProtocol(id: string): string {
+  return `${PIN_PROTOCOL_PREFIX}${id}`;
+}
+
+export function newPinId(): string {
+  try {
+    const c = globalThis.crypto as { randomUUID?: () => string } | undefined;
+    if (c && typeof c.randomUUID === "function") return `pin.${c.randomUUID()}`;
+  } catch {
+    /* fall through */
+  }
+  const suffix = Math.random().toString(36).slice(2) + Date.now().toString(36);
+  return `pin.${suffix}`;
+}
+
 let sessionPromise: Promise<Session | null> | null = null;
 
 export function getSession(): Promise<Session | null> {

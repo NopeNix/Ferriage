@@ -114,4 +114,39 @@ describe("ServiceTools", () => {
     expect(screen.getByTestId("tool-console-btn")).toBeInTheDocument();
     expect(screen.getByTestId("console-panel")).toBeInTheDocument();
   });
+
+  it("shows the pin button only in the console tab, next to the close button", async () => {
+    mockFetch();
+    vi.stubGlobal(
+      "WebSocket",
+      class {
+        static OPEN = 1;
+        readyState = 1;
+        binaryType = "";
+        onmessage: ((ev: { data: string }) => void) | null = null;
+        onerror: (() => void) | null = null;
+        send() {}
+        close() {}
+      },
+    );
+    const { rerender } = render(<ServiceTools stack="demo" service="app" tool="logs" onChange={() => {}} onClose={() => {}} />);
+    await waitFor(() => expect(screen.getByTestId("logs-view")).toBeInTheDocument());
+    // Hidden outside the console tab (rendered only there).
+    expect(screen.queryByTestId("console-pin-toggle")).toBeNull();
+    rerender(<ServiceTools stack="demo" service="app" tool="console" onChange={() => {}} onClose={() => {}} />);
+    const pin = screen.getByTestId("console-pin-toggle");
+    expect(pin).toBeInTheDocument();
+    expect(pin).toHaveAttribute("aria-label", "Pin console session for app");
+    // Pins reports a pin transition to the parent and shows the badge.
+    const onPinChange = vi.fn();
+    rerender(<ServiceTools stack="demo" service="app" tool="console" onChange={() => {}} onClose={() => {}} onPinChange={onPinChange} />);
+    fireEvent.click(pin);
+    await waitFor(() => expect(screen.getByTestId("console-pin-badge")).toBeInTheDocument());
+    expect(onPinChange).toHaveBeenCalled();
+    expect(onPinChange.mock.calls[0][1]).toBe(true);
+    // Second click unpins: badge goes away.
+    fireEvent.click(screen.getByTestId("console-pin-toggle"));
+    await waitFor(() => expect(screen.queryByTestId("console-pin-badge")).toBeNull());
+    expect(onPinChange.mock.calls[1][1]).toBe(false);
+  });
 });

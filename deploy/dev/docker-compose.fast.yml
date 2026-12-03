@@ -15,4 +15,12 @@ services:
       - ${REPO_ROOT:-..}/.test-peers-bin/ferriage-peer:/usr/local/bin/ferriage-peer:ro
   ui:
     volumes:
+      # Mount dist AND the BFF: the BFF code (web/bff/*.mjs)
+      # is baked into the UI image at build time
+      # (Dockerfile.ui COPY), and the fast loop only
+      # refreshes dist. Without this mount the container
+      # runs a stale BFF — e.g. a session-120 pin build
+      # without web/bff/pins.mjs, so pin dials 404/502 the
+      # relay and history replay never runs.
       - ${REPO_ROOT:-..}/web/dist:/app/dist:ro
+      - ${REPO_ROOT:-..}/web/bff:/app/bff:ro

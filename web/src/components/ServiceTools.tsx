@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { X } from "lucide-react";
+import { Pin, PinOff, X } from "lucide-react";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon } from "@xterm/addon-search";
 import { LazyLog } from "@melloware/react-logviewer";
-import { api, consoleUrl } from "../api/client";
+import { api, consoleUrl, newPinId, pinProtocol } from "../api/client";
+import { getPin, setPin } from "../lib/pins";
 import type { ExecResult, LogLine } from "../api/types";
 import { useTheme } from "../hooks/useTheme";
 import { cn } from "../lib/utils";
@@ -17,6 +18,12 @@ export type Tool = "logs" | "exec" | "console";
 interface Props {
   stack: string;
   service: string;
+  // Session 123: hide a keep-alive console WITHOUT
+  // unmounting its xterm. When true the xterm effect
+  // skips its `{"type":"close"}` cleanup (same as pin)
+  // and the WS is a detach — the BFF/console stays alive
+  // invisibly. The visible slot always passes false.
+  keepAlive?: boolean;
   // Owning peer's configured URL for remote stacks (ADR
   // 0022): every call routes through the mesh proxy.
   // Undefined = the local peer.
@@ -28,6 +35,16 @@ interface Props {
   onChange: (tool: Tool) => void;
   // Collapse the drawer.
   onClose: () => void;
+  // Session 120, fix 3: when set, the console WS is
+  // dialled with `pinProtocol(pinId)` and the BFF holds
+  // the upstream pipe as a re-attachable pin
+  // (web/bff/pins.mjs) — the session survives drawer
+  // close, overview navigation, and even a fresh tab
+  // from the same UI origin. Unset = today's behaviour.
+  pinId?: string | null;
+  // Session 120, fix 3: reports pin-state transitions
+  // (pin / unpin / end) so the parent can show badges.
+  onPinChange?: (pinId: string | null, pinned: boolean) => void;
 }
 
 const TOOLS = ["logs", "exec", "console"] as const;
@@ -41,7 +58,7 @@ const termTheme = (dark: boolean) => ({
   cursor: dark ? "#ffffff" : "#f5e0dc",
 });
 
-export function ServiceTools({ stack, service, peer, tool, onChange, onClose }: Props) {
+export function ServiceTools({ stack, service, peer, tool, onChange, onClose, pinId, onPinChange, keepAlive }: Props) {
   const [lines, setLines] = useState<LogLine[]>([]);
   const [logsErr, setLogsErr] = useState<string | null>(null);
   const [cmd, setCmd] = useState("ls -la /");
@@ -104,6 +121,60 @@ export function ServiceTools({ stack, service, peer, tool, onChange, onClose }: 
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQ, setSearchQ] = useState("");
   const [searchIdx, setSearchIdx] = useState(0);
+  // Session 120, fix 3: pin lifecycle is a small FSM.
+  // The pin id is persisted per (stack, peer, service)
+  // in localStorage (lib/pins) — NOT React state. If it
+  // were component state, going back to the Stacks
+  // overview (StackDetail unmount) would lose it and the
+  // re-opened panel would dial a fresh empty console
+  // instead of re-joining the pinned session the BFF
+  // still holds (and getting its buffered replay).
+  // Dialing with a stored id on mount is the join path.
+  // Unpin = clear the id (persistent storage + state);
+  // the next dial is plain and the BFF pin dies when its
+  // upstream exec dies.
+  const storedPinId = getPin(stack, peer, service);
+  const [pinned, setPinned] = useState<boolean>(() => storedPinId != null);
+  const [consoleKey, setConsoleKey] = useState(0);
+  const pinIdRef = useRef<string | null>(storedPinId ?? pinId ?? null);
+  // Keep the ref in sync if the parent changes the prop
+  // (ServicesTable lifts the pin map, session 120).
+  useEffect(() => {
+    if (pinId !== undefined) pinIdRef.current = pinId;
+  }, [pinId]);
+
+  const togglePin = () => {
+    if (pinned) {
+      // Unpin: end the persistent session. The current
+      // socket detaches (pinned cleanup skips the
+      // `close` control frame), the id is forgotten
+      // everywhere, and the next dial is a plain exec.
+      // The BFF pin's upstream exec is left running — a
+      // later fresh dial with the same id would have
+      // joined it, but the id is gone, so it leaks until
+      // the exec exits on its own (idle timeout / next
+      // exec on the host). That is the pinned contract:
+      // the BFF has no session-list/forget endpoint.
+      setPinned(false);
+      setConsoleKey((k) => k + 1);
+      pinIdRef.current = null;
+      setPin(stack, peer, service, null);
+      onPinChange?.(null, false);
+    } else {
+      // Pin: mint an id, persist it, and re-dial with
+      // it. The pinned exec is fresh (a new /bin/sh —
+      // the old plain one dies with its socket, as
+      // before); from now on every mount dials the same
+      // id and the BFF joins the live pin, replaying
+      // the ring buffer into a fresh xterm.
+      const id = newPinId();
+      pinIdRef.current = id;
+      setPin(stack, peer, service, id);
+      setPinned(true);
+      setConsoleKey((k) => k + 1);
+      onPinChange?.(id, true);
+    }
+  };
 
   useEffect(() => {
     if (tool !== "console") return;
@@ -132,7 +203,16 @@ export function ServiceTools({ stack, service, peer, tool, onChange, onClose }: 
     ro.observe(host);
 
     let closed = false;
-    const ws = new WebSocket(consoleUrl(stack, service, peer));
+    // Session 120, fix 3: when pinned, dial the subprotocol
+    // so the BFF holds the pipe as a re-attachable pin.
+    // `pinned` initialises from the stored id, so a fresh
+    // mount after an overview round-trip dials the stored
+    // id and the BFF's join path replays the ring buffer
+    // into this fresh xterm (the session history).
+    const effectivePinId = pinned ? (pinIdRef.current ?? pinId ?? null) : null;
+    const ws = effectivePinId
+      ? new WebSocket(consoleUrl(stack, service, peer), pinProtocol(effectivePinId))
+      : new WebSocket(consoleUrl(stack, service, peer));
     wsRef.current = ws;
     ws.binaryType = "arraybuffer";
     try {
@@ -172,10 +252,16 @@ export function ServiceTools({ stack, service, peer, tool, onChange, onClose }: 
     };
     return () => {
       closed = true;
-      try {
-        ws.send(JSON.stringify({ type: "close" }));
-      } catch {
-        /* already closed */
+      // Session 120 fix 3 + session 123 keepAlive: when
+      // pinned OR keep-alive, the socket close is a
+      // detach — do NOT send the peer control frame that
+      // would end the exec.
+      if (!effectivePinId && !keepAlive) {
+        try {
+          ws.send(JSON.stringify({ type: "close" }));
+        } catch {
+          /* already closed */
+        }
       }
       ws.close();
       wsRef.current = null;
@@ -185,7 +271,7 @@ export function ServiceTools({ stack, service, peer, tool, onChange, onClose }: 
       fitRef.current = null;
       searchRef.current = null;
     };
-  }, [tool, stack, service, peer, theme]);
+  }, [tool, stack, service, peer, theme, pinned, pinId, consoleKey, keepAlive]);
 
   // Search: find-next from the search bar (Enter = next,
   // Shift+Enter = previous — LazyLog convention).
@@ -227,9 +313,30 @@ export function ServiceTools({ stack, service, peer, tool, onChange, onClose }: 
           ))}
         </div>
         <span className="ml-auto flex items-center gap-1">
+          {tool === "console" && pinned && (
+            <Badge variant="default" data-testid="console-pin-badge">
+              pinned
+            </Badge>
+          )}
           {tool === "logs" && (
             <Button size="sm" variant="ghost" onClick={() => void loadLogs()}>
               Reload now
+            </Button>
+          )}
+          {tool === "console" && (
+            <Button
+              size="sm"
+              variant={pinned ? "secondary" : "ghost"}
+              onClick={togglePin}
+              data-testid="console-pin-toggle"
+              aria-label={pinned ? `Unpin console session for ${service}` : `Pin console session for ${service}`}
+              title={
+                pinned
+                  ? "Unpin: the session keeps living in the BFF but new reconnects dial plain"
+                  : "Pin: the BFF holds this console so it survives the drawer, the overview, and new tabs from this UI"
+              }
+            >
+              {pinned ? <PinOff className="size-4" /> : <Pin className="size-4" />}
             </Button>
           )}
           <Button

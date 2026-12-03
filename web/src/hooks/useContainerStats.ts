@@ -30,14 +30,20 @@ export function useContainerStats(
   stack: string,
   peer?: string,
   containerCount?: number,
+  hidden?: boolean,
 ): { byContainer: Map<string, ContainerStats>; history: Map<string, StatsHist[]> } {
   const stopped = containerCount === 0;
+  // Session 120: keep-alive panes hide ServicesTable for
+  // long stretches. Skip polling while hidden so the
+  // services list and stats don't burn peer calls on an
+  // off-screen stack; the table refreshes on re-show.
+  const frozen = stopped || !!hidden;
   const [byContainer, setByContainer] = useState<Map<string, ContainerStats>>(new Map());
   const histRef = useRef<Map<string, StatsHist[]>>(new Map());
   const [history, setHistory] = useState<Map<string, StatsHist[]>>(new Map());
 
   const load = useCallback(async () => {
-    if (stopped) return;
+    if (frozen) return;
     try {
       const res = await api.stats(stack, peer);
       const rows = Array.isArray(res.stats) ? res.stats : [];
@@ -62,16 +68,17 @@ export function useContainerStats(
       // A failed stats poll must not blank the table — the
       // last good snapshot stays until the next tick.
     }
-  }, [stack, peer, stopped]);
+  }, [stack, peer, frozen]);
 
   useEffect(() => {
+    if (frozen) return;
     histRef.current = new Map();
     setHistory(new Map());
     setByContainer(new Map());
     void load();
     const id = setInterval(() => void load(), 3000);
     return () => clearInterval(id);
-  }, [load]);
+  }, [load, frozen]);
 
   return { byContainer, history };
 }

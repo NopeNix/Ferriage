@@ -23,54 +23,42 @@ export interface StackDetailProps {
   stack: Stack;
   onBack: () => void;
   onChanged: () => void;
-  // Owning peer for mesh rows (ADR 0022): set when the
-  // stack lives on a non-local peer. `host` is the
-  // display label (hostname or URL); `peerUrl` is what
-  // the mesh proxy keys on. `self` rows carry neither —
-  // they talk to the local peer directly.
   host?: string;
   peerUrl?: string;
-  // fill: the detail card stretches to the viewport
-  // height (session 059: "make the box on the stack
-  // page full height") — tabs become the scroll region.
   fill?: boolean;
 }
 
 export function StackDetail({ stack, onBack, onChanged, host, peerUrl, fill }: StackDetailProps) {
-  // Session 118: `action` is the in-flight stack action
-  // (start/stop/restart/deploy) launched from the
-  // unified selection bar in ServicesTable.
   const [action, setAction] = useState<Action>(null);
   const [result, setResult] = useState<DeployResult | null>(null);
   const [error, setError] = useState<string | null>(null);
-  // External (wire: adopted) stacks have no Ferriage
-  // state dir. Lifecycle (start/stop/restart/deploy) runs
-  // in the operator checkout since ADR 0041 — no adopt-state
-  // needed. Export/edit/remove still gate (they need a
-  // Ferriage-owned definition). Compose reads the
-  // labelled file read-only (ADR 0022). ADR 0042: UI says
-  // "external", wire says "adopted".
   const adopted = stack.origin === "adopted";
-  // Session 113: ≥1280px shows services + compose
-  // side-by-side; below that, tabs (one editor instance
-  // either way — no remount, no lost edits on resize).
   const wide = useMedia(WIDE_QUERY);
-  // Session 116: split ratio is drag-resizable and
-  // persisted (lib/sizes). fr = left pane's share.
-  // Session 117: the handle tracks the cursor 1:1 in
-  // px — the old fr*100 reporting made a 1px drag jump
-  // ~16px, so the divider ran ahead of the mouse. The
-  // parent converts px → fr against the host width
-  // frozen at drag start (no feedback loop).
   const [splitFr, setSplitFr] = useState<number>(() => getSplitFr());
+  // Session 120/123: one tree, always. Both panes stay
+  // mounted across the breakpoint (Radix forceMount for
+  // tab content, split divs for wide) — crossing the
+  // breakpoint never remounts, so the console WS and the
+  // editor state survive a plain window resize.
+  const [tab, setTab] = useState<"services" | "compose">("services");
   const splitHostRef = useRef<HTMLDivElement | null>(null);
-  // 1:1 px drag: parent converts px → fr (the old
-  // fr*100 reporting made a 1px drag jump ~16px).
   const setSplitFrClamped = (fr: number) => {
     const c = Math.min(SPLIT_MAX_FR, Math.max(SPLIT_MIN_FR, fr));
     setSplitFr(c);
     persistSplitFr(c);
   };
+
+  const services = (
+    <ServicesTable
+      stack={stack.name}
+      peer={peerUrl}
+      onChanged={onChanged}
+      containerCount={stack.container_count}
+      hidden={!wide && tab !== "services"}
+      onUpdate={() => void run("deploy", () => api.deploy(stack.name, peerUrl))}
+    />
+  );
+  const compose = <ComposeEditor stack={stack.name} peer={peerUrl} onSaved={onChanged} fill={fill} />;
 
   const run = async (what: Action, fn: () => Promise<DeployResult | unknown>) => {
     setAction(what);
@@ -79,7 +67,6 @@ export function StackDetail({ stack, onBack, onChanged, host, peerUrl, fill }: S
     try {
       const out = await fn();
       if (what === "stop" || what === "restart") {
-        // Stop/restart answer a ServiceAction, not a DeployResult.
       } else {
         setResult(out as DeployResult);
       }
@@ -145,18 +132,8 @@ export function StackDetail({ stack, onBack, onChanged, host, peerUrl, fill }: S
           {wide ? (
             <div ref={splitHostRef} data-testid="detail-split" className={fill ? "flex min-h-0 flex-1 gap-2 overflow-hidden" : "flex gap-2"}>
               <div data-testid="split-services" className="flex min-h-0 min-w-0 flex-col overflow-hidden" style={{ flex: `${splitFr} 1 0` }}>
-                <ServicesTable
-                  stack={stack.name}
-                  peer={peerUrl}
-                  onChanged={onChanged}
-                  containerCount={stack.container_count}
-                  onUpdate={() => void run("deploy", () => api.deploy(stack.name, peerUrl))}
-                />
+                {services}
               </div>
-              {/* Session 116: drag-resizable split.
-                  Session 117: 1:1 px tracking — the
-                  parent converts with the host width
-                  frozen at drag start. */}
               <ResizableHandle
                 testId="split-resize"
                 orientation="vertical"
@@ -171,11 +148,11 @@ export function StackDetail({ stack, onBack, onChanged, host, peerUrl, fill }: S
                 max={100000}
               />
               <div data-testid="split-compose" className="flex min-h-0 min-w-0 flex-col overflow-hidden" style={{ flex: `${1 - splitFr} 1 0` }}>
-                <ComposeEditor stack={stack.name} peer={peerUrl} onSaved={onChanged} fill={fill} />
+                {compose}
               </div>
             </div>
           ) : (
-            <Tabs defaultValue="services" data-testid="detail-tabs" className={fill ? "flex min-h-0 flex-1 flex-col overflow-hidden" : undefined}>
+            <Tabs value={tab} onValueChange={(v) => setTab(v as "services" | "compose")} data-testid="detail-tabs" className={fill ? "flex min-h-0 flex-1 flex-col overflow-hidden" : undefined}>
               <TabsList className="self-start shrink-0">
                 <TabsTrigger value="services" data-testid="tab-services">
                   Services
@@ -184,17 +161,11 @@ export function StackDetail({ stack, onBack, onChanged, host, peerUrl, fill }: S
                   Compose
                 </TabsTrigger>
               </TabsList>
-              <TabsContent value="services" data-testid="tab-content-services" className={fill ? "mt-0 flex min-h-0 flex-1 flex-col overflow-hidden" : undefined}>
-                <ServicesTable
-                  stack={stack.name}
-                  peer={peerUrl}
-                  onChanged={onChanged}
-                  containerCount={stack.container_count}
-                  onUpdate={() => void run("deploy", () => api.deploy(stack.name, peerUrl))}
-                />
+              <TabsContent value="services" data-testid="tab-content-services" forceMount className={fill ? "mt-0 flex min-h-0 flex-1 flex-col overflow-hidden" : undefined}>
+                {services}
               </TabsContent>
-              <TabsContent value="compose" data-testid="tab-content-compose" className={fill ? "mt-0 flex min-h-0 flex-1 flex-col overflow-hidden" : undefined}>
-                <ComposeEditor stack={stack.name} peer={peerUrl} onSaved={onChanged} fill={fill} />
+              <TabsContent value="compose" data-testid="tab-content-compose" forceMount className={fill ? "mt-0 flex min-h-0 flex-1 flex-col overflow-hidden" : undefined}>
+                {compose}
               </TabsContent>
             </Tabs>
           )}

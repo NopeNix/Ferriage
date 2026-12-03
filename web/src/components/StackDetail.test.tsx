@@ -66,11 +66,19 @@ describe("StackDetail", () => {
     });
     const { unmount } = render(<StackDetail stack={STACK} onBack={() => {}} onChanged={() => {}} fill />);
     await waitFor(() => expect(screen.getByTestId("detail-split")).toBeInTheDocument());
+    // Session 123: wide mode has no Tabs root at all —
+    // the split divs are the layout. (Tabs live only in
+    // narrow mode, with forceMount panels.)
     expect(screen.queryByTestId("detail-tabs")).toBeNull();
-    expect(screen.queryByTestId("tab-services")).toBeNull();
     await waitFor(() => expect(screen.getByTestId("split-services")).toBeInTheDocument());
     await waitFor(() => expect(screen.getByTestId("split-compose")).toBeInTheDocument());
     await waitFor(() => expect(screen.getByTestId("compose-editor")).toBeInTheDocument());
+    // Session 121: the split ratio is wired to splitFr —
+    // services/compose flexes reflect the persisted ratio,
+    // so the split handle actually moves the panes.
+    expect(screen.getByTestId("split-services").style.flex).toContain("0.6");
+    expect(screen.getByTestId("split-compose").style.flex).toContain("0.4");
+    expect(screen.getByTestId("split-resize")).toBeInTheDocument();
     unmount();
   });
 

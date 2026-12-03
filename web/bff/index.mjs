@@ -9,6 +9,8 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Auth } from "./auth.mjs";
+import { PinRegistry, parsePinProtocol, join101 } from "./pins.mjs";
+import { filterClientFrames } from "./wsframe.mjs";
 
 const PORT = Number(process.env.PORT || "5173");
 const PEER = (process.env.FERRIAGE_PEER || "http://localhost:8080").replace(/\/$/, "");
@@ -76,20 +78,105 @@ function proxiedHeaders(req) {
 // WebSocket upgrades (the console) need a raw TCP pipe — fetch()
 // cannot hijack. Forwards the request head verbatim to the
 // peer and pipes bytes both ways until either side closes.
-function proxyWsUpgrade(head, socket) {
+// Pin handling (pins.mjs, session 120 fix 3) transparently
+// upgrades the same pipe for a named, re-attachable
+// console — the SPA opts in via a WebSocket subprotocol,
+// no query-string payload (ADR 0033).
+const pinRegistry = new PinRegistry();
+
+async function proxyWsUpgrade(head, socket, { pinId, wsKey, pinProtocol } = {}) {
+  // Join path: a live pin with this id exists — the head
+  // is intentionally NOT re-forwarded (the upstream exec
+  // already holds the peer's handshake). The ring buffer
+  // replays the detached gap, then go live. The browser
+  // still expects a 101 that echoes its offered
+  // subprotocol (RFC 6455 §4.2.2), so the BFF synthesizes
+  // one — see pins.join101.
+  if (pinId) {
+    const existing = pinRegistry.pins.get(pinId);
+    if (existing && !existing.dead) {
+      socket.write(join101(pinId, wsKey));
+      pinRegistry.join(pinId, socket);
+      // JOIN PATH (session 124): client's WS frames must
+      // reach the exec — the registry only moves
+      // upstream->client (replay + live). Without this,
+      // typing into a rejoined console goes nowhere.
+      // Backpressure: if the upstream buffer stalls,
+      // pause the client socket so the exec sees
+      // flow-controlled input, not an unbounded queue.
+      // Close frames are dropped (see filterClientFrames):
+      // forwarding a detach close upstream would kill
+      // the exec the pin exists to preserve.
+      let carry = Buffer.alloc(0);
+      socket.on("data", (chunk) => {
+        const { data, rest } = filterClientFrames(chunk, carry);
+        carry = rest;
+        if (data.length && existing.upstream.write(data) === false) socket.pause();
+      });
+      existing.upstream.on("drain", () => socket.resume());
+      socket.on("close", () => pinRegistry.detach(pinId, socket));
+      socket.on("error", () => pinRegistry.detach(pinId, socket));
+      return;
+    }
+    // Dead pin (upstream exec gone) — fall through and
+    // open a fresh upstream under the same id so the
+    // terminal reconnects instead of hanging.
+    // CREATE PATH (session 124): the browser handshake
+    // must not wait on the upstream's 101. The peer's
+    // head is head-stripped out of the frame stream by
+    // the registry anyway, so synthesize our own 101
+    // immediately — a browser that doesn't get one
+    // rejects the socket (RFC 6455 §4.2.2) before any
+    // frame, which is exactly the "console connection
+    // failed" the operator saw on every pinned dial.
+    socket.write(join101(pinId, wsKey));
+  }
   const upstream = net.createConnection(PEER_URL.port, PEER_URL.hostname, () => {
     upstream.write(head);
+    if (pinId) {
+      const pin = pinRegistry.create(pinId, head, upstream);
+      pinRegistry.join(pin.id, socket);
+      // CREATE PATH (session 124): same socket->upstream
+      // wiring as the join path — the unpinned branch
+      // below gets it from socket.pipe(), but the pin
+      // branch must wire it explicitly or keystrokes
+      // vanish into the bit bucket. The upstream may
+      // not be connected yet (net buffers writes until
+      // connect, so nothing is lost). Close frames
+      // dropped (see filterClientFrames).
+      let carry = Buffer.alloc(0);
+      socket.on("data", (chunk) => {
+        const { data, rest } = filterClientFrames(chunk, carry);
+        carry = rest;
+        if (data.length && upstream.write(data) === false) socket.pause();
+      });
+      upstream.on("drain", () => socket.resume());
+      socket.on("close", () => pinRegistry.detach(pinId, socket));
+      socket.on("error", () => pinRegistry.detach(pinId, socket));
+      return;
+    }
     socket.pipe(upstream);
     upstream.pipe(socket);
   });
+  // CRITICAL (session 124): never socket.destroy() the
+  // CLIENT on a pin path. A destroyed client socket
+  // force-closes the upstream TCP, killing the exec and
+  // marking the pin dead — defeating the whole point of
+  // detach (session 120, fix 3). On unpinned paths a
+  // client error still destroys the client (upstream
+  // dies with it via close).
   for (const sock of [socket, upstream]) {
     sock.on("error", () => {
-      socket.destroy();
-      upstream.destroy();
+      if (!pinId) socket.destroy();
+      if (!pinId) upstream.destroy();
     });
   }
-  socket.on("close", () => upstream.destroy());
-  upstream.on("close", () => socket.destroy());
+  socket.on("close", () => {
+    if (!pinId) upstream.destroy();
+  });
+  upstream.on("close", () => {
+    if (!pinId) socket.destroy();
+  });
 }
 
 async function proxyApi(req, res) {
@@ -235,8 +322,21 @@ server.on("upgrade", (req, socket, head) => {
   const headers = { ...req.headers };
   delete headers["x-ferriage-actor"];
   headers["x-ferriage-actor"] = actorHeader(req);
+  // Session 120 fix 3: a pin subprotocol (`ferriage-console-pin.<id>`)
+  // is a BFF-local addressing scheme for a re-attachable
+  // console (payload in a header, ADR 0033, not the query
+  // string). It IS forwarded to the peer (peer must echo
+  // the offered protocol in its 101 for the browser to
+  // accept the handshake) and consumed here only for the
+  // join path. The raw header name differs by casing
+  // across req.headers — parsePinProtocol takes the header
+  // value directly.
+  const pinId = parsePinProtocol(req.headers["sec-websocket-protocol"] || req.headers["Sec-WebSocket-Protocol"]);
   const lines = [`${req.method} ${peerPath} HTTP/1.1`, ...Object.entries(headers).map(([k, v]) => `${k}: ${v}`), "", ""];
-  proxyWsUpgrade(lines.join("\r\n"), socket);
+  proxyWsUpgrade(lines.join("\r\n"), socket, {
+    pinId,
+    wsKey: req.headers["sec-websocket-key"] || "",
+  });
 });
 
 server.listen(PORT, () =>

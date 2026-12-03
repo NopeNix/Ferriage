@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"strings"
 	"sync"
 
 	"github.com/NopeNix/Ferriage/internal/adopt"
@@ -96,10 +97,20 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
+	// RFC 6455 §4.2.2: if the client offers a
+	// Sec-WebSocket-Protocol, the 101 MUST echo one of
+	// them back, or a conforming browser rejects the
+	// handshake (fires onerror, closes 1002). The BFF
+	// pin dial (web/bff/pins.mjs) offers exactly one
+	// protocol (ferriage-console-pin.<id>) so echo it.
 	resp := "HTTP/1.1 101 Switching Protocols\r\n" +
 		"Upgrade: websocket\r\n" +
 		"Connection: Upgrade\r\n" +
-		"Sec-WebSocket-Accept: " + wsAccept(key) + "\r\n\r\n"
+		"Sec-WebSocket-Accept: " + wsAccept(key) + "\r\n"
+	if proto := offeredProtocol(r.Header.Get("Sec-WebSocket-Protocol")); proto != "" {
+		resp += "Sec-WebSocket-Protocol: " + proto + "\r\n"
+	}
+	resp += "\r\n"
 	if _, err := brw.WriteString(resp); err != nil {
 		_ = conn.Close()
 		return
@@ -283,6 +294,19 @@ func hijackErr(w http.ResponseWriter, status int, msg string) {
 func wsAccept(key string) string {
 	h := sha1Sum([]byte(key + wsGUID))
 	return base64Encode(h)
+}
+
+// offeredProtocol picks the first token of a
+// Sec-WebSocket-Protocol header (the header is a
+// comma-separated list; we echo exactly one token back,
+// as the server must pick one). Empty when absent.
+func offeredProtocol(header string) string {
+	for _, part := range strings.Split(header, ",") {
+		if p := strings.TrimSpace(part); p != "" {
+			return p
+		}
+	}
+	return ""
 }
 
 const wsGUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"

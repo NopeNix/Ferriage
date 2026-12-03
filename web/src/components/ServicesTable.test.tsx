@@ -152,6 +152,82 @@ describe("ServicesTable", () => {
     await waitFor(() => expect(screen.getByTestId("logs-view")).toHaveTextContent("hello logs"));
   });
 
+  it("keeps a mounted panel alive when the active panel moves to another service (120)", async () => {
+    mockFetch((url) => {
+      if (url.includes("/services") && !url.includes("/services/")) {
+        return { ok: true, status: 200, json: async () => SERVICES };
+      }
+      if (url.includes("/logs")) {
+        return { ok: true, status: 200, json: async () => ({ container: "cid", lines: [{ stream: "stdout", message: "hello logs" }], truncated: false }) };
+      }
+      return { ok: true, status: 200, json: async () => ({}) };
+    });
+    render(<ServicesTable stack="web" onChanged={() => {}} />);
+    await waitFor(() => expect(screen.getByTestId("services-table")).toBeInTheDocument());
+    // Open db's panel — only db's slot exists.
+    fireEvent.click(screen.getByTestId("row-logs-db"));
+    await waitFor(() => expect(screen.getByTestId("service-tools-slot-db")).toBeInTheDocument());
+    expect(screen.queryByTestId("service-tools-slot-app")).toBeNull();
+    // Open app's panel — db's slot STAYS mounted (hidden),
+    // app's slot is the visible one.
+    fireEvent.click(screen.getByTestId("row-logs-app"));
+    await waitFor(() => expect(screen.getByTestId("service-tools-slot-app")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByTestId("service-tools-slot-db")).toBeInTheDocument());
+    const dbSlot = screen.getByTestId("service-tools-slot-db");
+    const appSlot = screen.getByTestId("service-tools-slot-app");
+    expect(dbSlot).toHaveStyle({ display: "none" });
+    expect(appSlot).not.toHaveStyle({ display: "none" });
+    // And the console-session text inside the hidden slot is still in the DOM.
+    expect(dbSlot).toHaveTextContent("db");
+  });
+
+  it("closing the drawer keeps the panel mounted, only unmounting with the table (120)", async () => {
+    mockFetch((url) => {
+      if (url.includes("/services") && !url.includes("/services/")) {
+        return { ok: true, status: 200, json: async () => SERVICES };
+      }
+      if (url.includes("/logs")) {
+        return { ok: true, status: 200, json: async () => ({ container: "cid", lines: [{ stream: "stdout", message: "x" }], truncated: false }) };
+      }
+      return { ok: true, status: 200, json: async () => ({}) };
+    });
+    const { unmount } = render(<ServicesTable stack="web" onChanged={() => {}} />);
+    await waitFor(() => expect(screen.getByTestId("services-table")).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId("row-logs-app"));
+    await waitFor(() => expect(screen.getByTestId("service-tools-slot-app")).toBeInTheDocument());
+    // Close the drawer — the slot stays in the DOM (hidden)
+    // so its console WS survives until StackDetail unmounts.
+    fireEvent.click(screen.getByTestId("tools-close"));
+    await waitFor(() => expect(screen.queryByTestId("service-tools-host")).toBeNull());
+    expect(screen.getByTestId("service-tools-slot-app")).toBeInTheDocument();
+    expect(screen.getByTestId("service-tools-slot-app")).toHaveStyle({ display: "none" });
+    // StackDetail unmount (back to overview) is the only
+    // thing that tears them down — the table going away
+    // takes the slots with it.
+    unmount();
+    expect(screen.queryByTestId("service-tools-slot-app")).toBeNull();
+  });
+
+  it("hidden pane freezes polling so the keep-alive console doesn't burn peer calls (120)", async () => {
+    let servicesCalls = 0;
+    mockFetch((url) => {
+      if (url.includes("/services") && !url.includes("/services/")) {
+        servicesCalls++;
+        return { ok: true, status: 200, json: async () => SERVICES };
+      }
+      if (url.includes("/logs")) {
+        return { ok: true, status: 200, json: async () => ({ container: "cid", lines: [], truncated: false }) };
+      }
+      return { ok: true, status: 200, json: async () => ({}) };
+    });
+    const { rerender } = render(<ServicesTable stack="web" onChanged={() => {}} hidden />);
+    // Hidden: no immediate load, and no interval was started.
+    await new Promise((r) => setTimeout(r, 50));
+    expect(servicesCalls).toBe(0);
+    rerender(<ServicesTable stack="web" onChanged={() => {}} hidden={false} />);
+    await waitFor(() => expect(servicesCalls).toBeGreaterThan(0));
+  });
+
   it("routes lifecycle through the mesh proxy when remote", async () => {
     const urls: string[] = [];
     mockFetch((url) => {
@@ -307,5 +383,24 @@ describe("ServicesTable", () => {
     await waitFor(() => expect(screen.getByTestId("service-tools")).toBeInTheDocument());
     expect(screen.getByTestId("drawer-resize")).toHaveAttribute("aria-label", "Resize console height");
     expect(screen.getByTestId("drawer-resize")).toHaveAttribute("aria-orientation", "horizontal");
+  });
+
+  it("drawer height is sized by the shell host (121: shell owns the height)", async () => {
+    mockFetch((url) => {
+      if (url.includes("/services") && !url.includes("/services/")) {
+        return { ok: true, status: 200, json: async () => SERVICES };
+      }
+      if (url.includes("/logs")) {
+        return { ok: true, status: 200, json: async () => ({ container: "cid", lines: [], truncated: false }) };
+      }
+      return { ok: true, status: 200, json: async () => ({}) };
+    });
+    render(<ServicesTable stack="web" onChanged={() => {}} />);
+    await waitFor(() => expect(screen.getByTestId("services-table")).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId("row-logs-app"));
+    await waitFor(() => expect(screen.getByTestId("service-tools-host")).toBeInTheDocument());
+    // The shell carries the drawer height; the slot does not.
+    expect(screen.getByTestId("service-tools-host").style.height).toMatch(/\d+px/);
+    expect(screen.getByTestId("service-tools-slot-app").style.height).toBe("");
   });
 });
