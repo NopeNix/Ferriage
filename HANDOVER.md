@@ -5,24 +5,24 @@
 > `.openhands/memory/`. Read order: this file → memory index →
 > `AGENTS.md`.
 
-**Updated:** 2026-12-02, session 117 (**Selection-only
-stack action bar + linear split drag shipped**: the
-always-visible Start/Stop/... bar is gone — stack
-actions appear only with a ServicesTable selection
-(like Stacks), all options except Import into
-Ferriage; snapshot export/import/adopt UI removed
-(kept for later); split drag was fr×100 = ×16
-non-linear (operator: "super strange") — now true 1:1
-px tracking; Stacks select column pinned to 36px;
-back arrow inline with the stack name; editor band
-reclaimed (meta→editor gap 115px → 59px); layer 1 6/0,
-web 228, live :8435). Detail:
-`handover/2026-12-02-117-selection-linear-drag.md`.
+**Updated:** 2026-12-02, session 118 (**One unified
+selection bar + Deploy dirty-warning shipped**: the
+"double bar" (stack bar + service bar) merged into
+ONE bar inside ServicesTable — `N selected ✕ |
+Start stack Stop stack Restart stack Deploy/update |
+Start Restart` (stack-level first, service-level
+state-gated); StackDetail's bar + AdoptDialog state
+removed; ComposeEditor gains a Deploy button that
+warns when the editor is dirty ("unsaved changes —
+Deploy runs the last saved compose") before running;
+layer 1 6/0, web 230, live :8435). Detail:
+`handover/2026-12-02-118-one-bar-deploy-warn.md`.
 
-**Previous:** session 116 (**Resizable panes + compact
-header + services select shipped**; sidebar/drawer/
-split handles persisted, `scripts` repro verified.
-Detail: `handover/2026-12-02-116-resizable-panes-header-select.md`.)
+**Previous:** session 117 (**Selection-only action bar
++ linear split drag**; split was fr×100 = ×16
+non-linear — now 1:1 px; editor band reclaimed 115px
+→ 59px. Detail:
+`handover/2026-12-02-117-selection-linear-drag.md`.)
 
 **Previous:** session 113 (**Stack detail redesign**:
 split ≥1600px (services left, compose right) / tabs

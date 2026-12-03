@@ -73,7 +73,7 @@ export function ServicesTable({
   onChanged,
   onUpdate,
   containerCount,
-  onSelectionChange,
+  onStackAction,
 }: {
   stack: string;
   peer?: string;
@@ -87,10 +87,10 @@ export function ServicesTable({
   // truthfully answers [], and the UI must say so
   // instead of a bare empty table.
   containerCount?: number;
-  // Session 117: the lifted selection is reported so
-  // StackDetail's stack-level action bar can render when
-  // (and only when) services are selected.
-  onSelectionChange?: (selected: ReadonlySet<string>) => void;
+  // Session 118: stack-level lifecycle for the unified
+  // selection bar (the bar lives here, attached to the
+  // table, so there is exactly ONE bar at a time).
+  onStackAction?: (action: "start" | "stop" | "restart" | "deploy") => void;
 }) {
   const [services, setServices] = useState<ServiceDetail[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -142,12 +142,6 @@ export function ServicesTable({
       return next;
     });
   };
-
-  // Report the selection up (StackDetail's stack-level
-  // action bar renders only when this is non-empty).
-  useEffect(() => {
-    onSelectionChange?.(selected);
-  }, [selected, onSelectionChange]);
 
   const onFilteredRows = useCallback(
     (rs: ServiceDetail[]) => setFilteredRows(rs),
@@ -255,9 +249,11 @@ export function ServicesTable({
           {actionErr}
         </p>
       )}
-      {/* Session 116: bulk selection bar — mirrors the
-          Stacks table. Visible only when ≥1 service is
-          checked; actions gate on live state. */}
+      {/* Session 118: ONE selection bar for both levels
+          (operator: the double bar was clutter). Stack
+          lifecycle (Start/Stop/Restart/Deploy-update)
+          comes first; service bulk actions (state-gated)
+          follow, divided by a separator. */}
       {selected.size > 0 && (
         <div className="flex flex-wrap items-center gap-2" data-testid="services-selection-bar">
           <Badge variant="default" data-testid="services-selected-count">
@@ -266,18 +262,33 @@ export function ServicesTable({
           <Button size="sm" variant="ghost" onClick={() => setSelected(new Set())} data-testid="services-clear-selection" aria-label="Clear selection">
             <X className="size-4" />
           </Button>
+          {/* Stack-level (stack-wide) */}
+          <Button size="sm" variant="outline" onClick={() => onStackAction?.("start")} disabled={busySvc !== null} data-testid="services-bulk-start-stack" title="Start the stack (compose up, health-gated)">
+            <Play className="size-4" /> Start stack
+          </Button>
+          <Button size="sm" variant="outline" onClick={() => onStackAction?.("stop")} disabled={busySvc !== null} data-testid="services-bulk-stop-stack" title="Stop the stack (compose stop)">
+            <Square className="size-4" /> Stop stack
+          </Button>
+          <Button size="sm" variant="outline" onClick={() => onStackAction?.("restart")} disabled={busySvc !== null} data-testid="services-bulk-restart-stack" title="Restart the stack (compose restart)">
+            <RotateCcw className="size-4" /> Restart stack
+          </Button>
+          <Button size="sm" onClick={() => onStackAction?.("deploy")} disabled={busySvc !== null} data-testid="services-bulk-deploy-stack" title="Deploy / update the stack (pull + recreate + health gate)">
+            <RefreshCw className="size-4" /> Deploy / update
+          </Button>
+          <span className="mx-1 h-4 w-px bg-border" aria-hidden />
+          {/* Service-level (state-gated) */}
           {startable.length > 0 && (
-            <Button size="sm" onClick={() => void runBulk("start")} disabled={busySvc !== null} data-testid="services-bulk-start" title={`Start ${startable.length} stopped service${startable.length === 1 ? "" : "s"}`}>
+            <Button size="sm" variant="ghost" onClick={() => void runBulk("start")} disabled={busySvc !== null} data-testid="services-bulk-start" title={`Start ${startable.length} stopped service${startable.length === 1 ? "" : "s"}`}>
               <Play className="size-4" /> Start
             </Button>
           )}
           {stoppable.length > 0 && (
-            <Button size="sm" variant="outline" onClick={() => void runBulk("stop")} disabled={busySvc !== null} data-testid="services-bulk-stop" title={`Stop ${stoppable.length} running service${stoppable.length === 1 ? "" : "s"}`}>
+            <Button size="sm" variant="ghost" onClick={() => void runBulk("stop")} disabled={busySvc !== null} data-testid="services-bulk-stop" title={`Stop ${stoppable.length} running service${stoppable.length === 1 ? "" : "s"}`}>
               <Square className="size-4" /> Stop
             </Button>
           )}
           {selectedRows.length > 0 && (
-            <Button size="sm" variant="outline" onClick={() => void runBulk("restart")} disabled={busySvc !== null} data-testid="services-bulk-restart" title={`Restart ${selectedRows.length} selected service${selectedRows.length === 1 ? "" : "s"}`}>
+            <Button size="sm" variant="ghost" onClick={() => void runBulk("restart")} disabled={busySvc !== null} data-testid="services-bulk-restart" title={`Restart ${selectedRows.length} selected service${selectedRows.length === 1 ? "" : "s"}`}>
               <RotateCcw className="size-4" /> Restart
             </Button>
           )}

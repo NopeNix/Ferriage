@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import Editor from "@monaco-editor/react";
-import { FileCode2, Save, X } from "lucide-react";
+import { FileCode2, Rocket, Save, X } from "lucide-react";
 import { api } from "../api/client";
 import { useTheme } from "../hooks/useTheme";
 import { beforeMountComposeMonaco } from "../lib/composeMonaco";
@@ -95,6 +95,26 @@ export function ComposeEditor({ stack, peer, onSaved, fill }: Props) {
     }
   };
 
+  // Session 118: plain Deploy. Deploy runs the LAST
+  // SAVED compose — if the editor is dirty the deploy
+  // would silently run the old file. The confirm below
+  // warns about exactly that before anything runs.
+  const [confirmDeploy, setConfirmDeploy] = useState(false);
+  const [deploying, setDeploying] = useState(false);
+  const deployOnly = async () => {
+    setConfirmDeploy(false);
+    setDeploying(true);
+    setError(null);
+    try {
+      await api.deploy(stack, peer);
+      onSaved?.();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDeploying(false);
+    }
+  };
+
   return (
     <div className={fill ? "flex min-h-0 flex-1 flex-col" : "mt-4 border-t pt-4"} data-testid="compose-editor">
       <div className="flex flex-wrap items-center gap-2">
@@ -124,6 +144,9 @@ export function ComposeEditor({ stack, peer, onSaved, fill }: Props) {
               <Button size="sm" variant="outline" onClick={() => void saveDeploy()} disabled={saving || content === null || !dirty} data-testid="compose-save-deploy" title="Save, then deploy (pull + recreate + health gate)">
                 <Save className="size-4" /> {saving ? "Working…" : "Save & Deploy"}
               </Button>
+              <Button size="sm" variant="outline" onClick={() => dirty ? setConfirmDeploy(true) : void deployOnly()} disabled={saving || deploying || content === null} data-testid="compose-deploy" title="Deploy the last saved compose (pull + recreate + health gate)">
+                <Rocket className="size-4" /> {deploying ? "Deploying…" : "Deploy"}
+              </Button>
             </>
           )}
         </span>
@@ -132,6 +155,21 @@ export function ComposeEditor({ stack, peer, onSaved, fill }: Props) {
         <p data-testid="compose-error" className="mt-2 flex items-start gap-2 text-sm text-destructive">
           <X className="mt-0.5 size-4" /> {error}
         </p>
+      )}
+      {confirmDeploy && (
+        <div data-testid="compose-deploy-confirm" className="mt-2 flex flex-wrap items-center gap-2 rounded-md border border-amber-500/50 bg-amber-500/10 p-2 text-sm">
+          <span className="text-amber-600 dark:text-amber-400">
+            unsaved changes — Deploy runs the <strong>last saved</strong> compose, not the editor content.
+          </span>
+          <span className="ml-auto flex gap-2">
+            <Button size="sm" variant="outline" onClick={() => void deployOnly()} data-testid="compose-deploy-confirm-btn">
+              Deploy saved anyway
+            </Button>
+            <Button size="sm" variant="ghost" onClick={() => setConfirmDeploy(false)} data-testid="compose-deploy-cancel-btn">
+              Cancel
+            </Button>
+          </span>
+        </div>
       )}
       {content === null && !error && <p className="mt-3 text-sm text-muted-foreground">Loading compose file…</p>}
       {content !== null && (

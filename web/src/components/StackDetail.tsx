@@ -1,9 +1,8 @@
 import { useRef, useState } from "react";
-import { ArrowLeft, Play, Rocket, RotateCcw, Square, X } from "lucide-react";
+import { ArrowLeft, X } from "lucide-react";
 import { api } from "../api/client";
 import type { DeployResult, Stack } from "../api/types";
 import { useMedia, WIDE_QUERY } from "../hooks/useMedia";
-import { AdoptDialog } from "./AdoptDialog";
 import { ComposeEditor } from "./ComposeEditor";
 import { ResizableHandle } from "./ResizableHandle";
 import { ServicesTable } from "./ServicesTable";
@@ -38,19 +37,12 @@ export interface StackDetailProps {
 }
 
 export function StackDetail({ stack, onBack, onChanged, host, peerUrl, fill }: StackDetailProps) {
+  // Session 118: `action` is the in-flight stack action
+  // (start/stop/restart/deploy) launched from the
+  // unified selection bar in ServicesTable.
   const [action, setAction] = useState<Action>(null);
   const [result, setResult] = useState<DeployResult | null>(null);
   const [error, setError] = useState<string | null>(null);
-  // Session 117: stack actions live on the services
-  // table's selection (bulk bar). StackDetail keeps the
-  // deploy/run wiring and hands onUpdate + the deploy
-  // callback down; export/import/adopt UI is removed
-  // (operator: pick up snapshot features later).
-  const [adoptOpen, setAdoptOpen] = useState(false);
-  // selected services from ServicesTable (same lifted
-  // selection the bulk bar uses); StackDetail's stack
-  // bar renders only when something is selected.
-  const [selectedSvcs, setSelectedSvcs] = useState<ReadonlySet<string>>(new Set());
   // External (wire: adopted) stacks have no Ferriage
   // state dir. Lifecycle (start/stop/restart/deploy) runs
   // in the operator checkout since ADR 0041 — no adopt-state
@@ -59,7 +51,6 @@ export function StackDetail({ stack, onBack, onChanged, host, peerUrl, fill }: S
   // labelled file read-only (ADR 0022). ADR 0042: UI says
   // "external", wire says "adopted".
   const adopted = stack.origin === "adopted";
-  const remote = Boolean(peerUrl);
   // Session 113: ≥1280px shows services + compose
   // side-by-side; below that, tabs (one editor instance
   // either way — no remount, no lost edits on resize).
@@ -150,38 +141,6 @@ export function StackDetail({ stack, onBack, onChanged, host, peerUrl, fill }: S
           </div>
         </CardHeader>
         <CardContent className={fill ? "flex min-h-0 flex-1 flex-col gap-2 px-4 pt-0 pb-4 overflow-hidden" : "space-y-4 px-4 pt-0 pb-4"}>
-          {/* Session 117: stack actions live on the
-              ServicesTable selection bar (operator: one
-              action bar, like Stacks). This bar renders
-              only when the ServicesTable has a selection
-              (selectedSvcs lifted from ServicesTable);
-              it shows ALL stack actions except "Import
-              into Ferriage". */}
-          {selectedSvcs.size > 0 && (
-            <div className="flex flex-wrap items-center gap-2" data-testid="stack-action-bar">
-              <Badge variant="default" data-testid="stack-selected-count">
-                {selectedSvcs.size} selected
-              </Badge>
-              <Button size="sm" onClick={() => void run("start", () => api.stackAction(stack.name, "start", peerUrl))} disabled={action !== null} data-testid="stack-start-btn" title="Start the stack (compose up, health-gated)">
-                <Play className="size-4" /> Start
-              </Button>
-              <Button size="sm" variant="outline" onClick={() => void run("stop", () => api.stackAction(stack.name, "stop", peerUrl))} disabled={action !== null} data-testid="stack-stop-btn" title="Stop the stack (compose stop)">
-                <Square className="size-4" /> Stop
-              </Button>
-              <Button size="sm" variant="outline" onClick={() => void run("restart", () => api.stackAction(stack.name, "restart", peerUrl))} disabled={action !== null} data-testid="stack-restart-btn" title="Restart the stack (compose restart)">
-                <RotateCcw className="size-4" /> Restart
-              </Button>
-              <Button size="sm" onClick={() => void run("deploy", () => api.deploy(stack.name, peerUrl))} disabled={action !== null} data-testid="deploy-btn" title={adopted ? "Update the stack (pull + recreate + health gate, in its checkout)" : "Deploy / update the stack (pull + recreate + health gate)"}>
-                <Rocket className="size-4" /> Deploy / update
-              </Button>
-              {remote && (
-                <span className="text-xs text-muted-foreground">
-                  Actions run on {host ?? peerUrl} via the mesh proxy.
-                </span>
-              )}
-              {action && <span className="text-sm text-muted-foreground">{action}ing…</span>}
-            </div>
-          )}
 
           {wide ? (
             <div ref={splitHostRef} data-testid="detail-split" className={fill ? "flex min-h-0 flex-1 gap-2 overflow-hidden" : "flex gap-2"}>
@@ -192,7 +151,10 @@ export function StackDetail({ stack, onBack, onChanged, host, peerUrl, fill }: S
                   onChanged={onChanged}
                   containerCount={stack.container_count}
                   onUpdate={() => void run("deploy", () => api.deploy(stack.name, peerUrl))}
-                  onSelectionChange={setSelectedSvcs}
+                  onStackAction={(a) => {
+                    if (a === "deploy") void run("deploy", () => api.deploy(stack.name, peerUrl));
+                    else void run(a, () => api.stackAction(stack.name, a, peerUrl));
+                  }}
                 />
               </div>
               {/* Session 116: drag-resizable split.
@@ -233,7 +195,10 @@ export function StackDetail({ stack, onBack, onChanged, host, peerUrl, fill }: S
                   onChanged={onChanged}
                   containerCount={stack.container_count}
                   onUpdate={() => void run("deploy", () => api.deploy(stack.name, peerUrl))}
-                  onSelectionChange={setSelectedSvcs}
+                  onStackAction={(a) => {
+                    if (a === "deploy") void run("deploy", () => api.deploy(stack.name, peerUrl));
+                    else void run(a, () => api.stackAction(stack.name, a, peerUrl));
+                  }}
                 />
               </TabsContent>
               <TabsContent value="compose" data-testid="tab-content-compose" className={fill ? "mt-0 flex min-h-0 flex-1 flex-col overflow-hidden" : undefined}>
@@ -242,6 +207,7 @@ export function StackDetail({ stack, onBack, onChanged, host, peerUrl, fill }: S
             </Tabs>
           )}
 
+          {action && <span data-testid="stack-pending" className="text-sm text-muted-foreground">{action}ing…</span>}
           {result && (
             <div data-testid="deploy-result" className="rounded-md border p-3 text-sm">
               <p className="flex items-center gap-2">
@@ -268,13 +234,6 @@ export function StackDetail({ stack, onBack, onChanged, host, peerUrl, fill }: S
             </p>
           )}
         </CardContent>
-        <AdoptDialog
-          stack={stack.name}
-          peer={peerUrl}
-          open={adoptOpen}
-          onOpenChange={setAdoptOpen}
-          onAdopted={onChanged}
-        />
       </Card>
     </div>
   );

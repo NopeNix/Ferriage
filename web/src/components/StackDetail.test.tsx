@@ -94,11 +94,11 @@ describe("StackDetail", () => {
     await waitFor(() => expect(screen.getByTestId("detail-name")).toHaveTextContent("demo"));
     // Session 117: no always-visible stack action bar —
     // it appears only with a ServicesTable selection.
-    expect(screen.queryByTestId("stack-action-bar")).toBeNull();
-    expect(screen.queryByTestId("deploy-btn")).toBeNull();
+    expect(screen.queryByTestId("services-selection-bar")).toBeNull();
+    expect(screen.queryByTestId("services-bulk-deploy-stack")).toBeNull();
     fireEvent.click(screen.getByTestId("service-select-app"));
-    await waitFor(() => expect(screen.getByTestId("stack-action-bar")).toBeInTheDocument());
-    fireEvent.click(screen.getByTestId("deploy-btn"));
+    await waitFor(() => expect(screen.getByTestId("services-selection-bar")).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId("services-bulk-deploy-stack"));
     await waitFor(() => expect(screen.getByTestId("deploy-result")).toBeInTheDocument());
     expect(screen.getByTestId("deploy-result")).toHaveTextContent("healthy");
     expect(onChanged).toHaveBeenCalled();
@@ -115,8 +115,8 @@ describe("StackDetail", () => {
     const { unmount } = render(<StackDetail stack={STACK} onBack={() => {}} onChanged={() => {}} />);
     await waitFor(() => expect(screen.getByTestId("detail-name")).toHaveTextContent("demo"));
     fireEvent.click(screen.getByTestId("service-select-app"));
-    await waitFor(() => expect(screen.getByTestId("deploy-btn")).toBeInTheDocument());
-    fireEvent.click(screen.getByTestId("deploy-btn"));
+    await waitFor(() => expect(screen.getByTestId("services-bulk-deploy-stack")).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId("services-bulk-deploy-stack"));
     await waitFor(() => expect(screen.getByTestId("detail-error")).toBeInTheDocument());
     expect(screen.getByTestId("detail-error")).toHaveTextContent("404");
     expect(screen.getByTestId("detail-error")).toHaveTextContent("stack not found");
@@ -144,11 +144,11 @@ describe("StackDetail", () => {
     expect(screen.queryByTestId("export-btn")).toBeNull();
     expect(screen.queryByTestId("adopt-btn")).toBeNull();
     fireEvent.click(screen.getByTestId("service-select-app"));
-    await waitFor(() => expect(screen.getByTestId("stack-action-bar")).toBeInTheDocument());
-    expect(screen.getByTestId("deploy-btn")).not.toBeDisabled();
-    expect(screen.getByTestId("stack-start-btn")).not.toBeDisabled();
-    expect(screen.getByTestId("stack-stop-btn")).not.toBeDisabled();
-    expect(screen.getByTestId("stack-restart-btn")).not.toBeDisabled();
+    await waitFor(() => expect(screen.getByTestId("services-selection-bar")).toBeInTheDocument());
+    expect(screen.getByTestId("services-bulk-deploy-stack")).not.toBeDisabled();
+    expect(screen.getByTestId("services-bulk-start-stack")).not.toBeDisabled();
+    expect(screen.getByTestId("services-bulk-stop-stack")).not.toBeDisabled();
+    expect(screen.getByTestId("services-bulk-restart-stack")).not.toBeDisabled();
     // ADR 0022: adopted compose is served read-only.
     // Narrow viewport (tabs) — the Compose tab must be
     // activated before the editor mounts.
@@ -236,14 +236,14 @@ describe("StackDetail", () => {
     await waitFor(() => expect(screen.getByTestId("detail-name")).toHaveTextContent("demo"));
     expect(screen.getByTestId("stopped-by")).toHaveTextContent("2026-11-23T17:00:00Z");
     // Session 117: actions behind the selection bar.
-    expect(screen.queryByTestId("stack-action-bar")).toBeNull();
+    expect(screen.queryByTestId("services-selection-bar")).toBeNull();
     fireEvent.click(screen.getByTestId("service-select-app"));
-    await waitFor(() => expect(screen.getByTestId("stack-action-bar")).toBeInTheDocument());
-    expect(screen.getByTestId("stack-start-btn")).toBeInTheDocument();
-    expect(screen.getByTestId("stack-stop-btn")).toBeInTheDocument();
-    fireEvent.click(screen.getByTestId("stack-stop-btn"));
+    await waitFor(() => expect(screen.getByTestId("services-selection-bar")).toBeInTheDocument());
+    expect(screen.getByTestId("services-bulk-start-stack")).toBeInTheDocument();
+    expect(screen.getByTestId("services-bulk-stop-stack")).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("services-bulk-stop-stack"));
     await waitFor(() => expect(onChanged).toHaveBeenCalled());
-    fireEvent.click(screen.getByTestId("stack-start-btn"));
+    fireEvent.click(screen.getByTestId("services-bulk-start-stack"));
     await waitFor(() => expect(screen.getByTestId("deploy-result")).toBeInTheDocument());
     unmount();
   });
@@ -258,13 +258,13 @@ describe("StackDetail", () => {
     const adopted: Stack = { ...STACK, name: "labelonly", origin: "adopted" };
     const { unmount } = render(<StackDetail stack={adopted} onBack={() => {}} onChanged={() => {}} />);
     await waitFor(() => expect(screen.getByTestId("detail-name")).toHaveTextContent("labelonly"));
-    expect(screen.queryByTestId("stack-action-bar")).toBeNull();
+    expect(screen.queryByTestId("services-selection-bar")).toBeNull();
     fireEvent.click(screen.getByTestId("service-select-app"));
-    await waitFor(() => expect(screen.getByTestId("stack-action-bar")).toBeInTheDocument());
-    expect(screen.getByTestId("stack-start-btn")).not.toBeDisabled();
-    expect(screen.getByTestId("stack-stop-btn")).not.toBeDisabled();
-    expect(screen.getByTestId("stack-restart-btn")).not.toBeDisabled();
-    expect(screen.getByTestId("deploy-btn")).not.toBeDisabled();
+    await waitFor(() => expect(screen.getByTestId("services-selection-bar")).toBeInTheDocument());
+    expect(screen.getByTestId("services-bulk-start-stack")).not.toBeDisabled();
+    expect(screen.getByTestId("services-bulk-stop-stack")).not.toBeDisabled();
+    expect(screen.getByTestId("services-bulk-restart-stack")).not.toBeDisabled();
+    expect(screen.getByTestId("services-bulk-deploy-stack")).not.toBeDisabled();
     expect(screen.queryByTestId("export-btn")).toBeNull();
     expect(screen.queryByTestId("adopt-btn")).toBeNull();
     unmount();

@@ -124,3 +124,4 @@
 | 2026-12-02 | [115-tools-drawer](log/2026-12-02-115-tools-drawer.md) | ui | drawer shipped (xterm console + LazyLog + save&deploy); LazyLog height="100%"=NaN trap, DataTable 70vh was the real fold cause; layer 1 6/0, web 210 |
 | 2026-12-02 | [116-resizable-comfort](log/2026-12-02-116-resizable-comfort.md) | ui | resizable sidebar/drawer/split handles persisted (lib/sizes); compact stack header; services select+bulk; jsdom PointerEvent drops clientY — dispatch MouseEvents |
 | 2026-12-02 | [117-selection-linear-drag](log/2026-12-02-117-selection-linear-drag.md) | ui | stack bar selection-only (like Stacks), snapshot UI removed, inline back arrow; split drag was fr×100=×16 non-linear — now 1:1 px; layer 1 6/0, web 228 |
+| 2026-12-02 | [118-one-bar-deploy-warn](log/2026-12-02-118-one-bar-deploy-warn.md) | ui | double bar merged into ONE unified bar (stack + service actions); Deploy button warns when editor dirty (deploys LAST SAVED); layer 1 6/0, web 230 |

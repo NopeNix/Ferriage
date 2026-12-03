@@ -2,6 +2,35 @@ import { render, screen, waitFor, fireEvent } from "@testing-library/react";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { ComposeEditor } from "./ComposeEditor";
 
+// Monaco doesn't run in jsdom — stub it (same pattern as
+// the xterm/logviewer mocks). The stub exposes `onChange`
+// so tests can mark the editor dirty; the real editor is
+// live-verified in the browser.
+vi.mock("@monaco-editor/react", () => ({
+  default: (props: {
+    value?: string;
+    onChange?: (v: string) => void;
+    onMount?: (e: { setValue: (v: string) => void }) => void;
+  }) => {
+    return (
+      <div data-testid="compose-monaco-stub">
+        {props.value}
+        <button
+          data-testid="monaco-stub-edit"
+          onClick={() => props.onChange?.((props.value ?? "") + "# edit\n")}
+        >
+          edit
+        </button>
+      </div>
+    );
+  },
+}));
+// The compose Monaco setup imports a wasm-registry
+// loader at module scope; stub it (no editor in jsdom).
+vi.mock("../lib/composeMonaco", () => ({
+  beforeMountComposeMonaco: () => {},
+}));
+
 function mockFetch() {
   vi.stubGlobal(
     "fetch",
@@ -41,6 +70,64 @@ describe("ComposeEditor", () => {
     await waitFor(() => expect(screen.getByTestId("compose-monaco")).toBeInTheDocument());
     // The Save & Deploy button exists (disabled until dirty).
     expect(screen.getByTestId("compose-save-deploy")).toBeInTheDocument();
+  });
+
+  it("Deploy when clean deploys directly; when dirty the warning appears", async () => {
+    const urls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: URL | Request | string) => {
+        const u = String(url);
+        urls.push(u);
+        if (u.includes("/auth/me")) return { ok: true, status: 200, json: async () => ({ sub: "dev@example.com", csrf: "tok" }) };
+        if (u.includes("/compose")) return { ok: true, status: 200, json: async () => ({ name: "demo", file: "compose.yaml", content: "services: {}\n" }) };
+        if (u.includes("/deploy")) return { ok: true, status: 200, json: async () => ({ stack: "demo", services: [], healthy: true, detail: "ok" }) };
+        return { ok: true, status: 200, json: async () => ({}) };
+      }),
+    );
+    render(<ComposeEditor stack="demo" />);
+    await waitFor(() => expect(screen.getByTestId("compose-monaco")).toBeInTheDocument());
+    // Clean content: Deploy runs immediately (no warning).
+    expect(screen.getByTestId("compose-deploy")).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("compose-deploy"));
+    await waitFor(() => expect(urls.some((u) => u.includes("/deploy"))).toBe(true));
+    expect(screen.queryByTestId("compose-deploy-confirm")).toBeNull();
+  });
+
+  it("dirty editor + Deploy → warns before deploying", async () => {
+    const urls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: URL | Request | string) => {
+        const u = String(url);
+        urls.push(u);
+        if (u.includes("/auth/me")) return { ok: true, status: 200, json: async () => ({ sub: "dev@example.com", csrf: "tok" }) };
+        if (u.includes("/compose")) return { ok: true, status: 200, json: async () => ({ name: "demo", file: "compose.yaml", content: "services: {}\n" }) };
+        if (u.includes("/deploy")) return { ok: true, status: 200, json: async () => ({ stack: "demo", services: [], healthy: true, detail: "ok" }) };
+        return { ok: true, status: 200, json: async () => ({}) };
+      }),
+    );
+    render(<ComposeEditor stack="demo" />);
+    await waitFor(() => expect(screen.getByTestId("compose-monaco")).toBeInTheDocument());
+    // Mark the editor dirty via the Monaco stub's edit
+    // button (fires props.onChange).
+    fireEvent.click(screen.getByTestId("monaco-stub-edit"));
+    await waitFor(() => expect(screen.getByTestId("compose-save")).not.toBeDisabled());
+    // Deploy while dirty → warning, deploy NOT called.
+    fireEvent.click(screen.getByTestId("compose-deploy"));
+    await waitFor(() => expect(screen.getByTestId("compose-deploy-confirm")).toBeInTheDocument());
+    expect(screen.getByTestId("compose-deploy-confirm")).toHaveTextContent("last saved");
+    expect(urls.some((u) => u.includes("/deploy"))).toBe(false);
+    // Cancel hides the warning, still no deploy.
+    fireEvent.click(screen.getByTestId("compose-deploy-cancel-btn"));
+    expect(screen.queryByTestId("compose-deploy-confirm")).toBeNull();
+    expect(urls.some((u) => u.includes("/deploy"))).toBe(false);
+    // Confirm deploys the SAVED compose.
+    fireEvent.click(screen.getByTestId("compose-deploy"));
+    await waitFor(() => expect(screen.getByTestId("compose-deploy-confirm")).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId("compose-deploy-confirm-btn"));
+    await waitFor(() => expect(urls.some((u) => u.includes("/deploy"))).toBe(true));
+    expect(screen.queryByTestId("compose-deploy-confirm")).toBeNull();
   });
 
   it("shows a fetch error inline", async () => {
