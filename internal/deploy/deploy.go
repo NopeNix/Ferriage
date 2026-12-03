@@ -92,6 +92,25 @@ func errText(b []byte) string {
 	return s
 }
 
+// PullServices runs `docker compose pull <svc...>` for the named
+// services only (ADR 0043): the fetch half of a scoped update.
+// An unknown service fails the pull inside compose and surfaces
+// as the returned error — the scoped up is never reached.
+func PullServices(ctx context.Context, project, file, stackDir string, services []string, cfg Config) error {
+	if cfg.Compose == "" {
+		cfg.Compose = "docker"
+	}
+	var stderr bytes.Buffer
+	args := append([]string{"pull"}, services...)
+	cmd := composeCmdProject(cfg.Compose, project, file, stackDir, args...)
+	cmd.Dir = stackDir
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return internal(fmt.Sprintf("docker compose pull: %v: %s", err, errText(stderr.Bytes())))
+	}
+	return nil
+}
+
 // Deploy runs `docker compose up -d` for the stack in stackDir, then
 // polls the daemon until every health-checked container is healthy
 // (or the timeout expires). Containers without a healthcheck count
@@ -100,6 +119,47 @@ func errText(b []byte) string {
 // decides; Ferriage never tears down a failed deploy on its own).
 func Deploy(ctx context.Context, stackDir string, cfg Config) (*Result, error) {
 	return DeployProject(ctx, filepath.Base(stackDir), "compose.yaml", stackDir, cfg)
+}
+
+// DeployServices is Deploy scoped to the named services (ADR 0043):
+// `docker compose pull <svc...>` then `docker compose up -d
+// --no-deps <svc...>`, so a per-container Update recreates ONLY
+// the clicked containers from the compose model (latest images)
+// and touches nothing else in the stack. The health gate covers
+// only the named services. An empty services list is the full
+// deploy (DeployProject) — callers pass the full list only when
+// they mean it, and the handler rejects an explicit empty list
+// before reaching here.
+func DeployServices(ctx context.Context, project, file, stackDir string, services []string, cfg Config) (*Result, error) {
+	if cfg.Compose == "" {
+		cfg.Compose = "docker"
+	}
+	if cfg.Timeout <= 0 {
+		cfg.Timeout = 120 * time.Second
+	}
+	if cfg.Poll <= 0 {
+		cfg.Poll = 2 * time.Second
+	}
+	if len(services) == 0 {
+		return DeployProject(ctx, project, file, stackDir, cfg)
+	}
+	if err := PullServices(ctx, project, file, stackDir, services, cfg); err != nil {
+		return nil, err
+	}
+	upCtx, cancel := context.WithTimeout(ctx, cfg.Timeout)
+	defer cancel()
+	var stderr bytes.Buffer
+	args := append([]string{"up", "-d", "--no-deps"}, services...)
+	cmd := composeCmdProject(cfg.Compose, project, file, stackDir, args...)
+	cmd.Dir = stackDir
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		if upCtx.Err() == context.DeadlineExceeded {
+			return nil, internal("docker compose up timed out")
+		}
+		return nil, internal(fmt.Sprintf("docker compose up: %v: %s", err, errText(stderr.Bytes())))
+	}
+	return gateProject(upCtx, project, cfg, services)
 }
 
 // DeployProject is Deploy with an explicit compose project
@@ -145,7 +205,7 @@ func DeployProject(ctx context.Context, project, file, stackDir string, cfg Conf
 		return nil, internal(fmt.Sprintf("docker compose up: %v: %s", err, errText(stderr.Bytes())))
 	}
 
-	return gateProject(upCtx, project, cfg)
+	return gateProject(upCtx, project, cfg, nil)
 }
 
 // Down runs `docker compose down` for the stack
@@ -378,7 +438,10 @@ func intPtr(i int) *int { return &i }
 // compose-created -1) collapse to the newest: compose only
 // manages its own, and an exited duplicate must not fail the
 // gate while `up --remove-orphans` converges the project.
-func gateProject(ctx context.Context, project string, cfg Config) (*Result, error) {
+// A non-empty only restricts the gate (and the returned model)
+// to those services — a scoped deploy (ADR 0043) must not fail
+// on a sick sibling it never touched.
+func gateProject(ctx context.Context, project string, cfg Config, only []string) (*Result, error) {
 	cli, err := client.NewClientWithOpts(client.FromEnv)
 	if err != nil {
 		return nil, internal(fmt.Sprintf("docker client: %v", err))
@@ -389,6 +452,9 @@ func gateProject(ctx context.Context, project string, cfg Config) (*Result, erro
 		svcs, err := listHealth(ctx, cli, project)
 		if err != nil {
 			return nil, internal(err.Error())
+		}
+		if len(only) > 0 {
+			svcs = filterServices(svcs, only)
 		}
 		res := &Result{Stack: project, Services: svcs, Healthy: allHealthy(svcs)}
 		if res.Healthy {
@@ -401,6 +467,20 @@ func gateProject(ctx context.Context, project string, cfg Config) (*Result, erro
 		case <-time.After(cfg.Poll):
 		}
 	}
+}
+
+func filterServices(svcs []Svc, only []string) []Svc {
+	keep := make(map[string]bool, len(only))
+	for _, s := range only {
+		keep[s] = true
+	}
+	var out []Svc
+	for _, s := range svcs {
+		if keep[s.Name] {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 func allHealthy(svcs []Svc) bool {

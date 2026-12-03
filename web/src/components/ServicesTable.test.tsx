@@ -126,7 +126,23 @@ describe("ServicesTable", () => {
     await waitFor(() => expect(screen.getByTestId("services-table")).toBeInTheDocument());
     fireEvent.click(screen.getByTestId("row-update-app"));
     expect(onUpdate).toHaveBeenCalledTimes(1);
-    expect(screen.getByTestId("row-update-app")).toHaveAttribute("aria-label", "Update app (stack deploy)");
+    // Session 126 (ADR 0043): the row passes exactly its own
+    // service — never a full-stack deploy.
+    expect(onUpdate).toHaveBeenCalledWith(["app"]);
+    expect(screen.getByTestId("row-update-app")).toHaveAttribute("aria-label", "Update app");
+  });
+
+  it("bulk Update passes exactly the selected services (126)", async () => {
+    mockFetch();
+    const onUpdate = vi.fn();
+    render(<ServicesTable stack="web" onChanged={() => {}} onUpdate={onUpdate} />);
+    await waitFor(() => expect(screen.getByTestId("services-table")).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId("service-select-app"));
+    fireEvent.click(screen.getByTestId("service-select-db"));
+    await waitFor(() => expect(screen.getByTestId("services-bulk-update")).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId("services-bulk-update"));
+    expect(onUpdate).toHaveBeenCalledWith(expect.arrayContaining(["app", "db"]));
+    expect(onUpdate.mock.calls[0][0]).toHaveLength(2);
   });
 
   it("opens logs/console per container from row icon buttons", async () => {

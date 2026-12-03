@@ -1,6 +1,7 @@
 package deploy
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -228,6 +230,14 @@ func (h *Handler) writeResolveErr(w http.ResponseWriter, r *http.Request, name s
 // from an inspect needs an image ref, and the gate is
 // the surviving containers' health.
 func (h *Handler) lifecycleDirect(ctx context.Context, name, action string, volumes bool) (handled bool, err error) {
+	return h.lifecycleDirectScoped(ctx, name, action, volumes, nil)
+}
+
+// lifecycleDirectScoped is lifecycleDirect with a service
+// filter (ADR 0043): a scoped update recreates only the named
+// services' containers; other actions (start/stop/restart/
+// remove — which never pass a filter) stay whole-project.
+func (h *Handler) lifecycleDirectScoped(ctx context.Context, name, action string, volumes bool, only []string) (handled bool, err error) {
 	s, found := h.adoptedStack(ctx, name)
 	if !found || len(s.Services) == 0 {
 		return false, nil
@@ -256,6 +266,27 @@ func (h *Handler) lifecycleDirect(ctx context.Context, name, action string, volu
 	}
 	if len(targets) == 0 {
 		return false, nil
+	}
+	// Scoped update (ADR 0043): restrict the whole action to
+	// the named services. A name with no container is never
+	// created daemon-direct (no compose model to create from)
+	// — silently skipping it is the correct fallback behaviour,
+	// since the compose path handles defined-but-down services.
+	if len(only) > 0 {
+		keep := map[string]bool{}
+		for _, svc := range only {
+			keep[svc] = true
+		}
+		filtered := targets[:0:0]
+		for _, t := range targets {
+			if keep[t.svc] {
+				filtered = append(filtered, t)
+			}
+		}
+		targets = filtered
+		if len(targets) == 0 {
+			return false, nil
+		}
 	}
 	// Collapse to one container per service (newest wins —
 	// the gate's rule, session 102): a seeded original
@@ -745,18 +776,172 @@ func (h *Handler) stackCompose(r *http.Request, w http.ResponseWriter) (string, 
 	return name, stackDir, compose, true
 }
 
+// composeServiceNames lists the service names of the rendered
+// compose model (authoritative for defined-but-never-started
+// services). It renders through the configured compose CLI
+// (`config --format json`, the update package's shape — no
+// YAML parsing dependency). A render failure (bad file, no
+// CLI) falls back to a line scan for the `services:` block,
+// mirroring textHasNamedVolume's conservatism: an unreadable
+// model yields no names, and validation defers to the daemon
+// labels.
+func composeServiceNames(dir, file string) []string {
+	cfg := DefaultConfig()
+	if cmd := composeCmdProject(cfg.Compose, filepath.Base(dir), file, dir, "config", "--format", "json"); cmd != nil {
+		cmd.Dir = dir
+		var out bytes.Buffer
+		cmd.Stdout = &out
+		if err := cmd.Run(); err == nil {
+			var doc struct {
+				Services map[string]any `json:"services"`
+			}
+			if jerr := json.Unmarshal(out.Bytes(), &doc); jerr == nil && doc.Services != nil {
+				names := make([]string, 0, len(doc.Services))
+				for svc := range doc.Services {
+					names = append(names, svc)
+				}
+				sort.Strings(names)
+				return names
+			}
+		}
+	}
+	return textServiceNames(filepath.Join(dir, file))
+}
+
+// textServiceNames is the render-failure fallback: service
+// names are the two-space-indented keys under the top-level
+// `services:` line. Best-effort only.
+func textServiceNames(composePath string) []string {
+	data, err := os.ReadFile(composePath)
+	if err != nil {
+		return nil
+	}
+	var names []string
+	inServices := false
+	for _, line := range strings.Split(string(data), "\n") {
+		if strings.HasPrefix(line, "services:") {
+			inServices = true
+			continue
+		}
+		if !inServices {
+			continue
+		}
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		if !strings.HasPrefix(line, "  ") || strings.HasPrefix(line, "   ") {
+			break
+		}
+		key := strings.TrimSpace(line)
+		if i := strings.Index(key, ":"); i >= 0 {
+			key = strings.TrimSpace(key[:i])
+		}
+		if key != "" {
+			names = append(names, key)
+		}
+	}
+	return names
+}
+
+// unknownServices returns the requested names that are not
+// services of the stack (ADR 0043): the union of the labels'
+// services (adopt.Lister's newest-per-service truth) and the
+// compose model's services (authoritative for a defined-but-
+// never-started service, which has no labels yet). A stack the
+// daemon cannot describe at all yields no unknowns — the
+// resolve path answers 404/409 below, and a scoped up against
+// a real-but-unlisted compose model still fails honestly
+// inside compose.
+func (h *Handler) unknownServices(ctx context.Context, name string, services []string) []string {
+	known := map[string]bool{}
+	if s, ok := h.adoptedStack(ctx, name); ok {
+		for _, svc := range s.Services {
+			known[svc.Name] = true
+		}
+	}
+	if dir, file, _, ok := h.composeRun(ctx, name); ok {
+		for _, svc := range composeServiceNames(dir, file) {
+			known[svc] = true
+		}
+	}
+	if len(known) == 0 {
+		return nil
+	}
+	var unknown []string
+	for _, svc := range services {
+		if !known[svc] {
+			unknown = append(unknown, svc)
+		}
+	}
+	return unknown
+}
+
+// parseDeployRequest reads the optional {"services":[...]} body
+// (ADR 0043). No body / empty body / no services field = full
+// stack deploy (every existing caller). An explicit empty
+// "services": [] is a 400 — "update nothing" would silently
+// look like success. Names are trimmed, deduped (first wins),
+// and empty entries dropped; the caller validates names against
+// the known services before running anything.
+func parseDeployRequest(r *http.Request) (services []string, scoped bool, err error) {
+	if r.Body == nil {
+		return nil, false, nil
+	}
+	body, rerr := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	if rerr != nil {
+		return nil, false, rerr
+	}
+	if len(strings.TrimSpace(string(body))) == 0 {
+		return nil, false, nil
+	}
+	var req struct {
+		Services *[]string `json:"services"`
+	}
+	if jerr := json.Unmarshal(body, &req); jerr != nil {
+		return nil, false, fmt.Errorf("invalid deploy body: %w", jerr)
+	}
+	if req.Services == nil {
+		return nil, false, nil
+	}
+	seen := map[string]bool{}
+	for _, s := range *req.Services {
+		s = strings.TrimSpace(s)
+		if s == "" || seen[s] {
+			continue
+		}
+		seen[s] = true
+		services = append(services, s)
+	}
+	return services, true, nil
+}
+
 func (h *Handler) deploy(w http.ResponseWriter, r *http.Request) {
 	name, ok := nameOf(r)
 	if !ok {
 		writeErr(w, http.StatusBadRequest, "bad stack name")
 		return
 	}
+	services, scoped, perr := parseDeployRequest(r)
+	if perr != nil {
+		writeErr(w, http.StatusBadRequest, perr.Error())
+		return
+	}
+	if scoped {
+		if len(services) == 0 {
+			writeErr(w, http.StatusBadRequest, "deploy services must name at least one service")
+			return
+		}
+		if unknown := h.unknownServices(r.Context(), name, services); len(unknown) > 0 {
+			writeErr(w, http.StatusBadRequest, fmt.Sprintf("unknown service(s) %s in stack %q", strings.Join(unknown, ", "), name))
+			return
+		}
+	}
 	dir, file, project, ok := h.composeRun(r.Context(), name)
 	if !ok {
 		// Checkout-unreachable adopted stacks: the
 		// daemon-direct update path (session 104 #7) —
 		// pull + recreate from the surviving containers.
-		if handled, err := h.lifecycleDirect(r.Context(), name, "update", false); handled {
+		if handled, err := h.lifecycleDirectScoped(r.Context(), name, "update", false, services); handled {
 			h.finishDirect(w, r, name, "update", err, nil)
 			return
 		}
@@ -770,7 +955,13 @@ func (h *Handler) deploy(w http.ResponseWriter, r *http.Request) {
 	if cfg.Timeout <= 0 {
 		cfg.Timeout = 120 * time.Second
 	}
-	res, err := DeployProject(r.Context(), project, file, dir, cfg)
+	var res *Result
+	var err error
+	if scoped {
+		res, err = DeployServices(r.Context(), project, file, dir, services, cfg)
+	} else {
+		res, err = DeployProject(r.Context(), project, file, dir, cfg)
+	}
 	if h.Bus != nil {
 		h.Bus.Publish(events.TopicStacks)
 	}

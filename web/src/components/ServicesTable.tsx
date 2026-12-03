@@ -78,10 +78,11 @@ export function ServicesTable({
   stack: string;
   peer?: string;
   onChanged: () => void;
-  // Stack-level "Deploy / update" (deploy = pull +
-  // recreate + health gate, ADR 0024); the row's
-  // update icon triggers it.
-  onUpdate?: () => void;
+  // Scoped "Update" (ADR 0043): pull + recreate + health
+  // gate for the named containers ONLY — never a full stack
+  // deploy. The row icon passes [svc]; the selection-bar
+  // Update passes the whole selection.
+  onUpdate?: (services: string[]) => void;
   // Stack row's container count (ADR 0030): a disk-known
   // stack with 0 containers is stopped — the backend
   // truthfully answers [], and the UI must say so
@@ -334,10 +335,9 @@ export function ServicesTable({
         </p>
       )}
       {/* Session 118: ONE selection bar for both levels
-          (operator: the double bar was clutter). Stack
-          lifecycle (Start/Stop/Restart/Deploy-update)
-          comes first; service bulk actions (state-gated)
-          follow, divided by a separator.
+          (operator: the double bar was clutter). Service
+          bulk actions (state-gated) follow, divided by a
+          separator.
           Session 119: the bar is SERVICE-only — the
           operator wants full-stack options out of the
           services list. Options for the SELECTED
@@ -374,7 +374,7 @@ export function ServicesTable({
             </Button>
           )}
           {selectedRows.length > 0 && (
-            <Button size="sm" variant="outline" onClick={onUpdate} disabled={busySvc !== null} data-testid="services-bulk-update" title={`Update ${selectedRows.length} selected service${selectedRows.length === 1 ? "" : "s"} (stack deploy)`}>
+            <Button size="sm" variant="outline" onClick={() => onUpdate?.([...selected])} disabled={busySvc !== null} data-testid="services-bulk-update" title={`Update ${selectedRows.length} selected service${selectedRows.length === 1 ? "" : "s"}`}>
               <RefreshCw className="size-4" /> Update
             </Button>
           )}
@@ -442,7 +442,7 @@ export function ServicesTable({
             <TableCell className={pad}>{h ? (<StatCell testId={`stat-io-${s.name}`} values={ioRx} label={`↓${fmtRateCell(rate(h, "blkioRead"))}`} sub={`↑${fmtRateCell(rate(h, "blkioWrite"))}`} />) : (<span className="text-muted-foreground">—</span>)}</TableCell>
             <TableCell className={pad}>{h ? (<StatCell testId={`stat-net-${s.name}`} values={netRx} label={`↓${fmtRateCell(rate(h, "netRx"))}`} sub={`↑${fmtRateCell(rate(h, "netTx"))}`} />) : (<span className="text-muted-foreground">—</span>)}</TableCell>
             <TableCell className={pad}>{uptime(s.started_at)}</TableCell>
-            <TableCell><div className="flex items-center gap-0.5">{(["start", "stop", "restart"] as const).map((a) => { const Icon = ACTION_ICONS[a]; return (<Tooltip key={a}><TooltipTrigger asChild><Button size="icon" variant="ghost" className={iconBtn} disabled={busySvc !== null} onClick={() => void runAction(s.name, a)} data-testid={`row-${a}-${s.name}`} aria-label={`${a[0].toUpperCase()}${a.slice(1)} ${s.name}`} title={`${a[0].toUpperCase()}${a.slice(1)} ${s.name}`}><Icon /></Button></TooltipTrigger><TooltipContent><p>{a[0].toUpperCase()}{a.slice(1)} {s.name}</p></TooltipContent></Tooltip>); })}<span className="mx-1 h-4 w-px bg-border" />{onUpdate && (<Tooltip><TooltipTrigger asChild><Button size="icon" variant="ghost" className={iconBtn} disabled={busySvc !== null} onClick={onUpdate} data-testid={`row-update-${s.name}`} aria-label={`Update ${s.name} (stack deploy)`} title={`Update ${s.name} (stack deploy)`}><RefreshCw /></Button></TooltipTrigger><TooltipContent><p>Update {s.name} (stack deploy)</p></TooltipContent></Tooltip>)}<span className="mx-1 h-4 w-px bg-border" />{(["logs", "exec", "console"] as const).map((tool) => { const Icon = TOOL_ICONS[tool]; return (<Tooltip key={tool}><TooltipTrigger asChild><Button size="icon" variant={panelSvc === s.name && panelTool === tool ? "secondary" : "ghost"} className={iconBtn} onClick={() => openPanel(s.name, tool)} data-testid={`row-${tool}-${s.name}`} aria-label={`${tool[0].toUpperCase()}${tool.slice(1)} ${s.name}`} title={`${tool[0].toUpperCase()}${tool.slice(1)} ${s.name}`}><Icon /></Button></TooltipTrigger><TooltipContent><p>{tool[0].toUpperCase()}{tool.slice(1)} {s.name}</p></TooltipContent></Tooltip>); })}</div></TableCell>
+            <TableCell><div className="flex items-center gap-0.5">{(["start", "stop", "restart"] as const).map((a) => { const Icon = ACTION_ICONS[a]; return (<Tooltip key={a}><TooltipTrigger asChild><Button size="icon" variant="ghost" className={iconBtn} disabled={busySvc !== null} onClick={() => void runAction(s.name, a)} data-testid={`row-${a}-${s.name}`} aria-label={`${a[0].toUpperCase()}${a.slice(1)} ${s.name}`} title={`${a[0].toUpperCase()}${a.slice(1)} ${s.name}`}><Icon /></Button></TooltipTrigger><TooltipContent><p>{a[0].toUpperCase()}{a.slice(1)} {s.name}</p></TooltipContent></Tooltip>); })}<span className="mx-1 h-4 w-px bg-border" />{onUpdate && (<Tooltip><TooltipTrigger asChild><Button size="icon" variant="ghost" className={iconBtn} disabled={busySvc !== null} onClick={() => onUpdate([s.name])} data-testid={`row-update-${s.name}`} aria-label={`Update ${s.name}`} title={`Update ${s.name}`}><RefreshCw /></Button></TooltipTrigger><TooltipContent><p>Update {s.name}</p></TooltipContent></Tooltip>)}<span className="mx-1 h-4 w-px bg-border" />{(["logs", "exec", "console"] as const).map((tool) => { const Icon = TOOL_ICONS[tool]; return (<Tooltip key={tool}><TooltipTrigger asChild><Button size="icon" variant={panelSvc === s.name && panelTool === tool ? "secondary" : "ghost"} className={iconBtn} onClick={() => openPanel(s.name, tool)} data-testid={`row-${tool}-${s.name}`} aria-label={`${tool[0].toUpperCase()}${tool.slice(1)} ${s.name}`} title={`${tool[0].toUpperCase()}${tool.slice(1)} ${s.name}`}><Icon /></Button></TooltipTrigger><TooltipContent><p>{tool[0].toUpperCase()}{tool.slice(1)} {s.name}</p></TooltipContent></Tooltip>); })}</div></TableCell>
           </TableRow>
           );
         }}

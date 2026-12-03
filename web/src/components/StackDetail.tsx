@@ -55,7 +55,7 @@ export function StackDetail({ stack, onBack, onChanged, host, peerUrl, fill }: S
       onChanged={onChanged}
       containerCount={stack.container_count}
       hidden={!wide && tab !== "services"}
-      onUpdate={() => void run("deploy", () => api.deploy(stack.name, peerUrl))}
+      onUpdate={(services) => void run("deploy", () => api.deployServices(stack.name, services, peerUrl))}
     />
   );
   const compose = <ComposeEditor stack={stack.name} peer={peerUrl} onSaved={onChanged} fill={fill} />;

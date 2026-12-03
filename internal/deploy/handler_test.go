@@ -134,6 +134,108 @@ func TestAdoptedLifecycleRunsInCheckout(t *testing.T) {
 	}
 }
 
+// TestDeployScoped (ADR 0043): a {"services":[...]} body pulls
+// and ups ONLY the named services (pull <svc>, up -d --no-deps
+// <svc>) — never a full-stack up. The docker CLI is faked with
+// a shell script recording its args; the gate needs a daemon,
+// so the up itself is pinned via the call log, and the gate's
+// daemon error (no socket in tests) is ignored.
+func TestDeployScoped(t *testing.T) {
+	dir := t.TempDir()
+	stackDir := filepath.Join(dir, "web")
+	if err := os.MkdirAll(stackDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stackDir, "compose.yaml"), []byte("services:\n  app:\n    image: alpine:3.20\n  db:\n    image: mariadb:11\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	log := filepath.Join(dir, "calls.log")
+	fake := filepath.Join(dir, "docker-fake.sh")
+	script := "#!/bin/sh\necho \"$*\" >> " + log + "\nif [ \"$2\" = config ]; then echo '{\"services\":{\"app\":{},\"db\":{}}}'; fi\nexit 0\n"
+	if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stateDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(stateDir, "web"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stateDir, "web", "compose.yaml"), []byte("services:\n  app:\n    image: alpine:3.20\n  db:\n    image: mariadb:11\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h := &Handler{StateDir: stateDir, Cfg: Config{Compose: fake, Timeout: 5 * time.Second, Poll: 100 * time.Millisecond}}
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /stacks/{name}/deploy", h.deploy)
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	// Scoped: only app is pulled/up; db untouched.
+	resp, err := http.Post(srv.URL+"/stacks/web/deploy", "application/json", strings.NewReader(`{"services":["app"]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	// The fake CLI exits 0 but the health gate has no daemon:
+	// either a gate error (502) or unreachable — anything but
+	// 400/404 proves the scoped path ran. The arg log is the
+	// real assertion.
+	if resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusNotFound {
+		t.Errorf("scoped deploy status = %d, want not 400/404", resp.StatusCode)
+	}
+	data, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := string(data)
+	if !strings.Contains(calls, "pull app") {
+		t.Errorf("scoped pull missing in calls:\n%s", calls)
+	}
+	if strings.Contains(calls, "pull db") {
+		t.Errorf("scoped pull touched db:\n%s", calls)
+	}
+	if !strings.Contains(calls, "up -d --no-deps app") {
+		t.Errorf("scoped up missing in calls:\n%s", calls)
+	}
+	if strings.Contains(calls, "up -d --remove-orphans") {
+		t.Errorf("scoped deploy ran a full-stack up:\n%s", calls)
+	}
+
+	// Unknown service is a 400 naming it — never a silent
+	// full deploy.
+	resp, err = http.Post(srv.URL+"/stacks/web/deploy", "application/json", strings.NewReader(`{"services":["ghost"]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := make([]byte, 4096)
+	n, _ := resp.Body.Read(body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("unknown service: got %d, want 400", resp.StatusCode)
+	}
+	if !strings.Contains(string(body[:n]), "ghost") {
+		t.Errorf("unknown service body = %q, want the name", body[:n])
+	}
+
+	// Explicit empty services is a 400.
+	resp, err = http.Post(srv.URL+"/stacks/web/deploy", "application/json", strings.NewReader(`{"services":[]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("empty services: got %d, want 400", resp.StatusCode)
+	}
+
+	// Invalid JSON is a 400.
+	resp, err = http.Post(srv.URL+"/stacks/web/deploy", "application/json", strings.NewReader(`not json`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("invalid body: got %d, want 400", resp.StatusCode)
+	}
+}
+
 func TestDeployLive(t *testing.T) {
 	if os.Getenv("FERRIAGE_LIVE") == "" {
 		t.Skip("set FERRIAGE_LIVE=1 against a real daemon + docker CLI")

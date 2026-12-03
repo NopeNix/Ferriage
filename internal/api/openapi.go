@@ -395,8 +395,17 @@ const Document = `{
     "/stacks/{name}/deploy": {
       "post": {
         "operationId": "deployStack",
-        "summary": "Bring a stack's Compose file into a healthy state (health-gated)",
+        "summary": "Bring a stack's Compose file into a healthy state (health-gated). An optional {\"services\":[...]} body scopes the deploy to those services only (pull + up --no-deps, ADR 0043); no body = full stack.",
         "parameters": [{ "$ref": "#/components/parameters/StackName" }],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/DeployRequest" },
+              "example": { "services": ["app"] }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "Deploy outcome (200 even when the health gate failed; see healthy)",
@@ -1384,6 +1393,12 @@ const Document = `{
           "health": { "type": "string" },
           "has_healthcheck": { "type": "boolean" },
           "running": { "type": "boolean" }
+        }
+      },
+      "DeployRequest": {
+        "type": "object",
+        "properties": {
+          "services": { "type": "array", "items": { "type": "string" }, "description": "Optional: scope the deploy to these services only (pull + up --no-deps, ADR 0043). Absent = full stack. An explicit empty array is a 400." }
         }
       },
       "DeployResult": {

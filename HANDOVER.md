@@ -5,7 +5,21 @@
 > `.openhands/memory/`. Read order: this file → memory index →
 > `AGENTS.md`.
 
-**Updated:** 2026-12-03, session 124 (**Pinned consoles
+**Updated:** 2026-12-03, session 126 (**Scoped Update** —
+ADR 0043): the two Update buttons on stack detail (row icon
++ selection bar) no longer run a full-stack deploy.
+`POST /stacks/{name}/deploy` accepts an optional
+`{"services":[...]}` body — pull + `up -d --no-deps` for
+those services only, health gate on those only, unknown/
+empty/bad-JSON → 400; no body = full deploy (CLI, MCP,
+auto-update untouched). Row passes `[svc]`, bulk passes
+the selection; ComposeEditor Deploy stays full-stack.
+Layer 1 6/0; live proof on `t1` :8435 — changed-image
+scoped update recreated only app3 (started_at + image),
+siblings untouched. Detail:
+`handover/2026-12-03-126-scoped-update.md`.
+
+**Previous:** session 124 (**Pinned consoles
 actually rejoin** — finishing 120's plan): the BFF pin path
 had four live-proved defects — create path never sent a 101
 (the peer's head is head-stripped), client→upstream input

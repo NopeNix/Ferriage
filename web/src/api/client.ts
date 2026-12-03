@@ -237,6 +237,24 @@ export const api = {
   // remote peer directly.
   deploy: (name: string, peer?: string) =>
     request<DeployResult>("POST", stackPath(name, peer, "/deploy")),
+  // Scoped update (ADR 0043): deploy limited to the named
+  // services only (pull + up --no-deps). Session 126: the
+  // per-container Update buttons call this — never a full
+  // stack deploy.
+  deployServices: async (name: string, services: string[], peer?: string): Promise<DeployResult> => {
+    const session = await getSession();
+    if (!session) throw new Error("401 Unauthorized");
+    const res = await fetch(`/api${stackPath(name, peer, "/deploy")}`, {
+      method: "POST",
+      headers: { "x-csrf-token": session.csrf, "content-type": "application/json" },
+      body: JSON.stringify({ services }),
+    });
+    if (!res.ok) {
+      const body = (await res.json().catch(() => null)) as ApiError | null;
+      throw new Error(`${res.status} ${body?.error ?? res.statusText}`);
+    }
+    return (await res.json()) as DeployResult;
+  },
   // Stack lifecycle (ADR 0024/0041): compose up/stop/restart.
   // Start is health-gated like deploy; stop persists the
   // stopped-by marker peer-side. Adopted stacks run in
