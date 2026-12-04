@@ -97,6 +97,23 @@ isn't the dev box.
   (dial keys, not IPs). No inbound ports, no port forwarding,
   no VPN required.
 
+### Default test mesh (dev home box, session 130)
+
+- **5 test peers + dev peer = 6 mesh peers, 2 UIs** — the
+  default for all mesh testing (trimmed from 18 test peers
+  in session 130 for image-volume cost + recreate speed;
+  widen via `scripts/test-peers.yml` + `PEERS` in
+  `scripts/test-peers.sh` if scale needs to come back).
+- `scripts/test-peers.sh up` brings up the 5 DinD peers
+  (`p1`–`p5`, pinned bridge IPs `172.21.0.20–.24`, hermetic
+  QUIC binds `19301–19305`, bootstrap-address map in
+  `/tmp/bootstrap-map.txt`) plus `ui2` (`:8436`, attached
+  to test-p2 — its BFF proxies to the peer beside it, which
+  proves the UI-is-a-participant contract). The dev peer
+  stays on `:18080` with its own UI on `:8435`.
+- Verify: `curl http://127.0.0.1:18080/peer/mesh` →
+  6/6 reachable, `bash scripts/test-peers.sh --status`. 
+
 ## Images & releases
 
 - GitHub home: [`NopeNix/Ferriage`](https://github.com/NopeNix/Ferriage)

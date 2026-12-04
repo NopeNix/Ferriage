@@ -195,6 +195,22 @@ refresh_ui() {
   docker compose -f deploy/docker-compose.yml -f deploy/dev/docker-compose.fast.yml up -d --force-recreate ui 2>&1 | tail -2
   sleep 3
   curl -s http://127.0.0.1:8435/healthz 2>/dev/null || echo "UI not answering on :8435 yet"
+  # Second UI: ui2 in the test-peers stack (session 130),
+  # attached to test-p2. Recreate with the same host dist
+  # via the test-peers overlay (skip if the fleet is down).
+  # The overlay fn lives in test-peers.sh; recreate with a
+  # generated one-liner overlay instead of sourcing it.
+  if docker ps --format '{{.Names}}' 2>/dev/null | grep -q '^ferriage-test-ui2-1$'; then
+    echo "== restart second UI (ui2 :8436, test-p2) =="
+    _ov="$(mktemp /tmp/ferriage-ui2-overlay.XXXXXX.yml)"
+    { echo "services:"; echo "  ui2:"; echo "    volumes:";
+      echo "      - $REPO_ROOT/web/dist:/app/dist:ro";
+      echo "      - $REPO_ROOT/web/bff:/app/bff:ro"; } > "$_ov"
+    docker compose -f scripts/test-peers.yml -f "$_ov" up -d --force-recreate ui2 2>&1 | tail -1
+    rm -f "$_ov"
+    sleep 2
+    curl -s http://127.0.0.1:8436/healthz 2>/dev/null || echo "second UI not answering on :8436 yet"
+  fi
   echo
 }
 

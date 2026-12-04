@@ -5,7 +5,29 @@
 > `.openhands/memory/`. Read order: this file → memory index →
 > `AGENTS.md`.
 
-**Updated:** 2026-12-03, session 127 (**Async deploy jobs
+**Updated:** 2026-12-04, session 130 (**Default test mesh:
+5 peers + 2 UIs**): old 18-peer DinD fleet wiped, trimmed to
+`p1`–`p5`; new `ui2` (same UI image, attached to test-p2,
+`:8436`, BFF proxies to the peer beside it) in
+`scripts/test-peers.yml`. Default mesh = dev peer + p1–p5
+(6/6 reachable, `/peer/mesh` verified) + UI1 `:8435` + UI2
+`:8436` (both 200, ui2 `/api/peer` = test-p2). Fast loop
++ `scripts/dev refresh-ui` recreate ui2; docs updated
+(trim rationale + how to widen). No Go/TS touched (compose
++ shell only, syntax/compose-validated). Detail:
+`handover/2026-12-04-130-fleet-5-peer-mesh.md`.
+
+**Previous:** session 129 (**/host-root rw + compose-only
+hardening** — ADR 0045): `/host-root` flipped to rw with
+compose-only write discipline in the peer (`writablePath`
+candidate check rejects symlinks/dirs); dev stack rebuilt
+on the session-128 image, mount rw; `scripts`/`deploy`
+Stacks return `writable:true`, `svc16` correctly 409
+(tombstone-deleted in the mesh ledger — adopt to edit);
+layer 1 6/0. Detail:
+`handover/2026-12-04-129-host-root-rw.md`.
+
+**Previous:** session 127 (**Async deploy jobs
 + status bar** — ADR 0044): `POST /stacks/{name}/
 deploy-jobs` → 202 `{id}`, `GET …/{id}` snapshot
 (phase/status/per-image layer progress/result), `POST

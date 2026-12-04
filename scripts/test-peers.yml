@@ -13,6 +13,24 @@
 #   docker compose -f scripts/test-peers.yml down    # images+volumes kept
 #   docker compose -f scripts/test-peers.yml down -v # wipe peer state
 #
+# Fleet size: p1-p5 (5 test peers). The dev peer in
+# deploy/docker-compose.yml is the 6th mesh member, so the
+# default test mesh is 6 peers. Shorter than the old 18 was
+# deliberate (session 130): the old fleet spent ~1GB of
+# image volume per peer and was slow to recreate, while 5
+# test peers still give distinct stacks / hostnames /
+# down-peer coverage. Widen by adding a pN service here +
+# a PEERS entry in scripts/test-peers.sh if scale needs
+# to come back.
+#
+# `ui2` (below) is a second UI in the default mesh: the same
+# UI image as deploy/docker-compose.yml, attached to test-p2
+# instead of the dev peer. The UI is a mesh participant
+# (CONCEPT), so its BFF proxies to the peer it runs beside,
+# not to the dev peer — that proves the same UI works from
+# any node, and gives a second :8436 entry point for
+# side-by-side comparison.
+#
 # The dev peer sees these peers through the deploy_default
 # network (same as before). Wiring is via PUT /peer/config
 # on the dev peer (see scripts/test-peers.sh).
@@ -108,174 +126,34 @@ services:
     networks: [deploy_default]
     entrypoint: ["/bin/sh", "/entry.sh"]
 
-  p6:
-    image: docker:dind
-    container_name: ferriage-test-p6
-    privileged: true
-    hostname: test-p6
-    command: --host=unix:///var/run/docker.sock --data-root=/var/lib/docker --tls=false
-    volumes:
-      - test-p6-state:/stacks
-      - test-p6-docker:/var/lib/docker
-      - test-p6-sock:/var/run
+  # Second UI (default mesh: 2 UIs) — same image as
+  # deploy/docker-compose.yml, attached to test-p2
+  # instead of the dev peer. BFF proxies to the peer it
+  # runs beside (FERRIAGE_PEER=http://ferriage-test-p2:8080).
+  # Published on :8436 (dev UI keeps :8435 behind the
+  # NetBird forward-auth proxy). Auth off, dev only.
+  ui2:
+    image: nopenix/ferriage-ui:${FERRIAGE_TAG:-skeleton}
+    pull_policy: missing
+    restart: unless-stopped
+    depends_on: [p2]
+    environment:
+      FERRIAGE_PEER: http://ferriage-test-p2:8080
+      FERRIAGE_OIDC_ISSUER: ${FERRIAGE_OIDC_ISSUER:-}
+      FERRIAGE_OIDC_CLIENT_ID: ${FERRIAGE_OIDC_CLIENT_ID:-}
+      FERRIAGE_OIDC_CLIENT_SECRET: ${FERRIAGE_OIDC_CLIENT_SECRET:-}
+      FERRIAGE_OIDC_REDIRECT_URI: ${FERRIAGE_OIDC_REDIRECT_URI:-}
+      FERRIAGE_SESSION_SECRET: ${FERRIAGE_SESSION_SECRET:-}
+      FERRIAGE_COOKIE_SECURE: ${FERRIAGE_COOKIE_SECURE:-}
+    ports:
+      - "${FERRIAGE_UI2_PORT:-8436}:5173"
     networks: [deploy_default]
-    entrypoint: ["/bin/sh", "/entry.sh"]
-
-  p7:
-    image: docker:dind
-    container_name: ferriage-test-p7
-    privileged: true
-    hostname: test-p7
-    command: --host=unix:///var/run/docker.sock --data-root=/var/lib/docker --tls=false
-    volumes:
-      - test-p7-state:/stacks
-      - test-p7-docker:/var/lib/docker
-      - test-p7-sock:/var/run
-    networks: [deploy_default]
-    entrypoint: ["/bin/sh", "/entry.sh"]
-
-  p8:
-    image: docker:dind
-    container_name: ferriage-test-p8
-    privileged: true
-    hostname: test-p8
-    command: --host=unix:///var/run/docker.sock --data-root=/var/lib/docker --tls=false
-    volumes:
-      - test-p8-state:/stacks
-      - test-p8-docker:/var/lib/docker
-      - test-p8-sock:/var/run
-    networks: [deploy_default]
-    entrypoint: ["/bin/sh", "/entry.sh"]
-
-  p9:
-    image: docker:dind
-    container_name: ferriage-test-p9
-    privileged: true
-    hostname: test-p9
-    command: --host=unix:///var/run/docker.sock --data-root=/var/lib/docker --tls=false
-    volumes:
-      - test-p9-state:/stacks
-      - test-p9-docker:/var/lib/docker
-      - test-p9-sock:/var/run
-    networks: [deploy_default]
-    entrypoint: ["/bin/sh", "/entry.sh"]
-
-  p10:
-    image: docker:dind
-    container_name: ferriage-test-p10
-    privileged: true
-    hostname: test-p10
-    command: --host=unix:///var/run/docker.sock --data-root=/var/lib/docker --tls=false
-    volumes:
-      - test-p10-state:/stacks
-      - test-p10-docker:/var/lib/docker
-      - test-p10-sock:/var/run
-    networks: [deploy_default]
-    entrypoint: ["/bin/sh", "/entry.sh"]
-
-  p11:
-    image: docker:dind
-    container_name: ferriage-test-p11
-    privileged: true
-    hostname: test-p11
-    command: --host=unix:///var/run/docker.sock --data-root=/var/lib/docker --tls=false
-    volumes:
-      - test-p11-state:/stacks
-      - test-p11-docker:/var/lib/docker
-      - test-p11-sock:/var/run
-    networks: [deploy_default]
-    entrypoint: ["/bin/sh", "/entry.sh"]
-
-  p12:
-    image: docker:dind
-    container_name: ferriage-test-p12
-    privileged: true
-    hostname: test-p12
-    command: --host=unix:///var/run/docker.sock --data-root=/var/lib/docker --tls=false
-    volumes:
-      - test-p12-state:/stacks
-      - test-p12-docker:/var/lib/docker
-      - test-p12-sock:/var/run
-    networks: [deploy_default]
-    entrypoint: ["/bin/sh", "/entry.sh"]
-
-  p13:
-    image: docker:dind
-    container_name: ferriage-test-p13
-    privileged: true
-    hostname: test-p13
-    command: --host=unix:///var/run/docker.sock --data-root=/var/lib/docker --tls=false
-    volumes:
-      - test-p13-state:/stacks
-      - test-p13-docker:/var/lib/docker
-      - test-p13-sock:/var/run
-    networks: [deploy_default]
-    entrypoint: ["/bin/sh", "/entry.sh"]
-
-  p14:
-    image: docker:dind
-    container_name: ferriage-test-p14
-    privileged: true
-    hostname: test-p14
-    command: --host=unix:///var/run/docker.sock --data-root=/var/lib/docker --tls=false
-    volumes:
-      - test-p14-state:/stacks
-      - test-p14-docker:/var/lib/docker
-      - test-p14-sock:/var/run
-    networks: [deploy_default]
-    entrypoint: ["/bin/sh", "/entry.sh"]
-
-  p15:
-    image: docker:dind
-    container_name: ferriage-test-p15
-    privileged: true
-    hostname: test-p15
-    command: --host=unix:///var/run/docker.sock --data-root=/var/lib/docker --tls=false
-    volumes:
-      - test-p15-state:/stacks
-      - test-p15-docker:/var/lib/docker
-      - test-p15-sock:/var/run
-    networks: [deploy_default]
-    entrypoint: ["/bin/sh", "/entry.sh"]
-
-  p16:
-    image: docker:dind
-    container_name: ferriage-test-p16
-    privileged: true
-    hostname: test-p16
-    command: --host=unix:///var/run/docker.sock --data-root=/var/lib/docker --tls=false
-    volumes:
-      - test-p16-state:/stacks
-      - test-p16-docker:/var/lib/docker
-      - test-p16-sock:/var/run
-    networks: [deploy_default]
-    entrypoint: ["/bin/sh", "/entry.sh"]
-
-  p17:
-    image: docker:dind
-    container_name: ferriage-test-p17
-    privileged: true
-    hostname: test-p17
-    command: --host=unix:///var/run/docker.sock --data-root=/var/lib/docker --tls=false
-    volumes:
-      - test-p17-state:/stacks
-      - test-p17-docker:/var/lib/docker
-      - test-p17-sock:/var/run
-    networks: [deploy_default]
-    entrypoint: ["/bin/sh", "/entry.sh"]
-
-  p18:
-    image: docker:dind
-    container_name: ferriage-test-p18
-    privileged: true
-    hostname: test-p18
-    command: --host=unix:///var/run/docker.sock --data-root=/var/lib/docker --tls=false
-    volumes:
-      - test-p18-state:/stacks
-      - test-p18-docker:/var/lib/docker
-      - test-p18-sock:/var/run
-    networks: [deploy_default]
-    entrypoint: ["/bin/sh", "/entry.sh"]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:5173/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
 
 volumes:
   test-p1-state:
@@ -290,49 +168,9 @@ volumes:
   test-p4-state:
   test-p4-docker:
   test-p4-sock:
-
   test-p5-state:
   test-p5-docker:
   test-p5-sock:
-  test-p6-state:
-  test-p6-docker:
-  test-p6-sock:
-  test-p7-state:
-  test-p7-docker:
-  test-p7-sock:
-  test-p8-state:
-  test-p8-docker:
-  test-p8-sock:
-  test-p9-state:
-  test-p9-docker:
-  test-p9-sock:
-  test-p10-state:
-  test-p10-docker:
-  test-p10-sock:
-  test-p11-state:
-  test-p11-docker:
-  test-p11-sock:
-  test-p12-state:
-  test-p12-docker:
-  test-p12-sock:
-  test-p13-state:
-  test-p13-docker:
-  test-p13-sock:
-  test-p14-state:
-  test-p14-docker:
-  test-p14-sock:
-  test-p15-state:
-  test-p15-docker:
-  test-p15-sock:
-  test-p16-state:
-  test-p16-docker:
-  test-p16-sock:
-  test-p17-state:
-  test-p17-docker:
-  test-p17-sock:
-  test-p18-state:
-  test-p18-docker:
-  test-p18-sock:
 
 networks:
   deploy_default:
