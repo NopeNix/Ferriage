@@ -107,11 +107,10 @@ func (h *Handler) noStateErr(w http.ResponseWriter, r *http.Request, name string
 
 // adoptedCompose reads an adopted stack's compose file
 // through its Docker label (com.docker.compose.project.
-// config_files, ADR 0022). Read-only: the file lives in an
-// operator checkout the peer does not own — PUT/deploy stay
-// 409 for adopted stacks.
-//
-// Resolution order for the label path:
+// config_files, ADR 0022). ADR 0045: read is the same,
+// but the checkout file is editable in place when the
+// peer can write it (see writablePath). Read-only
+// resolution order for the label path:
 //  1. Same filesystem (host peer, or a mounted checkout —
 //     deploy/docker-compose.yml bind-mounts the host root
 //     at /host-root, so /home/user/Ferriage/... resolves
@@ -216,6 +215,104 @@ func readHostRoot(path string) ([]byte, bool) {
 	return nil, false
 }
 
+// resolveWritablePath mirrors readHostRoot's suffix-stripping
+// for the write side (ADR 0045): it returns the peer-visible
+// path for a label path under /host-root. Only paths the peer
+// can actually see get a candidate — a file that resolves
+// only via daemon-copy/HostRead is read-only by construction.
+func resolveWritablePath(path string) (string, bool) {
+	for suffix := path; suffix != "/" && suffix != "." && suffix != ""; {
+		joined := filepath.Join(hostRoot, suffix)
+		if _, err := os.Stat(joined); err == nil {
+			return joined, true
+		}
+		suffix = strings.TrimPrefix(suffix, "/")
+		if i := strings.Index(suffix, "/"); i >= 0 {
+			suffix = suffix[i+1:]
+		} else {
+			break
+		}
+	}
+	return "", false
+}
+
+// writablePath reports the peer-visible, writable path of an
+// adopted stack's labelled compose file (ADR 0045). Same-fs
+// first; then /host-root (the :ro mount correctly fails the
+// probe). Daemon-copy and HostRead paths never qualify —
+// they have no write channel. The probe checks the file and
+// its parent dir: rename needs dir write, truncate needs file
+// write. The caller must re-check at PUT time (TOCTOU).
+func (h *Handler) writablePath(ctx context.Context, name string) (string, bool) {
+	var stack *adopt.Stack
+	if h.Lister != nil {
+		stacks, err := h.Lister(ctx)
+		if err != nil {
+			return "", false
+		}
+		for i := range stacks {
+			if stacks[i].Name == name {
+				stack = &stacks[i]
+				break
+			}
+		}
+	} else {
+		c, err := adopt.NewClient()
+		if err != nil {
+			return "", false
+		}
+		defer func() { _ = c.Close() }()
+		stacks, err := adopt.List(ctx, c)
+		if err != nil {
+			return "", false
+		}
+		for i := range stacks {
+			if stacks[i].Name == name {
+				stack = &stacks[i]
+				break
+			}
+		}
+	}
+	if stack == nil || stack.ComposeFile == "" {
+		return "", false
+	}
+	path := stack.ComposeFile
+	// Same filesystem (host peer, tests).
+	if writableFile(path) {
+		return path, true
+	}
+	// Host-root mount.
+	if joined, ok := resolveWritablePath(path); ok && writableFile(joined) {
+		return joined, true
+	}
+	return "", false
+}
+
+func writableFile(path string) bool {
+	info, err := os.Stat(path)
+	if err != nil || info.IsDir() {
+		return false
+	}
+	if !writableDir(filepath.Dir(path)) {
+		return false
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY, 0)
+	if err != nil {
+		return false
+	}
+	_ = f.Close()
+	return true
+}
+
+func writableDir(dir string) bool {
+	f, err := os.OpenFile(filepath.Join(dir, ".ferriage-write-probe"), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return false
+	}
+	_ = f.Close()
+	return os.Remove(filepath.Join(dir, ".ferriage-write-probe")) == nil
+}
+
 // daemonRead copies the labelled file out through the
 // Docker daemon's copy API: for each container of the
 // stack, try CopyFromContainer; the tar stream's single
@@ -285,11 +382,12 @@ func (h *Handler) serveGet(w http.ResponseWriter, r *http.Request) {
 	data, err := os.ReadFile(h.file(name))
 	if err != nil {
 		// Adopted stacks have no state dir (ADR 0022):
-		// serve the labelled file read-only so the
-		// workbench can show and copy it; writes stay
-		// 409 (noStateErr).
+		// serve the labelled file so the workbench can
+		// show and copy it. ADR 0045: writable=true when
+		// the checkout file is editable in place.
 		if path, content, ok := h.adoptedCompose(r.Context(), name); ok {
 			base := filepath.Base(path)
+			_, writable := h.writablePath(r.Context(), name)
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(api.ComposeResponse{
 				Name:            name,
@@ -297,6 +395,7 @@ func (h *Handler) serveGet(w http.ResponseWriter, r *http.Request) {
 				Content:         content,
 				ComposeFileUsed: base,
 				Source:          "adopted",
+				Writable:        writable,
 			})
 			return
 		}
@@ -310,6 +409,7 @@ func (h *Handler) serveGet(w http.ResponseWriter, r *http.Request) {
 		Content:         string(data),
 		ComposeFileUsed: "compose.yaml",
 		Source:          "state",
+		Writable:        true,
 	})
 }
 
@@ -336,37 +436,79 @@ func (h *Handler) servePut(w http.ResponseWriter, r *http.Request) {
 	// MCP save_compose). Without the flag an existing
 	// stack 409s: a create that would silently clobber
 	// another stack's file is the failure the add-stack
-	// dialog resolves per host. Adopted-only names 409
-	// regardless — Ferriage does not own that file.
-	exists := false
+	// dialog resolves per host.
+	//
+	// ADR 0045: an adopted (external) stack with no state
+	// dir is editable IN PLACE when the peer can write the
+	// checkout file — no adopt-state first, no state dir,
+	// no sync. The validation/backup/rename discipline
+	// below applies to the checkout file exactly as to a
+	// state file. Non-writable external checkouts
+	// (daemon-copy-only, :ro mount) keep the 409.
+	adoptedPath := ""
 	if _, err := os.Stat(path); err != nil {
-		if os.IsNotExist(err) {
-			if h.isAdopted(r.Context(), name) {
+		if os.IsNotExist(err) && h.isAdopted(r.Context(), name) {
+			wp, ok := h.writablePath(r.Context(), name)
+			if !ok {
 				writeErr(w, http.StatusConflict, state.ErrAdopted(name))
 				return
 			}
-		} else {
+			adoptedPath = wp
+		} else if err != nil && !os.IsNotExist(err) {
 			writeErr(w, http.StatusInternalServerError, "compose file check failed")
 			return
 		}
-	} else {
-		exists = true
-	}
-	if exists && !req.Overwrite {
+	} else if !req.Overwrite {
 		writeErr(w, http.StatusConflict, fmt.Sprintf("stack %q already exists (set overwrite to replace its compose file)", name))
 		return
 	}
-	creating := !exists
 	// Validation runs BEFORE the atomic rename, so an
-	// invalid compose can never enter state through
-	// the editor/CLI/MCP. A failure where validation
-	// cannot run (no docker) must not block, but a
-	// proven render failure is a hard 400.
+	// invalid compose can never be written through the
+	// editor/CLI/MCP. A failure where validation cannot
+	// run (no docker) must not block, but a proven render
+	// failure is a hard 400.
 	if err := h.validate(r.Context(), name, req.Content); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if creating {
+	if adoptedPath != "" {
+		target := adoptedPath
+		// Back up the original once, inside the checkout.
+		// Overwritten on every save — the last-before-
+		// image is the only history an external stack gets.
+		if orig, err := os.ReadFile(target); err == nil {
+			info, statErr := os.Stat(target)
+			mode := os.FileMode(0o644)
+			if statErr == nil {
+				mode = info.Mode().Perm()
+			}
+			_ = os.WriteFile(target+".ferriage-bak", orig, mode)
+		}
+		tmp := target + ".tmp"
+		if err := os.WriteFile(tmp, []byte(req.Content), 0o644); err != nil {
+			writeErr(w, http.StatusInternalServerError, "write compose file failed")
+			return
+		}
+		if err := os.Rename(tmp, target); err != nil {
+			_ = os.Remove(tmp)
+			writeErr(w, http.StatusInternalServerError, "replace compose file failed")
+			return
+		}
+		if h.Bus != nil {
+			h.Bus.Publish(events.TopicStacks)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(api.ComposeResponse{
+			Name:            name,
+			File:            filepath.Base(target),
+			Content:         req.Content,
+			ComposeFileUsed: filepath.Base(target),
+			Source:          "adopted",
+			Writable:        true,
+		})
+		return
+	}
+	if !fileExists(path) {
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			writeErr(w, http.StatusInternalServerError, "create stack dir failed")
 			return
@@ -391,7 +533,13 @@ func (h *Handler) servePut(w http.ResponseWriter, r *http.Request) {
 		File:            "compose.yaml",
 		Content:         req.Content,
 		ComposeFileUsed: "compose.yaml",
+		Writable:        true,
 	})
+}
+
+func fileExists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
 }
 
 // validate renders content with `docker compose config`

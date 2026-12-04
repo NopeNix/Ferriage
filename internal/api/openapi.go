@@ -1888,7 +1888,8 @@ const Document = `{
           "file": { "type": "string" },
           "content": { "type": "string" },
           "compose_file_used": { "type": "string" },
-          "source": { "type": "string" }
+          "source": { "type": "string" },
+          "writable": { "type": "boolean", "description": "ADR 0045: the peer can edit this file in place (state always; external checkout only when same-fs//host-root writable)" }
         }
       },
       "ComposeSave": {

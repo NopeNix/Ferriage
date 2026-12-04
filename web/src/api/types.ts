@@ -252,6 +252,10 @@ export interface ComposeFile {
   content: string;
   compose_file_used?: string;
   source?: string;
+  // ADR 0045: true when the peer can edit this file in
+  // place (state always; external checkout only when the
+  // label path resolves writable same-fs//host-root).
+  writable?: boolean;
 }
 
 export interface ComposeSave {

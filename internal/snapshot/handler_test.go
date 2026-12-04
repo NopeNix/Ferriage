@@ -3,11 +3,11 @@ package snapshot
 import (
 	"bytes"
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/NopeNix/Ferriage/internal/adopt"
@@ -68,13 +68,26 @@ func TestHandlerExportImport(t *testing.T) {
 	}
 }
 
-// TestHandlerExportAdoptedIs409Not404: a label-adopted stack gets
-// 409 with the import hint; a ghost gets 404.
+// TestHandlerExportAdoptedIs409Not404: ADR 0045 — an
+// external stack with a readable labelled compose exports
+// for real (200 gzip); one without a readable compose is
+// 404; a ghost is 404.
 func TestHandlerExportAdoptedIs409Not404(t *testing.T) {
+	dir := t.TempDir()
+	labelFile := filepath.Join(dir, "docker-compose.yml")
+	if err := os.WriteFile(labelFile, []byte("services:\n  app:\n    image: alpine\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	mux := http.NewServeMux()
 	h := &Handler{StateDir: t.TempDir(), PeerID: "peer-test", Lister: func(context.Context) ([]adopt.Stack, error) {
-		return []adopt.Stack{{Name: "labelonly"}}, nil
+		return []adopt.Stack{{Name: "labelonly", ComposeFile: labelFile}}, nil
 	}}
+	// Fake backend: no volumes, no daemon needed.
+	orig := clientFor
+	clientFor = func(r *http.Request) (Backend, func(), error) {
+		return &fakeBackend{volumes: map[string]string{}}, func() {}, nil
+	}
+	defer func() { clientFor = orig }()
 	mux.HandleFunc("POST /stacks/{name}/export", h.export)
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
@@ -83,14 +96,17 @@ func TestHandlerExportAdoptedIs409Not404(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	body := make([]byte, 4096)
-	n, _ := resp.Body.Read(body)
+	body, _ := io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusConflict {
-		t.Errorf("adopted export: got %d, want 409", resp.StatusCode)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("adopted export: got %d (%s), want 200", resp.StatusCode, body)
 	}
-	if !strings.Contains(string(body[:n]), "is adopted only") {
-		t.Errorf("adopted body = %q, want adopted hint", body[:n])
+	if len(body) == 0 {
+		t.Fatalf("adopted export: empty body")
+	}
+	// And the staged temp dir is gone.
+	if entries, _ := os.ReadDir(h.StateDir); len(entries) != 0 {
+		t.Fatalf("staged temp dir left behind: %v", entries)
 	}
 
 	resp, err = http.Post(srv.URL+"/stacks/ghost/export", "application/octet-stream", nil)

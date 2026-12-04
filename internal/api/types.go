@@ -296,9 +296,15 @@ type ComposeResponse struct {
 	ComposeFileUsed string `json:"compose_file_used,omitempty"`
 	// Source is "state" for a Ferriage-managed state-dir
 	// file and "adopted" for a label-only stack read
-	// through its Docker compose label (ADR 0022,
-	// read-only). Empty means "state" (old peers).
+	// through its Docker compose label (ADR 0022).
+	// Empty means "state" (old peers).
 	Source string `json:"source,omitempty"`
+	// Writable (ADR 0045) is true when the peer can edit the
+	// file in place: state files always; adopted checkout
+	// files only when same-fs//host-root and the file+dir
+	// are writable. Absent/false = read-only (old peers,
+	// daemon-copy-only, or read-only mounts).
+	Writable bool `json:"writable,omitempty"`
 }
 
 // ComposeSaveRequest is the body of PUT /stacks/{name}/compose.

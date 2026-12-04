@@ -28,11 +28,13 @@ interface Props {
 
 export function ComposeEditor({ stack, peer, onSaved, fill, onDeploy, deploying }: Props) {
   const [content, setContent] = useState<string | null>(null);
-  // Adopted compose files (ADR 0022) are read-only: the
-  // peer serves the labelled file, the UI cannot save it
-  // (PUT stays 409 on the peer; the save button is hidden
-  // here instead of failing loudly).
+  // ADR 0045: external (adopted) compose is editable when
+  // the peer reports writable=true (checkout file is
+  // same-fs//host-root writable). Otherwise read-only with
+  // the reason spelled out. Managed (state) is always
+  // writable.
   const [readOnly, setReadOnly] = useState(false);
+  const [external, setExternal] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [savedAt, setSavedAt] = useState<string | null>(null);
@@ -47,12 +49,18 @@ export function ComposeEditor({ stack, peer, onSaved, fill, onDeploy, deploying 
     setDirty(false);
     setSavedAt(null);
     setReadOnly(false);
+    setExternal(false);
     api
       .compose(stack, peer)
       .then((res) => {
         if (!cancelled) {
           setContent(res.content);
-          setReadOnly(res.source === "adopted");
+          setExternal(res.source === "adopted");
+          // ADR 0045: writable=true is required for external
+          // edits. State (or old-state shapes) is writable by
+          // default — only an explicit writable:false locks it.
+          // Explicit external read-only stays read-only.
+          setReadOnly(res.source === "adopted" ? res.writable !== true : res.writable === false);
         }
       })
       .catch((err) => {
@@ -141,8 +149,16 @@ export function ComposeEditor({ stack, peer, onSaved, fill, onDeploy, deploying 
         </span>
         {readOnly ? (
           <Badge variant="secondary" data-testid="compose-readonly">
-            external — read-only, import to edit
+            external — read-only: checkout not writable from this peer
           </Badge>
+        ) : external ? (
+          <>
+            <Badge variant="outline" data-testid="compose-external-writable">
+              external — edits the checkout in place · not synced
+            </Badge>
+            {dirty && <Badge variant="secondary">unsaved</Badge>}
+            {savedAt && !dirty && <Badge variant="default">saved</Badge>}
+          </>
         ) : (
           <>
             {dirty && <Badge variant="secondary">unsaved</Badge>}
@@ -226,6 +242,22 @@ export function ComposeEditor({ stack, peer, onSaved, fill, onDeploy, deploying 
         Schema-backed autocomplete + diagnostics (monaco-yaml). Save atomically replaces the
         state file; deploy to apply. State stays a file (CONCEPT req. 6).
       </p>
+      {external && !readOnly && (
+        <p className="mt-1 text-xs text-muted-foreground" data-testid="compose-external-note">
+          External stack (ADR 0045): Save writes the checkout file on this host only — the
+          original is kept as <code className="font-mono">&lt;file&gt;.ferriage-bak</code> in the
+          same directory, nothing syncs to other peers, and only this compose file is edited
+          (`.env`, other files, mounts are read-only). Adopt the stack for full parity
+          (sync, export, backup).
+        </p>
+      )}
+      {readOnly && (
+        <p className="mt-1 text-xs text-muted-foreground" data-testid="compose-readonly-note">
+          Read-only: this peer cannot write the checkout file (mounted read-only or visible
+          only via the Docker daemon). Deploy, logs, console, and export still work. Adopt
+          the stack to make it fully manageable.
+        </p>
+      )}
     </div>
   );
 }

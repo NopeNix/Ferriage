@@ -54,6 +54,18 @@ describe("AdoptDialog", () => {
     expect(screen.getByTestId("adopt-plan")).toHaveTextContent("legacy_data");
     expect(screen.getByTestId("adopt-warnings")).toHaveTextContent("secrets");
     expect(screen.getByTestId("adopt-skipped")).toHaveTextContent("link.txt");
+    // Session 128: the full-deal checklist — from→to,
+    // copied, left behind + why, stays put.
+    expect(screen.getByTestId("adopt-from-to")).toHaveTextContent("stacks/legacy/");
+    expect(screen.getByTestId("adopt-full-deal")).toHaveTextContent("Is this the full deal?");
+    expect(screen.getByTestId("adopt-copied")).toHaveTextContent("docker-compose.yml");
+    expect(screen.getByTestId("adopt-copied")).toHaveTextContent("renamed to compose.yaml");
+    expect(screen.getByTestId("adopt-copied")).toHaveTextContent("sync to all peers");
+    expect(screen.getByTestId("adopt-left-behind")).toHaveTextContent("link.txt");
+    expect(screen.getByTestId("adopt-left-behind")).toHaveTextContent("symlink is not copied");
+    expect(screen.getByTestId("adopt-left-behind")).toHaveTextContent("/etc/outside");
+    expect(screen.getByTestId("adopt-stays")).toHaveTextContent("never stopped");
+    expect(screen.getByTestId("adopt-stays")).toHaveTextContent("legacy_data");
     fireEvent.click(screen.getByTestId("adopt-confirm"));
     await waitFor(() => expect(onAdopted).toHaveBeenCalled());
     expect(onOpenChange).toHaveBeenCalledWith(false);

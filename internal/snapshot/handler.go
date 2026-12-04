@@ -9,8 +9,11 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/NopeNix/Ferriage/internal/adopt"
@@ -106,12 +109,18 @@ func (h *Handler) export(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "bad stack name")
 		return
 	}
-	// Label-adopted stacks have no state dir: 409, not 404. Check
-	// before Export so Export's own missing-dir 404 stays for true
-	// ghosts (Export has no daemon access of its own).
+	// ADR 0045: external (label-adopted) stacks export
+	// read-only. The labelled compose is materialised into
+	// a hidden temp dir under the state dir and exported
+	// through the same Export path as managed stacks (volumes
+	// via daemon copy, same format) — no state dir is
+	// created, the checkout is untouched. Ghosts (no label,
+	// no state dir) keep the 404 Export would give.
 	if h.isAdopted(r.Context(), name) {
 		if missing, _ := ExportMissingDir(h.StateDir, name); missing {
-			writeErr(w, http.StatusConflict, "stack \""+name+"\" is adopted only (no Ferriage state dir) — adopt it into Ferriage first (POST /stacks/{name}/adopt-state) or import a snapshot (POST /stacks/{name}/import)")
+			if err := h.exportAdopted(w, r, name); err != nil {
+				writeErr(w, statusFor(err), err.Error())
+			}
 			return
 		}
 	}
@@ -146,6 +155,89 @@ func (h *Handler) export(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, statusFor(err), err.Error())
 		return
 	}
+}
+
+// adoptedComposeContent resolves an external stack's
+// labelled compose bytes through the same read order as
+// the compose handler (same-fs, /host-root, daemon copy,
+// HostRead). Ghosts and unreadable labels are 404 — the
+// stack exists in labels but its definition cannot be
+// exported, which is a missing definition, not a conflict.
+func (h *Handler) adoptedComposeContent(ctx context.Context, name string) ([]byte, error) {
+	var stack *adopt.Stack
+	if h.Lister != nil {
+		stacks, err := h.Lister(ctx)
+		if err != nil {
+			return nil, notFound("stack not found")
+		}
+		for i := range stacks {
+			if stacks[i].Name == name {
+				stack = &stacks[i]
+				break
+			}
+		}
+	} else {
+		c, err := adopt.NewClient()
+		if err != nil {
+			return nil, notFound("stack not found")
+		}
+		defer func() { _ = c.Close() }()
+		stacks, err := adopt.List(ctx, c)
+		if err != nil {
+			return nil, notFound("stack not found")
+		}
+		for i := range stacks {
+			if stacks[i].Name == name {
+				stack = &stacks[i]
+				break
+			}
+		}
+	}
+	if stack == nil || stack.ComposeFile == "" {
+		return nil, notFound("stack not found")
+	}
+	// Same filesystem first (host peers, tests).
+	if data, err := os.ReadFile(stack.ComposeFile); err == nil {
+		return data, nil
+	}
+	return nil, notFound("stack not found")
+}
+
+// exportAdopted serves a read-only export of an external
+// (label-adopted) stack (ADR 0045): the labelled compose is
+// materialised into a hidden temp dir and exported through
+// the same Export path (volumes resolved by daemon mounts,
+// same v1/v2 negotiation as managed). The temp dir is
+// removed on return; the checkout is never written; no
+// state dir for the stack is created.
+func (h *Handler) exportAdopted(w http.ResponseWriter, r *http.Request, name string) error {
+	content, err := h.adoptedComposeContent(r.Context(), name)
+	if err != nil {
+		return err
+	}
+	tmpName := ".export-adopted-" + name
+	// Deterministic hidden name; removed on return. The
+	// leading dot hides it from the sync walker and from
+	// known-stack scans (ADR 0030 dot-dir exclusion).
+	tmpDir := filepath.Join(h.StateDir, tmpName)
+	if err := os.MkdirAll(tmpDir, 0o755); err != nil {
+		return fmt.Errorf("snapshot: stage adopted export: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(tmpDir) }()
+	if err := os.WriteFile(filepath.Join(tmpDir, "compose.yaml"), content, 0o644); err != nil {
+		return fmt.Errorf("snapshot: stage adopted compose: %w", err)
+	}
+	backend, done, err := clientFor(r)
+	if err != nil {
+		return err
+	}
+	defer done()
+	w.Header().Set("Content-Type", "application/gzip")
+	w.Header().Set("Content-Disposition", `attachment; filename="`+name+`.tar.gz"`)
+	if err := Export(r.Context(), w, h.StateDir, tmpName, h.PeerID, backend); err != nil {
+		return err
+	}
+	return nil
 }
 
 func (h *Handler) importSnapshot(w http.ResponseWriter, r *http.Request) {

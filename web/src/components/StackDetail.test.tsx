@@ -193,10 +193,14 @@ describe("StackDetail", () => {
     expect(screen.getByTestId("adopted-note")).toBeInTheDocument();
     expect(screen.getByTestId("adopted-badge")).toHaveTextContent("external");
     // ADR 0041: start/stop/restart/deploy run in the
-    // checkout — no adopt-state needed. Export was
-    // gated; session 117 removes the snapshot UI entirely.
+    // checkout — no adopt-state needed. Session 128
+    // (ADR 0045): the Adopt/Export rail is permanent in
+    // the tab row; old snapshot buttons stay gone.
     expect(screen.queryByTestId("export-btn")).toBeNull();
     expect(screen.queryByTestId("adopt-btn")).toBeNull();
+    expect(screen.getByTestId("stack-adopt")).toBeInTheDocument();
+    expect(screen.getByTestId("stack-export")).toBeInTheDocument();
+    expect(screen.queryByTestId("stack-import")).toBeNull();
     // Session 119: no stack-level actions in the
     // services list at all.
     expect(screen.queryByTestId("services-bulk-deploy-stack")).toBeNull();

@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowLeft } from "lucide-react";
+import { ArrowLeft, Download, Import as ImportIcon, X } from "lucide-react";
+import { api } from "../api/client";
 import type { Stack } from "../api/types";
 import { useMedia, WIDE_QUERY } from "../hooks/useMedia";
+import { AdoptDialog } from "./AdoptDialog";
 import { ComposeEditor } from "./ComposeEditor";
 import { DeployStatusBar } from "./DeployStatusBar";
 import { useDeployJob } from "./deployJob";
@@ -36,6 +38,47 @@ export function StackDetail({ stack, onBack, onChanged, host, peerUrl, fill }: S
   const deployJob = useDeployJob(stack.name, peerUrl);
   const adopted = stack.origin === "adopted";
   const wide = useMedia(WIDE_QUERY);
+  // Session 128 (ADR 0045): Adopt / Export / Import rail sits
+  // permanently at the right end of the tab row. Adopt is
+  // external-only; Export streams the archive as a download;
+  // Import uploads a same-format archive into managed state.
+  const [adoptOpen, setAdoptOpen] = useState(false);
+  const [ioError, setIoError] = useState<string | null>(null);
+  const [ioBusy, setIoBusy] = useState(false);
+  const fileRef = useRef<HTMLInputElement | null>(null);
+
+  const doExport = async () => {
+    setIoBusy(true);
+    setIoError(null);
+    try {
+      const blob = await api.exportStack(stack.name, peerUrl);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${stack.name}.tar.gz`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setIoError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setIoBusy(false);
+    }
+  };
+
+  const doImportFile = async (file: File) => {
+    setIoBusy(true);
+    setIoError(null);
+    try {
+      await api.importStack(stack.name, file, peerUrl);
+      onChanged();
+    } catch (err) {
+      setIoError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setIoBusy(false);
+    }
+  };
   const [splitFr, setSplitFr] = useState<number>(() => getSplitFr());
   // Session 120/123: one tree, always. Both panes stay
   // mounted across the breakpoint (Radix forceMount for
@@ -122,7 +165,7 @@ export function StackDetail({ stack, onBack, onChanged, host, peerUrl, fill }: S
             )}
             <span data-testid="adopted-note" className="text-xs text-muted-foreground">
               {adopted
-                ? "External stack — runs under Docker labels, no Ferriage state dir. Lifecycle runs in its checkout; import to edit/export."
+                ? "External stack — runs under Docker labels, no Ferriage state dir. Edit writes the checkout file on this host only (ADR 0045); Adopt promotes it to full parity (sync, backup)."
                 : "Managed stack — state is Ferriage's compose files."}
             </span>
           </div>
@@ -136,7 +179,41 @@ export function StackDetail({ stack, onBack, onChanged, host, peerUrl, fill }: S
           />
 
           {wide ? (
-            <div ref={splitHostRef} data-testid="detail-split" className={fill ? "flex min-h-0 flex-1 gap-2 overflow-hidden" : "flex gap-2"}>
+            <div ref={splitHostRef} data-testid="detail-split" className={fill ? "flex min-h-0 flex-1 flex-col gap-2 overflow-hidden" : "flex flex-col gap-2"}>
+              {/* Wide mode has no tab row — the rail sits on its own line (session 128). */}
+              <div className="flex shrink-0 items-center gap-2">
+                <span className="text-sm font-medium">{stack.name}</span>
+                <span className="ml-auto flex shrink-0 items-center gap-2" data-testid="stack-io-rail">
+                  {adopted && (
+                    <Button size="sm" variant="outline" onClick={() => setAdoptOpen(true)} data-testid="stack-adopt">
+                      Import into Ferriage
+                    </Button>
+                  )}
+                  <Button size="sm" variant="outline" onClick={() => void doExport()} disabled={ioBusy} data-testid="stack-export" title="Download a snapshot archive of this stack (compose + volumes)">
+                    <Download className="size-4" /> {ioBusy ? "Working…" : "Export"}
+                  </Button>
+                  {!adopted && (
+                    <>
+                      <Button size="sm" variant="outline" onClick={() => fileRef.current?.click()} disabled={ioBusy} data-testid="stack-import" title="Restore a snapshot archive into this stack">
+                        <ImportIcon className="size-4" /> Import
+                      </Button>
+                      <input ref={fileRef} type="file" accept=".tar.gz,.tgz" className="hidden" data-testid="stack-import-file"
+                        onChange={(e) => {
+                          const f = e.target.files?.[0];
+                          if (f) void doImportFile(f);
+                          e.target.value = "";
+                        }}
+                      />
+                    </>
+                  )}
+                </span>
+              </div>
+              {ioError && (
+                <p data-testid="stack-io-error" className="flex shrink-0 items-start gap-2 text-sm text-destructive">
+                  <X className="mt-0.5 size-4" /> {ioError}
+                </p>
+              )}
+              <div className="flex min-h-0 flex-1 gap-2 overflow-hidden">
               <div data-testid="split-services" className="flex min-h-0 min-w-0 flex-col overflow-hidden" style={{ flex: `${splitFr} 1 0` }}>
                 {services}
               </div>
@@ -156,17 +233,49 @@ export function StackDetail({ stack, onBack, onChanged, host, peerUrl, fill }: S
               <div data-testid="split-compose" className="flex min-h-0 min-w-0 flex-col overflow-hidden" style={{ flex: `${1 - splitFr} 1 0` }}>
                 {compose}
               </div>
+              </div>
             </div>
           ) : (
             <Tabs value={tab} onValueChange={(v) => setTab(v as "services" | "compose")} data-testid="detail-tabs" className={fill ? "flex min-h-0 flex-1 flex-col overflow-hidden" : undefined}>
-              <TabsList className="self-start shrink-0">
-                <TabsTrigger value="services" data-testid="tab-services">
-                  Services
-                </TabsTrigger>
-                <TabsTrigger value="compose" data-testid="tab-compose">
-                  Compose
-                </TabsTrigger>
-              </TabsList>
+              <div className="flex items-center gap-2">
+                <TabsList className="self-start shrink-0">
+                  <TabsTrigger value="services" data-testid="tab-services">
+                    Services
+                  </TabsTrigger>
+                  <TabsTrigger value="compose" data-testid="tab-compose">
+                    Compose
+                  </TabsTrigger>
+                </TabsList>
+                <span className="ml-auto flex shrink-0 items-center gap-2" data-testid="stack-io-rail">
+                  {adopted && (
+                    <Button size="sm" variant="outline" onClick={() => setAdoptOpen(true)} data-testid="stack-adopt">
+                      Import into Ferriage
+                    </Button>
+                  )}
+                  <Button size="sm" variant="outline" onClick={() => void doExport()} disabled={ioBusy} data-testid="stack-export" title="Download a snapshot archive of this stack (compose + volumes)">
+                    <Download className="size-4" /> {ioBusy ? "Working…" : "Export"}
+                  </Button>
+                  {!adopted && (
+                    <>
+                      <Button size="sm" variant="outline" onClick={() => fileRef.current?.click()} disabled={ioBusy} data-testid="stack-import" title="Restore a snapshot archive into this stack">
+                        <ImportIcon className="size-4" /> Import
+                      </Button>
+                      <input ref={fileRef} type="file" accept=".tar.gz,.tgz" className="hidden" data-testid="stack-import-file"
+                        onChange={(e) => {
+                          const f = e.target.files?.[0];
+                          if (f) void doImportFile(f);
+                          e.target.value = "";
+                        }}
+                      />
+                    </>
+                  )}
+                </span>
+              </div>
+              {ioError && (
+                <p data-testid="stack-io-error" className="mt-2 flex items-start gap-2 text-sm text-destructive">
+                  <X className="mt-0.5 size-4" /> {ioError}
+                </p>
+              )}
               <TabsContent value="services" data-testid="tab-content-services" forceMount className={fill ? "mt-0 flex min-h-0 flex-1 flex-col overflow-hidden" : undefined}>
                 {services}
               </TabsContent>
@@ -181,6 +290,13 @@ export function StackDetail({ stack, onBack, onChanged, host, peerUrl, fill }: S
               all deploy feedback. */}
         </CardContent>
       </Card>
+      <AdoptDialog
+        stack={stack.name}
+        peer={peerUrl}
+        open={adoptOpen}
+        onOpenChange={setAdoptOpen}
+        onAdopted={onChanged}
+      />
     </div>
   );
 }

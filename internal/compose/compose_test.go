@@ -90,17 +90,19 @@ func TestAdoptedComposeIs409Not404(t *testing.T) {
 
 // TestAdoptedComposeFileServed: an adopted stack whose
 // Docker label points at a readable file serves its
-// content read-only with source "adopted" (ADR 0022);
-// PUT still 409s.
+// content with source "adopted" (ADR 0022). ADR 0045:
+// the same-fs checkout is writable — PUT edits it in
+// place, backs up to .ferriage-bak, creates no state dir.
 func TestAdoptedComposeFileServed(t *testing.T) {
 	dir := t.TempDir()
 	labelFile := filepath.Join(dir, "docker-compose.yml")
 	if err := os.WriteFile(labelFile, []byte("services:\n  app:\n    image: alpine\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	h := &Handler{StateDir: t.TempDir(), Lister: func(context.Context) ([]adopt.Stack, error) {
+	stateDir := t.TempDir()
+	h := &Handler{StateDir: stateDir, Lister: func(context.Context) ([]adopt.Stack, error) {
 		return []adopt.Stack{{Name: "labelonly", ComposeFile: labelFile}}, nil
-	}}
+	}, Validate: func(ctx context.Context, content string) error { return nil }}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /stacks/{name}/compose", h.serveGet)
 	mux.HandleFunc("PUT /stacks/{name}/compose", h.servePut)
@@ -116,11 +118,29 @@ func TestAdoptedComposeFileServed(t *testing.T) {
 	if !strings.Contains(rec.Body.String(), "docker-compose.yml") {
 		t.Fatalf("get body missing filename = %q", rec.Body.String())
 	}
+	// ADR 0045: same-fs checkout is reported writable.
+	if !strings.Contains(rec.Body.String(), "\"writable\":true") {
+		t.Fatalf("get body missing writable = %q", rec.Body.String())
+	}
 
+	// PUT with overwrite edits the checkout in place.
 	rec = httptest.NewRecorder()
-	mux.ServeHTTP(rec, httptest.NewRequest("PUT", "/stacks/labelonly/compose", strings.NewReader(`{"content":"services: {}"}`)))
-	if rec.Code != http.StatusConflict {
-		t.Fatalf("put: status %d (%s)", rec.Code, rec.Body.String())
+	mux.ServeHTTP(rec, httptest.NewRequest("PUT", "/stacks/labelonly/compose", strings.NewReader(`{"content":"services:\n  app:\n    image: nginx\n","overwrite":true}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("put overwrite: status %d (%s)", rec.Code, rec.Body.String())
+	}
+	data, err := os.ReadFile(labelFile)
+	if err != nil || !strings.Contains(string(data), "image: nginx") {
+		t.Fatalf("checkout file = %q err=%v", data, err)
+	}
+	// No state dir created by the in-place edit.
+	if _, err := os.Stat(filepath.Join(stateDir, "labelonly", "compose.yaml")); !os.IsNotExist(err) {
+		t.Fatalf("state dir created for adopted in-place edit (err=%v)", err)
+	}
+	// .ferriage-bak holds the original content.
+	bak, err := os.ReadFile(labelFile + ".ferriage-bak")
+	if err != nil || !strings.Contains(string(bak), "image: alpine") {
+		t.Fatalf("bak = %q err=%v", bak, err)
 	}
 
 	// Unknown stacks still 404 (no label match).
