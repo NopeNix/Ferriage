@@ -64,14 +64,26 @@ services:
       - ferriage_state:/stacks
       # The daemon socket: how the peer adopts, deploys, and moves volumes.
       - /var/run/docker.sock:/var/run/docker.sock
-      # The repo checkout, read-only: the adopted-compose
-      # label read (ADR 0022) serves compose files for
-      # label-only stacks. The Docker label path is on the
-      # daemon's host filesystem — a peer container cannot
-      # see /home/... otherwise, so the checkouts it adopts
+      # The repo checkout: adopted-compose label reads
+      # (ADR 0022) serve compose files for label-only
+      # stacks. The Docker label path is on the daemon's
+      # host filesystem — a peer container cannot see
+      # /home/... otherwise, so the checkouts it adopts
       # must be bind-mounted. The parent of the checkout is
       # mounted so any stack under it resolves.
-      - ${FERRIAGE_HOST_ROOT:-/home/user}:/host-root:ro
+      #
+      # ADR 0045 (session 128/129): the mount is READ-WRITE
+      # so a containerized peer can edit external compose
+      # files in place. Compose-only discipline is enforced
+      # in the peer (single entrypoint: PUT /stacks/{name}/
+      # compose on the label-declared compose file, with a
+      # .ferriage-bak backup, render validation, and atomic
+      # rename — the peer never writes any other file here).
+      # Other code paths (adopt-state reads, lifecycle
+      # `docker compose up/stop/restart`) read the checkout
+      # but never write it. If you fork this and change
+      # that, keep the mount read-only.
+      - ${FERRIAGE_HOST_ROOT:-/home/user}:/host-root
     ports:
       - "${FERRIAGE_PORT:-8080}:8080"
     healthcheck:

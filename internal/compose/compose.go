@@ -277,15 +277,32 @@ func (h *Handler) writablePath(ctx context.Context, name string) (string, bool) 
 		return "", false
 	}
 	path := stack.ComposeFile
-	// Same filesystem (host peer, tests).
-	if writableFile(path) {
+	// Same filesystem (host peer, tests). The label path
+	// must be the compose file itself (ADR 0045
+	// compose-only): a symlink or dir is not writable.
+	if isComposeCandidate(path) && writableFile(path) {
 		return path, true
 	}
-	// Host-root mount.
-	if joined, ok := resolveWritablePath(path); ok && writableFile(joined) {
+	// Host-root mount (containerized peer): the host path
+	// does not exist here, so the candidate check applies
+	// to the mapped path.
+	if joined, ok := resolveWritablePath(path); ok && isComposeCandidate(joined) && writableFile(joined) {
 		return joined, true
 	}
 	return "", false
+}
+
+// isComposeCandidate reports whether path names a regular
+// file — not a dir, not a symlink (session 129 compose-only
+// hardening: the label must point at the compose file
+// itself, so a label of "/etc/passwd" or a symlink into a
+// dir is never writable through PUT).
+func isComposeCandidate(path string) bool {
+	info, err := os.Lstat(path)
+	if err != nil || info.IsDir() || info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return false
+	}
+	return true
 }
 
 func writableFile(path string) bool {

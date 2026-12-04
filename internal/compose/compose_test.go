@@ -163,6 +163,48 @@ func TestAdoptedComposeFileServed(t *testing.T) {
 	}
 }
 
+// TestAdoptedComposeOnlyWritable: session 129 hardening —
+// only the label-declared compose file is writable. A
+// symlink or dir at the label path reports writable=false
+// and PUT 409s without touching the target.
+func TestAdoptedComposeOnlyWritable(t *testing.T) {
+	dir := t.TempDir()
+	realFile := filepath.Join(dir, "real.yml")
+	target := filepath.Join(dir, "target.yml")
+	if err := os.WriteFile(target, []byte("services: {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, realFile); err != nil {
+		t.Fatal(err)
+	}
+	h := &Handler{StateDir: t.TempDir(), Lister: func(context.Context) ([]adopt.Stack, error) {
+		return []adopt.Stack{{Name: "labelonly", ComposeFile: realFile}}, nil
+	}, Validate: func(ctx context.Context, content string) error { return nil }}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /stacks/{name}/compose", h.serveGet)
+	mux.HandleFunc("PUT /stacks/{name}/compose", h.servePut)
+
+	// symlink label → not writable.
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/stacks/labelonly/compose", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("get: status %d (%s)", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "\"writable\":true") {
+		t.Fatalf("symlink reported writable = %q", rec.Body.String())
+	}
+
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("PUT", "/stacks/labelonly/compose", strings.NewReader(`{"content":"services: {}","overwrite":true}`)))
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("symlink put: status %d (%s)", rec.Code, rec.Body.String())
+	}
+	data, err := os.ReadFile(target)
+	if err != nil || string(data) != "services: {}\n" {
+		t.Fatalf("target mutated = %q err=%v", data, err)
+	}
+}
+
 // TestPutCreatesNewStack: PUT on an unknown (non-adopted)
 // name creates the stack dir + compose file. Invalid
 // content on a create is still a hard 400 and leaves
