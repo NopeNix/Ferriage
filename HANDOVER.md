@@ -5,7 +5,22 @@
 > `.openhands/memory/`. Read order: this file → memory index →
 > `AGENTS.md`.
 
-**Updated:** 2026-12-03, session 126 (**Scoped Update** —
+**Updated:** 2026-12-03, session 127 (**Async deploy jobs
++ status bar** — ADR 0044): `POST /stacks/{name}/
+deploy-jobs` → 202 `{id}`, `GET …/{id}` snapshot
+(phase/status/per-image layer progress/result), `POST
+…/{id}/cancel` kills the job ctx at any stage; pull via
+Engine `ImagePull` (per-layer current/total, speed, ETA);
+one job per stack, in-memory. Sync `POST /deploy`
+untouched. UI: status bar (phase + determinate pull
+bar + Cancel), stat columns hidden while running,
+success auto-dismisses 5s, errors stick until ✕; scoped
+Update + full Deploy both are jobs. Layer 1 6/0 (web
+251); live proof `t1` :8435 in real Chrome — update,
+settle, and cancel all captured. Detail:
+`handover/2026-12-03-127-deploy-jobs-status-bar.md`.
+
+**Previous:** session 126 (**Scoped Update** —
 ADR 0043): the two Update buttons on stack detail (row icon
 + selection bar) no longer run a full-stack deploy.
 `POST /stacks/{name}/deploy` accepts an optional

@@ -74,6 +74,7 @@ export function ServicesTable({
   onUpdate,
   containerCount,
   hidden,
+  statsHidden,
 }: {
   stack: string;
   peer?: string;
@@ -95,6 +96,10 @@ export function ServicesTable({
   // `hidden` freezes list/stats polling (see the
   // useContainerStats guard).
   hidden?: boolean;
+  // Session 127 (ADR 0044): while a deploy job runs, the
+  // CPU/Memory/IO/Network columns disappear (the status
+  // bar takes their space) and return when it settles.
+  statsHidden?: boolean;
 }) {
   const [services, setServices] = useState<ServiceDetail[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -411,10 +416,14 @@ export function ServicesTable({
           { id: "name", header: "Service", text: (s) => s.name, className: "w-[88px]", headClassName: "px-1.5! [&>button]:px-0.5" },
           { id: "image", header: "Image", text: (s) => shortImage(s.image), className: "w-[72px]", headClassName: "px-1.5! [&>button]:px-0.5" },
           { id: "health", header: "Health", text: (s) => (s.has_healthcheck ? (s.health || "unknown") : "—"), values: [...new Set((services ?? []).map((s) => (s.has_healthcheck ? (s.health || "unknown") : "—")))], className: "w-[84px]", headClassName: "px-1.5! [&>button]:px-0.5" },
-          { id: "cpu", header: "CPU", text: (s) => { const st = byContainer.get(normContainer(s.container)); return st ? `${st.cpu_percent.toFixed(1)}%` : "—"; }, sortable: false, noFilter: true, className: "w-[84px]", headClassName: "px-1.5!" },
-          { id: "mem", header: "Memory", text: (s) => { const st = byContainer.get(normContainer(s.container)); return st ? st.memory_percent.toFixed(0) : "—"; }, sortable: false, noFilter: true, className: "w-[96px]", headClassName: "px-1.5!" },
-          { id: "io", header: "IO", text: (s) => { const h = history.get(normContainer(s.container)); return h ? `${fmtRateCell(rate(h, "blkioRead"))} ${fmtRateCell(rate(h, "blkioWrite"))}` : "—"; }, sortable: false, noFilter: true, className: "w-[64px]", headClassName: "px-1.5!" },
-          { id: "net", header: "Network", text: (s) => { const h = history.get(normContainer(s.container)); return h ? `${fmtRateCell(rate(h, "netRx"))} ${fmtRateCell(rate(h, "netTx"))}` : "—"; }, sortable: false, noFilter: true, className: "w-[96px]", headClassName: "px-1.5!" },
+          ...(!statsHidden
+            ? [
+                { id: "cpu", header: "CPU", text: (s: ServiceDetail) => { const st = byContainer.get(normContainer(s.container)); return st ? `${st.cpu_percent.toFixed(1)}%` : "—"; }, sortable: false, noFilter: true, className: "w-[84px]", headClassName: "px-1.5!" },
+                { id: "mem", header: "Memory", text: (s: ServiceDetail) => { const st = byContainer.get(normContainer(s.container)); return st ? st.memory_percent.toFixed(0) : "—"; }, sortable: false, noFilter: true, className: "w-[96px]", headClassName: "px-1.5!" },
+                { id: "io", header: "IO", text: (s: ServiceDetail) => { const h = history.get(normContainer(s.container)); return h ? `${fmtRateCell(rate(h, "blkioRead"))} ${fmtRateCell(rate(h, "blkioWrite"))}` : "—"; }, sortable: false, noFilter: true, className: "w-[64px]", headClassName: "px-1.5!" },
+                { id: "net", header: "Network", text: (s: ServiceDetail) => { const h = history.get(normContainer(s.container)); return h ? `${fmtRateCell(rate(h, "netRx"))} ${fmtRateCell(rate(h, "netTx"))}` : "—"; }, sortable: false, noFilter: true, className: "w-[96px]", headClassName: "px-1.5!" },
+              ]
+            : []),
           { id: "uptime", header: "Uptime", text: (s) => uptime(s.started_at), sortable: false, noFilter: true, className: "w-[52px]", headClassName: "px-1.5!" },
           { id: "actions", header: "Actions", text: () => "", noFilter: true, sortable: false, className: "w-[208px]", headClassName: "px-1.5!" },
         ]}
@@ -437,10 +446,10 @@ export function ServicesTable({
             <TableCell className={`font-medium ${pad}`} data-testid="service-name" title={`${s.container} · ${portsLabel(s.ports)}`}>{s.name}</TableCell>
             <TableCell className={`max-w-36 truncate ${pad}`} title={s.image}>{shortImage(s.image)}</TableCell>
             <TableCell className={pad}>{s.has_healthcheck ? (<Badge variant={s.health === "healthy" ? "default" : "destructive"}>{s.health || "unknown"}</Badge>) : (<span className="text-muted-foreground">—</span>)}</TableCell>
-            <TableCell className={pad}>{st ? (<StatCell testId={`stat-cpu-${s.name}`} values={cpuH} max={100} label={`${st.cpu_percent.toFixed(1)}%`} labelClass={pctClass(st.cpu_percent)} />) : (<span className="text-muted-foreground">—</span>)}</TableCell>
-            <TableCell className={pad}>{st ? (<StatCell testId={`stat-mem-${s.name}`} values={memH} max={100} label={`${st.memory_percent.toFixed(0)}%`} sub={`${fmtBytes(st.memory_bytes)} / ${fmtBytes(st.memory_limit)}`} labelClass={pctClass(st.memory_percent)} />) : (<span className="text-muted-foreground">—</span>)}</TableCell>
-            <TableCell className={pad}>{h ? (<StatCell testId={`stat-io-${s.name}`} values={ioRx} label={`↓${fmtRateCell(rate(h, "blkioRead"))}`} sub={`↑${fmtRateCell(rate(h, "blkioWrite"))}`} />) : (<span className="text-muted-foreground">—</span>)}</TableCell>
-            <TableCell className={pad}>{h ? (<StatCell testId={`stat-net-${s.name}`} values={netRx} label={`↓${fmtRateCell(rate(h, "netRx"))}`} sub={`↑${fmtRateCell(rate(h, "netTx"))}`} />) : (<span className="text-muted-foreground">—</span>)}</TableCell>
+            {!statsHidden && (<TableCell className={pad}>{st ? (<StatCell testId={`stat-cpu-${s.name}`} values={cpuH} max={100} label={`${st.cpu_percent.toFixed(1)}%`} labelClass={pctClass(st.cpu_percent)} />) : (<span className="text-muted-foreground">—</span>)}</TableCell>)}
+            {!statsHidden && (<TableCell className={pad}>{st ? (<StatCell testId={`stat-mem-${s.name}`} values={memH} max={100} label={`${st.memory_percent.toFixed(0)}%`} sub={`${fmtBytes(st.memory_bytes)} / ${fmtBytes(st.memory_limit)}`} labelClass={pctClass(st.memory_percent)} />) : (<span className="text-muted-foreground">—</span>)}</TableCell>)}
+            {!statsHidden && (<TableCell className={pad}>{h ? (<StatCell testId={`stat-io-${s.name}`} values={ioRx} label={`↓${fmtRateCell(rate(h, "blkioRead"))}`} sub={`↑${fmtRateCell(rate(h, "blkioWrite"))}`} />) : (<span className="text-muted-foreground">—</span>)}</TableCell>)}
+            {!statsHidden && (<TableCell className={pad}>{h ? (<StatCell testId={`stat-net-${s.name}`} values={netRx} label={`↓${fmtRateCell(rate(h, "netRx"))}`} sub={`↑${fmtRateCell(rate(h, "netTx"))}`} />) : (<span className="text-muted-foreground">—</span>)}</TableCell>)}
             <TableCell className={pad}>{uptime(s.started_at)}</TableCell>
             <TableCell><div className="flex items-center gap-0.5">{(["start", "stop", "restart"] as const).map((a) => { const Icon = ACTION_ICONS[a]; return (<Tooltip key={a}><TooltipTrigger asChild><Button size="icon" variant="ghost" className={iconBtn} disabled={busySvc !== null} onClick={() => void runAction(s.name, a)} data-testid={`row-${a}-${s.name}`} aria-label={`${a[0].toUpperCase()}${a.slice(1)} ${s.name}`} title={`${a[0].toUpperCase()}${a.slice(1)} ${s.name}`}><Icon /></Button></TooltipTrigger><TooltipContent><p>{a[0].toUpperCase()}{a.slice(1)} {s.name}</p></TooltipContent></Tooltip>); })}<span className="mx-1 h-4 w-px bg-border" />{onUpdate && (<Tooltip><TooltipTrigger asChild><Button size="icon" variant="ghost" className={iconBtn} disabled={busySvc !== null} onClick={() => onUpdate([s.name])} data-testid={`row-update-${s.name}`} aria-label={`Update ${s.name}`} title={`Update ${s.name}`}><RefreshCw /></Button></TooltipTrigger><TooltipContent><p>Update {s.name}</p></TooltipContent></Tooltip>)}<span className="mx-1 h-4 w-px bg-border" />{(["logs", "exec", "console"] as const).map((tool) => { const Icon = TOOL_ICONS[tool]; return (<Tooltip key={tool}><TooltipTrigger asChild><Button size="icon" variant={panelSvc === s.name && panelTool === tool ? "secondary" : "ghost"} className={iconBtn} onClick={() => openPanel(s.name, tool)} data-testid={`row-${tool}-${s.name}`} aria-label={`${tool[0].toUpperCase()}${tool.slice(1)} ${s.name}`} title={`${tool[0].toUpperCase()}${tool.slice(1)} ${s.name}`}><Icon /></Button></TooltipTrigger><TooltipContent><p>{tool[0].toUpperCase()}{tool.slice(1)} {s.name}</p></TooltipContent></Tooltip>); })}</div></TableCell>
           </TableRow>

@@ -145,6 +145,56 @@ type DeployResponse struct {
 	Detail   string      `json:"detail,omitempty"`
 }
 
+// DeployJobAccepted is the 202 body of
+// POST /stacks/{name}/deploy-jobs (ADR 0044).
+type DeployJobAccepted struct {
+	ID string `json:"id"`
+}
+
+// DeployJobPullProgress is one image's live pull state
+// within a deploy job (ADR 0044): per-layer current/total
+// bytes from the Engine ImagePull stream, plus the layer
+// index/total when the daemon reports them.
+type DeployJobPullProgress struct {
+	Image        string  `json:"image"`
+	Status       string  `json:"status,omitempty"`
+	Layer        string  `json:"layer,omitempty"`
+	CurrentBytes int64   `json:"current_bytes,omitempty"`
+	TotalBytes   int64   `json:"total_bytes,omitempty"`
+	LayersDone   int     `json:"layers_done,omitempty"`
+	LayersTotal  int     `json:"layers_total,omitempty"`
+	DownloadedMB float64 `json:"downloaded_mb,omitempty"`
+	SpeedMBs     float64 `json:"speed_mb_s,omitempty"`
+	ElapsedSec   float64 `json:"elapsed_sec,omitempty"`
+	ETASec       float64 `json:"eta_sec,omitempty"`
+}
+
+// DeployJob is one async deploy job snapshot (ADR 0044),
+// served by GET /stacks/{name}/deploy-jobs/{id}. Phase is
+// pulling → recreating → health-checking → done; Status is
+// running → done/failed/cancelled. Result is the final
+// DeployResponse once the job settles.
+type DeployJob struct {
+	ID         string                  `json:"id"`
+	Stack      string                  `json:"stack"`
+	Services   []string                `json:"services,omitempty"`
+	Phase      string                  `json:"phase"`
+	Status     string                  `json:"status"`
+	Pull       []DeployJobPullProgress `json:"pull,omitempty"`
+	Result     *DeployResponse         `json:"result,omitempty"`
+	Error      string                  `json:"error,omitempty"`
+	StartedAt  string                  `json:"started_at"`
+	FinishedAt string                  `json:"finished_at,omitempty"`
+}
+
+// DeployJobCancel is the body of
+// POST /stacks/{name}/deploy-jobs/{id}/cancel.
+type DeployJobCancel struct {
+	ID        string `json:"id"`
+	Status    string `json:"status"`
+	Cancelled bool   `json:"cancelled"`
+}
+
 // VolumeDesc describes one captured volume in a snapshot.
 type VolumeDesc struct {
 	Name string `json:"name"`

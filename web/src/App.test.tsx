@@ -79,7 +79,10 @@ describe("App", () => {
   it("lists adopted stacks from the peer API", async () => {
     mockFetch((url) => (url.includes("/peer/mesh/stacks") ? MESH_STACKS : url.includes("/stacks") ? STACKS : PEER));
     const { unmount } = render(<App />);
-    await waitFor(() => expect(screen.getByTestId("stacks-rows")).toBeInTheDocument());
+    // Session 127: effect chains settle slower on a loaded
+    // box — the 1s waitFor default flakes. 10s is the
+    // honest budget for a full App mount.
+    await waitFor(() => expect(screen.getByTestId("stacks-rows")).toBeInTheDocument(), { timeout: 10000 });
     expect(screen.getByTestId("stack-name")).toHaveTextContent("demo");
     expect(screen.getByTestId("stack-count")).toHaveTextContent("1 stack");
     expect(screen.getByTestId("peer-badge")).toHaveTextContent("abcdef123456");

@@ -41,8 +41,11 @@ func RegisterWith(mux *http.ServeMux, stateDir string, n *notify.Notifier, bus i
 
 // RegisterWithPeer is RegisterWith plus the peer identity.
 func RegisterWithPeer(mux *http.ServeMux, stateDir, peerID string, n *notify.Notifier, bus interface{ Publish(events.Topic) }) {
-	h := &Handler{StateDir: stateDir, PeerID: peerID, Cfg: DefaultConfig(), Notifier: n, Bus: bus}
+	h := &Handler{StateDir: stateDir, PeerID: peerID, Cfg: DefaultConfig(), Notifier: n, Bus: bus, Jobs: newJobStore()}
 	mux.HandleFunc("POST /stacks/{name}/deploy", h.deploy)
+	mux.HandleFunc("POST /stacks/{name}/deploy-jobs", h.startDeployJob)
+	mux.HandleFunc("GET /stacks/{name}/deploy-jobs/{id}", h.getDeployJob)
+	mux.HandleFunc("POST /stacks/{name}/deploy-jobs/{id}/cancel", h.cancelDeployJob)
 	mux.HandleFunc("POST /stacks/{name}/start", h.start)
 	mux.HandleFunc("POST /stacks/{name}/stop", h.stop)
 	mux.HandleFunc("POST /stacks/{name}/restart", h.restart)
@@ -66,6 +69,10 @@ type Handler struct {
 	// Bus receives a stacks-topic invalidation after the
 	// deploy settles (success or failure) (ADR 0013).
 	Bus interface{ Publish(events.Topic) }
+	// Jobs is the async deploy-job registry (ADR 0044).
+	// Nil means "lazily created" — RegisterWithPeer always
+	// sets it; tests may too.
+	Jobs *JobStore
 }
 
 // isAdopted reports whether name is a label-adopted stack (running
@@ -808,6 +815,94 @@ func composeServiceNames(dir, file string) []string {
 	return textServiceNames(filepath.Join(dir, file))
 }
 
+// composeServiceImages returns the distinct image refs
+// for the named services (ADR 0044 pull phase), in
+// service order, deduped. It renders the compose model
+// the same way composeServiceNames does; a render
+// failure falls back to a line scan for `image:` under
+// each service. Services with no image (build-only) are
+// skipped — compose up builds them.
+func composeServiceImages(dir, file string, services []string) []string {
+	if len(services) == 0 {
+		return nil
+	}
+	want := map[string]bool{}
+	for _, s := range services {
+		want[s] = true
+	}
+	cfg := DefaultConfig()
+	if cmd := composeCmdProject(cfg.Compose, filepath.Base(dir), file, dir, "config", "--format", "json"); cmd != nil {
+		cmd.Dir = dir
+		var out bytes.Buffer
+		cmd.Stdout = &out
+		if err := cmd.Run(); err == nil {
+			var doc struct {
+				Services map[string]struct {
+					Image string `json:"image"`
+				} `json:"services"`
+			}
+			if jerr := json.Unmarshal(out.Bytes(), &doc); jerr == nil && doc.Services != nil {
+				seen := map[string]bool{}
+				var images []string
+				for _, svc := range services {
+					if s, ok := doc.Services[svc]; ok && s.Image != "" && !seen[s.Image] {
+						seen[s.Image] = true
+						images = append(images, s.Image)
+					}
+				}
+				return images
+			}
+		}
+	}
+	return textServiceImages(filepath.Join(dir, file), want)
+}
+
+// textServiceImages is the render-failure fallback for
+// composeServiceImages: `image:` values under the named
+// services, two-space service keys (see textServiceNames).
+func textServiceImages(composePath string, want map[string]bool) []string {
+	data, err := os.ReadFile(composePath)
+	if err != nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	var images []string
+	current := ""
+	inServices := false
+	for _, line := range strings.Split(string(data), "\n") {
+		if strings.HasPrefix(line, "services:") {
+			inServices = true
+			continue
+		}
+		if !inServices {
+			continue
+		}
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		if !strings.HasPrefix(line, "  ") || strings.HasPrefix(line, "   ") {
+			break
+		}
+		key := strings.TrimSpace(line)
+		if i := strings.Index(key, ":"); i >= 0 {
+			key = strings.TrimSpace(key[:i])
+		}
+		if key != "" && !strings.Contains(line, "image:") {
+			current = key
+			continue
+		}
+		if strings.Contains(line, "image:") && want[current] {
+			img := strings.TrimSpace(line[strings.Index(line, "image:")+len("image:"):])
+			img = strings.Trim(img, "\"'")
+			if img != "" && !seen[img] {
+				seen[img] = true
+				images = append(images, img)
+			}
+		}
+	}
+	return images
+}
+
 // textServiceNames is the render-failure fallback: service
 // names are the two-space-indented keys under the top-level
 // `services:` line. Best-effort only.
@@ -987,6 +1082,317 @@ func (h *Handler) deploy(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(toResponse(res))
+}
+
+// jobStore returns the handler's job registry, creating
+// it on first use (handlers built by hand in tests).
+func (h *Handler) jobStore() *JobStore {
+	if h.Jobs == nil {
+		h.Jobs = newJobStore()
+	}
+	return h.Jobs
+}
+
+// startDeployJob starts an async deploy job (ADR 0044):
+// POST /stacks/{name}/deploy-jobs → 202 {id}. Validation
+// mirrors sync deploy exactly (400 unknown/empty services,
+// 404 ghost, 409 adopted-unreachable). The worker runs
+// detached from the request context (migrations precedent).
+func (h *Handler) startDeployJob(w http.ResponseWriter, r *http.Request) {
+	name, ok := nameOf(r)
+	if !ok {
+		writeErr(w, http.StatusBadRequest, "bad stack name")
+		return
+	}
+	services, scoped, perr := parseDeployRequest(r)
+	if perr != nil {
+		writeErr(w, http.StatusBadRequest, perr.Error())
+		return
+	}
+	if scoped {
+		if len(services) == 0 {
+			writeErr(w, http.StatusBadRequest, "deploy services must name at least one service")
+			return
+		}
+		if unknown := h.unknownServices(r.Context(), name, services); len(unknown) > 0 {
+			writeErr(w, http.StatusBadRequest, fmt.Sprintf("unknown service(s) %s in stack %q", strings.Join(unknown, ", "), name))
+			return
+		}
+	}
+	if _, _, _, ok := h.composeRun(r.Context(), name); !ok {
+		// Checkout-unreachable adopted stacks: the
+		// daemon-direct path has no pull progress to
+		// report, so jobs are compose-only (ADR 0044).
+		// Answer exactly what sync deploy would.
+		if handled, err := h.lifecycleDirectScoped(r.Context(), name, "update", false, services); handled {
+			if err != nil {
+				writeErr(w, http.StatusBadGateway, err.Error())
+				return
+			}
+			// Daemon-direct has no job to poll; surface
+			// it as an immediate settle via a finished
+			// job so the UI contract stays uniform.
+			store := h.jobStore()
+			j := &Job{
+				ID:         newJobID(),
+				Stack:      name,
+				Services:   services,
+				Phase:      PhaseDone,
+				Status:     JobDone,
+				Result:     &Result{Stack: name, Services: []Svc{}, Healthy: true},
+				StartedAt:  time.Now().UTC().Format(time.RFC3339),
+				FinishedAt: time.Now().UTC().Format(time.RFC3339),
+			}
+			store.mu.Lock()
+			store.jobs[j.ID] = j
+			store.mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusAccepted)
+			_ = json.NewEncoder(w).Encode(api.DeployJobAccepted{ID: j.ID})
+			return
+		}
+		h.writeResolveErr(w, r, name)
+		return
+	}
+	store := h.jobStore()
+	if active := store.activeFor(name); active != nil {
+		writeErr(w, http.StatusConflict, fmt.Sprintf("deploy job %s already running for stack %q", active.ID, name))
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	j := &Job{
+		ID:        newJobID(),
+		Stack:     name,
+		Services:  services,
+		Phase:     PhasePulling,
+		Status:    JobRunning,
+		StartedAt: time.Now().UTC().Format(time.RFC3339),
+		cancel:    cancel,
+	}
+	store.mu.Lock()
+	store.pruneLocked()
+	store.jobs[j.ID] = j
+	store.mu.Unlock()
+	go h.runDeployJob(ctx, j, name, services, scoped)
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusAccepted)
+	_ = json.NewEncoder(w).Encode(api.DeployJobAccepted{ID: j.ID})
+}
+
+// getDeployJob serves one job snapshot (ADR 0044).
+func (h *Handler) getDeployJob(w http.ResponseWriter, r *http.Request) {
+	name, ok := nameOf(r)
+	if !ok {
+		writeErr(w, http.StatusBadRequest, "bad stack name")
+		return
+	}
+	id := r.PathValue("id")
+	j, found := h.jobStore().get(id)
+	if !found || j.Stack != name {
+		writeErr(w, http.StatusNotFound, "deploy job not found")
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(toAPIJob(j.snapshot()))
+}
+
+// cancelDeployJob cancels a running job (ADR 0044).
+// Settled jobs are a no-op 200.
+func (h *Handler) cancelDeployJob(w http.ResponseWriter, r *http.Request) {
+	name, ok := nameOf(r)
+	if !ok {
+		writeErr(w, http.StatusBadRequest, "bad stack name")
+		return
+	}
+	id := r.PathValue("id")
+	j, found := h.jobStore().get(id)
+	if !found || j.Stack != name {
+		writeErr(w, http.StatusNotFound, "deploy job not found")
+		return
+	}
+	snap := j.snapshot()
+	cancelled := false
+	if snap.Status == JobRunning && j.cancel != nil {
+		j.cancel()
+		cancelled = true
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(api.DeployJobCancel{ID: id, Status: snap.Status, Cancelled: cancelled})
+}
+
+// runDeployJob executes one deploy job off the request
+// path (ADR 0044). Every stage hangs off ctx, so cancel
+// lands at any stage: the compose subprocess is killed,
+// the ImagePull stream closes, the health gate exits.
+func (h *Handler) runDeployJob(ctx context.Context, j *Job, name string, services []string, scoped bool) {
+	dir, file, project, ok := h.composeRun(ctx, name)
+	if !ok {
+		j.settle(JobFailed, nil, "stack not found")
+		return
+	}
+	cfg := h.Cfg
+	if cfg.Compose == "" {
+		cfg.Compose = "docker"
+	}
+	if cfg.Timeout <= 0 {
+		cfg.Timeout = 120 * time.Second
+	}
+	if cfg.Poll <= 0 {
+		cfg.Poll = 2 * time.Second
+	}
+	// Services to pull+recreate: the scoped list, or every
+	// service in the (full) model.
+	targets := services
+	if !scoped {
+		targets = composeServiceNames(dir, file)
+	}
+	images := composeServiceImages(dir, file, targets)
+	// --- pull phase (Engine ImagePull, per-layer progress)
+	j.setPhase(PhasePulling)
+	if len(images) > 0 {
+		cli, err := client.NewClientWithOpts(client.FromEnv)
+		if err != nil {
+			j.settle(JobFailed, nil, fmt.Sprintf("docker client: %v", err))
+			h.notifyJob(name, nil, fmt.Sprintf("docker client: %v", err))
+			return
+		}
+		pulls := make([]PullProgress, 0, len(images))
+		for _, ref := range images {
+			pulls = append(pulls, PullProgress{Image: ref, Status: "pulling"})
+		}
+		j.setPull(pulls)
+		// Sequential pulls (registries rate-limit
+		// parallel pulls on one daemon anyway); each
+		// image's progress replaces its row.
+		for idx, ref := range images {
+			started := time.Now()
+			err := pullImageWithProgress(ctx, cli, ref, started, func(pp PullProgress) {
+				j.mu.Lock()
+				if idx < len(j.Pull) {
+					j.Pull[idx] = pp
+				}
+				j.mu.Unlock()
+			})
+			if err != nil {
+				_ = cli.Close()
+				if ctx.Err() != nil {
+					j.settle(JobCancelled, nil, ctx.Err().Error())
+					return
+				}
+				j.settle(JobFailed, nil, err.Error())
+				h.notifyJob(name, nil, err.Error())
+				return
+			}
+		}
+		_ = cli.Close()
+	}
+	// --- recreate phase (compose up)
+	j.setPhase(PhaseRecreating)
+	upCtx, cancel := context.WithTimeout(ctx, cfg.Timeout)
+	defer cancel()
+	var stderr bytes.Buffer
+	var args []string
+	if scoped {
+		args = append([]string{"up", "-d", "--no-deps"}, targets...)
+	} else {
+		args = []string{"up", "-d", "--remove-orphans"}
+	}
+	// CommandContext so cancel kills the subprocess
+	// mid-up (composeCmdProject is Run-based; the job
+	// path needs the cancellable twin).
+	cmd := composeCmdProjectContext(upCtx, cfg.Compose, project, file, dir, args...)
+	cmd.Dir = dir
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		if ctx.Err() != nil {
+			j.settle(JobCancelled, nil, ctx.Err().Error())
+			return
+		}
+		if upCtx.Err() == context.DeadlineExceeded {
+			j.settle(JobFailed, nil, "docker compose up timed out")
+			h.notifyJob(name, nil, "docker compose up timed out")
+			return
+		}
+		msg := fmt.Sprintf("docker compose up: %v: %s", err, errText(stderr.Bytes()))
+		j.settle(JobFailed, nil, msg)
+		h.notifyJob(name, nil, msg)
+		return
+	}
+	// --- health gate phase
+	j.setPhase(PhaseHealthChecking)
+	only := targets
+	if !scoped {
+		only = nil
+	}
+	// The gate reuses the parent ctx so cancel exits it
+	// immediately; the up timeout does not apply here.
+	_ = upCtx
+	res, err := gateProject(ctx, project, cfg, only)
+	if h.Bus != nil {
+		h.Bus.Publish(events.TopicStacks)
+	}
+	if err != nil {
+		if ctx.Err() != nil {
+			j.settle(JobCancelled, res, ctx.Err().Error())
+			return
+		}
+		if res != nil {
+			res.Detail = err.Error()
+		}
+		j.settle(JobFailed, res, err.Error())
+		h.notifyJob(name, res, err.Error())
+		return
+	}
+	j.settle(JobDone, res, "")
+	h.notifyJob(name, res, "")
+}
+
+// notifyJob mirrors sync deploy's best-effort
+// notification (ADR 0007).
+func (h *Handler) notifyJob(name string, res *Result, errMsg string) {
+	if errMsg != "" {
+		h.Notifier.Notify(context.Background(), notify.EventDeployFailed, name, errMsg)
+	} else if res != nil && res.Healthy {
+		h.Notifier.Notify(context.Background(), notify.EventDeployOK, name, "healthy")
+	} else if res != nil {
+		h.Notifier.Notify(context.Background(), notify.EventDeployFailed, name, res.Detail)
+	}
+}
+
+// toAPIJob maps deploy.Job onto the typed API contract.
+func toAPIJob(j *Job) api.DeployJob {
+	out := api.DeployJob{
+		ID:         j.ID,
+		Stack:      j.Stack,
+		Phase:      j.Phase,
+		Status:     j.Status,
+		Error:      j.Error,
+		StartedAt:  j.StartedAt,
+		FinishedAt: j.FinishedAt,
+	}
+	if len(j.Services) > 0 {
+		out.Services = append([]string(nil), j.Services...)
+	}
+	for _, p := range j.Pull {
+		out.Pull = append(out.Pull, api.DeployJobPullProgress{
+			Image:        p.Image,
+			Status:       p.Status,
+			Layer:        p.Layer,
+			CurrentBytes: p.CurrentBytes,
+			TotalBytes:   p.TotalBytes,
+			LayersDone:   p.LayersDone,
+			LayersTotal:  p.LayersTotal,
+			DownloadedMB: p.DownloadedMB,
+			SpeedMBs:     p.SpeedMBs,
+			ElapsedSec:   p.ElapsedSec,
+			ETASec:       p.ETASec,
+		})
+	}
+	if j.Result != nil {
+		r := toResponse(j.Result)
+		out.Result = &r
+	}
+	return out
 }
 
 // toResponse maps deploy.Result onto the typed API contract.

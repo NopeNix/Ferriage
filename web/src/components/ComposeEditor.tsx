@@ -18,9 +18,15 @@ interface Props {
   // fill: the editor takes the tab's full height
   // (session 059 full-height detail).
   fill?: boolean;
+  // Session 127 (ADR 0044): when the parent owns the
+  // deploy job, Deploy/Save & Deploy start a job instead
+  // of blocking on the sync endpoint. `deploying` disables
+  // the buttons while a job runs.
+  onDeploy?: () => void;
+  deploying?: boolean;
 }
 
-export function ComposeEditor({ stack, peer, onSaved, fill }: Props) {
+export function ComposeEditor({ stack, peer, onSaved, fill, onDeploy, deploying }: Props) {
   const [content, setContent] = useState<string | null>(null);
   // Adopted compose files (ADR 0022) are read-only: the
   // peer serves the labelled file, the UI cannot save it
@@ -77,7 +83,10 @@ export function ComposeEditor({ stack, peer, onSaved, fill }: Props) {
 
   // Session 115: Save & Deploy — save, then deploy so the
   // edit goes live in one click. Deploy errors surface in
-  // the same inline error slot.
+  // the same inline error slot. Session 127: with
+  // onDeploy the deploy half is an async job (ADR 0044)
+  // owned by the parent's status bar; the save half stays
+  // here.
   const saveDeploy = async () => {
     if (content === null) return;
     setSaving(true);
@@ -86,7 +95,11 @@ export function ComposeEditor({ stack, peer, onSaved, fill }: Props) {
       await api.saveCompose(stack, content, peer, true);
       setDirty(false);
       setSavedAt(new Date().toISOString());
-      await api.deploy(stack, peer);
+      if (onDeploy) {
+        onDeploy();
+      } else {
+        await api.deploy(stack, peer);
+      }
       onSaved?.();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -100,10 +113,15 @@ export function ComposeEditor({ stack, peer, onSaved, fill }: Props) {
   // would silently run the old file. The confirm below
   // warns about exactly that before anything runs.
   const [confirmDeploy, setConfirmDeploy] = useState(false);
-  const [deploying, setDeploying] = useState(false);
+  const [localDeploying, setLocalDeploying] = useState(false);
+  const busy = deploying ?? localDeploying;
   const deployOnly = async () => {
     setConfirmDeploy(false);
-    setDeploying(true);
+    if (onDeploy) {
+      onDeploy();
+      return;
+    }
+    setLocalDeploying(true);
     setError(null);
     try {
       await api.deploy(stack, peer);
@@ -111,7 +129,7 @@ export function ComposeEditor({ stack, peer, onSaved, fill }: Props) {
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setDeploying(false);
+      setLocalDeploying(false);
     }
   };
 
@@ -148,8 +166,8 @@ export function ComposeEditor({ stack, peer, onSaved, fill }: Props) {
               <Button size="sm" onClick={() => void saveDeploy()} disabled={saving || content === null || !dirty} data-testid="compose-save-deploy" title="Save, then deploy (pull + recreate + health gate)">
                 <Save className="size-4" /> {saving ? "Working…" : "Save & Deploy"}
               </Button>
-              <Button size="sm" variant="outline" onClick={() => dirty ? setConfirmDeploy(true) : void deployOnly()} disabled={saving || deploying || content === null} data-testid="compose-deploy" title="Deploy the last saved compose (pull + recreate + health gate)">
-                <Rocket className="size-4" /> {deploying ? "Deploying…" : "Deploy"}
+              <Button size="sm" variant="outline" onClick={() => dirty ? setConfirmDeploy(true) : void deployOnly()} disabled={saving || busy || content === null} data-testid="compose-deploy" title="Deploy the last saved compose (pull + recreate + health gate)">
+                <Rocket className="size-4" /> {busy ? "Deploying…" : "Deploy"}
               </Button>
             </>
           )}

@@ -422,6 +422,72 @@ const Document = `{
         }
       }
     },
+    "/stacks/{name}/deploy-jobs": {
+      "post": {
+        "operationId": "startDeployJob",
+        "summary": "Start an async deploy job (ADR 0044): pull with live per-layer progress, recreate, health-gate. Answers 202 with the job id; poll GET /stacks/{name}/deploy-jobs/{id} or cancel via POST …/cancel. Same {\"services\":[...]} scoping as POST /stacks/{name}/deploy (ADR 0043); absent body = full stack.",
+        "parameters": [{ "$ref": "#/components/parameters/StackName" }],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/DeployRequest" },
+              "example": { "services": ["app"] }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Job accepted",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/DeployJobAccepted" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "502": { "$ref": "#/components/responses/UpstreamError" }
+        }
+      }
+    },
+    "/stacks/{name}/deploy-jobs/{id}": {
+      "get": {
+        "operationId": "getDeployJob",
+        "summary": "One deploy job snapshot (ADR 0044): phase, status, per-image pull progress, final result.",
+        "parameters": [{ "$ref": "#/components/parameters/StackName" }, { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": {
+          "200": {
+            "description": "Job snapshot",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/DeployJob" }
+              }
+            }
+          },
+          "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      }
+    },
+    "/stacks/{name}/deploy-jobs/{id}/cancel": {
+      "post": {
+        "operationId": "cancelDeployJob",
+        "summary": "Cancel a running deploy job (ADR 0044): kills its context at any stage (pull, recreate, health gate). Settled jobs answer 200 with cancelled=false.",
+        "parameters": [{ "$ref": "#/components/parameters/StackName" }, { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": {
+          "200": {
+            "description": "Cancel outcome",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/DeployJobCancel" }
+              }
+            }
+          },
+          "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      }
+    },
     "/stacks/{name}/start": {
       "post": {
         "operationId": "startStack",
@@ -1409,6 +1475,55 @@ const Document = `{
           "services": { "type": "array", "items": { "$ref": "#/components/schemas/DeploySvc" } },
           "healthy": { "type": "boolean" },
           "detail": { "type": "string" }
+        }
+      },
+      "DeployJobAccepted": {
+        "type": "object",
+        "required": ["id"],
+        "properties": {
+          "id": { "type": "string" }
+        }
+      },
+      "DeployJobPullProgress": {
+        "type": "object",
+        "required": ["image"],
+        "properties": {
+          "image": { "type": "string" },
+          "status": { "type": "string" },
+          "layer": { "type": "string" },
+          "current_bytes": { "type": "integer" },
+          "total_bytes": { "type": "integer" },
+          "layers_done": { "type": "integer" },
+          "layers_total": { "type": "integer" },
+          "downloaded_mb": { "type": "number" },
+          "speed_mb_s": { "type": "number" },
+          "elapsed_sec": { "type": "number" },
+          "eta_sec": { "type": "number" }
+        }
+      },
+      "DeployJob": {
+        "type": "object",
+        "required": ["id", "stack", "phase", "status", "started_at"],
+        "properties": {
+          "id": { "type": "string" },
+          "stack": { "type": "string" },
+          "services": { "type": "array", "items": { "type": "string" } },
+          "phase": { "type": "string" },
+          "status": { "type": "string" },
+          "pull": { "type": "array", "items": { "$ref": "#/components/schemas/DeployJobPullProgress" } },
+          "result": { "$ref": "#/components/schemas/DeployResult" },
+          "error": { "type": "string" },
+          "started_at": { "type": "string" },
+          "finished_at": { "type": "string" }
+        }
+      },
+      "DeployJobCancel": {
+        "type": "object",
+        "required": ["id", "status", "cancelled"],
+        "properties": {
+          "id": { "type": "string" },
+          "status": { "type": "string" },
+          "cancelled": { "type": "boolean" }
         }
       },
       "VolumeDesc": {

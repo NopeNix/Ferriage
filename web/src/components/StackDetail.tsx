@@ -1,9 +1,10 @@
-import { useRef, useState } from "react";
-import { ArrowLeft, X } from "lucide-react";
-import { api } from "../api/client";
-import type { DeployResult, Stack } from "../api/types";
+import { useEffect, useRef, useState } from "react";
+import { ArrowLeft } from "lucide-react";
+import type { Stack } from "../api/types";
 import { useMedia, WIDE_QUERY } from "../hooks/useMedia";
 import { ComposeEditor } from "./ComposeEditor";
+import { DeployStatusBar } from "./DeployStatusBar";
+import { useDeployJob } from "./deployJob";
 import { ResizableHandle } from "./ResizableHandle";
 import { ServicesTable } from "./ServicesTable";
 import { Badge } from "./ui/badge";
@@ -17,8 +18,6 @@ import {
   persistSplitFr,
 } from "../lib/sizes";
 
-type Action = "deploy" | "export" | "import" | "start" | "stop" | "restart" | null;
-
 export interface StackDetailProps {
   stack: Stack;
   onBack: () => void;
@@ -29,9 +28,12 @@ export interface StackDetailProps {
 }
 
 export function StackDetail({ stack, onBack, onChanged, host, peerUrl, fill }: StackDetailProps) {
-  const [action, setAction] = useState<Action>(null);
-  const [result, setResult] = useState<DeployResult | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  // Session 127 (ADR 0044): async deploy jobs own the
+  // Update/Deploy buttons. One hook per StackDetail —
+  // the scoped Update (services table) and the full
+  // Deploy (compose editor) both funnel through
+  // startJob so the status bar is the single source.
+  const deployJob = useDeployJob(stack.name, peerUrl);
   const adopted = stack.origin === "adopted";
   const wide = useMedia(WIDE_QUERY);
   const [splitFr, setSplitFr] = useState<number>(() => getSplitFr());
@@ -55,28 +57,26 @@ export function StackDetail({ stack, onBack, onChanged, host, peerUrl, fill }: S
       onChanged={onChanged}
       containerCount={stack.container_count}
       hidden={!wide && tab !== "services"}
-      onUpdate={(services) => void run("deploy", () => api.deployServices(stack.name, services, peerUrl))}
+      statsHidden={deployJob.running}
+      onUpdate={(services) => void deployJob.start(services)}
     />
   );
-  const compose = <ComposeEditor stack={stack.name} peer={peerUrl} onSaved={onChanged} fill={fill} />;
+  const compose = (
+    <ComposeEditor
+      stack={stack.name}
+      peer={peerUrl}
+      onSaved={onChanged}
+      fill={fill}
+      onDeploy={() => void deployJob.start(undefined)}
+      deploying={deployJob.running}
+    />
+  );
 
-  const run = async (what: Action, fn: () => Promise<DeployResult | unknown>) => {
-    setAction(what);
-    setError(null);
-    setResult(null);
-    try {
-      const out = await fn();
-      if (what === "stop" || what === "restart") {
-      } else {
-        setResult(out as DeployResult);
-      }
-      onChanged();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setAction(null);
-    }
-  };
+  // Refresh the stack list whenever a job settles.
+  const settledStatus = deployJob.job?.status;
+  useEffect(() => {
+    if (settledStatus && settledStatus !== "running") onChanged();
+  }, [settledStatus, onChanged]);
 
   return (
     <div data-testid="stack-detail-root" className={fill ? "flex min-h-0 flex-1 flex-col" : undefined}>
@@ -128,6 +128,12 @@ export function StackDetail({ stack, onBack, onChanged, host, peerUrl, fill }: S
           </div>
         </CardHeader>
         <CardContent className={fill ? "flex min-h-0 flex-1 flex-col gap-2 px-4 pt-0 pb-4 overflow-hidden" : "space-y-4 px-4 pt-0 pb-4"}>
+          <DeployStatusBar
+            job={deployJob.job}
+            error={deployJob.error}
+            onCancel={() => void deployJob.cancel()}
+            onDismiss={deployJob.dismiss}
+          />
 
           {wide ? (
             <div ref={splitHostRef} data-testid="detail-split" className={fill ? "flex min-h-0 flex-1 gap-2 overflow-hidden" : "flex gap-2"}>
@@ -170,32 +176,9 @@ export function StackDetail({ stack, onBack, onChanged, host, peerUrl, fill }: S
             </Tabs>
           )}
 
-          {action && <span data-testid="stack-pending" className="text-sm text-muted-foreground">{action}ing…</span>}
-          {result && (
-            <div data-testid="deploy-result" className="rounded-md border p-3 text-sm">
-              <p className="flex items-center gap-2">
-                <Badge variant={result.healthy ? "default" : "destructive"}>{result.healthy ? "healthy" : "unhealthy"}</Badge>
-                {result.detail && <span className="text-muted-foreground">{result.detail}</span>}
-              </p>
-              <ul className="mt-2 space-y-1">
-                {result.services.map((s) => (
-                  <li key={s.name} className="flex items-center gap-2">
-                    <span className="font-medium">{s.name}</span>
-                    <span className="text-muted-foreground">
-                      {s.running ? "running" : "not running"}
-                      {s.has_healthcheck ? ` · health: ${s.health}` : ""}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
-          {error && (
-            <p data-testid="detail-error" className="flex items-start gap-2 rounded-md border border-destructive/50 p-3 text-sm">
-              <X className="mt-0.5 size-4 text-destructive" />
-              {error}
-            </p>
-          )}
+          {/* The old bottom deploy-result / error block is
+              gone (session 127): DeployStatusBar above owns
+              all deploy feedback. */}
         </CardContent>
       </Card>
     </div>

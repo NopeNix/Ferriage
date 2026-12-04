@@ -1,5 +1,6 @@
 import { render, screen, waitFor, fireEvent } from "@testing-library/react";
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import { resetSession } from "../api/client";
 import { StackDetail } from "./StackDetail";
 import type { Stack } from "../api/types";
 
@@ -37,6 +38,11 @@ function mockFetch(impl: (url: string) => unknown) {
 describe("StackDetail", () => {
   beforeEach(() => {
     vi.unstubAllGlobals();
+    // Session 127: the CSRF session is cached in a module
+    // promise — without a reset, a later test's fetch mock
+    // never sees /auth/me and non-GET calls hang on the
+    // stale (already-consumed) response.
+    resetSession();
     // Narrow by default (tabs): each test re-installs the
     // matches:false matcher, so a wide test's matches:true
     // stub from a previous test can never leak forward.
@@ -83,18 +89,22 @@ describe("StackDetail", () => {
   });
 
   it("service actions behind the selection bar (119: no stack bar)", async () => {
-    const deployBodies: string[] = [];
+    // Session 127 (ADR 0044): Update starts an async job
+    // (POST deploy-jobs → 202) and the status bar polls
+    // it to a settled result.
     mockFetch((url) => {
       if (url.includes("/services") && !url.includes("/services/")) {
         return { ok: true, status: 200, statusText: "OK", json: async () => ({ services: [{ name: "app", container: "demo-app-1", image: "alpine:3.20", state: "running", has_healthcheck: false }] }) };
       }
-      if (url.includes("/deploy")) {
-        deployBodies.push((globalThis as unknown as { __lastBody?: string }).__lastBody ?? "");
+      if (url.includes("/deploy-jobs") && url.includes("/cancel")) {
+        return { ok: true, status: 200, statusText: "OK", json: async () => ({ id: "job-1", status: "running", cancelled: true }) };
+      }
+      if (url.includes("/deploy-jobs")) {
         return {
           ok: true,
-          status: 200,
-          statusText: "OK",
-          json: async () => ({ stack: "demo", healthy: true, services: [{ name: "app", health: "healthy", has_healthcheck: true, running: true }] }),
+          status: 202,
+          statusText: "Accepted",
+          json: async () => ({ id: "job-1" }),
         };
       }
       return { ok: true, status: 200, statusText: "OK", json: async () => ({}) };
@@ -102,8 +112,21 @@ describe("StackDetail", () => {
     // Capture request bodies on the stubbed fetch.
     const realFetch = globalThis.fetch;
     vi.stubGlobal("fetch", vi.fn(async (url: URL | Request | string, init?: RequestInit) => {
-      if (String(url).includes("/deploy") && init?.body) {
+      if (String(url).includes("/deploy-jobs") && init?.body) {
         (globalThis as unknown as { __lastBody?: string }).__lastBody = String(init.body);
+      }
+      // The job poll (GET /deploy-jobs/job-1) settles as
+      // a healthy result.
+      if (String(url).includes("/deploy-jobs/job-1") && !(init?.method === "POST")) {
+        return {
+          ok: true,
+          status: 200,
+          statusText: "OK",
+          json: async () => ({
+            id: "job-1", stack: "demo", phase: "done", status: "done",
+            result: { stack: "demo", healthy: true, services: [{ name: "app", health: "healthy", has_healthcheck: true, running: true }] },
+          }),
+        };
       }
       return realFetch(url, init);
     }));
@@ -122,18 +145,21 @@ describe("StackDetail", () => {
     // a bare full-stack deploy.
     expect(screen.getByTestId("services-bulk-update")).not.toBeDisabled();
     fireEvent.click(screen.getByTestId("services-bulk-update"));
-    await waitFor(() => expect(screen.getByTestId("deploy-result")).toBeInTheDocument());
-    expect(screen.getByTestId("deploy-result")).toHaveTextContent("healthy");
+    // The 202 + immediate poll settle within one tick;
+    // waitFor's default (1s) is fine, but the success
+    // auto-dismiss (5s) must not race the assertion.
+    await waitFor(() => expect(screen.getByTestId("deploy-status-bar")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByTestId("deploy-status-result")).toHaveTextContent("healthy"), { timeout: 4000 });
     expect(onChanged).toHaveBeenCalled();
     expect((globalThis as unknown as { __lastBody?: string }).__lastBody).toContain('"services"');
     expect((globalThis as unknown as { __lastBody?: string }).__lastBody).toContain("app");
     // The row icon is scoped to its own container too.
     fireEvent.click(screen.getByTestId("row-update-app"));
-    await waitFor(() => expect(screen.getByTestId("deploy-result")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByTestId("deploy-status-bar")).toBeInTheDocument());
     unmount();
   });
 
-  it("shows an error when the peer rejects the deploy", async () => {
+  it("shows an error when the peer rejects the deploy job start", async () => {
     mockFetch((url) => {
       if (url.includes("/services") && !url.includes("/services/")) {
         return { ok: true, status: 200, statusText: "OK", json: async () => ({ services: [{ name: "app", container: "demo-app-1", image: "alpine:3.20", state: "running", has_healthcheck: false }] }) };
@@ -145,9 +171,9 @@ describe("StackDetail", () => {
     fireEvent.click(screen.getByTestId("service-select-app"));
     await waitFor(() => expect(screen.getByTestId("services-bulk-update")).toBeInTheDocument());
     fireEvent.click(screen.getByTestId("services-bulk-update"));
-    await waitFor(() => expect(screen.getByTestId("detail-error")).toBeInTheDocument());
-    expect(screen.getByTestId("detail-error")).toHaveTextContent("404");
-    expect(screen.getByTestId("detail-error")).toHaveTextContent("stack not found");
+    await waitFor(() => expect(screen.getByTestId("deploy-status-error")).toBeInTheDocument());
+    expect(screen.getByTestId("deploy-status-error")).toHaveTextContent("404");
+    expect(screen.getByTestId("deploy-status-error")).toHaveTextContent("stack not found");
     unmount();
   });
 
@@ -246,6 +272,9 @@ describe("StackDetail", () => {
       if (url.includes("/stop")) {
         return { ok: true, status: 200, statusText: "OK", json: async () => ({ service: "demo", action: "stop", ok: true }) };
       }
+      if (url.includes("/deploy-jobs")) {
+        return { ok: true, status: 202, statusText: "Accepted", json: async () => ({ id: "job-1" }) };
+      }
       if (url.includes("/deploy")) {
         return { ok: true, status: 200, statusText: "OK", json: async () => ({ stack: "demo", healthy: true, services: [] }) };
       }
@@ -279,7 +308,7 @@ describe("StackDetail", () => {
     expect(screen.getByTestId("services-bulk-remove")).not.toBeDisabled();
     expect(screen.getByTestId("services-bulk-update")).not.toBeDisabled();
     fireEvent.click(screen.getByTestId("services-bulk-update"));
-    await waitFor(() => expect(screen.getByTestId("deploy-result")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByTestId("deploy-status-bar")).toBeInTheDocument());
     unmount();
   });
 

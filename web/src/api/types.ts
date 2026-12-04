@@ -271,6 +271,47 @@ export interface ContainerStats {
   blkio_write_bytes: number;
 }
 
+export interface DeployJobPullProgress {
+  image: string;
+  status?: string;
+  layer?: string;
+  current_bytes?: number;
+  total_bytes?: number;
+  layers_done?: number;
+  layers_total?: number;
+  downloaded_mb?: number;
+  speed_mb_s?: number;
+  elapsed_sec?: number;
+  eta_sec?: number;
+}
+
+export interface DeployJob {
+  id: string;
+  stack: string;
+  services?: string[];
+  phase: string;
+  status: string;
+  pull?: DeployJobPullProgress[];
+  result?: DeployResult;
+  error?: string;
+  started_at: string;
+  finished_at?: string;
+}
+
+export interface DeployJobAccepted {
+  id: string;
+}
+
+export interface DeployJobCancel {
+  id: string;
+  status: string;
+  cancelled: boolean;
+}
+
+export interface DeployRequest {
+  services?: string[];
+}
+
 export interface EventEnvelope {
   topic: string;
   rev: number;

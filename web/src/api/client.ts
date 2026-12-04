@@ -1,4 +1,4 @@
-import type { AdoptPlan, AdoptStateResponse, Audit, AuditSearchResponse, BackupList, BackupResult, ComposeFile, DeployResult, Error as ApiError, ExecResult, KnownHostsResponse, Logs, MigrateAccepted, Migration, MigrationList, MigrationSettings, MigrationSummaryList, NotifyStatus, NotifyTest, OnboardResponse, Peer, PeerConfig, PeerMesh, PeerMeshStacks, PeerStats, RemoveResponse, ServiceAction, ServiceDetails, SnapshotManifest, Stacks, Stats, UpdateList, UpdatePolicyResponse, UpdateRun, UpdateStatus } from "./types";
+import type { AdoptPlan, AdoptStateResponse, Audit, AuditSearchResponse, BackupList, BackupResult, ComposeFile, DeployJob, DeployJobAccepted, DeployJobCancel, DeployResult, Error as ApiError, ExecResult, KnownHostsResponse, Logs, MigrateAccepted, Migration, MigrationList, MigrationSettings, MigrationSummaryList, NotifyStatus, NotifyTest, OnboardResponse, Peer, PeerConfig, PeerMesh, PeerMeshStacks, PeerStats, RemoveResponse, ServiceAction, ServiceDetails, SnapshotManifest, Stacks, Stats, UpdateList, UpdatePolicyResponse, UpdateRun, UpdateStatus } from "./types";
 
 // The UI talks to the BFF at /api/*, which proxies to the peer.
 // The peer API is typed by the OpenAPI contract served at
@@ -254,6 +254,38 @@ export const api = {
       throw new Error(`${res.status} ${body?.error ?? res.statusText}`);
     }
     return (await res.json()) as DeployResult;
+  },
+  // Async deploy jobs (ADR 0044): POST answers 202 {id};
+  // the job snapshot carries phase + per-layer pull
+  // progress + final result. Full deploy = omit services.
+  startDeployJob: async (name: string, services: string[] | undefined, peer?: string): Promise<DeployJobAccepted> => {
+    const session = await getSession();
+    if (!session) throw new Error("401 Unauthorized");
+    const res = await fetch(`/api${stackPath(name, peer, "/deploy-jobs")}`, {
+      method: "POST",
+      headers: { "x-csrf-token": session.csrf, "content-type": "application/json" },
+      body: services ? JSON.stringify({ services }) : undefined,
+    });
+    if (!res.ok) {
+      const body = (await res.json().catch(() => null)) as ApiError | null;
+      throw new Error(`${res.status} ${body?.error ?? res.statusText}`);
+    }
+    return (await res.json()) as DeployJobAccepted;
+  },
+  deployJob: (name: string, id: string, peer?: string) =>
+    request<DeployJob>("GET", stackPath(name, peer, `/deploy-jobs/${encodeURIComponent(id)}`)),
+  cancelDeployJob: async (name: string, id: string, peer?: string): Promise<DeployJobCancel> => {
+    const session = await getSession();
+    if (!session) throw new Error("401 Unauthorized");
+    const res = await fetch(`/api${stackPath(name, peer, `/deploy-jobs/${encodeURIComponent(id)}/cancel`)}`, {
+      method: "POST",
+      headers: { "x-csrf-token": session.csrf },
+    });
+    if (!res.ok) {
+      const body = (await res.json().catch(() => null)) as ApiError | null;
+      throw new Error(`${res.status} ${body?.error ?? res.statusText}`);
+    }
+    return (await res.json()) as DeployJobCancel;
   },
   // Stack lifecycle (ADR 0024/0041): compose up/stop/restart.
   // Start is health-gated like deploy; stop persists the

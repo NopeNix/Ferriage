@@ -85,6 +85,10 @@ describe("PeerList peer names (ADR 0038)", () => {
     render(<PeerList />);
     await waitFor(() => expect(screen.getByTestId("peer-list")).toBeInTheDocument());
     const { fireEvent } = await import("@testing-library/react");
+    // Session 127: the row renders after the mesh fetch
+    // settles — wait for the toggle itself, not just the
+    // list shell (which paints while loading).
+    await waitFor(() => expect(screen.getByTestId("peer-actions-toggle")).toBeInTheDocument(), { timeout: 10000 });
     fireEvent.click(screen.getByTestId("peer-actions-toggle"));
     await waitFor(() => expect(screen.getByTestId("known-hosts")).toBeInTheDocument());
     expect(screen.getByTestId("known-hosts-empty")).toHaveTextContent("No host keys pinned yet");

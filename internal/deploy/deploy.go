@@ -83,6 +83,17 @@ func composeCmdProject(compose, project, file, stackDir string, args ...string) 
 	return exec.Command(compose, full...)
 }
 
+// composeCmdProjectContext is composeCmdProject with a
+// cancellable context (ADR 0044 deploy jobs): cancelling
+// ctx kills the compose subprocess mid-up.
+func composeCmdProjectContext(ctx context.Context, compose, project, file, stackDir string, args ...string) *exec.Cmd {
+	if file == "" {
+		file = "compose.yaml"
+	}
+	full := append([]string{"compose", "-f", file, "-p", project}, args...)
+	return exec.CommandContext(ctx, compose, full...)
+}
+
 // errText caps captured CLI stderr for error messages.
 func errText(b []byte) string {
 	s := strings.TrimSpace(string(b))

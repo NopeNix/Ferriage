@@ -208,6 +208,12 @@ func classify(r *http.Request) (Action, string, bool) {
 		switch parts[1] {
 		case "deploy":
 			return ActionDeploy, name, true
+		case "deploy-jobs":
+			// Async deploy jobs (ADR 0044): starting and
+			// cancelling a job are audited as deploy;
+			// polling a job (GET) is a read (handled by
+			// the GET exemption above).
+			return ActionDeploy, name, true
 		case "export":
 			return ActionExport, name, true
 		case "import":
