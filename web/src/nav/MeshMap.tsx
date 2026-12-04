@@ -12,6 +12,7 @@ import {
   type Edge,
   type Node,
   type NodeProps,
+  type Viewport,
 } from "@xyflow/react";
 import {
   forceCenter,
@@ -411,6 +412,45 @@ function PeerDetails({ node, onClose, syncHealth }: { node: MeshGraphNode | null
  *  peer is a greyed offline node — never an error for the
  *  page (mesh independence). */
 const POS_KEY = "ferriage:mesh:layout:v1";
+// Viewport (session 132): pan + zoom alongside the node
+// layout, so the map reopens exactly where the operator
+// left it. Same presentation-only localStorage contract.
+const VIEW_KEY = "ferriage:mesh:viewport:v1";
+// Must match React Flow's own defaults — a stored zoom
+// outside them can never take effect, so reject it.
+const MIN_ZOOM = 0.5;
+const MAX_ZOOM = 2;
+
+function loadViewport(): Viewport | null {
+  try {
+    const raw = localStorage.getItem(VIEW_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<Viewport>;
+    if (
+      typeof parsed.x === "number" &&
+      typeof parsed.y === "number" &&
+      typeof parsed.zoom === "number" &&
+      Number.isFinite(parsed.x) &&
+      Number.isFinite(parsed.y) &&
+      Number.isFinite(parsed.zoom) &&
+      parsed.zoom >= MIN_ZOOM &&
+      parsed.zoom <= MAX_ZOOM
+    ) {
+      return { x: parsed.x, y: parsed.y, zoom: parsed.zoom };
+    }
+  } catch {
+    // corrupted or unavailable — ignore
+  }
+  return null;
+}
+
+function saveViewport(v: Viewport) {
+  try {
+    localStorage.setItem(VIEW_KEY, JSON.stringify({ x: v.x, y: v.y, zoom: v.zoom }));
+  } catch {
+    // storage unavailable — viewport simply restarts
+  }
+}
 
 function loadPositions(): Record<string, { x: number; y: number }> {
   try {
@@ -460,6 +500,18 @@ export function MeshMap() {
   // measured, not guessed — so header + map + explainer
   // always fit on one screen at any chrome height.
   const mapWrapRef = useRef<HTMLDivElement | null>(null);
+  // Saved viewport (session 132) — read once per mount.
+  // Loaded lazily into a ref so the save handler and
+  // onInit share the post-fitView viewport without a
+  // re-render: first paint ignores `defaultViewport`
+  // under `fitView`, so the saved view applies in
+  // onInit and the fitted viewport is seeded into
+  // storage there (otherwise onMoveEnd never fires for
+  // the programmatic fit and never gets saved).
+  const savedViewportRef = useRef<Viewport | null | undefined>(undefined);
+  if (savedViewportRef.current === undefined) {
+    savedViewportRef.current = loadViewport();
+  }
   // Re-measure once the map container mounts (it only
   // exists in the loaded state); the effect re-runs when
   // `mesh` arrives, so `mapWrapRef.current` is live.
@@ -785,6 +837,23 @@ export function MeshMap() {
           onNodeClick={(_, node) => setSelectedId(node.id)}
           onPaneClick={() => setSelectedId(null)}
           fitView
+          defaultViewport={savedViewportRef.current ?? undefined}
+          onInit={(instance) => {
+            // `fitView` ignores `defaultViewport` on first
+            // paint, so a saved view is applied here (once
+            // per mount, before the user can interact).
+            // With nothing saved, the fitted viewport is
+            // seeded into storage now: the programmatic
+            // fit never fires onMoveEnd, so without this
+            // the first visit's map would never persist.
+            const saved = savedViewportRef.current;
+            if (saved) {
+              void instance.setViewport(saved);
+            } else {
+              saveViewport(instance.getViewport());
+            }
+          }}
+          onMoveEnd={(_, viewport) => saveViewport(viewport)}
           proOptions={{ hideAttribution: true }}
         >
           <Background />

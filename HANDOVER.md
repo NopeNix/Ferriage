@@ -5,17 +5,22 @@
 > `.openhands/memory/`. Read order: this file → memory index →
 > `AGENTS.md`.
 
-**Updated:** 2026-12-04, session 131 (**Wire every peer to
-every peer — mesh, not star**): session 130's `up` only
-PUT-pinned the dev peer, so the Mesh Map drew a star (test
-peers listed 0–1 neighbours; gossip never converges a roster
-on overlayfs DinD, `gossip_peers n=0 seed=6` live-proved).
-`scripts/test-peers.sh` now pins every peer's `sync_peers`
-to the whole fleet minus self (raw `nc` PUT — BusyBox wget
-has no PUT), re-pins after the map recreate, and restarts
-any peer still failing. Live: Mesh Map `15 mutual` (K₆),
-every peer 5/5 healthy, export race healed by restart.
-Detail: `handover/2026-12-04-131-star-not-mesh.md`.
+**Updated:** 2026-12-04, session 132 (**Mesh map viewport
+persists**): pan + zoom join the node layout in
+localStorage (`ferriage:mesh:viewport:v1`); restore via
+`defaultViewport` + `onInit` `setViewport` (fitView ignores
+`defaultViewport` on first paint), first visit seeds the
+fitted viewport. Layer 1 6/0, MeshMap 20/20; live proof on
+:8435 — zoom-in, drag, reload-restore, Fit View, and
+corrupt-viewport rejection all verified in real Chrome.
+Detail: `handover/2026-12-04-132-mesh-viewport.md`.
+
+**Previous:** session 131 (**Wire every peer to every peer —
+mesh, not star**): session 130's `up` only PUT-pinned the dev
+peer, so the Mesh Map drew a star; `scripts/test-peers.sh`
+now pins every peer to the whole fleet (nc PUT), re-pins
+after map recreate. Live Mesh Map `15 mutual` (K₆). Detail:
+`handover/2026-12-04-131-star-not-mesh.md`.
 
 **Previous:** session 130 (**Default test mesh: 5 peers +
 2 UIs**): 18-peer fleet wiped, trimmed to `p1`–`p5`; second

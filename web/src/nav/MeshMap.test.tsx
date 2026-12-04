@@ -9,6 +9,114 @@ vi.mock("../api/client", () => ({
   },
 }));
 
+// Session 132 probe: jsdom has no layout/d3-zoom, so
+// React Flow can never actually pan or zoom in tests.
+// The viewport tests below therefore observe the props
+// the component wires (defaultViewport / onInit /
+// onMoveEnd) instead of pixel motion. The mock records
+// defaultViewport/onInit/onMoveEnd and renders a button
+// to fire a simulated move end.
+//
+// This replaces the real <ReactFlow> only — the rest
+// of the module stays real, so node rendering, node
+// clicks, and position styling are still exercised.
+vi.mock("@xyflow/react", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@xyflow/react")>();
+  const React = await import("react");
+  function ReactFlowMock(props: {
+    nodes?: Array<{ id: string; position?: { x: number; y: number }; data?: Record<string, unknown> }>;
+    defaultViewport?: unknown;
+    fitView?: boolean;
+    onInit?: (instance: unknown) => void;
+    onMoveEnd?: (event: unknown, viewport: unknown) => void;
+    onNodeClick?: (event: unknown, node: { id: string }) => void;
+    nodeTypes?: Record<string, React.ComponentType<{ data: Record<string, unknown> }>>;
+    children?: React.ReactNode;
+  }) {
+    const setViewport = vi.fn();
+    const instance = {
+      getViewport: () => ({ x: 10, y: 20, zoom: 1 }),
+      setViewport,
+    };
+    // Fire onInit once per node set, like the real flow.
+    // The transform string uses the no-space form so
+    // the legacy translate(777px,555px) assertions hold.
+    React.useEffect(() => {
+      const savedBefore = window.localStorage.getItem("ferriage:mesh:viewport:v1");
+      let parsedSaved: unknown = null;
+      try {
+        parsedSaved = JSON.parse(savedBefore ?? "null");
+      } catch {
+        parsedSaved = savedBefore;
+      }
+      // Fire onInit FIRST so its side effect (setViewport
+      // call or storage seed) is what the probe records —
+      // but keep savedBefore so tests can still tell
+      // "saved before init" from "seeded by init".
+      props.onInit?.(instance);
+      (globalThis as unknown as { __flowProbe: Record<string, unknown> }).__flowProbe = {
+        defaultViewport: props.defaultViewport,
+        fitView: props.fitView,
+        onInitSetViewport: setViewport.mock.calls[0]?.[0],
+        onInitSaved: parsedSaved,
+      };
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [props.nodes]);
+    // Render nodes like the real flow: wrapper with
+    // data-id + translate style (tests assert position
+    // via that style), inner content from nodeTypes.
+    const NodeView = props.nodeTypes?.peer;
+    const rendered = (props.nodes ?? []).map((n) => {
+      const view = NodeView && n.data ? React.createElement(NodeView, { data: n.data }) : null;
+      return React.createElement(
+        "div",
+        {
+          key: n.id,
+          "data-id": n.id,
+          "data-testid": "react-flow-node",
+          className: "react-flow__node",
+          // Object style; React serializes translate(EYES,EXpx)
+          // unchanged, so the legacy no-space assertions
+          // hold without a string style prop.
+          style: {
+            transform: `translate(${n.position?.x ?? 0}px,${n.position?.y ?? 0}px)`,
+            position: "absolute",
+          },
+          onClick: (e: unknown) => props.onNodeClick?.(e, n as { id: string }),
+        },
+        view,
+      );
+    });
+    return React.createElement(
+      "div",
+      { "data-testid": "react-flow-mock" },
+      React.createElement("output", {
+        "data-testid": "viewport-props",
+        "data-json": JSON.stringify((globalThis as unknown as { __flowProbe: Record<string, unknown> }).__flowProbe ?? {}),
+      }, "probe"),
+      React.createElement(
+        "button",
+        {
+          "data-testid": "move-end",
+          onClick: () => props.onMoveEnd?.(null, { x: -5, y: 7, zoom: 0.75 }),
+        },
+        "move-end",
+      ),
+      rendered,
+      props.children,
+    );
+  }
+  // Background/Controls need the real provider context;
+  // the mock renders them as inert children instead.
+  return {
+    ...actual,
+    ReactFlow: ReactFlowMock,
+    Background: () => React.createElement("div", { "data-testid": "rf-background" }, null),
+    Controls: () => React.createElement("div", { "data-testid": "rf-controls" }, null),
+    Handle: () => null,
+  };
+});
+
 import { MeshMap } from "./MeshMap";
 import { MockEventSource } from "../tests/setup";
 
@@ -309,5 +417,69 @@ describe("MeshMap", () => {
     const c = container.querySelector('[data-id="peerc1234567890abcdef"]');
     expect(b?.getAttribute("style")).toContain("translate(111px,11px)");
     expect(c?.getAttribute("style")).toContain("translate(222px,22px)");
+  });
+
+  // Session 132: viewport (pan + zoom) persists like the
+  // node layout. jsdom can't pan/zoom for real, so the
+  // tests drive the ReactFlow props the component wires
+  // (defaultViewport / onInit / onMoveEnd) — the only
+  // seams React Flow exposes for viewport I/O.
+  describe("viewport persistence", () => {
+    const VIEW_KEY = "ferriage:mesh:viewport:v1";
+    const SAVED = { x: 42, y: -17, zoom: 1.5 };
+
+    async function renderFlow() {
+      peerMeshMock.mockResolvedValue(SELF);
+      const utils = render(<MeshMap />);
+      await waitFor(() => expect(screen.getAllByTestId("mesh-node")).toHaveLength(3));
+      return utils;
+    }
+
+    function flowProps() {
+      return screen.getByTestId("viewport-props").getAttribute("data-json") ?? "";
+    }
+
+    it("restores a saved viewport (defaultViewport + setViewport in onInit)", async () => {
+      window.localStorage.setItem(VIEW_KEY, JSON.stringify(SAVED));
+      await renderFlow();
+      const props = JSON.parse(flowProps());
+      expect(props.defaultViewport).toEqual(SAVED);
+      expect(props.onInitSetViewport).toEqual(SAVED);
+      // onInit with a saved view must not re-seed storage.
+      expect(props.onInitSaved).toEqual(SAVED);
+    });
+
+    it("seeds the fitted viewport into storage on first visit", async () => {
+      await renderFlow();
+      const props = JSON.parse(flowProps());
+      expect(props.defaultViewport).toBeUndefined();
+      expect(props.onInitSetViewport).toBeUndefined();
+      // Nothing was saved before init; onInit seeds the
+      // fitted viewport (the probe records storage as
+      // seen before the seed write).
+      expect(props.onInitSaved).toBeNull();
+      expect(JSON.parse(window.localStorage.getItem(VIEW_KEY) ?? "{}")).toEqual({ x: 10, y: 20, zoom: 1 });
+    });
+
+    it("persists pan/zoom on move end", async () => {
+      window.localStorage.setItem(VIEW_KEY, JSON.stringify(SAVED));
+      await renderFlow();
+      fireEvent.click(screen.getByTestId("move-end"));
+      expect(JSON.parse(window.localStorage.getItem(VIEW_KEY) ?? "{}")).toEqual({ x: -5, y: 7, zoom: 0.75 });
+    });
+
+    it.each([
+      ["corrupt json", "{not json"],
+      ["missing field", JSON.stringify({ x: 1, y: 2 })],
+      ["zoom below min", JSON.stringify({ x: 1, y: 2, zoom: 0.1 })],
+      ["zoom above max", JSON.stringify({ x: 1, y: 2, zoom: 5 })],
+      ["non-finite", JSON.stringify({ x: Infinity, y: 2, zoom: 1 })],
+    ])("ignores a %s saved viewport", async (_label, raw) => {
+      window.localStorage.setItem(VIEW_KEY, raw);
+      await renderFlow();
+      const props = JSON.parse(flowProps());
+      expect(props.defaultViewport).toBeUndefined();
+      expect(props.onInitSetViewport).toBeUndefined();
+    });
   });
 });
