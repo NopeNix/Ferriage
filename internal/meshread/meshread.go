@@ -41,6 +41,34 @@ import (
 // peer costs at most this much — never the whole response.
 const Timeout = 3 * time.Second
 
+// ViaHeader carries the hop trail for next-hop proxy
+// routing (ADR 0046). Each hop appends its own peer_id;
+// the owner strips it before local handlers run. Peer-
+// to-peer only: the BFF strips it at the edge (Zone 2
+// diagnostic, not auth — the OIDC gate stays the
+// boundary).
+const ViaHeader = "X-Ferriage-Via"
+
+// RouteViaHeader overrides the routing target header
+// when a hop forwards: the next hop must answer for the
+// ?peer= target, not for itself. The query string keeps
+// the target (?peer= is a routing key, ADR 0033); this
+// header lets an intermediate hop distinguish "answer
+// for me" from "route onwards".
+const RouteViaHeader = "X-Ferriage-RouteVia"
+
+// MaxRouteHops bounds next-hop forwarding (ADR 0046):
+// the chain diameter. Exceeding it is an honest 502
+// (error_kind loop), never an unbounded recursion.
+const MaxRouteHops = 16
+
+// loopError is a next-hop routing loop (ADR 0046).
+// errorKind maps it to "loop" so callers answer 502 with
+// the ADR 0018 shape instead of a generic http failure.
+type loopError struct{ msg string }
+
+func (e *loopError) Error() string { return e.msg }
+
 // HistoryCap bounds the stored-history window forwarded
 // on each mesh row (ADR 0019). 60 ≈ the sampler's ring
 // (~5 min at 5s ticks); sparklines need trend, not weeks.
@@ -490,6 +518,37 @@ type Aggregator struct {
 	// into the dedupe before the BFS starts. URL
 	// entries also match (URL field of remote peers).
 	Known []string
+	// Routes is the live next-hop routing table for
+	// data requests (ADR 0046): far peer_id/URL -> the
+	// next-hop peer id that learned it. Populated per
+	// Aggregate call from merged expand rows; guarded
+	// by RoutesMu so the stack proxy can consult it
+	// between requests. Nil/empty = no routed targets.
+	Routes map[string]string
+	// RoutesMu serializes Routes (Aggregate writes,
+	// peerCall reads on the request path). Pointer so
+	// per-request Aggregator clones share one table
+	// (vet forbids lock copies).
+	RoutesMu *sync.RWMutex
+	// NextHop performs one hop of next-hop routing
+	// (ADR 0046). Nil = no router wired (peerCall
+	// answers an honest error, never a direct dial to
+	// an unknown peer). Tests set it to fake the hop.
+	NextHop func(ctx context.Context, via, peer, method, path string, body []byte, headers http.Header, timeout time.Duration) (*http.Response, error)
+	// NextHopStream opens a streaming next hop for WS
+	// upgrades (ADR 0046). Nil = routed consoles answer
+	// an honest error (buffered proxy still works).
+	NextHopStream func(ctx context.Context, via, peer, method, path string, headers http.Header, timeout time.Duration) (*carrier.StreamResponse, error)
+}
+
+// routesLock lazily attaches the shared routing table
+// lock (zero-value Aggregators in tests get one on
+// first Aggregate).
+func (a *Aggregator) routesLock() *sync.RWMutex {
+	if a.RoutesMu == nil {
+		a.RoutesMu = &sync.RWMutex{}
+	}
+	return a.RoutesMu
 }
 
 // Aggregate probes every configured peer and returns the
@@ -586,15 +645,19 @@ func (a *Aggregator) Aggregate(ctx context.Context) api.PeerMeshResponse {
 	// expands the full picture (nodes + connections).
 	// Unreachable peers degrade to offline rows; a failed
 	// transitive response never fails the request.
-	// MaxDepth semantics: 0 = default (3, legacy), >0 =
-	// explicit budget, <0 = direct-only (the handler maps
-	// ?depth=0 here; the UI's first paint is direct-only
-	// and must not fan out at all). Treating 0 as
-	// "default" made ?depth=0 run the full transitive
-	// walk anyway — one of the two CPU sources.
+	// MaxDepth semantics: 0 = default (16, ADR 0046 —
+	// diameter-aware, so a line/ring of any sane size
+	// fits), >0 = explicit budget, <0 = direct-only
+	// (the handler maps ?depth=0 here; the UI's first
+	// paint is direct-only and must not fan out at all).
+	// Treating 0 as "default" made ?depth=0 run the full
+	// transitive walk anyway — one of the two CPU
+	// sources. The known-set dedupe (ADR 0033) plus
+	// MaxPeers is the real amplification guard; depth
+	// is not (ADR 0046).
 	maxDepth := a.MaxDepth
 	if maxDepth == 0 {
-		maxDepth = 3
+		maxDepth = 16
 	}
 	maxPeers := a.MaxPeers
 	if maxPeers <= 0 {
@@ -660,22 +723,42 @@ func (a *Aggregator) Aggregate(ctx context.Context) api.PeerMeshResponse {
 		fwg.Wait()
 		var nextFrontier []string
 		newInLevel := false
-		for _, remoteMesh := range results {
+		for i, remoteMesh := range results {
 			if totalPeers >= maxPeers {
 				break
 			}
 			if remoteMesh == nil {
 				continue // peer may not support transitive yet; keep row as-is
 			}
-			// Expand from remote self + peers.
-			candidates := append([]string{}, remoteMesh.Self.SyncPeers...)
-			for _, rp := range remoteMesh.Peers {
-				if rp.URL != "" {
-					candidates = append(candidates, rp.URL)
-				}
-			}
-			for _, cand := range candidates {
+			via := frontier[i]
+			// ADR 0046: merge the remote peer's rows
+			// verbatim (reachable + offline, hostname/
+			// stats/sync_peers included) instead of
+			// re-probing every candidate from here. The
+			// reporter usually has no route to a row
+			// two hops away, so re-probing would mark
+			// it offline and discard the remote's
+			// correct answer. Merged rows carry Via so
+			// data requests can use the next hop.
+			merged := append([]api.PeerMeshPeer{}, remoteMesh.Peers...)
+			// The remote's self row is also a peer we
+			// may not know yet (it lists itself in its
+			// own sync_peers when it calls us back, and
+			// the remote peer's response may name self
+			// via a self-loop entry): only merge real
+			// peer rows; self is the frontier peer,
+			// already discovered.
+			for _, rp := range merged {
+				cand := rp.URL
 				if cand == "" || discovered[cand] {
+					continue
+				}
+				// ADR 0033 dedupe: skip peers the CALLER already
+				// knows; in-call dedupe is `discovered`.
+				if rp.PeerID != "" && knownIn(a.Known, rp.PeerID) {
+					continue
+				}
+				if rp.URL != "" && knownIn(a.Known, rp.URL) {
 					continue
 				}
 				discovered[cand] = true
@@ -683,13 +766,25 @@ func (a *Aggregator) Aggregate(ctx context.Context) api.PeerMeshResponse {
 				if totalPeers > maxPeers {
 					break
 				}
-				row := probe(ctx, a.fetcherFor(cand, fetch), cand, timeout, nowFn)
-				// Post-probe known check (ADR 0033):
-				// a candidate URL is new but its
-				// stable peer_id may already be
-				// known (caller supplied peer_ids).
-				if (row.PeerID != "" && knownIn(known, row.PeerID)) || (row.URL != "" && knownIn(known, row.URL)) {
-					continue
+				// ADR 0046 routing table: this row is
+				// reachable only via the frontier peer.
+				a.routesLock().Lock()
+				if a.Routes == nil {
+					a.Routes = map[string]string{}
+				}
+				if rp.PeerID != "" {
+					a.Routes[rp.PeerID] = via
+				}
+				if rp.URL != "" {
+					a.Routes[rp.URL] = via
+				}
+				a.routesLock().Unlock()
+				row := rp
+				if row.SyncPeers == nil {
+					row.SyncPeers = []string{}
+				}
+				if row.Via == "" {
+					row.Via = via
 				}
 				row.LoadStatus = &api.PeerLoadStatus{
 					Depth:        depth + 1,
@@ -700,9 +795,14 @@ func (a *Aggregator) Aggregate(ctx context.Context) api.PeerMeshResponse {
 				depthByURL[cand] = depth + 1
 				out.Peers = append(out.Peers, row)
 				newInLevel = true
-				if row.Reachable {
-					nextFrontier = append(nextFrontier, cand)
-				}
+				// Merged rows are terminal: expanding
+				// further would mean asking the
+				// reporter to dial a peer it cannot
+				// reach. Deeper discovery flows
+				// through the next-hop expand chain
+				// (the remote peer's own BFS), which
+				// is why fetchMesh gets a remaining
+				// depth budget.
 			}
 		}
 		frontier = nextFrontier
@@ -722,6 +822,64 @@ func (a *Aggregator) Aggregate(ctx context.Context) api.PeerMeshResponse {
 		}
 	}
 	return out
+}
+
+// NextHop (Aggregator field) performs one hop of the
+// routing (the stack proxy injects its own recursion in
+// cmd/peer so a test can fake the next hop without a real
+// transport). Nil means: unknown target after Via lookup,
+// never direct-dial an unknown peer.
+
+// SetNextHop registers the next-hop dialer (cmd/peer):
+// the stack proxy's recursion. Tests set it directly.
+func (a *Aggregator) SetNextHop(fn func(ctx context.Context, via, peer, method, path string, body []byte, headers http.Header, timeout time.Duration) (*http.Response, error)) {
+	a.NextHop = fn
+}
+
+// ResolveTarget answers "how do I reach peer, directly
+// or via a next hop?" (ADR 0046). It returns the direct
+// entry when peer is in the effective dial set, the
+// routing-table next hop when it was learned from an
+// expand merge, and ("", "", false) for unknown peers —
+// never an arbitrary host (SSRF guard, ADR 0022).
+func (a *Aggregator) ResolveTarget(peer string) (direct, via string, ok bool) {
+	peer = strings.TrimSpace(peer)
+	if peer == "" {
+		return "", "", false
+	}
+	for _, u := range a.PeerListURLs() {
+		if u == peer {
+			return u, "", true
+		}
+	}
+	a.routesLock().RLock()
+	hop, found := a.Routes[peer]
+	a.routesLock().RUnlock()
+	if found {
+		return "", hop, true
+	}
+	return "", "", false
+}
+
+// viaTrail parses X-Ferriage-Via into the hop trail
+// (ADR 0046). The hop that owns the request strips
+// this before local handlers run; the forwarder keeps
+// it so loops are detectable (`peer` already in trail
+// -> 502 loop).
+func viaTrail(h http.Header) []string {
+	raw := h.Get(ViaHeader)
+	if raw == "" {
+		return nil
+	}
+	return strings.Split(raw, ",")
+}
+
+// viaAppend returns the Via header value with this
+// hop's peer_id appended (ADR 0046).
+func viaAppend(h http.Header, self string) string {
+	trail := viaTrail(h)
+	trail = append(trail, self)
+	return strings.Join(trail, ",")
 }
 
 // fetcherFor routes one peer entry to its carrier
@@ -745,6 +903,43 @@ func (a *Aggregator) fetcherFor(base string, def Fetcher) Fetcher {
 // and body are the owning peer's, verbatim, so an
 // honest 409 stays a 409. Callers close resp.Body.
 func (a *Aggregator) peerCall(ctx context.Context, peer, method, path string, body io.Reader, headers http.Header, timeout time.Duration) (*http.Response, error) {
+	// ADR 0046 next-hop routing: unknown-to-us peers are
+	// routed via the next hop that learned them. Direct
+	// peers dial as before; unknown peers are never
+	// dialed (SSRF guard).
+	if direct, via, ok := a.ResolveTarget(peer); ok && direct != "" {
+		peer = direct
+	} else if ok && via != "" {
+		trail := viaTrail(headers)
+		if len(trail) >= MaxRouteHops {
+			return nil, &loopError{msg: fmt.Sprintf("mesh route to %s exceeded %d hops", peer, MaxRouteHops)}
+		}
+		for _, t := range trail {
+			if t == via || t == peer {
+				return nil, &loopError{msg: fmt.Sprintf("mesh route loop at %s (via %s)", peer, via)}
+			}
+		}
+		if a.NextHop == nil {
+			return nil, fmt.Errorf("peer %s: no next-hop router wired (via %s)", peer, via)
+		}
+		var bodyBytes []byte
+		if body != nil {
+			b, err := io.ReadAll(io.LimitReader(body, 64<<20))
+			if err != nil {
+				return nil, err
+			}
+			bodyBytes = b
+		}
+		// Clone must never be nil for Set: a nil
+		// incoming header (probes pass nil) would
+		// panic in Header.Set.
+		fwd := headers.Clone()
+		if fwd == nil {
+			fwd = http.Header{}
+		}
+		fwd.Set(ViaHeader, viaAppend(headers, a.Self.PeerID))
+		return a.NextHop(ctx, via, peer, method, path, bodyBytes, fwd, timeout)
+	}
 	if a.CarrierFetch != nil && carrier.IsPeerID(peer) {
 		return a.carrierCall(ctx, peer, method, path, body, headers, timeout)
 	}
@@ -947,6 +1142,26 @@ func (h *StacksHandler) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		syncPeers = filtered
 	}
+	// ADR 0046: routed far peers (learned via expand
+	// merges) join the stacks fan-out too — stacks
+	// pages show every reachable peer's rows, and the
+	// next-hop fetcher resolves them. Direct peers
+	// already cover the dial set.
+	seen := map[string]bool{}
+	for _, u := range syncPeers {
+		seen[u] = true
+	}
+	agg.routesLock().RLock()
+	var routed []string
+	for k := range agg.Routes {
+		if !seen[k] {
+			seen[k] = true
+			routed = append(routed, k)
+		}
+	}
+	agg.routesLock().RUnlock()
+	sort.Strings(routed)
+	syncPeers = append(syncPeers, routed...)
 	if len(syncPeers) == 0 {
 		_ = json.NewEncoder(w).Encode(out)
 		return
@@ -979,16 +1194,21 @@ func (h *StacksHandler) serve(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			row.Reachable = true
-			// PeerID from /peer (cheap, same budget);
-			// failure degrades identity only — the
-			// stacks themselves already arrived.
-			if p, perr := agg.fetcherFor(url, fetch).GetPeer(pctx, url); perr == nil && p != nil {
+			// Identity for routed rows comes from the
+			// routing-table key (the far peer_id); for
+			// direct rows from /peer (cheap, same
+			// budget). Failure degrades identity
+			// only — the stacks already arrived.
+			if _, via, _ := agg.ResolveTarget(url); via != "" {
+				row.PeerID = url
+			} else if p, perr := agg.fetcherFor(url, fetch).GetPeer(pctx, url); perr == nil && p != nil {
 				row.PeerID = p.PeerID
 			}
-			// Hostname via the sampler snapshot the
-			// /peer/mesh probe already fetches
-			// (best-effort; missing stats never
-			// degrades the row).
+			// Hostname via the sampler snapshot.
+			// Routed stats ride the next-hop fetcher
+			// (ADR 0046); direct stats ride the peer.
+			// Best-effort; missing stats never
+			// degrades the row.
 			if st, serr := agg.fetcherFor(url, fetch).GetStats(pctx, url); serr == nil && st != nil {
 				row.Hostname = st.Latest.Hostname
 			}
@@ -1012,6 +1232,10 @@ func (h *StacksHandler) serve(w http.ResponseWriter, r *http.Request) {
 func errorKind(err error) string {
 	if err == nil {
 		return ""
+	}
+	var le *loopError
+	if errors.As(err, &le) {
+		return "loop"
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		return "timeout"
@@ -1162,9 +1386,9 @@ func (h *RangeHandler) serve(w http.ResponseWriter, r *http.Request) {
 		h.Self(w, r)
 		return
 	}
-	// Configured-peers-only: arbitrary URLs are 404, so
-	// the proxy can never be aimed at an arbitrary host
-	// by a caller (SSRF guard, ADR 0020).
+	// Configured-peers-only (SSRF guard, ADR 0020):
+	// direct or routed (ADR 0046) peers only; anything
+	// else is 404, never an arbitrary host dial.
 	found := false
 	for _, u := range agg.PeerListURLs() {
 		if u == peer {
@@ -1173,8 +1397,10 @@ func (h *RangeHandler) serve(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if !found {
-		http.Error(w, `{"error":"peer not in this peer's mesh config"}`, http.StatusNotFound)
-		return
+		if _, via, ok := agg.ResolveTarget(peer); !ok || via == "" {
+			http.Error(w, `{"error":"peer not in this peer's mesh config"}`, http.StatusNotFound)
+			return
+		}
 	}
 	proxyStatsRange(w, r, agg, peer)
 }
@@ -1233,8 +1459,10 @@ func (h *RangeHandler) servePost(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if !found {
-		http.Error(w, `{"error":"peer not in this peer's mesh config"}`, http.StatusNotFound)
-		return
+		if _, via, ok := agg.ResolveTarget(peer); !ok || via == "" {
+			http.Error(w, `{"error":"peer not in this peer's mesh config"}`, http.StatusNotFound)
+			return
+		}
 	}
 	proxyStatsRangePost(w, r, agg, peer, req)
 }
@@ -1607,6 +1835,16 @@ func (h *StackProxyHandler) serve(w http.ResponseWriter, r *http.Request) {
 // hijacked client connection is piped to the relay's
 // body — one QUIC stream per console session.
 func (h *StackProxyHandler) serveWS(w http.ResponseWriter, r *http.Request, peer, target string, ctx context.Context) {
+	// ADR 0046: WS upgrades forward like buffered calls
+	// when the target is routed, not direct: forward the
+	// upgrade HEAD to the next hop (which repeats the
+	// recursion) and pipe to whatever the next hop
+	// answers — a 101 relayed verbatim. Loop-safe via
+	// the same Via trail peerCall enforces.
+	if _, via, routed := h.Aggregator.ResolveTarget(peer); routed && via != "" {
+		h.serveWSVia(w, r, peer, via, ctx)
+		return
+	}
 	if carrier.IsPeerID(peer) {
 		h.serveWSQuic(w, r, peer, ctx)
 		return
@@ -1730,6 +1968,101 @@ func (h *StackProxyHandler) serveWS(w http.ResponseWriter, r *http.Request, peer
 // hijacked client, then bytes pipe both ways — client
 // ⇄ stream body, with the relay's framed EOF as the
 // stream's half-close.
+// serveWSVia forwards a WS upgrade to a routed target
+// over one hop (ADR 0046): the upgrade head + headers go
+// through the same NextHop transport as buffered calls,
+// and the hijacked client connection is piped to the
+// relay's body — one stream per console session, exactly
+// like serveWSQuic but one hop further away. Loop-safe:
+// the Via trail rides in the forwarded head (NextHop
+// appends it), so the far hop's own serveWS re-enters
+// this same rule and a loop dies at MaxRouteHops in
+// peerCall's sibling check below.
+func (h *StackProxyHandler) serveWSVia(w http.ResponseWriter, r *http.Request, peer, via string, ctx context.Context) {
+	agg := h.Aggregator
+	if agg.NextHopStream == nil {
+		writeRangeErr(w, "http", fmt.Sprintf("stack proxy %s: no next-hop stream wired (via %s)", peer, via))
+		return
+	}
+	// Hop-budget / loop check (mirror of peerCall).
+	trail := viaTrail(r.Header)
+	if len(trail) >= MaxRouteHops {
+		writeRangeErr(w, "loop", fmt.Sprintf("mesh route to %s exceeded %d hops", peer, MaxRouteHops))
+		return
+	}
+	for _, t := range trail {
+		if t == via || t == peer {
+			writeRangeErr(w, "loop", fmt.Sprintf("mesh route loop at %s (via %s)", peer, via))
+			return
+		}
+	}
+	path := rewritePath(r.URL.Path)
+	if qs := r.URL.RawQuery; qs != "" {
+		path += "?" + qs
+	}
+	timeout := agg.Timeout
+	if timeout <= 0 {
+		timeout = Timeout
+	}
+	sctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	fwd := r.Header.Clone()
+	if fwd == nil {
+		fwd = http.Header{}
+	}
+	fwd.Set(ViaHeader, viaAppend(r.Header, agg.Self.PeerID))
+	stream, err := agg.NextHopStream(sctx, via, peer, r.Method, path, fwd, timeout)
+	if err != nil {
+		writeRangeErr(w, errorKind(err), fmt.Sprintf("stack proxy %s: %v", peer, err))
+		return
+	}
+	defer func() { _ = stream.Body.Close() }()
+	if stream.Status != http.StatusSwitchingProtocols {
+		body, _ := io.ReadAll(io.LimitReader(stream.Body, 1<<20))
+		w.Header().Set("Content-Type", stream.Header.Get("Content-Type"))
+		w.WriteHeader(stream.Status)
+		_, _ = w.Write(body)
+		return
+	}
+	hj, ok := w.(http.Hijacker)
+	if !ok {
+		writeRangeErr(w, "http", "hijack unavailable")
+		return
+	}
+	conn, brw, err := hj.Hijack()
+	if err != nil {
+		return
+	}
+	_, _ = brw.WriteString("HTTP/1.1 101 Switching Protocols\r\n")
+	for k, vs := range stream.Header {
+		for _, v := range vs {
+			_, _ = brw.WriteString(k + ": " + v + "\r\n")
+		}
+	}
+	_, _ = brw.WriteString("\r\n")
+	_ = brw.Flush()
+	if err := conn.SetDeadline(time.Time{}); err != nil {
+		_ = conn.Close()
+		return
+	}
+	var once sync.Once
+	done := make(chan struct{})
+	go func() {
+		_, _ = io.Copy(conn, stream.Body)
+		_ = conn.Close()
+		_ = stream.Body.Close()
+		once.Do(func() { close(done) })
+	}()
+	go func() {
+		_, _ = io.Copy(stream.Body, brw.Reader)
+		_ = stream.Body.Close()
+		once.Do(func() { close(done) })
+	}()
+	<-done
+	_ = conn.Close()
+	_ = stream.Body.Close()
+}
+
 func (h *StackProxyHandler) serveWSQuic(w http.ResponseWriter, r *http.Request, peer string, ctx context.Context) {
 	agg := h.Aggregator
 	cf, ok := agg.CarrierFetch.(*CarrierFetcher)
@@ -1815,6 +2148,14 @@ func (h *StackProxyHandler) resolvePeer(r *http.Request) (string, bool) {
 		if u == peer {
 			return u, true
 		}
+	}
+	// ADR 0046: a peer learned via an expand merge is a
+	// valid routing target even when it is not in our
+	// own dial set — the request forwards through its
+	// next hop (peerCall's recursion). Unknown peers
+	// are still never dialed (SSRF guard, ADR 0022).
+	if _, via, ok := h.Aggregator.ResolveTarget(peer); ok && via != "" {
+		return peer, true
 	}
 	return "", false
 }

@@ -71,10 +71,18 @@ use iroh_gossip::{Gossip, TopicId};
 /// persistent state). Bounded: a full table is
 /// cleared — presence is re-learned within one
 /// announce interval.
+///
+/// ADR 0046 split this into two surfaces:
+/// `direct` (a working route exists: HyParView
+/// NeighborUp, or an entry in the addr cache from a
+/// successful dial) is what `Effective()` unions into
+/// the dial set; flooded announce presence (`inner`)
+/// is "seen" only and never dials.
 #[derive(Clone, Default)]
 pub struct Presence {
     inner: Arc<tokio::sync::Mutex<BTreeMap<String, (String, u64)>>>,
     seed: Arc<tokio::sync::Mutex<Vec<String>>>,
+    direct: Arc<tokio::sync::Mutex<HashSet<String>>>,
 }
 
 const PRESENCE_CAP: usize = 512;
@@ -91,7 +99,21 @@ impl Presence {
         Self {
             inner: Arc::new(tokio::sync::Mutex::new(BTreeMap::new())),
             seed: Arc::new(tokio::sync::Mutex::new(Vec::new())),
+            direct: Arc::new(tokio::sync::Mutex::new(HashSet::new())),
         }
+    }
+
+    /// Mark a peer as directly dialable (NeighborUp).
+    pub async fn mark_direct(&self, id: &str) {
+        if id.is_empty() {
+            return;
+        }
+        self.direct.lock().await.insert(id.to_string());
+    }
+
+    /// Drop a peer from the direct set (NeighborDown).
+    pub async fn unmark_direct(&self, id: &str) {
+        self.direct.lock().await.remove(id);
     }
 
     /// Seed ids from `FERRIAGE_IROH_ADDR` (the
@@ -146,6 +168,17 @@ impl Presence {
             .collect();
         out.sort();
         (out, seed)
+    }
+
+    /// Current direct neighbours (ADR 0046): HyParView
+    /// `NeighborUp` peers plus addr-cache entries (a
+    /// working route exists). This — not flooded
+    /// presence — is the dial set `Effective()` unions.
+    pub async fn direct_peers(&self) -> Vec<String> {
+        let set = self.direct.lock().await.clone();
+        let mut out: Vec<String> = set.into_iter().collect();
+        out.sort();
+        out
     }
 }
 
@@ -241,13 +274,20 @@ async fn run_room(
                         // it even before its announce arrives, with
                         // an empty hint (dial cache already knows
                         // the route via the gossip transport).
+                        // ADR 0046: NeighborUp also marks the
+                        // peer DIRECT — a working route exists,
+                        // unlike a flooded announce.
                         tracing::info!(peer = %id, "gossip room neighbour up");
                         if id != self_id {
                             presence.record_addr(id, String::new()).await;
+                            presence.mark_direct(&id.to_string()).await;
                         }
                     }
                     Some(Ok(Event::NeighborDown(id))) => {
                         tracing::info!(peer = %id, "gossip room neighbour down");
+                        if id != self_id {
+                            presence.unmark_direct(&id.to_string()).await;
+                        }
                     }
                     Some(Ok(Event::Lagged)) => {
                         tracing::warn!("gossip room lagged; presence may miss a burst");

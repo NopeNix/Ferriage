@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -123,6 +124,18 @@ func (f *fakeFetcher) GetMesh(ctx context.Context, base string, depth int, known
 			row.PeerID = rp.peerID
 			row.Version = rp.version
 			row.Commit = rp.commit
+			row.Hostname = rp.hostname
+			if rp.uptime > 0 {
+				up := rp.uptime
+				row.UptimeSec = &up
+			}
+			if rp.syncPeers == nil {
+				row.SyncPeers = []string{}
+			} else {
+				row.SyncPeers = append([]string{}, rp.syncPeers...)
+			}
+		} else {
+			row.SyncPeers = []string{}
 		}
 		peers = append(peers, row)
 	}
@@ -181,7 +194,6 @@ func TestAggregateTwoLivePeers(t *testing.T) {
 		Now:   func() time.Time { return now },
 	}
 	resp := agg.Aggregate(context.Background())
-
 	if resp.Self.PeerID != "peer-a" || resp.Self.Version != "dev" || resp.Self.Commit != "2fb942d" {
 		t.Fatalf("self = %+v", resp.Self)
 	}
@@ -978,5 +990,170 @@ func TestRangeHandlerSelfPeerIDServesLocally(t *testing.T) {
 	mux.ServeHTTP(rec2, httptest.NewRequest("GET", "/peer/stats/range?peer="+hexID, nil))
 	if rec2.Code == http.StatusNotFound {
 		t.Fatal("self peer_id range got 404 — must serve locally, not proxy/404")
+	}
+}
+
+func TestTransitiveMergesFarRowsVerbatim(t *testing.T) {
+	// ADR 0046: A->B->C chain where A cannot reach C
+	// (nil peerErr-less entry = GetPeer fails from here,
+	// but B's mesh view carries C's full row). The
+	// aggregator must merge C VERBATIM from B's expand
+	// (reachable, hostname, stats) and stamp Via=B —
+	// never re-probe C directly.
+	f := &fakeFetcher{peers: map[string]*fakePeer{
+		"http://b:8080": {peerID: "peer-b", sizes: []int64{1}, syncPeers: []string{"http://c:8080"}, meshPeers: []string{"http://c:8080"}, hostname: "host-b", uptime: 42},
+		"http://c:8080": {peerID: "peer-c", sizes: []int64{1}, hostname: "host-c", uptime: 99},
+	}}
+	agg := &Aggregator{Self: Self{PeerID: "peer-a"}, Peers: []string{"http://b:8080"}, Fetch: f, MaxDepth: 2, MaxPeers: 64}
+	resp := agg.Aggregate(context.Background())
+	var cRow *api.PeerMeshPeer
+	for i := range resp.Peers {
+		if resp.Peers[i].URL == "http://c:8080" {
+			cRow = &resp.Peers[i]
+		}
+	}
+	if cRow == nil {
+		t.Fatalf("C missing from merged response: %v", resp.Peers)
+	}
+	if !cRow.Reachable {
+		t.Fatalf("C must be merged reachable (verbatim from B), got %+v", *cRow)
+	}
+	if cRow.Hostname != "host-c" {
+		t.Fatalf("C hostname = %q, want host-c (merged verbatim, not re-probed)", cRow.Hostname)
+	}
+	if cRow.Via != "http://b:8080" {
+		t.Fatalf("C Via = %q, want the frontier peer http://b:8080", cRow.Via)
+	}
+	// C must never be probed directly from here:
+	// no /peer call against http://c:8080.
+	for _, probed := range f.probed {
+		if probed == "http://c:8080/peer" {
+			t.Fatalf("C was probed directly (%v) — merged rows must be terminal", f.probed)
+		}
+	}
+}
+
+func TestTransitiveFarRowOfflineFromReporterIsTrusted(t *testing.T) {
+	// B itself reports C offline (dead). A merges the
+	// offline row verbatim instead of inventing its own
+	// probe result (which would double-report C and
+	// possibly race the remote answer).
+	f := &fakeFetcher{peers: map[string]*fakePeer{
+		"http://b:8080": {peerID: "peer-b", sizes: []int64{1}, syncPeers: []string{"http://c:8080"}, meshPeers: []string{"http://c:8080"}},
+		"http://c:8080": nil, // dead from everywhere
+	}}
+	agg := &Aggregator{Self: Self{PeerID: "peer-a"}, Peers: []string{"http://b:8080"}, Fetch: f, MaxDepth: 2, MaxPeers: 64}
+	resp := agg.Aggregate(context.Background())
+	found := false
+	for _, p := range resp.Peers {
+		if p.URL == "http://c:8080" {
+			found = true
+			if p.Reachable {
+				t.Fatalf("C must stay offline (B reported it dead): %+v", p)
+			}
+			if p.Via != "http://b:8080" {
+				t.Fatalf("offline C Via = %q, want http://b:8080", p.Via)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("C offline row missing: %v", resp.Peers)
+	}
+}
+
+func TestAggRoutesTableAndResolveTarget(t *testing.T) {
+	// ADR 0046: merged rows populate the routing table;
+	// ResolveTarget returns (direct) for dial-set peers,
+	// (via) for merged far peers, ok=false for strangers.
+	f := &fakeFetcher{peers: map[string]*fakePeer{
+		"http://b:8080": {peerID: "peer-b", sizes: []int64{1}, syncPeers: []string{"http://c:8080"}, meshPeers: []string{"http://c:8080"}},
+		"http://c:8080": {peerID: "peer-c", sizes: []int64{1}},
+	}}
+	agg := &Aggregator{Self: Self{PeerID: "peer-a"}, Peers: []string{"http://b:8080"}, Fetch: f, MaxDepth: 2, MaxPeers: 64}
+	_ = agg.Aggregate(context.Background())
+	if d, via, ok := agg.ResolveTarget("http://b:8080"); !ok || d != "http://b:8080" || via != "" {
+		t.Fatalf("direct resolve = (%q,%q,%v), want direct", d, via, ok)
+	}
+	if d, via, ok := agg.ResolveTarget("peer-c"); !ok || d != "" || via != "http://b:8080" {
+		t.Fatalf("far resolve = (%q,%q,%v), want via B", d, via, ok)
+	}
+	if d, via, ok := agg.ResolveTarget("http://c:8080"); !ok || d != "" || via != "http://b:8080" {
+		t.Fatalf("far URL resolve = (%q,%q,%v), want via B", d, via, ok)
+	}
+	if _, _, ok := agg.ResolveTarget("peer-stranger"); ok {
+		t.Fatal("stranger must never resolve (SSRF guard)")
+	}
+	if _, _, ok := agg.ResolveTarget(""); ok {
+		t.Fatal("empty must never resolve")
+	}
+}
+
+func TestPeerCallForwardsViaNextHop(t *testing.T) {
+	// ADR 0046: a peerCall for a routed far peer calls
+	// NextHop with the target intact and Via appended;
+	// a direct peerCall never touches NextHop.
+	f := &fakeFetcher{peers: map[string]*fakePeer{
+		"http://b:8080": {peerID: "peer-b", sizes: []int64{1}, syncPeers: []string{"http://c:8080"}, meshPeers: []string{"http://c:8080"}},
+		"http://c:8080": {peerID: "peer-c", sizes: []int64{1}},
+	}}
+	agg := &Aggregator{Self: Self{PeerID: "peer-a"}, Peers: []string{"http://b:8080"}, Fetch: f, MaxDepth: 2, MaxPeers: 64}
+	_ = agg.Aggregate(context.Background())
+	agg.NextHop = func(ctx context.Context, via, peer, method, path string, body []byte, headers http.Header, timeout time.Duration) (*http.Response, error) {
+		if via != "http://b:8080" || peer != "peer-c" {
+			t.Fatalf("hop args = via %q peer %q, want B/peer-c", via, peer)
+		}
+		if got := headers.Get(ViaHeader); got != "peer-a" {
+			t.Fatalf("Via = %q, want peer-a appended", got)
+		}
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/plain"}}, Body: io.NopCloser(strings.NewReader("ok"))}, nil
+	}
+	resp, err := agg.peerCall(context.Background(), "peer-c", http.MethodGet, "/stacks/x/compose", nil, nil, time.Second)
+	if err != nil {
+		t.Fatalf("peerCall routed: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	b, _ := io.ReadAll(resp.Body)
+	if string(b) != "ok" {
+		t.Fatalf("body = %q, want ok", b)
+	}
+	// Direct peer: peerCall must go straight to the
+	// fetcher path (peer-c is not direct, so use B).
+	called := false
+	agg.NextHop = func(ctx context.Context, via, peer, method, path string, body []byte, headers http.Header, timeout time.Duration) (*http.Response, error) {
+		called = true
+		return nil, fmt.Errorf("must not hop")
+	}
+	_, _ = agg.peerCall(context.Background(), "http://b:8080", http.MethodGet, "/peer", nil, nil, time.Second)
+	// B dials via the default HTTP client (no NextHop);
+	// the hop must not fire regardless of that dial's
+	// outcome — fakeFetcher is not the HTTP transport,
+	// so this just checks the flag did not flip before
+	// any network error surfaces.
+	if called {
+		t.Fatal("direct peer must not hop")
+	}
+}
+
+func TestPeerCallLoopIsHonestError(t *testing.T) {
+	// ADR 0046: a Via trail that already contains the
+	// next hop is a loop -> error_kind loop, never a hop.
+	f := &fakeFetcher{peers: map[string]*fakePeer{
+		"http://b:8080": {peerID: "peer-b", sizes: []int64{1}, syncPeers: []string{"http://c:8080"}, meshPeers: []string{"http://c:8080"}},
+		"http://c:8080": {peerID: "peer-c", sizes: []int64{1}},
+	}}
+	agg := &Aggregator{Self: Self{PeerID: "peer-a"}, Peers: []string{"http://b:8080"}, Fetch: f, MaxDepth: 2, MaxPeers: 64}
+	_ = agg.Aggregate(context.Background())
+	agg.NextHop = func(ctx context.Context, via, peer, method, path string, body []byte, headers http.Header, timeout time.Duration) (*http.Response, error) {
+		t.Fatal("loop must not hop again")
+		return nil, nil
+	}
+	h := http.Header{}
+	h.Set(ViaHeader, "http://b:8080")
+	_, err := agg.peerCall(context.Background(), "peer-c", http.MethodGet, "/stacks/x/compose", nil, h, time.Second)
+	if err == nil {
+		t.Fatal("expected loop error")
+	}
+	if kind := errorKind(err); kind != "loop" {
+		t.Fatalf("errorKind = %q, want loop (%v)", kind, err)
 	}
 }

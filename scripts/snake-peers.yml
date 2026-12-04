@@ -1,0 +1,136 @@
+# Snake-topology mesh (session 133, S1): A-B-C-D chain.
+# Each link is its OWN bridge network, so non-neighbors have
+# no route at all — the mesh latency/proxy path must go
+# through the neighbors. Dev box only, DinD model copied
+# from scripts/test-peers.yml.
+#
+#   UI ── A ──link-ab── B ──link-bc── C ──link-cd── D
+#
+# Bring up: scripts/snake-peers.sh (staged: A up first so
+# its peer_id can seed B, etc., then the bootstrap map is
+# written + all peers recreated with neighbor hints baked).
+networks:
+  snake-link-ab:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.31.10.0/24
+          gateway: 172.31.10.1
+  snake-link-bc:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.31.11.0/24
+          gateway: 172.31.11.1
+  snake-link-cd:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.31.12.0/24
+          gateway: 172.31.12.1
+  snake-ui:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.31.20.0/24
+          gateway: 172.31.20.1
+
+services:
+  sa:
+    image: docker:dind
+    container_name: ferriage-snake-a
+    privileged: true
+    hostname: snake-a
+    command: --host=unix:///var/run/docker.sock --data-root=/var/lib/docker --tls=false
+    volumes:
+      - snake-a-state:/stacks
+      - snake-a-docker:/var/lib/docker
+      - snake-a-sock:/var/run
+    networks:
+      snake-ui:
+        ipv4_address: 172.31.20.10
+      snake-link-ab:
+        ipv4_address: 172.31.10.10
+    entrypoint: ["/bin/sh", "/entry.sh"]
+
+  sb:
+    image: docker:dind
+    container_name: ferriage-snake-b
+    privileged: true
+    hostname: snake-b
+    command: --host=unix:///var/run/docker.sock --data-root=/var/lib/docker --tls=false
+    volumes:
+      - snake-b-state:/stacks
+      - snake-b-docker:/var/lib/docker
+      - snake-b-sock:/var/run
+    networks:
+      snake-link-ab:
+        ipv4_address: 172.31.10.11
+      snake-link-bc:
+        ipv4_address: 172.31.11.10
+    entrypoint: ["/bin/sh", "/entry.sh"]
+
+  sc:
+    image: docker:dind
+    container_name: ferriage-snake-c
+    privileged: true
+    hostname: snake-c
+    command: --host=unix:///var/run/docker.sock --data-root=/var/lib/docker --tls=false
+    volumes:
+      - snake-c-state:/stacks
+      - snake-c-docker:/var/lib/docker
+      - snake-c-sock:/var/run
+    networks:
+      snake-link-bc:
+        ipv4_address: 172.31.11.11
+      snake-link-cd:
+        ipv4_address: 172.31.12.10
+    entrypoint: ["/bin/sh", "/entry.sh"]
+
+  sd:
+    image: docker:dind
+    container_name: ferriage-snake-d
+    privileged: true
+    hostname: snake-d
+    command: --host=unix:///var/run/docker.sock --data-root=/var/lib/docker --tls=false
+    volumes:
+      - snake-d-state:/stacks
+      - snake-d-docker:/var/lib/docker
+      - snake-d-sock:/var/run
+    networks:
+      snake-link-cd:
+        ipv4_address: 172.31.12.11
+    entrypoint: ["/bin/sh", "/entry.sh"]
+
+  snake-ui:
+    image: nopenix/ferriage-ui:${FERRIAGE_TAG:-skeleton}
+    pull_policy: missing
+    restart: unless-stopped
+    depends_on: [sa]
+    environment:
+      FERRIAGE_PEER: http://ferriage-snake-a:8080
+    ports:
+      - "${FERRIAGE_SNAKE_UI_PORT:-8444}:5173"
+    networks:
+      snake-ui:
+        ipv4_address: 172.31.20.20
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:5173/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+volumes:
+  snake-a-state:
+  snake-a-docker:
+  snake-a-sock:
+  snake-b-state:
+  snake-b-docker:
+  snake-b-sock:
+  snake-c-state:
+  snake-c-docker:
+  snake-c-sock:
+  snake-d-state:
+  snake-d-docker:
+  snake-d-sock:

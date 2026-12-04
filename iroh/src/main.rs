@@ -87,7 +87,13 @@ async fn remember(addr: EndpointAddr, _conn: &iroh::endpoint::Connection) {
     if map.len() > 512 {
         map.clear();
     }
-    map.insert(addr.id.to_string(), addr);
+    let id = addr.id.to_string();
+    map.insert(id.clone(), addr);
+    // ADR 0046: a successful dial proves a working
+    // route — mark the peer DIRECT (see gossip.rs).
+    if let Some(p) = GOSSIP_PRESENCE.get() {
+        p.mark_direct(&id).await;
+    }
 }
 
 /// Seeds the cache from this endpoint's own observed
@@ -246,11 +252,15 @@ struct Response {
     // gossip_peers payload: the announcement-only
     // presence snapshot (ADR 0036). `gossip_peers` is
     // the TTL-filtered namespace-room presence;
-    // `gossip_seed` is the trusted anchor set.
+    // `gossip_seed` is the trusted anchor set;
+    // `gossip_direct` (ADR 0046) is the directly
+    // dialable set (NeighborUp + successful dials).
     #[serde(skip_serializing_if = "Option::is_none")]
     gossip_peers: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     gossip_seed: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    gossip_direct: Option<Vec<String>>,
     // blob_exists payload (WP-5, ADR 0037).
     #[serde(skip_serializing_if = "Option::is_none")]
     exists: Option<bool>,
@@ -258,7 +268,7 @@ struct Response {
 
 impl Response {
     fn blank(id: u64) -> Self {
-        Response { id, ok: true, response: None, peer_id: None, version: None, error: None, ticket: None, entries: None, hash: None, size: None, removed: None, peers: None, namespace: None, gossip_peers: None, gossip_seed: None, exists: None }
+        Response { id, ok: true, response: None, peer_id: None, version: None, error: None, ticket: None, entries: None, hash: None, size: None, removed: None, peers: None, namespace: None, gossip_peers: None, gossip_seed: None, gossip_direct: None, exists: None }
     }
 }
 
@@ -612,10 +622,12 @@ async fn serve_request(req: Request, endpoint: &Endpoint, substrate: Option<&doc
             None => err_resp(req.id, "gossip off (substrate not opened)"),
             Some(p) => {
                 let (peers, seed) = p.peers().await;
-                tracing::info!(n = peers.len(), seed = seed.len(), "gossip_peers ok");
+                let direct = p.direct_peers().await;
+                tracing::info!(n = peers.len(), seed = seed.len(), direct = direct.len(), "gossip_peers ok");
                 let mut r = ok_resp(req.id);
                 r.gossip_peers = Some(peers);
                 r.gossip_seed = Some(seed);
+                r.gossip_direct = Some(direct);
                 r
             }
         },

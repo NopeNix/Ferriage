@@ -2183,7 +2183,8 @@ const Document = `{
           "is_ui": { "type": "boolean" },
           "hostname": { "type": "string" },
           "uptime_sec": { "type": "number" },
-          "load_status": { "$ref": "#/components/schemas/PeerLoadStatus" }
+          "load_status": { "$ref": "#/components/schemas/PeerLoadStatus" },
+          "via": { "type": "string" }
         }
       },
       "PeerLoadStatus": {

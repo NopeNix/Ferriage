@@ -122,8 +122,13 @@ type response struct {
 	// GossipPeers / GossipSeed ride the gossip_peers
 	// IPC reply (WP-4, ADR 0036): announcement-only
 	// presence + the trusted anchor set.
-	GossipPeers []string `json:"gossip_peers,omitempty"`
-	GossipSeed  []string `json:"gossip_seed,omitempty"`
+	// GossipDirect (ADR 0046) is the directly dialable
+	// set (NeighborUp + successful dials) — the
+	// Effective() dial input; flooded presence is
+	// seen-only and never dials.
+	GossipPeers  []string `json:"gossip_peers,omitempty"`
+	GossipSeed   []string `json:"gossip_seed,omitempty"`
+	GossipDirect []string `json:"gossip_direct,omitempty"`
 	// Exists rides the blob_exists reply (WP-5).
 	Exists *bool `json:"exists,omitempty"`
 }
@@ -331,6 +336,27 @@ func (c *Client) GossipPeers(ctx context.Context) (peers []string, seed []string
 		resp.GossipSeed = []string{}
 	}
 	return resp.GossipPeers, resp.GossipSeed, nil
+}
+
+// GossipDirect returns the directly dialable gossip
+// set (ADR 0046): HyParView neighbors + successful
+// dials. Callers union THIS into the dial set;
+// GossipPeers presence is seen-only evidence and must
+// never dial (the snake line topology taught us why).
+// An old sidecar without the field answers [] — the
+// caller falls back to pin-in only, never to presence.
+func (c *Client) GossipDirect(ctx context.Context) (direct []string, err error) {
+	resp, err := c.call(ctx, request{Op: "gossip_peers"})
+	if err != nil {
+		return nil, err
+	}
+	if !resp.OK {
+		return nil, fmt.Errorf("carrier: gossip_peers: %s", resp.Error)
+	}
+	if resp.GossipDirect == nil {
+		resp.GossipDirect = []string{}
+	}
+	return resp.GossipDirect, nil
 }
 
 // BlobImport adds one abs file to the sidecar's blobs

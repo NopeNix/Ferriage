@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"io"
 	"log"
 	"net/http"
 	"os"
@@ -103,11 +104,16 @@ func main() {
 	// disables gossip and dials the pin-in list.
 	quic := &carrier.Client{}
 	effectivePeers := func() []string {
-		gossip, _, err := quic.GossipPeers(context.Background())
-		if err != nil {
+		// ADR 0046: dial DIRECT neighbors only —
+		// flooded presence is seen-only and never
+		// dials (on a line topology it floods the
+		// whole chain, and dialing non-neighbors
+		// has no route).
+		direct, derr := quic.GossipDirect(context.Background())
+		if derr != nil {
 			return peerCfg.Effective(nil)
 		}
-		return peerCfg.Effective(gossip)
+		return peerCfg.Effective(direct)
 	}
 	if peers := peerCfg.Get(); len(peers) > 0 {
 		log.Printf("ferriage sync: pulling from %v every %s", peers, syncInterval)
@@ -243,6 +249,58 @@ func main() {
 	meshAgg.Fetch = &meshread.HTTPFetcher{Client: meshClient}
 	meshAgg.SetCarrier(quic)
 	meshAgg.SyncStatus = syncTracker.Snapshot
+	// ADR 0046 next-hop router: forward the same proxy
+	// request to the next hop with ?peer=<target>
+	// intact; the next hop repeats meshread's own
+	// peerCall recursion against its own list. URL
+	// hops dial HTTP; peer_id hops ride the sidecar.
+	// The Via trail + hop limit live in meshread
+	// (peerCall); this is only the transport.
+	meshAgg.NextHop = func(ctx context.Context, via, peer, method, path string, body []byte, headers http.Header, timeout time.Duration) (*http.Response, error) {
+		if carrier.IsPeerID(via) {
+			req, err := http.NewRequestWithContext(ctx, method, "http://peer.invalid"+path, nil)
+			if err != nil {
+				return nil, err
+			}
+			for k, vs := range headers {
+				lk := strings.ToLower(k)
+				if lk == "connection" || lk == "keep-alive" || lk == "transfer-encoding" || lk == "content-length" {
+					continue
+				}
+				for _, v := range vs {
+					req.Header.Add(k, v)
+				}
+			}
+			raw, err := carrier.WriteHTTPRequest(req, body)
+			if err != nil {
+				return nil, err
+			}
+			rawResp, err := quic.RoundTripBudget(ctx, via, raw, timeout)
+			if err != nil {
+				return nil, err
+			}
+			return carrier.ParseHTTPResponse(rawResp)
+		}
+		target := strings.TrimSuffix(via, "/") + path
+		req, err := http.NewRequestWithContext(ctx, method, target, nil)
+		if err != nil {
+			return nil, err
+		}
+		for k, vs := range headers {
+			lk := strings.ToLower(k)
+			if lk == "connection" || lk == "keep-alive" || lk == "transfer-encoding" || lk == "content-length" {
+				continue
+			}
+			for _, v := range vs {
+				req.Header.Add(k, v)
+			}
+		}
+		if len(body) > 0 {
+			req.Body = io.NopCloser(strings.NewReader(string(body)))
+			req.ContentLength = int64(len(body))
+		}
+		return meshread.NewHTTPClient(timeout).Do(req)
+	}
 	meshread.RegisterWith(mux, meshAgg)
 	// Mesh join ticket (WP-3 ADR 0035 amendment):
 	// GET /peer/doc serves this peer's doc

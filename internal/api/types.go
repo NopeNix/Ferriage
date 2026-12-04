@@ -693,6 +693,14 @@ type PeerMeshPeer struct {
 	// the UI fetches direct + transitive peers one at a
 	// time, so it can show "n of N peers delivered").
 	LoadStatus *PeerLoadStatus `json:"load_status,omitempty"`
+	// Via is the next-hop peer_id this row was routed
+	// through (ADR 0046): empty = directly dialable from
+	// the reporting peer; set = the row was merged from
+	// that frontier peer's expand response and NOT
+	// re-probed (the reporter has no route to it). The
+	// UI labels it "via <via>"; routers use it as the
+	// next hop for data requests.
+	Via string `json:"via,omitempty"`
 }
 
 // PeerLoadStatus describes incremental delivery state so
