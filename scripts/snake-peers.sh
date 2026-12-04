@@ -141,30 +141,22 @@ for idx in 0 1 2 3; do
     && { docker exec "$n" rm -f /stacks/.ferriage/peer.json; docker restart "$n" >/dev/null 2>&1 || true; wait_healthy "$n" || true; }
   if put_config "$n" "$json"; then echo "  $n: sync_peers = ${NEIGHBORS[$idx]}"; else echo "  ! $n: PUT failed"; fi
 done
-# ADR 0046 migration: peer.json written by the old script
-# carries exclude_peers pin-out. PUT omits exclude = keep
-# live values (peerconfig), so wipe it explicitly once;
-# direct-vs-seen gossip keeps the dial set neighbor-only
-# without it.
-echo "== clearing stale exclude_peers (direct-vs-seen replaces it) =="
+# ADR 0046: clear stale exclude_peers pin-out (an
+# omitted-field PUT would keep the live values) —
+# direct-vs-seen gossip needs no exclude.
+echo "== clearing stale exclude_peers =="
 for idx in 0 1 2 3; do
   p="${PEERS[$idx]}"; n="$(container "$p")"
-  docker exec "$n" sh -c 'cat /stacks/.ferriage/peer.json' 2>/dev/null | python3 -c "
-import json,sys
-try:
-    d = json.load(sys.stdin)
-except Exception:
-    sys.exit(0)
-if d.get('exclude_peers'):
-    print('EXC_PRESENT')
-" 2>/dev/null | grep -q EXC_PRESENT && {
-    json="{\"sync_peers\":$(python3 -c "import json;print(json.dumps(json.load(open('/dev/stdin'))['sync_peers']))" 2>/dev/null || echo '[]'),\"exclude_peers\":[]}"
-    ids_json="[]"
-    for nb in ${NEIGHBORS[$idx]}; do
-      for j in 0 1 2 3; do [ "${PEERS[$j]}" = "$nb" ] && ids_json="$(python3 -c "import json;print(json.dumps(json.loads('$ids_json')+['${ids[$j]}']))")"; done
-    done
-    put_config "$n" "{\"sync_peers\":$ids_json,\"exclude_peers\":[]}" && echo "  $n: exclude cleared" || echo "  ! $n: clear failed"
-  }
+  if docker exec "$n" sh -c 'grep -q exclude_peers /stacks/.ferriage/peer.json 2>/dev/null && grep -q -v "\"exclude_peers\":\s*\[\]" /stacks/.ferriage/peer.json'; then
+    # DinD has no python3; do the structure-preserving
+    # rewrite in awk: empty the exclude_peers array only.
+    docker exec "$n" awk '
+      /\"exclude_peers\":/ { sub(/\[.*\]/, "[]"); print; next }
+      { print }' /stacks/.ferriage/peer.json > /tmp/.snake-peer.json
+    docker exec -i "$n" sh -c 'cat > /stacks/.ferriage/peer.json' < /tmp/.snake-peer.json
+    rm -f /tmp/.snake-peer.json
+    echo "  $n: exclude cleared (file wins on next boot)"
+  fi
 done
 
 # ---- phase 3: neighbor-only bootstrap map + recreate ----
@@ -257,7 +249,7 @@ if curl -fsS "$DEV_URL/healthz" >/dev/null 2>&1; then
   dev_fleet="$(curl -fsS "$DEV_URL/peer/config" | python3 -c 'import json,sys; print(json.dumps(json.load(sys.stdin)["sync_peers"]))' 2>/dev/null || true)"
   if [ -n "$dev_fleet" ] && [ "$dev_fleet" != "[]" ]; then
     dev_new="$(python3 -c "import json,sys; a=json.loads('$dev_fleet'); a.append('${ids[0]}'); print(json.dumps({'sync_peers':a}))")"
-    curl -fsS -X PUT "$DEV_URL/peer/config" -H 'content-type: application/json' -d "$dev_new" >/dev/null && echo "  dev: pinned [fleet,A] excl [B,C,D]" || echo "  ! dev PUT failed"
+    curl -fsS -X PUT "$DEV_URL/peer/config" -H 'content-type: application/json' -d "$dev_new" >/dev/null && echo "  dev: pinned [fleet,A]" || echo "  ! dev PUT failed"
   fi
   rm -f /tmp/snake-dev-map.yml /tmp/snake-map-a2.yml
 else
