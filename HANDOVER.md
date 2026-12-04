@@ -5,17 +5,26 @@
 > `.openhands/memory/`. Read order: this file → memory index →
 > `AGENTS.md`.
 
-**Updated:** 2026-12-04, session 130 (**Default test mesh:
-5 peers + 2 UIs**): old 18-peer DinD fleet wiped, trimmed to
-`p1`–`p5`; new `ui2` (same UI image, attached to test-p2,
-`:8436`, BFF proxies to the peer beside it) in
-`scripts/test-peers.yml`. Default mesh = dev peer + p1–p5
-(6/6 reachable, `/peer/mesh` verified) + UI1 `:8435` + UI2
-`:8436` (both 200, ui2 `/api/peer` = test-p2). Fast loop
-+ `scripts/dev refresh-ui` recreate ui2; docs updated
-(trim rationale + how to widen). No Go/TS touched (compose
-+ shell only, syntax/compose-validated). Detail:
+**Updated:** 2026-12-04, session 131 (**Wire every peer to
+every peer — mesh, not star**): session 130's `up` only
+PUT-pinned the dev peer, so the Mesh Map drew a star (test
+peers listed 0–1 neighbours; gossip never converges a roster
+on overlayfs DinD, `gossip_peers n=0 seed=6` live-proved).
+`scripts/test-peers.sh` now pins every peer's `sync_peers`
+to the whole fleet minus self (raw `nc` PUT — BusyBox wget
+has no PUT), re-pins after the map recreate, and restarts
+any peer still failing. Live: Mesh Map `15 mutual` (K₆),
+every peer 5/5 healthy, export race healed by restart.
+Detail: `handover/2026-12-04-131-star-not-mesh.md`.
+
+**Previous:** session 130 (**Default test mesh: 5 peers +
+2 UIs**): 18-peer fleet wiped, trimmed to `p1`–`p5`; second
+UI (`ui2`, `:8436`, attached to test-p2). Fleet = dev peer
++ p1–p5 (6 nodes) + UI1 `:8435` + UI2 `:8436`; both UIs 200,
+ui2 `/api/peer` = test-p2. No Go/TS touched. (Topology was
+a star — fixed in 131.) Detail:
 `handover/2026-12-04-130-fleet-5-peer-mesh.md`.
+
 
 **Previous:** session 129 (**/host-root rw + compose-only
 hardening** — ADR 0045): `/host-root` flipped to rw with

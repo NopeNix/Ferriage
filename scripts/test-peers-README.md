@@ -14,8 +14,7 @@ Docker daemon**:
 | File | What |
 |---|---|
 | `scripts/test-peers.yml` | 5 `docker:dind` services (`p1`–`p5`), each `--privileged`, own `/var/lib/docker` volume, own `/var/run` socket volume, `hostname: test-pN`, on the `deploy_default` network (so the dev peer resolves them as `ferriage-test-pN:8080`). Plus `ui2` — a second UI (same `nopenix/ferriage-ui` image) attached to test-p2 on `:8436`, its BFF proxying to the peer it runs beside (`FERRIAGE_PEER=http://ferriage-test-p2:8080`). The dev peer (`deploy/docker-compose.yml`) is the 6th mesh member and its UI keeps `:8435`, so the default mesh is **6 peers + 2 UIs** (session 130; the old 18-peer fleet was trimmed for image-volume cost + recreate speed) |
-| `scripts/test-peers-entry.sh` | Entrypoint run inside each DinD container: clears a stale `docker.pid`, starts `dockerd` on the unix socket, waits for it, `exec`s the Ferriage peer binary |
-| `scripts/test-peers.sh` | The operator entry point (below). Also extracts the peer binary from `nopenix/ferriage` into `.test-peers-bin/` (gitignored) and bind-mounts it over `/opt/ferriage` — the DinD image carries no Ferriage binary |
+| `scripts/test-peers.sh` | The operator entry point (below). Also extracts the peer binary from `nopenix/ferriage` into `.test-peers-bin/` (gitignored) and bind-mounts it over `/opt/ferriage` — the DinD image carries no Ferriage binary. **Full-mesh wiring (session 131):** after the seed/stacks join it PUT-pins every peer's `sync_peers` to the whole fleet (dev + p1–p5 minus self, via a raw `nc` PUT — DinD's BusyBox wget has no PUT), and re-pins after the bootstrap-map force-recreate. Without this you get a **star**, not a mesh: only the dev peer lists the test peers, every test peer lists at most the dev peer, Mesh Map draws the star, and gossip discovery alone never converges a full graph (live-proved) |
 
 No daemon TCP is published (`2375/2376` stay inside the
 container network); the peer talks to its own daemon over
@@ -57,8 +56,14 @@ Bring-up (the script does all of it):
    daemon with config_files/working_dir labels pointing at it (adopted compose reads,
    ADR 0022, need a file to show) — the rows resolve as `state` origin on their
    peer; the local `deploy`/`scripts` rows cover the adopted (read-only) path.
-5. `PUT /peer/config` on the dev peer (`:18080`) listing
-   the 5 test peers — live, no restart (ADR 0016).
+5. **Wire the full mesh**: PUT-pin every peer's `sync_peers`
+   to the whole fleet (dev + p1–p5, minus self), both before
+   and after the bootstrap-map recreate. Session 130 only
+   PUT the dev peer's list — that draws a **star** in Mesh
+   Map (only the dev peer lists anyone). The script's
+   `wire_mesh` + re-pin + failure-heal restart do this now
+   (session 131). The entrypoint's single-seed dev-peer id
+   stays only as the bootstrap seed, never the roster.
 
 ## What you get
 

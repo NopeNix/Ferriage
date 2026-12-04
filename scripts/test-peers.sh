@@ -311,22 +311,51 @@ seed_stack ferriage-test-p5 api web nginx:alpine nginx -g "daemon off;"
 echo "test stacks seeded"
 
 # ---- wire the mesh ----
-# Peers pull from the deploy peer (already via FERRIAGE_PEER).
-# The deploy peer must list the test peers by PEER_ID (ADR
-# 0035): URL manifest probes are retired — URL entries are
-# per-peer errors by construction (the mess that showed up as
-# 14 offline rows). peer_ids come from each peer's own
-# GET /peer (the endpoint the aggregator probes anyway).
+# FULL MESH (session 131): EVERY peer lists EVERY other
+# peer in sync_peers (pin-in, ADR 0016/0036). Gossip was
+# expected to fill the roster after a one-seed join, but
+# empirically it does not converge to a full graph here
+# (overlayfs DinD + stale doc-import tickets), so the
+# operator pin-in IS the mesh by design — no PUT on the
+# dev peer alone (that gave a star: only the dev peer
+# listed the fleet, every test peer listed at most the
+# dev peer, Mesh Map drew the star). BusyBox wget in DinD
+# has no PUT method, so the test-peer PUTs ride a raw
+# HTTP/1.1 request over `nc` (which DinD ships).
+wire_mesh() { # $1=dev peer id
+  local dev_id="$1"
+  local full=("${peer_ids[@]}" "$dev_id")
+  for p in "${PEERS[@]}"; do
+    local n="ferriage-test-$p"
+    local self="${peer_ids[$(( ${p#p} - 1 ))]:-}"
+    # peer_ids is index-aligned with PEERS (p1 -> [0]).
+    local others=()
+    local q
+    for q in "${full[@]}"; do
+      [ "$q" != "$self" ] && others+=("$q")
+    done
+    local json
+    json="$(printf '%s\n' "${others[@]}" | python3 -c 'import sys,json; print(json.dumps([l.strip() for l in sys.stdin if l.strip()]))')"
+    if docker exec "$n" sh -c "printf 'PUT /peer/config HTTP/1.1\r\nHost: 127.0.0.1:8080\r\nContent-Type: application/json\r\nContent-Length: ${#json}\r\nConnection: close\r\n\r\n$json' | nc 127.0.0.1 8080" 2>/dev/null | grep -q "200 OK"; then
+      echo "  $n: sync_peers pinned to ${#others[@]} peers"
+    else
+      echo "  ! $n: PUT /peer/config failed" >&2
+    fi
+  done
+  local ids_json
+  ids_json="$(printf '%s\n' "${peer_ids[@]}" | python3 -c 'import sys,json; print(json.dumps([l.strip() for l in sys.stdin if l.strip()]))')"
+  curl -fsS -X PUT "$DEV_PEER_URL/peer/config" -H 'content-type: application/json' -d "{\"sync_peers\":$ids_json}" >/dev/null
+  echo "  dev peer: sync_peers pinned to ${#peer_ids[@]} peers"
+}
+
 peer_ids=()
 for p in "${PEERS[@]}"; do
   n="ferriage-test-$p"
-  id="$(docker exec "$n" wget -q -O- http://127.0.0.1:8080/peer 2>/dev/null         | python3 -c 'import json,sys; print(json.load(sys.stdin)["peer_id"])' 2>/dev/null || true)"
+  id="$(docker exec "$n" wget -q -O- http://127.0.0.1:8080/peer 2>/dev/null \
+        | python3 -c 'import json,sys; print(json.load(sys.stdin)["peer_id"])' 2>/dev/null || true)"
   if [ -n "$id" ]; then peer_ids+=("$id"); else echo "  ! $n: no peer_id (not healthy?)" >&2; fi
 done
 if curl -fsS "$DEV_PEER_URL/healthz" >/dev/null 2>&1 && [ "${#peer_ids[@]}" -gt 0 ]; then
-  ids_json="$(printf '%s\n' "${peer_ids[@]}" | python3 -c 'import sys,json; print(json.dumps([l.strip() for l in sys.stdin if l.strip()]))')"
-  curl -fsS -X PUT "$DEV_PEER_URL/peer/config" -H 'content-type: application/json' -d "{\"sync_peers\":$ids_json}" >/dev/null
-  echo "dev peer mesh config updated (${#peer_ids[@]} test peer_ids)"
   # Bootstrap-address map (ADR 0036 hermetic dial hints):
   # each test peer's sidecar binds 0.0.0.0:$((19300+i))
   # (bridge IP — loopback inside a DinD netns is
@@ -400,6 +429,40 @@ if curl -fsS "$DEV_PEER_URL/healthz" >/dev/null 2>&1 && [ "${#peer_ids[@]}" -gt 
       name="ferriage-test-$p"
       for i in $(seq 1 30); do peer_health "$name" && break; sleep 1; done
     done
+    # The map recreate above restarts every peer (fresh
+    # peer.json only if the old one was stale): re-pin the
+    # full roster on the recreated peers so the mesh is a
+    # mesh, not a star. Without this the fresh peers fall
+    # back to the entrypoint's single-seed (the dev peer)
+    # and Mesh Map draws a star (session 131).
+    dev_id="$(curl -fsS "$DEV_PEER_URL/peer" 2>/dev/null \
+             | python3 -c 'import json,sys; print(json.load(sys.stdin)["peer_id"])' 2>/dev/null || true)"
+    if [ -n "$dev_id" ]; then
+      wire_mesh "$dev_id"
+      echo "reconciled full-mesh pinning after map recreate (fire for next sync tick)"
+      for p in "${PEERS[@]}"; do
+        name="ferriage-test-$p"
+        for i in $(seq 1 30); do peer_health "$name" && break; sleep 1; done
+      done
+      # Heal-vs-restart: first-round export races can make
+      # a couple of links fail an export once (stale
+      # doc-import tickets); a peer restart clears it.
+      # Only restart peers that still report failures.
+      for conv in ferriage-test-p1 ferriage-test-p2 ferriage-test-p3 ferriage-test-p4 ferriage-test-p5 deploy-peer-1; do
+        peer_fail="$(docker exec "$conv" wget -q -O- http://127.0.0.1:8080/peer 2>/dev/null \
+                     | python3 -c 'import json,sys; d=json.load(sys.stdin); print(sum(1 for p in d.get("sync_status",{}).get("peers",[]) if p.get("consecutive_failures")))' 2>/dev/null || echo 0)"
+        if [ "${peer_fail:-0}" != "0" ]; then
+          echo "  restarting $conv (convergence heal)"
+          docker restart "$conv" >/dev/null 2>&1 || true
+        fi
+      done
+      for conv in ferriage-test-p1 ferriage-test-p2 ferriage-test-p3 ferriage-test-p4 ferriage-test-p5 deploy-peer-1; do
+        for i in $(seq 1 30); do docker exec "$conv" wget -q -O- http://127.0.0.1:8080/healthz >/dev/null 2>&1 && break; sleep 1; done
+      done
+      # Re-verify the pins survived (they persist in
+      # peer.json volumes — restarts keep them).
+      wire_mesh "$(curl -fsS "$DEV_PEER_URL/peer" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["peer_id"])' 2>/dev/null || echo '')"
+    fi
   fi
 else
   echo "dev peer not up at $DEV_PEER_URL — skipped mesh wiring (run PUT /peer/config yourself)"

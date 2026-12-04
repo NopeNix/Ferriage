@@ -112,7 +112,18 @@ isn't the dev box.
   proves the UI-is-a-participant contract). The dev peer
   stays on `:18080` with its own UI on `:8435`.
 - Verify: `curl http://127.0.0.1:18080/peer/mesh` →
-  6/6 reachable, `bash scripts/test-peers.sh --status`. 
+  6/6 reachable, `bash scripts/test-peers.sh --status`.
+  Mesh Map at `http://127.0.0.1:8435/#/mesh-map` must show
+  **15 mutual** edges (K₆) — if it draws a star, the
+  pinning was skipped (re-run `scripts/test-peers.sh up`).
+- The entrypoint's single-seed (the dev peer's id) is only
+  the bootstrap seed. The `sync_peers` roster of every peer
+  is pinned to the whole fleet by `wire_mesh` in
+  `scripts/test-peers.sh` (session 131); gossip is
+  announcement-only and does not converge a full graph on
+  this overlayfs DinD fleet (live-proved: gossip receives
+  but `gossip_peers n=0/1` and the sync list stays as
+  pinned).
 
 ## Images & releases
 
