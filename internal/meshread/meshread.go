@@ -1022,6 +1022,11 @@ func probe(ctx context.Context, fetch Fetcher, base string, timeout time.Duratio
 	defer cancel()
 	start := time.Now()
 
+	// ADR 0046: the doc head (manifest) is the last
+	// probe — a slow DocEntries must not kill a row
+	// whose identity + stats already arrived. Manifest
+	// failure degrades entries only (best-effort, like
+	// stats below), never the row itself.
 	p, err := fetch.GetPeer(pctx, base)
 	if err != nil {
 		row.Error = err.Error()
@@ -1030,9 +1035,7 @@ func probe(ctx context.Context, fetch Fetcher, base string, timeout time.Duratio
 	}
 	m, err := fetch.GetManifest(pctx, base)
 	if err != nil {
-		row.Error = err.Error()
-		row.ErrorKind = errorKind(err)
-		return row
+		row.ManifestErr = err.Error()
 	}
 
 	row.Reachable = true
@@ -1047,12 +1050,16 @@ func probe(ctx context.Context, fetch Fetcher, base string, timeout time.Duratio
 	} else {
 		row.SyncPeers = []string{}
 	}
-	row.Entries = len(m.Entries)
-	for _, e := range m.Entries {
-		row.EntriesTotalBytes += e.Size
-	}
-	if !m.GeneratedAt.IsZero() {
-		row.GeneratedAt = m.GeneratedAt.UTC().Format(time.RFC3339)
+	// m is nil when the manifest probe failed — the
+	// row stays reachable with manifest_err recorded.
+	if m != nil {
+		row.Entries = len(m.Entries)
+		for _, e := range m.Entries {
+			row.EntriesTotalBytes += e.Size
+		}
+		if !m.GeneratedAt.IsZero() {
+			row.GeneratedAt = m.GeneratedAt.UTC().Format(time.RFC3339)
+		}
 	}
 	row.LastSeen = nowFn().UTC().Format(time.RFC3339)
 	// Hostname/uptime via the peer's cached sampler
@@ -1268,14 +1275,38 @@ func errorKind(err error) string {
 // support, or be unreachable — the caller keeps the row).
 // depth is the remaining transitive budget for the remote
 // peer (see GetMesh).
+//
+// ADR 0046: the budget must cover the whole transitive
+// fan-out below this hop — at depth 16 the remote walk
+// itself probes neighbors with its own per-peer timeout,
+// so a 3s budget here starves every nested hop and the
+// merge sees nothing. fetchTimeout gets a full mesh
+// budget (single-peer probe = Timeout, so 3s x 64
+// serial is the bound; in practice the fan-out is
+// parallel and ~2-3s).
 func fetchMesh(ctx context.Context, fetch Fetcher, base string, timeout time.Duration, depth int, known []string) *api.PeerMeshResponse {
-	mctx, cancel := context.WithTimeout(ctx, timeout)
+	mctx, cancel := context.WithTimeout(ctx, fetchTimeout(timeout))
 	defer cancel()
 	m, err := fetch.GetMesh(mctx, base, depth, known)
 	if err != nil {
 		return nil
 	}
 	return m
+}
+
+// fetchTimeout is the expand-fetch budget (ADR 0046):
+// the nested Aggregate on the remote peer probes its
+// own peers serially under Timeout, so the caller
+// must wait out the fan-out, not one probe. The UI's
+// per-peer 3s budget still bounds direct probes.
+func fetchTimeout(timeout time.Duration) time.Duration {
+	if timeout <= 0 {
+		timeout = Timeout
+	}
+	if timeout < 30*time.Second {
+		return 30 * time.Second
+	}
+	return timeout
 }
 
 // knownSet builds the caller-known peer set for the
@@ -1584,9 +1615,11 @@ func writeRangeErr(w http.ResponseWriter, kind, msg string) {
 
 // parseDepth bounds the transitive walk for one
 // request (ADR 0017): explicit budget or the
-// direct-only sentinel (-1).
+// direct-only sentinel (-1). ADR 0046 raised the
+// default to 16 (diameter-aware), so the cap here
+// must fit it — 10 silently amputated chains.
 func parseDepth(s string) int {
-	if n, err := strconv.Atoi(strings.TrimSpace(s)); err == nil && n >= 0 && n <= 10 {
+	if n, err := strconv.Atoi(strings.TrimSpace(s)); err == nil && n >= 0 && n <= 32 {
 		if n == 0 {
 			return -1
 		}

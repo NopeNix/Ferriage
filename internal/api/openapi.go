@@ -2184,7 +2184,8 @@ const Document = `{
           "hostname": { "type": "string" },
           "uptime_sec": { "type": "number" },
           "load_status": { "$ref": "#/components/schemas/PeerLoadStatus" },
-          "via": { "type": "string" }
+          "via": { "type": "string" },
+          "manifest_err": { "type": "string" }
         }
       },
       "PeerLoadStatus": {

@@ -279,11 +279,16 @@ func TestAggregateManifestFailureDegradesRow(t *testing.T) {
 	}}
 	agg := &Aggregator{Self: Self{PeerID: "peer-a"}, Peers: []string{"http://b:8080"}, Fetch: f}
 	resp := agg.Aggregate(context.Background())
-	if resp.Peers[0].Reachable {
-		t.Fatalf("manifest failure must degrade row: %+v", resp.Peers[0])
+	// ADR 0046: manifest is best-effort (last probe).
+	// The row stays reachable with manifest_err set.
+	if !resp.Peers[0].Reachable {
+		t.Fatalf("manifest failure must NOT degrade row (ADR 0046): %+v", resp.Peers[0])
 	}
-	if !strings.Contains(resp.Peers[0].Error, "503") {
-		t.Fatalf("error = %q, want it to mention 503", resp.Peers[0].Error)
+	if !strings.Contains(resp.Peers[0].ManifestErr, "503") {
+		t.Fatalf("manifest_err = %q, want it to mention 503", resp.Peers[0].ManifestErr)
+	}
+	if resp.Peers[0].Error != "" {
+		t.Fatalf("error must stay empty (reachable row): %q", resp.Peers[0].Error)
 	}
 }
 
@@ -380,16 +385,20 @@ func TestHTTPFetcherAgainstRealServers(t *testing.T) {
 		t.Fatalf("peers = %d, want 2", len(resp.Peers))
 	}
 	h := resp.Peers[0]
-	// WP-3: URL entries cannot be probed for a
-	// doc head — the row degrades with the retired
-	// marker in the error, same per-peer rule as
-	// a dead peer (never a 500 on mesh state).
-	if h.Reachable || h.Error == "" || h.PeerID != "" {
-		t.Fatalf("healthy row must degrade (retired /sync): %+v", h)
+	// WP-3 + ADR 0046: URL entries cannot be probed for
+	// a doc head — with the manifest best-effort the
+	// row stays reachable with manifest_err carrying
+	// the retired marker (never a 500 on mesh state).
+	// The peer_id entry still answers /peer above.
+	if !h.Reachable || h.PeerID == "" || !strings.Contains(h.ManifestErr, "retired") {
+		t.Fatalf("healthy row must stay reachable with manifest_err (retired /sync): %+v", h)
 	}
 	br := resp.Peers[1]
-	if br.Reachable || br.Error == "" {
-		t.Fatalf("broken row must degrade with error: %+v", br)
+	// ADR 0046: /peer answers, manifest 500s — the
+	// row stays reachable with manifest_err recorded
+	// (same best-effort rule as the healthy row).
+	if !br.Reachable || br.PeerID != "peer-c" || br.ManifestErr == "" {
+		t.Fatalf("broken row must stay reachable with manifest_err: %+v", br)
 	}
 	// The unreachable peer (nothing listening) also degrades.
 	dead := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))

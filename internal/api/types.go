@@ -701,6 +701,10 @@ type PeerMeshPeer struct {
 	// UI labels it "via <via>"; routers use it as the
 	// next hop for data requests.
 	Via string `json:"via,omitempty"`
+	// ManifestErr records a best-effort manifest
+	// failure (ADR 0046): identity + stats arrived,
+	// only the doc head did not. Reachable stays true.
+	ManifestErr string `json:"manifest_err,omitempty"`
 }
 
 // PeerLoadStatus describes incremental delivery state so
