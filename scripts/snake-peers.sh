@@ -227,32 +227,11 @@ done
 # as the head: dev-A-B-C-D. Attach its container to
 # snake-ui with a stable .30 (recreates drop the attach,
 # so re-connect AFTER the recreate), bake neighbor hints
-# both ways, pin dev<->A, exclude the rest of the chain.
+# both ways, pin dev<->A.
 # The test-peers fleet keeps its own pinning; untouched.
 echo "== phase 5: dev peer as snake head =="
-DEV_URL="http://127.0.0.1:18080"
-DEV_NET="snake_snake-ui"
-DEV_IP="172.31.20.30"
-if curl -fsS "$DEV_URL/healthz" >/dev/null 2>&1; then
-  dev_id="$(curl -fsS "$DEV_URL/peer" | python3 -c 'import json,sys; print(json.load(sys.stdin)["peer_id"])')"
-  echo "  dev peer id=${dev_id:0:8}"
-  printf 'services:\n  peer:\n    environment:\n      FERRIAGE_IROH_ADDR: %s=172.31.20.10:19401\n' "${ids[0]}" > /tmp/snake-dev-map.yml
-  FERRIAGE_TAG="${FERRIAGE_TAG:-skeleton}" FERRIAGE_PORT=18080 FERRIAGE_UI_PORT=8435 FERRIAGE_VERSION=dev FERRIAGE_COMMIT="${FERRIAGE_COMMIT:-$(git rev-parse --short HEAD 2>/dev/null || echo unknown)}" \
-    docker compose -f deploy/docker-compose.yml -f /tmp/snake-dev-map.yml up -d --force-recreate peer >/dev/null 2>&1 || true
-  docker network connect --ip "$DEV_IP" "$DEV_NET" deploy-peer-1 2>/dev/null || true
-  for i in $(seq 1 30); do curl -fsS "$DEV_URL/healthz" >/dev/null 2>&1 && break; sleep 1; done
-  dev_port="$(docker exec deploy-peer-1 sh -c 'cat /proc/net/udp' | awk '$2 ~ /^00000000:/ {split($2,a,":"); print a[2]}' | head -1 | python3 -c 'import sys; print(int(sys.stdin.read().strip(),16))' 2>/dev/null || true)"
-  printf 'services:\n  sa:\n    environment:\n      FERRIAGE_IROH_ADDR: %s=172.31.10.11:19402,%s=%s:%s\n' "${ids[1]}" "$dev_id" "$DEV_IP" "$dev_port" > /tmp/snake-map-a2.yml
-  $COMPOSE -f "$ov" -f /tmp/snake-map-a2.yml up -d --force-recreate sa >/dev/null 2>&1 || true
-  wait_healthy "$(container a)" || true
-  put_config "$(container a)" "{\"sync_peers\":[\"${ids[1]}\",\"$dev_id\"]}" && echo "  A: re-pinned [B,dev]" || echo "  ! A re-pin failed"
-  dev_fleet="$(curl -fsS "$DEV_URL/peer/config" | python3 -c 'import json,sys; print(json.dumps(json.load(sys.stdin)["sync_peers"]))' 2>/dev/null || true)"
-  if [ -n "$dev_fleet" ] && [ "$dev_fleet" != "[]" ]; then
-    dev_new="$(python3 -c "import json,sys; a=json.loads('$dev_fleet'); a.append('${ids[0]}'); print(json.dumps({'sync_peers':a}))")"
-    curl -fsS -X PUT "$DEV_URL/peer/config" -H 'content-type: application/json' -d "$dev_new" >/dev/null && echo "  dev: pinned [fleet,A]" || echo "  ! dev PUT failed"
-  fi
-  rm -f /tmp/snake-dev-map.yml /tmp/snake-map-a2.yml
-else
-  echo "  dev peer not up at $DEV_URL - skipped dev head wiring"
-fi
+# snake_head_reattach lives in snake-lib.sh (shared with
+# scripts/dev's refresh-go re-attach step, session 136).
+. "$REPO_ROOT/scripts/snake-lib.sh"
+snake_head_reattach "${ids[0]:-}" "${ids[1]:-}" "$ov"
 echo "done. Verify: scripts/snake-peers.sh --status  (UI http://127.0.0.1:8444, dev http://127.0.0.1:8435)"

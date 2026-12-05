@@ -64,7 +64,10 @@ fi
 # HTTP is legitimate — like onboarding's peer_url).
 # On failure, leave FERRIAGE_PEER unset: gossip will
 # surface the mesh via the deploy peer's doc.
-if [ -z "${FERRIAGE_PEER:-}" ] && wget -q -O- http://peer:8080/peer >/tmp/.devpeer.json 2>/dev/null; then
+# Time-boxed (session 136): BusyBox wget has no default
+# timeout, so a slow-to-start dev peer wedged every fresh
+# test peer's entrypoint for minutes behind this fetch.
+if [ -z "${FERRIAGE_PEER:-}" ] && wget -q -T 10 -O- http://peer:8080/peer >/tmp/.devpeer.json 2>/dev/null; then
     seed_id="$(awk -F'" peer_id":"' '{print $2}' /tmp/.devpeer.json | cut -d'"' -f1)"
     if [ -n "$seed_id" ]; then
         export FERRIAGE_PEER="$seed_id"

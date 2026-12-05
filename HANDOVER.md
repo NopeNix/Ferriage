@@ -5,16 +5,29 @@
 > `.openhands/memory/`. Read order: this file → memory index →
 > `AGENTS.md`.
 
-**Updated:** 2026-12-05, session 135 (**Recovered died
+**Updated:** 2026-12-05, session 136 (**Union bootstrap
+map + snake-head re-attach**): test-peers.sh discovers A and
+unions its hint into the map + dev pin list (dedup), corrupt
+dev entry (`172.21.0.4172.31.20.30`) fixed via network-scoped
+inspect; `snake-lib.sh` extracts phase-5 wiring, bakes UNION
+dev map (A-only map took fleet offline — caught live), keeps
+fast overlay; `scripts/dev` re-attaches after refresh-go/
+refresh recreates; entry seed wget time-boxed `-T 10`.
+Verified: 3× refresh-go, A reachable each time, depth-16 =
+fleet+A (B via A, C via B); layer 1 6/0. Not pushed.
+**Next:** `/peer` handler wedge (GossipDirect IO-wait 18min
+despite 2s ctx — root cause TBD, see handover), S3 (file
+D→dev — ns mismatch), S2 (proxy to D), S4 partition/heal.
+Detail: `handover/2026-12-05-136-union-map-reattach.md`.
+
+**Previous:** session 135 (**Recovered died
 session "Resume 420" + shipped its staged fix**): 134's
 uncommitted depth=1 BFS + single-flight cache hardened —
 cache keyed by (MaxDepth, Known) with package mutex,
 probe 3s→10s, expand floor 15s→30s, DialBudget 2s→3s,
 GossipDirect bounded 2s (was unbounded Background ctx,
 SIGQUIT showed 7-min stuck handlers); dev depth-16
-153s→2–5s; layer 1 6/0. Not pushed. **Next:** scripts
-union-map fix (refresh-go drops snake head), S3 (file
-D→dev — ns mismatch), S2 (proxy to D), S4 partition/heal.
+153s→2–5s; layer 1 6/0. Not pushed.
 Detail: `handover/2026-12-05-135-recovered-snake-cache.md`.
 
 **Previous:** session 134 (**Snake expands:

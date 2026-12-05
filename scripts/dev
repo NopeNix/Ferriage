@@ -30,6 +30,34 @@ cd "$REPO_ROOT"
 
 DEV_PEER_URL="${DEV_PEER_URL:-http://127.0.0.1:18080}"
 BINDIR="$REPO_ROOT/.test-peers-bin"
+ENTRY="$REPO_ROOT/scripts/test-peers-entry.sh"
+
+# ---- snake head re-attach (session 136) ----
+# Recreating deploy-peer-1 drops its snake_snake-ui
+# network attach and the dev-side hint (which lived in
+# a throwaway overlay). Without re-attaching, the
+# snake head falls off the dev mesh on EVERY refresh
+# (sessions 134/135 — manually restored). The wiring
+# itself lives in scripts/snake-lib.sh (shared with
+# snake-peers.sh phase 5); here we just call it when
+# the snake stack is up. It no-ops otherwise.
+snake_reattach() {
+  if ! docker ps --format '{{.Names}}' 2>/dev/null | grep -q '^ferriage-snake-a$'; then
+    return 0
+  fi
+  echo "== re-attaching snake head (dev<->A) =="
+  peer_health() { docker exec "$1" wget -q -O- http://127.0.0.1:8080/healthz >/dev/null 2>&1; }
+  peer_id() { docker exec "$1" wget -q -O- http://127.0.0.1:8080/peer 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["peer_id"])' 2>/dev/null || true; }
+  container() { echo "ferriage-snake-$1"; }
+  put_config() {
+    local name="$1" json="$2"
+    docker exec "$name" sh -c "printf 'PUT /peer/config HTTP/1.1\r\nHost: 127.0.0.1:8080\r\nContent-Type: application/json\r\nContent-Length: ${#json}\r\nConnection: close\r\n\r\n$json' | nc 127.0.0.1 8080" 2>/dev/null | grep -q "200 OK"
+  }
+  wait_healthy() { for i in $(seq 1 60); do peer_health "$1" && return 0; sleep 2; done; return 1; }
+  # shellcheck disable=SC1091
+  . "$REPO_ROOT/scripts/snake-lib.sh"
+  snake_head_reattach "" "" "" || echo "  ! snake re-attach failed (non-fatal; head may be offline)"
+}
 
 hash_of() { # $1=path
   [ -f "$1" ] && md5sum "$1" 2>/dev/null | cut -d' ' -f1 || echo "-"
@@ -156,6 +184,7 @@ refresh() {
   FERRIAGE_IROH_ADDR="$(bootstrap_map)" \
   docker compose -f deploy/docker-compose.yml up -d --build peer 2>&1 | tail -2
   sleep 4
+  snake_reattach
   check
 }
 
@@ -178,6 +207,7 @@ refresh_go() {
   FERRIAGE_IROH_ADDR="$(bootstrap_map)" \
   docker compose -f deploy/docker-compose.yml -f deploy/dev/docker-compose.fast.yml up -d --force-recreate peer 2>&1 | tail -2
   sleep 4
+  snake_reattach
   check
   echo "NOTE: dev peer runs the host-built binary (overlay). Ship/releases still use the image."
 }

@@ -342,10 +342,26 @@ wire_mesh() { # $1=dev peer id
       echo "  ! $n: PUT /peer/config failed" >&2
     fi
   done
+  # Dev peer: union of the fleet and the snake head (A).
+  # The snake script also appends A, but refresh-go ZEROES
+  # this list — so the union must live here, not only in
+  # snake phase 5, or every refresh drops the snake head
+  # (sessions 134/135). Snake network attach + hint bake
+  # are the refresh-go re-attach step; here we only make
+  # sure the pinned list always contains A when its id is
+  # known. `resolved` = existing pins U fleet U A; the
+  # localhost merged_neighbors merge makes route-known but
+  # unpinned peers harmless either way, but an explicit
+  # pin is what makes the dial direct (not via-loop).
+  local dev_pins=("${peer_ids[@]}")
+  if [ -n "${SNAKE_A_ID:-}" ]; then
+    dev_pins+=("$SNAKE_A_ID")
+    echo "  dev peer: union pin includes snake A (${SNAKE_A_ID:0:8})"
+  fi
   local ids_json
-  ids_json="$(printf '%s\n' "${peer_ids[@]}" | python3 -c 'import sys,json; print(json.dumps([l.strip() for l in sys.stdin if l.strip()]))')"
+  ids_json="$(printf '%s\n' "${dev_pins[@]}" | python3 -c 'import sys,json; print(json.dumps([l.strip() for l in sys.stdin if l.strip()]))')"
   curl -fsS -X PUT "$DEV_PEER_URL/peer/config" -H 'content-type: application/json' -d "{\"sync_peers\":$ids_json}" >/dev/null
-  echo "  dev peer: sync_peers pinned to ${#peer_ids[@]} peers"
+  echo "  dev peer: sync_peers pinned to ${#dev_pins[@]} peers"
 }
 
 peer_ids=()
@@ -366,6 +382,24 @@ if curl -fsS "$DEV_PEER_URL/healthz" >/dev/null 2>&1 && [ "${#peer_ids[@]}" -gt 
   # downloader resolves the provider id through the
   # endpoint's address lookup — an id-only dial is the
   # "Unable to download" failure) and the dev peer.
+  # Snake head (A) discovery: when the snake stack is
+  # up, its peer_id + hint must join the union map and
+  # the dev pin list, or refresh-go recreating the dev
+  # peer from this map drops the snake head entirely
+  # (sessions 134/135 — manually restored every time).
+  # SNAKE_A_ID is exported so wire_mesh below picks it
+  # up even if snake-peers.sh already ran phase 5.
+  SNAKE_A_ID=""
+  SNAKE_MAP_SUFFIX=""
+  if docker ps --format '{{.Names}}' 2>/dev/null | grep -q '^ferriage-snake-a$'; then
+    SNAKE_A_ID="$(docker exec ferriage-snake-a wget -q -O- http://127.0.0.1:8080/peer 2>/dev/null \
+      | python3 -c 'import json,sys; print(json.load(sys.stdin)["peer_id"])' 2>/dev/null || true)"
+    if [ -n "$SNAKE_A_ID" ]; then
+      SNAKE_MAP_SUFFIX="$SNAKE_A_ID=172.31.20.10:19401"
+      echo "  snake head discovered: A=${SNAKE_A_ID:0:8} (union map + dev pin)"
+    fi
+  fi
+  export SNAKE_A_ID
   i=1
   addrs=""
   for p in "${PEERS[@]}"; do
@@ -388,7 +422,15 @@ if curl -fsS "$DEV_PEER_URL/healthz" >/dev/null 2>&1 && [ "${#peer_ids[@]}" -gt 
   dev_id="$(curl -fsS "$DEV_PEER_URL/peer" 2>/dev/null \
            | python3 -c 'import json,sys; print(json.load(sys.stdin)["peer_id"])' 2>/dev/null || true)"
   if [ -n "$dev_id" ]; then
-    dev_ip="$(docker inspect deploy-peer-1 --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' 2>/dev/null | head -1)"
+    # Network-scoped inspect: deploy-peer-1 is usually
+    # attached to BOTH deploy_default and snake_snake-ui,
+    # and a ranges-over-all-networks inspect concatenates
+    # both IPs (172.21.0.4 + 172.31.20.30 -> the bogus
+    # "172.21.0.4172.31.20.30" value found in the map
+    # file, session 136). The fleet reaches dev via
+    # deploy_default, so ask for THAT network's IP.
+    dev_ip="$(docker inspect deploy-peer-1 --format '{{(index .NetworkSettings.Networks "deploy_default").IPAddress}}' 2>/dev/null || true)"
+    [ -z "$dev_ip" ] && dev_ip="$(docker inspect deploy-peer-1 --format '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' 2>/dev/null | awk '{print $1}')"
     [ -z "$dev_ip" ] && dev_ip=127.0.0.1
     dev_port="$(docker exec deploy-peer-1 sh -c 'cat /proc/net/udp 2>/dev/null' \
                | awk '$2 ~ /^00000000:/ {split($2,a,":"); print a[2]}' | head -1 \
@@ -400,6 +442,9 @@ if curl -fsS "$DEV_PEER_URL/healthz" >/dev/null 2>&1 && [ "${#peer_ids[@]}" -gt 
     fi
   else
     echo "  ! dev peer: no peer_id (bootstrap hint skipped)"
+  fi
+  if [ -n "$SNAKE_MAP_SUFFIX" ]; then
+    addrs="${addrs:+$addrs,}$SNAKE_MAP_SUFFIX"
   fi
   if [ -n "$addrs" ]; then
     echo "$addrs" > /tmp/bootstrap-map.txt
