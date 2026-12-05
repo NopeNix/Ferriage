@@ -253,7 +253,12 @@ impl Substrate {
 
     /// Namespace id of the currently open doc.
     pub async fn namespace_id(&self) -> iroh_docs::NamespaceId {
-        self.doc.lock().await.id()
+        // Clone the Doc handle out from under the
+        // guard before any await (session 141 fix):
+        // a held guard across await fences every
+        // other IPC op behind this one.
+        let doc = { self.doc.lock().await.clone() };
+        doc.id()
     }
 
     /// WP-5 raw blob ops (ADR 0037): volume
@@ -322,7 +327,7 @@ impl Substrate {
     /// 2026-11-28: "Attempted to insert to read
     /// only replica" every tick).
     pub async fn ticket(&self) -> Result<String> {
-        let doc = self.doc.lock().await;
+        let doc = { self.doc.lock().await.clone() };
         let t = doc.share(ShareMode::Write, AddrInfoOptions::RelayAndAddresses)
             .await.context("share doc")?;
         Ok(t.to_string())
@@ -375,7 +380,7 @@ impl Substrate {
 
     /// All head entries (incl. deletion markers).
     pub async fn entries(&self) -> Result<Vec<serde_json::Value>> {
-        let doc = self.doc.lock().await;
+        let doc = { self.doc.lock().await.clone() };
         let mut stream = Box::pin(doc.get_many(Query::all().include_empty()).await?);
         let mut out = Vec::new();
         while let Some(res) = stream.next().await {
@@ -401,7 +406,7 @@ impl Substrate {
             anyhow::bail!("file not found: {path}");
         }
         let key = rel_path(&abs)?;
-        let doc = self.doc.lock().await;
+        let doc = { self.doc.lock().await.clone() };
         let prog = doc.import_file(&self.blobs, self.author, bytes::Bytes::from(key), &abs, ImportMode::Copy)
             .await.context("import_file")?;
         let outcome = prog.await.context("import_file progress")?;
@@ -410,7 +415,7 @@ impl Substrate {
 
     /// Doc-side tombstone.
     pub async fn delete(&self, path: &str) -> Result<usize> {
-        let doc = self.doc.lock().await;
+        let doc = { self.doc.lock().await.clone() };
         doc.del(self.author, bytes::Bytes::from(path.to_string())).await.context("doc del")
     }
 
@@ -458,7 +463,7 @@ impl Substrate {
         if let Some(parent) = tmp_abs.parent() {
             std::fs::create_dir_all(parent).context("create tmp dir")?;
         }
-        let doc = self.doc.lock().await;
+        let doc = { self.doc.lock().await.clone() };
         let entry = doc
             .get_exact(author, path.as_bytes(), false)
             .await?

@@ -5,19 +5,22 @@
 > `.openhands/memory/`. Read order: this file → memory index →
 > `AGENTS.md`.
 
-**Updated:** 2026-12-05, session 141 (**sidecar rebuilt, storm
-root-cause narrowed to doc-mutex fencing — gate still red**):
-sidecar `cf48a6a8` built in docker `rust:1.91-alpine` (2m45s),
-`refresh-go` reused it, snake B/C/D restarted (bindir mount alone
-does not restart them). Gate: D/A `/peer/doc` 200, C intermittent,
-**B mostly 502**; B/C `publish:` 2s-timeout every tick (dev clean).
-Root cause: `doc.rs` holds `self.doc.lock()` across awaits in
-`set_file`/`entries`/`ticket`/`delete`/`export_entry` — 140 only
-fixed `start_sync`. **Next:** clone-before-await in all six ops →
-rebuild sidecar → restart B/C/D → re-gate 5× `/peer/doc` → only
-then rebase B/C/D→A + fresh D probe. Then S2, S4. Uncommitted,
-not pushed. B/C/D still `4bccddb0`; intended `60697fd5` on dev +
-a/b/c/d.
+**Updated:** 2026-12-05, session 142 (**S3 closed — whole snake
+at 60697fd5; sidecar EMFILE found + hardened**): clone-before-await
+in all six doc ops, sidecar `f7791757`; Go budgets proven by live
+failures (tick publish/join 90s `tickCtx`, fetchDocTicket 120s,
+rebase 150s, `/peer/doc` 60s — `doc_share` 1ms→9s under catch-up).
+Rebase cascaded B→A, C→B, D→C (A not directly dialable from C/D).
+B wedge root-caused: sidecar fd pile-up → EMFILE → accept `?` exited
+the process; `ulimit -n 65536` in both entrypoints + accept loop
+logs-and-continues. Gate 5/5, publish clean. **Open:** fd growth
+(~75/min, unbounded — 64k buys days, real fix needed); mesh walk
+flaky past A→B. Then S2 (proxy to D), S4. Uncommitted, not pushed.
+Detail: `handover/2026-12-05-142-doc-mutex-rebase-converged.md`.
+
+**Previous:** session 141 (**sidecar rebuilt, storm narrowed to
+doc-mutex fencing — gate still red**): `cf48a6a8`, gate B-mostly-502,
+doc mutex per 140/141 notes in git log.
 Detail: `handover/2026-12-05-141-sidecar-rebuilt-doc-lock-handoff.md`.
 
 **Previous:** session 140 (**ADR 0048 membership + rebase in the

@@ -46,7 +46,7 @@ func (e *rebaseEndpoint) handle(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "peer_id must be a bare 64-hex peer id")
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 150*time.Second)
 	defer cancel()
 	ns, ticket, err := fetchDocTicket(ctx, e.carrier, body.PeerID)
 	if err != nil || ticket == "" {

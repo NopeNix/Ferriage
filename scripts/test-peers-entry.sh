@@ -13,6 +13,13 @@
 # without a docker build context).
 set -eu
 
+# FD ceiling (session 142): the sidecar holds one
+# Unix-socket pair per dial-stream plus QUIC sockets;
+# under gossip/dial churn the default 1024 soft limit
+# starved it into EMFILE (sidecar exited). Raise it
+# where the image allows; never fail the boot over it.
+ulimit -n 65536 2>/dev/null || true
+
 # Peer binaries are bind-mounted from the host at /opt/ferriage
 # (the peer image is not what runs here — only its static
 # binary, next to the daemon).

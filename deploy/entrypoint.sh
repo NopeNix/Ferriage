@@ -23,6 +23,13 @@
 # API (mesh independence, CONCEPT req. 9).
 set -eu
 
+# FD ceiling (session 142): the sidecar holds one
+# Unix-socket pair per dial-stream plus QUIC sockets;
+# under gossip/dial churn the default 1024 soft limit
+# starved it into EMFILE (sidecar exited). Raise it
+# where the image allows; never fail the boot over it.
+ulimit -n 65536 2>/dev/null || true
+
 mkdir -p /run/ferriage
 
 # Start the sidecar in the background (identity file

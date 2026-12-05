@@ -426,7 +426,21 @@ async fn main() -> Result<()> {
     let sem = Arc::new(tokio::sync::Semaphore::new(max_conns));
 
     loop {
-        let (stream, _) = listener.accept().await?;
+        // Accept errors must never kill the sidecar
+        // (session 142): under dial/gossip churn the
+        // fd table saturates with long-lived dial-stream
+        // sockets and accept fails EMFILE ("No file
+        // descriptors available"). With `?` that exited
+        // main and wedged every IPC op on the peer.
+        // Log, back off briefly, keep the listener.
+        let (stream, _) = match listener.accept().await {
+            Ok(s) => s,
+            Err(e) => {
+                tracing::warn!(err = %e, "IPC accept failed; retrying");
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                continue;
+            }
+        };
         let endpoint = endpoint.clone();
         let sem = sem.clone();
         let substrate = substrate.clone();

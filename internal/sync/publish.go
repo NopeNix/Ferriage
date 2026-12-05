@@ -287,8 +287,22 @@ func PublishWithTracker(ctx context.Context, pub *Publisher, fetch Fetcher, peer
 		// dropped replica — observed live as
 		// "read only replica" publish failures
 		// and a doc head that never grew.
+		// tickCtx bounds the publish/join half of the
+		// round (session 142): the loop ctx is the
+		// signal ctx with no deadline, so every doc
+		// IPC fell back to the carrier's 2s default —
+		// too tight for doc_set's import_file under
+		// dial load on busy forwarders. 30s matches
+		// the expand/doc budgets elsewhere; publish is
+		// a local op, so this widens nothing network-
+		// facing. 90s, not 30s: join (QUIC dial +
+		// DocImport) can eat most of the budget on
+		// a busy forwarder, starving publish right
+		// after it (observed: C i/o-timeout 11s into
+		// a 30s tick, 19s of join before it).
+		tickCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
 		if pub != nil && pub.Carrier != nil && pub.Backend != nil && (tick == 1 || tick%3 == 0) {
-			joinMeshDoc(ctx, pub, roundPeers)
+			joinMeshDoc(tickCtx, pub, roundPeers)
 		}
 		if pub != nil {
 			// A publish failure must be visible:
@@ -296,7 +310,7 @@ func PublishWithTracker(ctx context.Context, pub *Publisher, fetch Fetcher, peer
 			// debug a black hole (empty doc
 			// head, "syncing" forever). Log it;
 			// the pull side still runs.
-			if err := pub.PublishOnce(ctx); err != nil {
+			if err := pub.PublishOnce(tickCtx); err != nil {
 				log.Printf("sync: publish: %v", err)
 			}
 			// Mesh join already ran before this
@@ -304,6 +318,7 @@ func PublishWithTracker(ctx context.Context, pub *Publisher, fetch Fetcher, peer
 			// here. Kept the send/read split
 			// here for ordering clarity.
 		}
+		cancel()
 		// Start doc sync over the dial
 		// candidates (WP-3: the sidecar's
 		// start_sync puts these endpoints
@@ -390,7 +405,11 @@ func fetchDocTicket(ctx context.Context, c *carrier.Client, peerID string) (stri
 	// incidental 2s fallback starved cold QUIC dials into
 	// permanent closed-conn failures. Explicit budget
 	// honors it (carrier clamps only to ctx remaining).
-	rawResp, err := c.RoundTripBudget(ctx, peerID, raw, 30*time.Second)
+	// 120s (session 142): a cold dial right after a
+	// sidecar restart must also cover the serving
+	// peer's own /peer/doc IPC under load; 30s starved
+	// the rebase on a fresh B (closed-conn at 30s).
+	rawResp, err := c.RoundTripBudget(ctx, peerID, raw, 120*time.Second)
 	if err != nil {
 		return "", "", err
 	}

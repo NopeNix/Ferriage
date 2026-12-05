@@ -41,7 +41,14 @@ func (d *docEndpoint) handleDoc(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	// 60s (session 142): doc_share serializes
+	// behind active doc sync under catch-up load
+	// (observed 1ms -> 9s fluctuation after a
+	// rebase); a 10s handler ctx starved mesh
+	// ticket fetches into 502s. Join tickets are
+	// operator-adjacent control; the caller
+	// (fetchDocTicket) already budgets 120s.
+	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 	defer cancel()
 	ns, err := d.backend.Namespace(ctx)
 	if err != nil {
