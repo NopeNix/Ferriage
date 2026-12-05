@@ -72,6 +72,7 @@ func (h *Handler) get(w http.ResponseWriter, r *http.Request) {
 		SyncPeers:     c.SyncPeers,
 		ExcludePeers:  c.ExcludePeers,
 		MaxNeighbours: c.MaxNeighbours,
+		Namespace:     c.Namespace,
 		Source:        h.Provider.Source(),
 		Name:          h.name(),
 	})
@@ -97,10 +98,15 @@ func (h *Handler) put(w http.ResponseWriter, r *http.Request) {
 	if body.MaxNeighbours != nil {
 		maxN = *body.MaxNeighbours
 	}
+	ns := cur.Namespace
+	if body.Namespace != nil {
+		ns = *body.Namespace
+	}
 	installed, err := h.Provider.SetConfig(PeerConfigUpdate{
 		SyncPeers:     body.SyncPeers,
 		ExcludePeers:  excl,
 		MaxNeighbours: maxN,
+		Namespace:     ns,
 	})
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
@@ -121,6 +127,7 @@ func (h *Handler) put(w http.ResponseWriter, r *http.Request) {
 		SyncPeers:     installed.SyncPeers,
 		ExcludePeers:  installed.ExcludePeers,
 		MaxNeighbours: installed.MaxNeighbours,
+		Namespace:     installed.Namespace,
 		Source:        h.Provider.Source(),
 		Name:          h.name(),
 	}

@@ -77,7 +77,10 @@ type PeerResponse struct {
 	// SyncPeers is always present (never omitted — I-091-10
 	// wire stability): mesh consumers treat absence as
 	// "unknown topology" vs empty as "known single peer".
-	SyncPeers  []string    `json:"sync_peers"`
+	SyncPeers []string `json:"sync_peers"`
+	// IntendedNS is the operator-pinned mesh namespace
+	// (ADR 0048, empty = accept first reachable).
+	IntendedNS string      `json:"intended_ns,omitempty"`
 	SyncStatus *SyncStatus `json:"sync_status,omitempty"`
 }
 
@@ -804,6 +807,7 @@ type PeerConfig struct {
 	SyncPeers     []string `json:"sync_peers"`
 	ExcludePeers  []string `json:"exclude_peers"`
 	MaxNeighbours int      `json:"max_neighbours"`
+	Namespace     string   `json:"namespace,omitempty"`
 	Source        string   `json:"source"`
 	Name          string   `json:"name,omitempty"`
 	Unreachable   []string `json:"unreachable,omitempty"`
@@ -813,11 +817,27 @@ type PeerConfig struct {
 // ExcludePeers/MaxNeighbours are optional: omitted
 // fields keep the live values (so a legacy
 // {"sync_peers":[...]} PUT never wipes pinning).
+// Namespace is a pointer: omitted keeps, explicit empty clears.
 type PeerConfigSet struct {
 	SyncPeers     []string `json:"sync_peers"`
 	ExcludePeers  []string `json:"exclude_peers,omitempty"`
 	MaxNeighbours *int     `json:"max_neighbours,omitempty"`
+	Namespace     *string  `json:"namespace,omitempty"`
 	Name          *string  `json:"name,omitempty"`
+}
+
+// NamespaceRebaseRequest is the body of
+// POST /peer/namespace/rebase (ADR 0048).
+type NamespaceRebaseRequest struct {
+	PeerID  string `json:"peer_id"`
+	Confirm bool   `json:"confirm"`
+}
+
+// NamespaceRebaseResponse is the result of a rebase.
+type NamespaceRebaseResponse struct {
+	Namespace string `json:"namespace"`
+	BackedUp  bool   `json:"backed_up"`
+	Changed   bool   `json:"changed"`
 }
 
 // KnownHostEntry is one SSH host key pinned in

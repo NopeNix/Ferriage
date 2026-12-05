@@ -61,6 +61,12 @@ type file struct {
 	SyncPeers     []string `json:"sync_peers"`
 	ExcludePeers  []string `json:"exclude_peers,omitempty"`
 	MaxNeighbours int      `json:"max_neighbours,omitempty"`
+	// Namespace is the intended mesh doc namespace
+	// (ADR 0048): the mesh this peer belongs to,
+	// chosen by the operator. Empty = accept the
+	// first reachable neighbor's namespace (fresh
+	// bootstrap, unchanged behavior).
+	Namespace string `json:"namespace,omitempty"`
 	// Version pins this file's shape for future
 	// migrations; absent = 1.
 	Version int `json:"version,omitempty"`
@@ -71,6 +77,7 @@ type config struct {
 	syncPeers     []string
 	excludePeers  []string
 	maxNeighbours int
+	namespace     string
 }
 
 // Provider is the peer's live sync-peer config
@@ -130,6 +137,7 @@ func New(stateDir string, envPeers []string, selfURL string, selfID ...string) (
 		syncPeers:     p.dropSelf(clone(f.SyncPeers)),
 		excludePeers:  p.dropSelf(clone(f.ExcludePeers)),
 		maxNeighbours: maxN,
+		namespace:     f.Namespace,
 	}
 	p.cur.Store(l)
 	return p, nil
@@ -197,6 +205,7 @@ type Config struct {
 	SyncPeers     []string
 	ExcludePeers  []string
 	MaxNeighbours int
+	Namespace     string
 }
 
 // GetConfig returns the full live config snapshot.
@@ -206,6 +215,7 @@ func (p *Provider) GetConfig() Config {
 			SyncPeers:     clone(v.syncPeers),
 			ExcludePeers:  clone(v.excludePeers),
 			MaxNeighbours: p.MaxNeighbours(),
+			Namespace:     v.namespace,
 		}
 	}
 	return Config{SyncPeers: []string{}, ExcludePeers: []string{}, MaxNeighbours: MaxPeers}
@@ -270,6 +280,7 @@ func (p *Provider) Set(peers []string) ([]string, error) {
 		SyncPeers:     peers,
 		ExcludePeers:  c.ExcludePeers,
 		MaxNeighbours: c.MaxNeighbours,
+		Namespace:     c.Namespace,
 	}); err != nil {
 		return nil, err
 	}
@@ -283,6 +294,7 @@ type PeerConfigUpdate struct {
 	SyncPeers     []string
 	ExcludePeers  []string
 	MaxNeighbours int
+	Namespace     string
 }
 
 // SetConfig validates, persists, and atomically installs
@@ -302,7 +314,10 @@ func (p *Provider) SetConfig(u PeerConfigUpdate) (Config, error) {
 	if maxN < 1 || maxN > MaxPeers {
 		return Config{}, fmt.Errorf("max_neighbours must be 1..%d (got %d)", MaxPeers, maxN)
 	}
-	f := file{SyncPeers: normSync, ExcludePeers: normExcl, MaxNeighbours: maxN, Version: 2}
+	if err := ValidateNamespace(u.Namespace); err != nil {
+		return Config{}, err
+	}
+	f := file{SyncPeers: normSync, ExcludePeers: normExcl, MaxNeighbours: maxN, Namespace: u.Namespace, Version: 2}
 	data, err := json.MarshalIndent(f, "", "  ")
 	if err != nil {
 		return Config{}, err
@@ -319,8 +334,26 @@ func (p *Provider) SetConfig(u PeerConfigUpdate) (Config, error) {
 		return Config{}, err
 	}
 	p.source = SourceFile
-	p.cur.Store(&config{syncPeers: clone(normSync), excludePeers: clone(normExcl), maxNeighbours: maxN})
+	p.cur.Store(&config{syncPeers: clone(normSync), excludePeers: clone(normExcl), maxNeighbours: maxN, namespace: u.Namespace})
 	return p.GetConfig(), nil
+}
+
+// ValidateNamespace checks an intended namespace id
+// (ADR 0048): empty (unset) or 64 lowercase hex.
+func ValidateNamespace(ns string) error {
+	if ns == "" {
+		return nil
+	}
+	t := strings.TrimSpace(ns)
+	if t != ns || len(t) != 64 {
+		return fmt.Errorf("namespace must be 64 hex chars (got %q)", ns)
+	}
+	for _, c := range t {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return fmt.Errorf("namespace must be lowercase hex (got %q)", ns)
+		}
+	}
+	return nil
 }
 
 // Remove drops one URL from the live list (the

@@ -137,7 +137,7 @@ func main() {
 	mux.Handle("/openapi.yaml", api.Handler())
 	mux.Handle("/events", bus.Handler())
 	mux.Handle("/stacks", stacks.NewHandlerFor(stateDir))
-	mux.Handle("/", sync.NewHandlerWithName(store, idn.ID(), effectivePeers, syncTracker, func() string { n, _ := peername.Load(stateDir); return n }))
+	mux.Handle("/", sync.NewHandlerWithName(store, idn.ID(), effectivePeers, syncTracker, func() string { n, _ := peername.Load(stateDir); return n }, func() string { return peerCfg.GetConfig().Namespace }))
 	// Prefer the blob-set snapshot format (WP-5,
 	// ADR 0037) when the sidecar answers blob ops;
 	// a sidecar-less peer serves v1 tar only.
@@ -444,6 +444,7 @@ func main() {
 		Ledger:  ledger,
 		Carrier: quic,
 	}
+	sync.RegisterRebase(mux, &sync.CarrierDocBackend{Carrier: quic}, quic, func() string { return peerCfg.GetConfig().Namespace })
 	go sync.PublishWithTracker(ctx, pub, fetch, effectivePeers, syncInterval, bus, syncTracker)
 
 	go updateMgr.Loop(ctx)

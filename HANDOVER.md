@@ -5,18 +5,46 @@
 > `.openhands/memory/`. Read order: this file → memory index →
 > `AGENTS.md`.
 
-**Updated:** 2026-12-05, session 137 (**/peer wedge
-root-caused + fixed**): the wedge was `carrier.call()` — it only
-set a deadline when the ctx had one and swallowed `SetDeadline`
-errors, so deadline-less ctxs parked `ReadBytes` forever; now a 2s
-fallback that never widens a tighter deadline, checked SetDeadline
-error, and AfterFunc conn-close for manual-cancel ctxs; silent-
-sidecar regression test (deadline-less → 2s, 300ms → 300ms).
-Verified: layer 1 6/0, 100× /peer hammer ~1–2ms, depth-16 walk
-2s (was 153s in 134). Not pushed.
-**Next:** S3 (file D→dev — ns mismatch), S2 (proxy to D),
-S4 partition/heal. B-chain flapping under load is pre-existing
-(slow sidecar), unchanged.
+**Updated:** 2026-12-05, session 141 (**sidecar rebuilt, storm
+root-cause narrowed to doc-mutex fencing — gate still red**):
+sidecar `cf48a6a8` built in docker `rust:1.91-alpine` (2m45s),
+`refresh-go` reused it, snake B/C/D restarted (bindir mount alone
+does not restart them). Gate: D/A `/peer/doc` 200, C intermittent,
+**B mostly 502**; B/C `publish:` 2s-timeout every tick (dev clean).
+Root cause: `doc.rs` holds `self.doc.lock()` across awaits in
+`set_file`/`entries`/`ticket`/`delete`/`export_entry` — 140 only
+fixed `start_sync`. **Next:** clone-before-await in all six ops →
+rebuild sidecar → restart B/C/D → re-gate 5× `/peer/doc` → only
+then rebase B/C/D→A + fresh D probe. Then S2, S4. Uncommitted,
+not pushed. B/C/D still `4bccddb0`; intended `60697fd5` on dev +
+a/b/c/d.
+Detail: `handover/2026-12-05-141-sidecar-rebuilt-doc-lock-handoff.md`.
+
+**Previous:** session 140 (**ADR 0048 membership + rebase in the
+tree; S3 proof blocked by carrier storm**): `namespace` in
+`peer.json` + `POST /peer/namespace/rebase` + join honors intended
+ns; ADR 0047 guard stays. Carrier-storm fixes in tree (roster-
+gated `start_sync`, 30s ticket budget, Rust mutex drop before
+`start_sync` await) but sidecar not rebuilt then. Rebase 502s.
+Detail: `handover/2026-12-05-140-membership-rebase-handoff.md`.
+
+**Previous:** session 139 (**ADR 0047 guard live**): `joinMeshDoc`
+refuses cross-ns switch with head content (predicate = head, not
+ledger) + periodic re-check. Live-caught A REFUSED B's `1c6e3436`.
+Layer 1 6/0, refresh-go deployed. Storm root-cause left open.
+Detail: `handover/2026-12-05-139-ns-guard-implemented.md`.
+
+**Previous:** session 138 (**S3 root-caused, read-only**):
+B/C/D=`1c6e3436`, A+fleet=`60697fd5`; `joinOnce` first-reachable-
+wins + silent switch on A's 11:44 restart; A carrier flap blocked
+even same-doc pull. Probes left live. No code touched.
+Detail: `handover/2026-12-05-138-s3-ns-investigation.md`.
+
+**Previous:** session 137 (**/peer wedge fixed**): `carrier.call()`
+deadline-less ctx parked `ReadBytes` forever (SetDeadline error
+swallowed); now 2s fallback + checked error + AfterFunc close;
+silent-sidecar regression test. Layer 1 6/0, 100× hammer ~1–2ms,
+depth-16 2s. Not pushed.
 Detail: `handover/2026-12-05-137-peer-wedge-fix.md`.
 
 **Previous:** session 136 (**Union bootstrap map +

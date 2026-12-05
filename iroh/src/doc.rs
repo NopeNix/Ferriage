@@ -504,8 +504,17 @@ impl Substrate {
         // sidecar additionally skips the call when the
         // set is empty so a transient empty list cannot
         // drop established peers.
+        //
+        // The Go loop also gates on roster changes (it
+        // only calls start_sync when the roster actually
+        // changes), but a single cold QUIC dial can still
+        // stall the await below for seconds. Dropping the
+        // guard before the await keeps other doc ops
+        // (entries/set/ticket) served while the sync set
+        // settles instead of fencing them behind one slow
+        // dial (session 139 carrier storm).
         if !addrs.is_empty() {
-            let doc = self.doc.lock().await;
+            let doc = { self.doc.lock().await.clone() };
             doc.start_sync(addrs.clone()).await.context("start_sync")?;
             tracing::info!(n = addrs.len(), "doc start_sync ok");
         }

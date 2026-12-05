@@ -29,6 +29,8 @@ type Handler struct {
 	// Tracker records sync health (ADR 0018); nil means the
 	// /peer sync_status field is omitted.
 	Tracker *Tracker
+	// Getter is optional: () -> live path (ADR 0048).
+	IntendedNSGetter func() string
 }
 
 // NewHandler returns an http.Handler for /peer
@@ -62,8 +64,11 @@ func NewHandlerWithPeersAndTracker(store *Store, peerID string, getPeers func() 
 
 // NewHandlerWithName is NewHandlerWithPeersAndTracker plus
 // the peer-authored display-name getter (ADR 0038).
-func NewHandlerWithName(store *Store, peerID string, getPeers func() []string, tracker *Tracker, getName func() string) http.Handler {
+func NewHandlerWithName(store *Store, peerID string, getPeers func() []string, tracker *Tracker, getName func() string, getNS ...func() string) http.Handler {
 	h := &Handler{Store: store, PeerID: peerID, SyncPeersGetter: getPeers, Tracker: tracker, NameGetter: getName}
+	if len(getNS) > 0 && getNS[0] != nil {
+		h.IntendedNSGetter = getNS[0]
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/peer", h.peer)
 	return mux
@@ -82,6 +87,9 @@ func (h *Handler) peer(w http.ResponseWriter, r *http.Request) {
 	}
 	if h.NameGetter != nil {
 		resp.Name = h.NameGetter()
+	}
+	if h.IntendedNSGetter != nil {
+		resp.IntendedNS = h.IntendedNSGetter()
 	}
 	if h.SyncPeersGetter != nil {
 		sp := h.SyncPeersGetter()

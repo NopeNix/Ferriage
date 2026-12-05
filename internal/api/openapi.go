@@ -1389,6 +1389,7 @@ const Document = `{
           "name": { "type": "string" },
           "version": { "type": "string" },
           "commit": { "type": "string" },
+          "intended_ns": { "type": "string" },
           "sync_peers": { "type": "array", "items": { "type": "string" } },
           "sync_status": { "$ref": "#/components/schemas/SyncStatus" }
         }
@@ -2092,6 +2093,7 @@ const Document = `{
           "sync_peers": { "type": "array", "items": { "type": "string" } },
           "exclude_peers": { "type": "array", "items": { "type": "string" } },
           "max_neighbours": { "type": "integer" },
+          "namespace": { "type": "string" },
           "source": { "type": "string" },
           "name": { "type": "string" },
           "unreachable": { "type": "array", "items": { "type": "string" } }
@@ -2104,6 +2106,7 @@ const Document = `{
           "sync_peers": { "type": "array", "items": { "type": "string" } },
           "exclude_peers": { "type": "array", "items": { "type": "string" } },
           "max_neighbours": { "type": "integer" },
+          "namespace": { "type": "string" },
           "name": { "type": "string" }
         }
       },
