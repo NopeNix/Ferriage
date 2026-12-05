@@ -517,7 +517,11 @@ async fn main() -> Result<()> {
     let _ = tokio::fs::remove_file(&socket_path).await;
     let listener = UnixListener::bind(&socket_path)?;
     tokio::fs::set_permissions(&socket_path, std::os::unix::fs::PermissionsExt::from_mode(0o777)).await?;
-    let sem = Arc::new(tokio::sync::Semaphore::new(max_conns));
+    // Leaked so SemaphorePermit's borrow is `'static`
+    // for the tasks spawned below the accept loop
+    // (tokio::spawn requires 'static; process-lifetime
+    // by design, same as GOSSIP_WAKER).
+    let sem: &'static tokio::sync::Semaphore = Box::leak(Box::new(tokio::sync::Semaphore::new(max_conns)));
 
     loop {
         // Accept errors must never kill the sidecar
@@ -527,22 +531,37 @@ async fn main() -> Result<()> {
         // descriptors available"). With `?` that exited
         // main and wedged every IPC op on the peer.
         // Log, back off briefly, keep the listener.
+        //
+        // Session 143: the semaphore used to be
+        // acquired INSIDE the spawned task. The accept
+        // loop kept accepting while the 128 permits
+        // were all held by slow dials, so the task
+        // pile-up held one unconnected socket each —
+        // 472 iroh.sock + 140 peer.sock measured live
+        // on a busy snake peer, growing with churn.
+        // Acquire the permit BEFORE accepting (back
+        // pressure on the listener), so the socket
+        // count is bounded by max_conns.
+        let perm = match sem.acquire().await {
+            Ok(p) => p,
+            Err(_) => {
+                tracing::warn!("IPC semaphore closed; retrying");
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                continue;
+            }
+        };
         let (stream, _) = match listener.accept().await {
             Ok(s) => s,
             Err(e) => {
+                drop(perm);
                 tracing::warn!(err = %e, "IPC accept failed; retrying");
                 tokio::time::sleep(std::time::Duration::from_millis(100)).await;
                 continue;
             }
         };
         let endpoint = endpoint.clone();
-        let sem = sem.clone();
         let substrate = substrate.clone();
         tokio::spawn(async move {
-            let perm = match sem.acquire().await {
-                Ok(p) => p,
-                Err(_) => return,
-            };
             let _permit = perm;
             handle_client(stream, endpoint, substrate).await;
         });
