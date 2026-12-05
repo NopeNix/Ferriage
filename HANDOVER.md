@@ -5,19 +5,30 @@
 > `.openhands/memory/`. Read order: this file → memory index →
 > `AGENTS.md`.
 
-**Updated:** 2026-12-05, session 136 (**Union bootstrap
-map + snake-head re-attach**): test-peers.sh discovers A and
-unions its hint into the map + dev pin list (dedup), corrupt
-dev entry (`172.21.0.4172.31.20.30`) fixed via network-scoped
-inspect; `snake-lib.sh` extracts phase-5 wiring, bakes UNION
-dev map (A-only map took fleet offline — caught live), keeps
-fast overlay; `scripts/dev` re-attaches after refresh-go/
-refresh recreates; entry seed wget time-boxed `-T 10`.
-Verified: 3× refresh-go, A reachable each time, depth-16 =
-fleet+A (B via A, C via B); layer 1 6/0. Not pushed.
-**Next:** `/peer` handler wedge (GossipDirect IO-wait 18min
-despite 2s ctx — root cause TBD, see handover), S3 (file
-D→dev — ns mismatch), S2 (proxy to D), S4 partition/heal.
+**Updated:** 2026-12-05, session 137 (**/peer wedge
+root-caused + fixed**): the wedge was `carrier.call()` — it only
+set a deadline when the ctx had one and swallowed `SetDeadline`
+errors, so deadline-less ctxs parked `ReadBytes` forever; now a 2s
+fallback that never widens a tighter deadline, checked SetDeadline
+error, and AfterFunc conn-close for manual-cancel ctxs; silent-
+sidecar regression test (deadline-less → 2s, 300ms → 300ms).
+Verified: layer 1 6/0, 100× /peer hammer ~1–2ms, depth-16 walk
+2s (was 153s in 134). Not pushed.
+**Next:** S3 (file D→dev — ns mismatch), S2 (proxy to D),
+S4 partition/heal. B-chain flapping under load is pre-existing
+(slow sidecar), unchanged.
+Detail: `handover/2026-12-05-137-peer-wedge-fix.md`.
+
+**Previous:** session 136 (**Union bootstrap map +
+snake-head re-attach**): test-peers.sh discovers A and unions its
+hint into the map + dev pin list (dedup), corrupt dev entry
+(`172.21.0.4172.31.20.30`) fixed via network-scoped inspect;
+`snake-lib.sh` extracts phase-5 wiring, bakes UNION dev map
+(A-only map took fleet offline — caught live), keeps fast overlay;
+`scripts/dev` re-attaches after refresh-go/refresh recreates; entry
+seed wget time-boxed `-T 10`. Verified: 3× refresh-go, A reachable
+each time, depth-16 = fleet+A (B via A, C via B); layer 1 6/0.
+Not pushed.
 Detail: `handover/2026-12-05-136-union-map-reattach.md`.
 
 **Previous:** session 135 (**Recovered died

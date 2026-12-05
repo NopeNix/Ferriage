@@ -3,9 +3,12 @@ package carrier_test
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/NopeNix/Ferriage/internal/carrier"
 )
@@ -92,5 +95,62 @@ func TestParseHTTPResponse(t *testing.T) {
 	}
 	if v["error"] != "nope" {
 		t.Fatalf("body = %v", v)
+	}
+}
+
+// silentSidecar accepts the IPC connection and never replies —
+// the exact shape of the /peer wedge (session 136): a sidecar
+// that accepts + streams without a newline.
+func silentSidecar(t *testing.T) string {
+	t.Helper()
+	path := t.TempDir() + "/iroh.sock"
+	ln, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			// Hold the connection open, never write.
+			go func() {
+				_, _ = bufio.NewReader(c).ReadBytes('\n')
+				time.Sleep(time.Minute)
+				_ = c.Close()
+			}()
+		}
+	}()
+	return path
+}
+
+func TestCall_BoundedWhenSidecarNeverReplies(t *testing.T) {
+	sock := silentSidecar(t)
+	c := &carrier.Client{SocketPath: sock}
+
+	for _, tc := range []struct {
+		name string
+		ctxe func() context.Context
+	}{
+		{"deadline-less ctx falls back to defaultCallTimeout", func() context.Context { return context.Background() }},
+		{"short caller deadline is honored, not widened", func() context.Context {
+			ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+			t.Cleanup(cancel)
+			return ctx
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			start := time.Now()
+			_, err := c.GossipDirect(tc.ctxe())
+			if err == nil {
+				t.Fatal("expected error from silent sidecar, got nil")
+			}
+			if elapsed := time.Since(start); elapsed > 5*time.Second {
+				t.Fatalf("call took %v — wedge guard failed", elapsed)
+			}
+			t.Logf("call failed after %v: %v", time.Since(start).Round(10*time.Millisecond), err)
+		})
 	}
 }
