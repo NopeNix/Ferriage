@@ -44,7 +44,10 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use base64::Engine as _;
-use iroh::{endpoint::presets, Endpoint, EndpointAddr, RelayMap, RelayMode, RelayUrl, SecretKey, Watcher};
+use iroh::{
+    endpoint::{presets, QuicTransportConfig},
+    Endpoint, EndpointAddr, RelayMap, RelayMode, RelayUrl, SecretKey, Watcher,
+};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixListener;
@@ -283,12 +286,103 @@ fn err_resp(id: u64, e: &str) -> Response {
     r
 }
 
+/// Size-capped log file (session 143): the sidecar logs
+/// to stderr and the entrypoints redirect stderr to
+/// /var/log/ferriage-iroh.log with `>>`. With per-op
+/// INFO chatter (~3.5k lines/min under mesh churn) the
+/// file reached 1.6GB on a busy host. This writer caps
+/// the file at 50MB: past the cap it renames the log
+/// to `.1` and starts a fresh file, all under one
+/// Mutex so rotation is coherent across event threads.
+/// Best-effort: I/O errors fall back to dropping the
+/// write, never panicking on a logging path.
+const LOG_CAP_BYTES: u64 = 50 * 1024 * 1024;
+
+#[derive(Clone)]
+struct CappedLog {
+    path: PathBuf,
+    file: Arc<std::sync::Mutex<std::fs::File>>,
+}
+
+struct CappedWriter {
+    log: CappedLog,
+}
+
+impl CappedLog {
+    fn paths() -> (PathBuf, PathBuf) {
+        let path = PathBuf::from(
+            std::env::var("FERRIAGE_IROH_LOG").unwrap_or_else(|_| "/var/log/ferriage-iroh.log".into()),
+        );
+        let rotated = {
+            let mut r = path.clone();
+            let mut name = r.file_name().map(|n| n.to_os_string()).unwrap_or_default();
+            name.push(".1");
+            r.set_file_name(name);
+            r
+        };
+        (path, rotated)
+    }
+
+    fn open() -> Self {
+        let (path, _) = Self::paths();
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .unwrap_or_else(|_| std::fs::File::create("/dev/null").expect("dev/null"));
+        Self { path, file: Arc::new(std::sync::Mutex::new(file)) }
+    }
+}
+
+impl CappedWriter {
+    fn new(log: &CappedLog) -> Self {
+        Self { log: log.clone() }
+    }
+}
+
+/// The per-event writer: each event gets a fresh
+/// CappedWriter; the file handle + rotation decision
+/// are shared via the Mutex inside CappedLog, so the
+/// writer is coherent. The Mutex is held for one
+/// event's write at a time (events are already
+/// serialised by tracing-subscriber's own locking).
+impl std::io::Write for CappedWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let mut file = self.log.file.lock().unwrap();
+        let over = file
+            .metadata()
+            .map(|m| m.len() + buf.len() as u64 > LOG_CAP_BYTES)
+            .unwrap_or(false);
+        if over {
+            let (_, rotated) = CappedLog::paths();
+            let _ = std::fs::remove_file(&rotated);
+            if std::fs::rename(&self.log.path, &rotated).is_ok() {
+                if let Ok(fresh) = std::fs::OpenOptions::new()
+                    .create(true)
+                    .write(true)
+                    .truncate(true)
+                    .open(&self.log.path)
+                {
+                    *file = fresh;
+                }
+            }
+        }
+        file.write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.log.file.lock().unwrap().flush()
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let filter = std::env::var("RUST_LOG").unwrap_or_else(|_| "info".into());
+    let log = CappedLog::open();
+    let writer_log = log.clone();
     tracing_subscriber::fmt()
         .with_env_filter(filter)
-        .with_writer(std::io::stderr)
+        .with_writer(move || CappedWriter::new(&writer_log))
         .init();
 
     let socket_path = PathBuf::from(std::env::var("FERRIAGE_IROH_SOCKET").unwrap_or_else(|_| "/run/ferriage/iroh.sock".into()));
@@ -740,12 +834,12 @@ async fn serve_request(req: Request, endpoint: &Endpoint, substrate: Option<&doc
                 Ok(id) => id,
                 Err(e) => return err_resp(req.id, &format!("bad peer_id: {e}")),
             };
-            tracing::info!(peer = %id, "dial op received");
+            tracing::debug!(peer = %id, "dial op received");
             let r = dial(endpoint, id, &req_bytes).await;
-            tracing::info!(peer = %id, "dial op returned");
+            tracing::debug!(peer = %id, "dial op returned");
             match r {
                 Ok(bytes) => {
-                    tracing::info!(peer = %id, n = bytes.len(), "dial op done");
+                    tracing::debug!(peer = %id, n = bytes.len(), "dial op done");
                     let mut r = ok_resp(req.id);
                     r.response = Some(base64::engine::general_purpose::STANDARD.encode(bytes));
                     r
@@ -824,14 +918,14 @@ async fn serve_stream(
     id: iroh::EndpointId,
     head: Vec<u8>,
 ) -> Result<()> {
-    tracing::info!(peer = %id, "dial-stream op received");
+    tracing::debug!(peer = %id, "dial-stream op received");
 
     let conn = connect_to(endpoint, id).await?;
-    tracing::info!(peer = %id, "dial-stream connected");
+    tracing::debug!(peer = %id, "dial-stream connected");
     let mut send = conn.open_uni().await.context("open uni stream")?;
-    tracing::info!(peer = %id, head_bytes = head.len(), "dial-stream uni stream open");
+    tracing::debug!(peer = %id, head_bytes = head.len(), "dial-stream uni stream open");
     send.write_all(&head).await.context("write head")?;
-    tracing::info!(peer = %id, "dial-stream head written");
+    tracing::debug!(peer = %id, "dial-stream head written");
 
     // Request pump: IPC frames -> QUIC request stream.
     let req_pump = async move {
@@ -863,7 +957,7 @@ async fn serve_stream(
     // reads of frames can drain while we accept.
     let _req = tokio::spawn(req_pump);
     let mut recv = conn.accept_uni().await.context("accept response stream")?;
-    tracing::info!(peer = %id, "dial-stream response stream accepted");
+    tracing::debug!(peer = %id, "dial-stream response stream accepted");
     // Response pump: QUIC response stream -> IPC frames.
     let resp_pump = async move {
         let mut buf = [0u8; FRAME_CHUNK];
@@ -881,7 +975,16 @@ async fn serve_stream(
         let _ = write_frame(&mut wr, &[], true).await;
     };
     let _ = resp_pump.await;
-    tracing::info!(peer = %id, "dial-stream op done");
+    // Session 143: the op is done, so retire the
+    // connection now. Without this, quinn holds the
+    // conn (and its sockets) until the idle timeout;
+    // under dial/gossip churn that is the fd plateau
+    // (~500 sockets on a busy sidecar). The caller
+    // (Go peer) reconnects per op — Unix-local IPC
+    // makes that cheap; a reusable conn is premature
+    // optimisation over fd discipline.
+    conn.close(0u32.into(), b"ferriage dial-stream done");
+    tracing::debug!(peer = %id, "dial-stream op done");
     Ok(())
 }
 
@@ -893,7 +996,7 @@ async fn connect_to(endpoint: &Endpoint, id: iroh::EndpointId) -> Result<iroh::e
         None => EndpointAddr::new(id),
     };
     let addr_for_cache = addr.clone();
-    tracing::info!(peer = %id, addrs = ?addr.ip_addrs().collect::<Vec<_>>(), "dialing");
+    tracing::debug!(peer = %id, addrs = ?addr.ip_addrs().collect::<Vec<_>>(), "dialing");
     let conn = tokio::time::timeout(DIAL_TIMEOUT, endpoint.connect(addr, ALPN));
     let conn = match conn.await {
         Ok(Ok(c)) => c,
@@ -902,21 +1005,24 @@ async fn connect_to(endpoint: &Endpoint, id: iroh::EndpointId) -> Result<iroh::e
             return Err(anyhow::anyhow!("connect: TimeoutError {{ timeout: {:?} }}", DIAL_TIMEOUT));
         }
     };
-    tracing::info!(peer = %id, "connected");
+    tracing::debug!(peer = %id, "connected");
     remember(addr_for_cache, &conn).await;
     Ok(conn)
 }
 
 async fn dial(endpoint: &Endpoint, id: iroh::EndpointId, req: &[u8]) -> Result<Vec<u8>> {
     let conn = connect_to(endpoint, id).await?;
-    tracing::info!(peer = %id, "opening uni stream");
+    tracing::debug!(peer = %id, "opening uni stream");
     let mut send = conn.open_uni().await.context("open uni stream")?;
     send.write_all(req).await.context("write request")?;
     send.finish().map_err(|e| anyhow::anyhow!("{e}"))?;
-    tracing::info!(peer = %id, "request written, awaiting response stream");
+    tracing::debug!(peer = %id, "request written, awaiting response stream");
     let mut recv = conn.accept_uni().await.context("accept response stream")?;
     let out = recv.read_to_end(usize::MAX).await.context("read response")?;
-    tracing::info!(peer = %id, n = out.len(), "response read");
+    // Session 143: retire the conn at end-of-op (see
+    // serve_stream's note — fd discipline over reuse).
+    conn.close(0u32.into(), b"ferriage dial done");
+    tracing::debug!(peer = %id, n = out.len(), "response read");
     Ok(out)
 }
 
@@ -937,14 +1043,14 @@ pub struct CarrierHandler;
 
 impl iroh::protocol::ProtocolHandler for CarrierHandler {
     async fn accept(&self, conn: iroh::endpoint::Connection) -> Result<(), iroh::protocol::AcceptError> {
-        tracing::info!(peer = %conn.remote_id(), "incoming connection accepted");
+        tracing::debug!(peer = %conn.remote_id(), "incoming connection accepted");
         remember_incoming(&conn).await;
         loop {
             let mut recv = match conn.accept_uni().await {
                 Ok(s) => s,
-                Err(e) => { tracing::info!(peer = %conn.remote_id(), err = format!("{e}"), "accept_uni failed"); break; }
+                Err(e) => { tracing::debug!(peer = %conn.remote_id(), err = format!("{e}"), "accept_uni failed"); break; }
             };
-            tracing::info!(peer = %conn.remote_id(), "request stream accepted");
+            tracing::debug!(peer = %conn.remote_id(), "request stream accepted");
             let remote = conn.remote_id();
             let conn2 = conn.clone();
             tokio::spawn(async move {
@@ -976,14 +1082,14 @@ async fn accept_loop(endpoint: Endpoint) {
                     return;
                 }
             };
-            tracing::info!(peer = %conn.remote_id(), "incoming connection accepted");
+            tracing::debug!(peer = %conn.remote_id(), "incoming connection accepted");
             remember_incoming(&conn).await;
             loop {
                 let mut recv = match conn.accept_uni().await {
                     Ok(s) => s,
-                    Err(e) => { tracing::info!(peer = %conn.remote_id(), err = format!("{e}"), "accept_uni failed"); break; }
+                    Err(e) => { tracing::debug!(peer = %conn.remote_id(), err = format!("{e}"), "accept_uni failed"); break; }
                 };
-                tracing::info!(peer = %conn.remote_id(), "request stream accepted");
+                tracing::debug!(peer = %conn.remote_id(), "request stream accepted");
                 let remote = conn.remote_id();
                 let conn2 = conn.clone();
                 tokio::spawn(async move {
@@ -1002,13 +1108,13 @@ async fn accept_loop(endpoint: Endpoint) {
 /// the far-side response ends at a real EOF (the
 /// keep-alive server would otherwise hold it open).
 async fn stream_into_mux(mut recv: iroh::endpoint::RecvStream, conn: iroh::endpoint::Connection, remote: iroh::EndpointId) {
-    tracing::info!(peer = %remote, "dial-stream into mux started");
+    tracing::debug!(peer = %remote, "dial-stream into mux started");
     // Read until the head ends (cap 64 KiB).
     let mut head = Vec::new();
     let mut buf = [0u8; 8192];
     let head_end = loop {
         if head.len() > 64 * 1024 {
-            tracing::info!(peer = %remote, "request head too large");
+            tracing::debug!(peer = %remote, "request head too large");
             return;
         }
         match recv.read(&mut buf).await {
@@ -1019,18 +1125,18 @@ async fn stream_into_mux(mut recv: iroh::endpoint::RecvStream, conn: iroh::endpo
                     break Some(pos + 4);
                 }
             }
-            Err(e) => { tracing::info!(peer = %remote, err = format!("{e}"), "request read failed"); return; }
+            Err(e) => { tracing::debug!(peer = %remote, err = format!("{e}"), "request read failed"); return; }
         }
     };
     let head_end = match head_end {
         Some(e) => e,
         None => {
             // Empty request: close without a response.
-            tracing::info!(peer = %remote, "empty request stream");
+            tracing::debug!(peer = %remote, "empty request stream");
             return;
         }
     };
-    tracing::info!(peer = %remote, head_bytes = head_end, total = head.len(), "dial-stream request head read");
+    tracing::debug!(peer = %remote, head_bytes = head_end, total = head.len(), "dial-stream request head read");
     // Forward the head verbatim (Content-Length or
     // Transfer-Encoding: chunked as the dialer sent
     // it): the far mux's server delimits the body by
@@ -1048,19 +1154,19 @@ async fn stream_into_mux(mut recv: iroh::endpoint::RecvStream, conn: iroh::endpo
     let mut stream = match tokio::net::UnixStream::connect(&sock).await {
         Ok(s) => s,
         Err(e) => {
-            tracing::info!(err = format!("{e}"), "peer.sock connect failed");
+            tracing::debug!(err = format!("{e}"), "peer.sock connect failed");
             // No connection to answer on: the caller
             // sees a truncated response and errors.
             return;
         }
     };
     let (mut rd, mut wr) = stream.into_split();
-    tracing::info!(peer = %remote, "dial-stream peer.sock connected");
+    tracing::debug!(peer = %remote, "dial-stream peer.sock connected");
     if wr.write_all(&head).await.is_err() {
-        tracing::info!(peer = %remote, "dial-stream head write failed");
+        tracing::debug!(peer = %remote, "dial-stream head write failed");
         return;
     }
-    tracing::info!(peer = %remote, "dial-stream head forwarded");
+    tracing::debug!(peer = %remote, "dial-stream head forwarded");
     // Request pump: QUIC -> peer.sock until the
     // QUIC stream ends. The pump RETURNS wr to this
     // task: dropping the write half half-closes
@@ -1096,7 +1202,7 @@ async fn stream_into_mux(mut recv: iroh::endpoint::RecvStream, conn: iroh::endpo
     // dialer waits on it after writing the request.
     let mut send = match conn.open_uni().await {
         Ok(s) => s,
-        Err(e) => { tracing::info!(peer = %remote, err = format!("{e}"), "open response stream failed"); return; }
+        Err(e) => { tracing::debug!(peer = %remote, err = format!("{e}"), "open response stream failed"); return; }
     };
     loop {
         match rd.read(&mut buf).await {
@@ -1110,7 +1216,7 @@ async fn stream_into_mux(mut recv: iroh::endpoint::RecvStream, conn: iroh::endpo
                     return;
                 }
             }
-            Err(e) => { tracing::info!(peer = %remote, err = format!("{e}"), "response read failed"); break; }
+            Err(e) => { tracing::debug!(peer = %remote, err = format!("{e}"), "response read failed"); break; }
         }
     }
     let _ = send.finish();
@@ -1118,7 +1224,7 @@ async fn stream_into_mux(mut recv: iroh::endpoint::RecvStream, conn: iroh::endpo
     // dropping it half-closes peer.sock, which is
     // safe only once the response is fully read.
     let _wr = pump.await;
-    tracing::info!(peer = %remote, "streamed response done");
+    tracing::debug!(peer = %remote, "streamed response done");
 }
 
 /// inject_connection_close makes the far-side response
@@ -1238,6 +1344,22 @@ async fn build_endpoint(secret: SecretKey, relay_urls: &str) -> Result<Endpoint>
         iroh_docs::ALPN.to_vec(),
         iroh_gossip::ALPN.to_vec(),
     ]);
+    // Session 143: QUIC max idle timeout. iroh's
+    // default holds a connection open indefinitely
+    // when idle; every completed dial left its conn
+    // alive until quinn's grace, which is the fd
+    // plateau (~500 sockets on a busy snake peer).
+    // 30s means an idle conn dies on its own if the
+    // explicit close in dial()/serve_stream() is
+    // ever missed. Gossip/pubsub keeps no conns
+    // across the timeout on its own traffic either
+    // (it re-dials by design; a 30s timeout never
+    // breaks a live room with peers that speak).
+    let builder = builder.transport_config(
+        QuicTransportConfig::builder()
+            .max_idle_timeout(Some(Duration::from_secs(30).try_into().context("idle timeout fits")?))
+            .build(),
+    );
     let relay_mode = std::env::var("IROH_RELAY_MODE").unwrap_or_default();
     let builder = if relay_mode.eq_ignore_ascii_case("disabled") {
         builder.relay_mode(RelayMode::Disabled)

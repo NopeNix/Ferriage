@@ -30,7 +30,17 @@ set -eu
 # where the image allows; never fail the boot over it.
 ulimit -n 65536 2>/dev/null || true
 
-mkdir -p /run/ferriage
+mkdir -p /run/ferriage /var/log
+
+# The sidecar's log is now size-capped by the writer
+# itself (session 143, CappedLog in iroh/src/main.rs:
+# rename to .1 at 50MB). Keep one belt-and-suspenders
+# cleanup of any pre-143 multi-gigabyte file so a
+# resurrected container doesn't keep eating disk.
+if [ -f /var/log/ferriage-iroh.log.1 ]; then
+    size=$(stat -c %s /var/log/ferriage-iroh.log.1 2>/dev/null || echo 0)
+    [ "$size" -gt 52428800 ] && rm -f /var/log/ferriage-iroh.log.1 2>/dev/null || true
+fi
 
 # Start the sidecar in the background (identity file
 # path may not exist on first boot — the peer creates

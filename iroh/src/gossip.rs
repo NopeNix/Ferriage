@@ -258,7 +258,7 @@ async fn run_room(
             ev = receiver.next() => {
                 match ev {
                     Some(Ok(Event::Received(msg))) => {
-                        tracing::info!(n = msg.content.len(), "gossip received");
+                        tracing::debug!(n = msg.content.len(), "gossip received");
                         if let Some((id, hint)) = parse_presence(&msg.content) {
                             // Self-announce over gossip is just our
                             // own broadcast coming back on the

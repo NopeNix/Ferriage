@@ -55,7 +55,18 @@ fi
 # the peer's own keypair and serves QUIC to the peer's mux
 # over the peer.sock Unix socket. Set FERRIAGE_PEER_STATS_DISABLE
 # etc. via compose environment, same as the peer.
-mkdir -p /run/ferriage
+mkdir -p /run/ferriage /var/log
+
+# The sidecar's log is size-capped by the writer itself
+# (session 143, CappedLog: rename to .1 at 50MB);
+# the hot-path INFO chatter that grew B's log to 1.6GB
+# is now DEBUG. Keep a one-off cleanup of a pre-143
+# multi-GB file if one lingers on a resumed container.
+if [ -f /var/log/ferriage-iroh.log.1 ]; then
+    size=$(stat -c %s /var/log/ferriage-iroh.log.1 2>/dev/null || echo 0)
+    [ "$size" -gt 52428800 ] && rm -f /var/log/ferriage-iroh.log.1 2>/dev/null || true
+fi
+
 if [ "${FERRIAGE_IROH_DISABLE:-}" != "1" ] && [ -x "$IROH_BIN" ]; then
     FERRIAGE_IROH_IDENTITY=/stacks/.ferriage/identity.json \
     FERRIAGE_IROH_SOCKET=/run/ferriage/iroh.sock \
