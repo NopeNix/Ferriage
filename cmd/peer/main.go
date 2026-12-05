@@ -109,7 +109,9 @@ func main() {
 		// dials (on a line topology it floods the
 		// whole chain, and dialing non-neighbors
 		// has no route).
-		direct, derr := quic.GossipDirect(context.Background())
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		direct, derr := quic.GossipDirect(ctx)
+		cancel()
 		if derr != nil {
 			return peerCfg.Effective(nil)
 		}

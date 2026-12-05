@@ -171,8 +171,10 @@ func (c *Client) timeout() time.Duration {
 // budget (expand 30s, proxy 180s) still get their time —
 // the clamp only applies to the cheap probes that used
 // to request the 30s default. Probes use ctx remaining
-// (3s) anyway; cap is min(2s, ctx remaining) there.
-const DialBudget = 2 * time.Second
+// (now 10s) anyway; cap is min(3s, ctx remaining) there —
+// the old 2s floor starved live QUIC round trips on a
+// loaded DinD host (session 134).
+const DialBudget = 3 * time.Second
 
 // Status reports the sidecar's endpoint id + version.
 func (c *Client) Status(ctx context.Context) (*Status, error) {

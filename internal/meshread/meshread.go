@@ -39,7 +39,11 @@ import (
 
 // Timeout is the per-peer probe budget (ADR 0015). A dead
 // peer costs at most this much — never the whole response.
-const Timeout = 3 * time.Second
+// 3s was sized for a healthy fleet; a DinD snake peer
+// under host load needs ~10s for one QUIC round trip
+// (session 134: i/o timeouts at 3s left C/D unreachable
+// in live probes), so the floor is 10s.
+const Timeout = 10 * time.Second
 
 // ViaHeader carries the hop trail for next-hop proxy
 // routing (ADR 0046). Each hop appends its own peer_id;
@@ -577,7 +581,25 @@ type Aggregator struct {
 	// upgrades (ADR 0046). Nil = routed consoles answer
 	// an honest error (buffered proxy still works).
 	NextHopStream func(ctx context.Context, via, peer, method, path string, headers http.Header, timeout time.Duration) (*carrier.StreamResponse, error)
+	// cache serializes Aggregate calls (session 134):
+	// the UI polls /peer/mesh every 60s, so overlapping
+	// requests would otherwise stack full transitive
+	// walks. One entry per cache key (MaxDepth + Known):
+	// a depth=0 first-paint must never be served a
+	// full-walk result (or vice versa). The map is
+	// guarded by the package-level meshCacheMu (a
+	// per-instance lock would need lazy init, which
+	// races under concurrent Aggregate calls); clones
+	// share the map with the registered handler's
+	// Aggregator, which is the long-lived one.
+	cache map[cacheKey]*cachedResult
 }
+
+// meshCacheMu guards every Aggregator's cache map. One
+// package-level mutex (not a per-instance lock) so
+// zero-value/test Aggregators are safe without lazy
+// initialization, which raced under concurrent calls.
+var meshCacheMu sync.Mutex
 
 // routesLock lazily attaches the shared routing table
 // lock (zero-value Aggregators in tests get one on
@@ -589,9 +611,62 @@ func (a *Aggregator) routesLock() *sync.RWMutex {
 	return a.RoutesMu
 }
 
+// cacheKey discriminates cached Aggregate results: the
+// result depends on the transitive budget (MaxDepth) and
+// the caller-known set (Known). Two requests that differ
+// in either must not share an entry.
+type cacheKey struct {
+	maxDepth int
+	known    string
+}
+
+// meshCacheTTL bounds how long one Aggregate result is
+// reused (session 134): the UI polls /peer/mesh every 60s
+// and SSE bursts fan out, so overlapping requests would
+// each re-run the whole transitive walk. 30s is half the
+// poll interval — the map is never more than half a
+// refresh stale, and at most one walk runs per TTL.
+const meshCacheTTL = 30 * time.Second
+
+// cachedResult is one in-flight or completed Aggregate.
+type cachedResult struct {
+	done      chan struct{}
+	resp      api.PeerMeshResponse
+	startedAt time.Time
+}
+
 // Aggregate probes every configured peer and returns the
-// wire response. Order follows configuration.
+// wire response. Order follows configuration. Results are
+// cached for meshCacheTTL and concurrent callers share one
+// in-flight walk (single-flight): the UI's 60s poll would
+// otherwise stack walks on top of each other. Callers
+// with a fresh context that outlives the walk get the
+// cached response; a walk that is still running is
+// joined, not restarted.
 func (a *Aggregator) Aggregate(ctx context.Context) api.PeerMeshResponse {
+	key := cacheKey{maxDepth: a.MaxDepth, known: strings.Join(boundedKnown(a.Known), "\x00")}
+	meshCacheMu.Lock()
+	if a.cache == nil {
+		a.cache = map[cacheKey]*cachedResult{}
+	}
+	if r, ok := a.cache[key]; ok && time.Since(r.startedAt) < meshCacheTTL {
+		meshCacheMu.Unlock()
+		select {
+		case <-r.done:
+			return r.resp
+		case <-ctx.Done():
+			return api.PeerMeshResponse{Self: api.PeerMeshSelf{PeerID: a.Self.PeerID}, Peers: []api.PeerMeshPeer{}}
+		}
+	}
+	r := &cachedResult{done: make(chan struct{}), startedAt: time.Now()}
+	a.cache[key] = r
+	meshCacheMu.Unlock()
+	r.resp = a.aggregate(ctx)
+	close(r.done)
+	return r.resp
+}
+
+func (a *Aggregator) aggregate(ctx context.Context) api.PeerMeshResponse {
 	timeout := a.Timeout
 	if timeout <= 0 {
 		timeout = Timeout
@@ -735,12 +810,14 @@ func (a *Aggregator) Aggregate(ctx context.Context) api.PeerMeshResponse {
 	_ = deliveredCount
 	// Depth budget: negative maxDepth is direct-only (the
 	// UI's first paint). Otherwise each frontier level
-	// queries /peer/mesh?depth=maxDepth-level-1, so the
-	// REMOTE peer's own transitive walk is bounded by
-	// what remains — without this, every peer fans out to
-	// a full depth-3 mesh of its own, and a mesh of N
-	// peers costs O(N^depth) requests (mesh
-	// amplification).
+	// asks the remote peer for its DIRECT neighbors only
+	// (depth=1): the BFS itself walks the chain level by
+	// level, so work is O(peers), not O(levels × subtree).
+	// The old maxDepth-level-1 made every remote peer run
+	// a FULL transitive walk of its own subtree — at
+	// depth 16 across a 4-peer snake that was 153s per
+	// request and saturated the host (load 40+, Docker
+	// self-monitoring burning CPU; session 134).
 	knownOut := knownSet(out.Peers)
 	_ = knownOut
 	for depth := 0; depth < maxDepth && len(frontier) > 0; depth++ {
@@ -756,7 +833,7 @@ func (a *Aggregator) Aggregate(ctx context.Context) api.PeerMeshResponse {
 			fwg.Add(1)
 			go func(i int, url string) {
 				defer fwg.Done()
-				results[i] = fetchMesh(ctx, a.fetcherFor(url, fetch), url, timeout, maxDepth-depth-1, append([]string{}, known...))
+				results[i] = fetchMesh(ctx, a.fetcherFor(url, fetch), url, timeout, 1, append([]string{}, known...))
 			}(i, url)
 		}
 		fwg.Wait()
@@ -1327,17 +1404,8 @@ func errorKind(err error) string {
 // fetchMesh probes one peer's /peer/mesh under a bounded
 // timeout; nil on any error (peer may predate transitive
 // support, or be unreachable — the caller keeps the row).
-// depth is the remaining transitive budget for the remote
-// peer (see GetMesh).
-//
-// ADR 0046: the budget must cover the whole transitive
-// fan-out below this hop — at depth 16 the remote walk
-// itself probes neighbors with its own per-peer timeout,
-// so a 3s budget here starves every nested hop and the
-// merge sees nothing. fetchTimeout gets a full mesh
-// budget (single-peer probe = Timeout, so 3s x 64
-// serial is the bound; in practice the fan-out is
-// parallel and ~2-3s).
+// depth is the depth to ask the remote peer for (1 =
+// direct neighbors only; see Aggregate).
 func fetchMesh(ctx context.Context, fetch Fetcher, base string, timeout time.Duration, depth int, known []string) *api.PeerMeshResponse {
 	mctx, cancel := context.WithTimeout(ctx, fetchTimeout(timeout))
 	defer cancel()
@@ -1349,33 +1417,17 @@ func fetchMesh(ctx context.Context, fetch Fetcher, base string, timeout time.Dur
 }
 
 // fetchTimeout is the expand-fetch budget (ADR 0046,
-// session 134): the nested Aggregate on the remote peer
-// probes its own peers under Timeout (per-peer, in
-// parallel at a BFS level, serial across levels), so the
-// caller must wait out the fan-out, not one probe. The
-// old 30s floor was a single-level guess. Measured on
-// the snake (dev-A-B-C-D, 2026-12-04): a depth-3 nested
-// expand takes ~31s end-to-end — each level re-probes
-// the subtree below it, and the two peers under fan-out
-// saturate the host (load 40+, Docker self-monitoring
-// burns CPU). A depth-14 walk is ~63s: the old 30s
-// budget starved every nested hop past depth 2 (live
-// Mesh Map stayed at dev→A only). The floor must cover
-// the full transitive walk: diameter 16 x Timeout. The
-// UI's per-peer 3s budget still bounds direct probes.
-// The walk runs the WHOLE remote Aggregate at every
-// frontier level, so at depth 16 the cost is
-// O(levels x subtree) — under concurrent fan-out (the
-// UI polling /peer/mesh while the walk runs) 90s is
-// still not enough: measured 2026-12-05, A depth-4 takes
-// 38s alone, and a depth-16 walk from dev times out at
-// 90s (returns the 6-peer direct set, B/C/D never land).
-// The per-peer probe budget (3s) is fine; the composite
-// walk needs 180s: 16 levels × ~10s worst-case per level
-// under load (the snake peers saturate the host — load
-// 40+, Docker self-monitoring burns CPU). A 64-peer mesh
-// at depth 16 needs more headroom than measured here.
-const fetchTimeoutFloor = 180 * time.Second
+// session 134): with depth=1 expands (see Aggregate), the
+// remote peer probes its direct neighbors only — one
+// fan-out level, so the budget is one per-peer probe
+// round (Timeout) plus slack for a slow peer, not the
+// whole transitive walk. The old 30s floor was sized for
+// the maxDepth-level-1 blowup (full subtree per level);
+// with depth=1 it is pure headroom. Raised to 30s in
+// session 135: the 15s floor starved live expands when
+// the remote peer's own depth=1 walk needed >15s under
+// host load (C/D stayed unreachable from dev).
+const fetchTimeoutFloor = 30 * time.Second
 
 func fetchTimeout(timeout time.Duration) time.Duration {
 	if timeout <= 0 {
@@ -1807,6 +1859,7 @@ func New(peerID string, peers any, selfURL ...string) *Aggregator {
 		Self:    Self{PeerID: peerID, Version: version.Version, Commit: version.Commit},
 		Peers:   peers,
 		Timeout: Timeout,
+		cache:   map[cacheKey]*cachedResult{},
 	}
 	if len(selfURL) > 0 {
 		agg.SelfURL = selfURL[0]

@@ -468,11 +468,13 @@ func TestTransitiveStopsAtDepthCap(t *testing.T) {
 	}
 }
 
-func TestTransitivePassesRemainingDepthToRemote(t *testing.T) {
-	// A (self, MaxDepth=3) -> B. The BFS must ask B for
-	// /peer/mesh?depth=2 (remaining budget), not a full
-	// depth-3 fan-out: without the budget, every peer fans
-	// out to a full mesh of its own (mesh amplification).
+func TestTransitiveAsksDirectNeighborsOnly(t *testing.T) {
+	// ADR 0046, session 134 fix: the BFS asks each frontier
+	// peer for its DIRECT neighbors only (depth=1), and
+	// walks the chain itself level by level. Asking for
+	// maxDepth-level-1 made every remote peer re-run a
+	// full transitive walk of its subtree — O(levels ×
+	// subtree) = 153s per mesh request on the snake.
 	f := &fakeFetcher{peers: map[string]*fakePeer{
 		"http://b:8080": {peerID: "peer-b", sizes: []int64{1}, syncPeers: []string{"http://c:8080"}, meshPeers: []string{"http://c:8080"}},
 		"http://c:8080": {peerID: "peer-c", sizes: []int64{1}, syncPeers: []string{}, meshPeers: []string{}},
@@ -480,9 +482,8 @@ func TestTransitivePassesRemainingDepthToRemote(t *testing.T) {
 	agg := &Aggregator{Self: Self{PeerID: "peer-a"}, Peers: []string{"http://b:8080"}, Fetch: f, MaxDepth: 3, MaxPeers: 64}
 	_ = agg.Aggregate(context.Background())
 	for _, probed := range f.probed {
-		// Now: depth=2 with caller-known peer ids attached.
-		if strings.HasPrefix(probed, "http://b:8080/mesh") && !strings.HasPrefix(probed, "http://b:8080/mesh?depth=2") {
-			t.Fatalf("B mesh probed as %q, want depth=2 (remaining budget)", probed)
+		if strings.HasPrefix(probed, "http://b:8080/mesh") && !strings.HasPrefix(probed, "http://b:8080/mesh?depth=1") {
+			t.Fatalf("B mesh probed as %q, want depth=1 (direct neighbors only)", probed)
 		}
 	}
 }
@@ -503,6 +504,53 @@ func TestDirectOnlyDepthZeroSkipsTransitive(t *testing.T) {
 	}
 	if len(resp.Peers) != 1 || resp.Peers[0].URL != "http://b:8080" {
 		t.Fatalf("depth=0 peers = %v, want only B", resp.Peers)
+	}
+}
+
+func TestAggregateCacheScopesByMaxDepth(t *testing.T) {
+	// Session 134 follow-up: a depth=0 first paint cached
+	// under the same key as a full walk would starve the
+	// Mesh Map (direct-only served for the full view) or
+	// vice versa.
+	f := &fakeFetcher{peers: map[string]*fakePeer{
+		"http://b:8080": {peerID: "peer-b", sizes: []int64{1}, syncPeers: []string{"http://c:8080"}, meshPeers: []string{"http://c:8080"}},
+		"http://c:8080": {peerID: "peer-c", sizes: []int64{1}, syncPeers: []string{}, meshPeers: []string{}},
+	}}
+	agg := &Aggregator{Self: Self{PeerID: "peer-a"}, Peers: []string{"http://b:8080"}, Fetch: f, MaxPeers: 64}
+	direct := agg.Aggregate(context.Background()) // MaxDepth 0 -> default 16
+	_ = direct
+	agg.MaxDepth = -1 // direct-only (parseDepth(0))
+	onlyB := agg.Aggregate(context.Background())
+	if len(onlyB.Peers) != 1 || onlyB.Peers[0].URL != "http://b:8080" {
+		t.Fatalf("depth=0 after full walk got %v, want only B (cache key must split)", onlyB.Peers)
+	}
+}
+
+func TestAggregateCacheSingleFlight(t *testing.T) {
+	// Concurrent calls with the same key share one walk:
+	// the fetcher must be probed once per peer, not once
+	// per caller.
+	f := &fakeFetcher{peers: map[string]*fakePeer{
+		"http://b:8080": {peerID: "peer-b", sizes: []int64{1}, syncPeers: []string{}, meshPeers: []string{}, delay: 20 * time.Millisecond},
+	}}
+	agg := &Aggregator{Self: Self{PeerID: "peer-a"}, Peers: []string{"http://b:8080"}, Fetch: f, MaxDepth: 16, MaxPeers: 64}
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_ = agg.Aggregate(context.Background())
+		}()
+	}
+	wg.Wait()
+	count := 0
+	for _, p := range f.probed {
+		if strings.HasPrefix(p, "http://b:8080/peer") {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("single-flight: B probed %d times, want 1", count)
 	}
 }
 

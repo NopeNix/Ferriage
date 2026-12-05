@@ -5,16 +5,25 @@
 > `.openhands/memory/`. Read order: this file → memory index →
 > `AGENTS.md`.
 
-**Updated:** 2026-12-05, session 134 (**Snake expands:
+**Updated:** 2026-12-05, session 135 (**Recovered died
+session "Resume 420" + shipped its staged fix**): 134's
+uncommitted depth=1 BFS + single-flight cache hardened —
+cache keyed by (MaxDepth, Known) with package mutex,
+probe 3s→10s, expand floor 15s→30s, DialBudget 2s→3s,
+GossipDirect bounded 2s (was unbounded Background ctx,
+SIGQUIT showed 7-min stuck handlers); dev depth-16
+153s→2–5s; layer 1 6/0. Not pushed. **Next:** scripts
+union-map fix (refresh-go drops snake head), S3 (file
+D→dev — ns mismatch), S2 (proxy to D), S4 partition/heal.
+Detail: `handover/2026-12-05-135-recovered-snake-cache.md`.
+
+**Previous:** session 134 (**Snake expands:
 dev→A→B→C→D live**): decode cap 2MB→16MB, merged-row
 history 60→12, BFS frontier populated, explicit-budget
 flag (30s expand no longer crushed to 2s), fetchTimeout
 30s→180s (depth-16 walk = 153s under fan-out load);
 dev `peer/mesh?depth=16` now returns 9 peers incl. B/C/D
-via chain; layer 1 6/0. Not pushed. **Next:** S3 (file
-D→dev — D's doc ns ≠ dev's fleet ns, no sync), S2 (proxy
-to D — routed peers not in stack-proxy table), S4
-partition/heal, scripts union-map fix.
+via chain; layer 1 6/0. Not pushed.
 Detail: `handover/2026-12-05-134-snake-expands.md`.
 
 **Previous:** session 133 (**Snake + ADR 0046
