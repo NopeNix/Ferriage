@@ -5,7 +5,19 @@
 > `.openhands/memory/`. Read order: this file → memory index →
 > `AGENTS.md`.
 
-**Updated:** 2026-12-04, session 133 (**Snake + ADR 0046
+**Updated:** 2026-12-05, session 134 (**Snake expands:
+dev→A→B→C→D live**): decode cap 2MB→16MB, merged-row
+history 60→12, BFS frontier populated, explicit-budget
+flag (30s expand no longer crushed to 2s), fetchTimeout
+30s→180s (depth-16 walk = 153s under fan-out load);
+dev `peer/mesh?depth=16` now returns 9 peers incl. B/C/D
+via chain; layer 1 6/0. Not pushed. **Next:** S3 (file
+D→dev — D's doc ns ≠ dev's fleet ns, no sync), S2 (proxy
+to D — routed peers not in stack-proxy table), S4
+partition/heal, scripts union-map fix.
+Detail: `handover/2026-12-05-134-snake-expands.md`.
+
+**Previous:** session 133 (**Snake + ADR 0046
 multi-hop routing shipped** — stranded by the 2MB expand
 cap): P1 discovery merge (verbatum rows, `via`, Routes
 table, depth 3→16), P2 next-hop proxy (Via header, hop
@@ -13,10 +25,7 @@ limit, WS `serveWSVia`), P3 stacks/stats routed, P4
 direct-vs-seen gossip (+ `gossip_direct` IPC); snake
 fixture `scripts/snake-peers.*` (dev-A-B-C-D) merges the
 full chain live, exclude-pin hack deleted; layer 1 6/0.
-Not pushed. **Next:** fix the 2MB `GetMesh` decode cap
-(nested expand + 60-sample histories overflow it, so
-:8435 still draws dev→A only), then S3 file D→dev, S2
-proxy to D, S4 partition/heal.
+Not pushed.
 Detail: `handover/2026-12-04-133-snake-adr0046-multihop.md`.
 
 **Previous:** session 132 (**Mesh map viewport

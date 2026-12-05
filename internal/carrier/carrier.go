@@ -163,6 +163,17 @@ func (c *Client) timeout() time.Duration {
 	return 30 * time.Second
 }
 
+// DialBudget caps the dial-side time a carrier round
+// trip grants the sidecar (session 134): the sidecar
+// dials QUIC (15s) and streams the response; a dead-peer
+// dial must not hold an IPC slot longer than the caller
+// is willing to wait. Callers that pass an explicit
+// budget (expand 30s, proxy 180s) still get their time —
+// the clamp only applies to the cheap probes that used
+// to request the 30s default. Probes use ctx remaining
+// (3s) anyway; cap is min(2s, ctx remaining) there.
+const DialBudget = 2 * time.Second
+
 // Status reports the sidecar's endpoint id + version.
 func (c *Client) Status(ctx context.Context) (*Status, error) {
 	resp, err := c.call(ctx, request{Op: "status"})
@@ -432,7 +443,7 @@ func (c *Client) BlobFetch(ctx context.Context, hash, fromID string) (int64, err
 // ctx bounds the whole operation; the sidecar applies
 // its own dial cap underneath.
 func (c *Client) RoundTrip(ctx context.Context, peerID string, req []byte) ([]byte, error) {
-	return c.roundTrip(ctx, peerID, req, c.timeout())
+	return c.roundTripEx(ctx, peerID, req, c.timeout(), false)
 }
 
 // RoundTripBudget is RoundTrip with an explicit budget.
@@ -446,15 +457,40 @@ func (c *Client) RoundTripBudget(ctx context.Context, peerID string, req []byte,
 	if budget <= 0 {
 		budget = c.timeout()
 	}
-	return c.roundTrip(ctx, peerID, req, budget)
+	return c.roundTripEx(ctx, peerID, req, budget, true)
 }
 
-func (c *Client) roundTrip(ctx context.Context, peerID string, req []byte, budget time.Duration) ([]byte, error) {
+func (c *Client) roundTripEx(ctx context.Context, peerID string, req []byte, budget time.Duration, explicit bool) ([]byte, error) {
 	if !IsPeerID(peerID) {
 		return nil, fmt.Errorf("carrier: %q is not a peer id", peerID)
 	}
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	// Dial-budget clamp (session 134): the IPC slot is
+	// held for the whole response, and a dead peer holds
+	// it 15s in the sidecar. The clamp only applies to the
+	// implicit default budget (RoundTrip): cheap probes
+	// get 2s so one bad mesh aggregate cannot pin every
+	// IPC slot. Callers that pass an explicit budget via
+	// RoundTripBudget (mesh expand via fetchTimeout 30s,
+	// probe carrierRoundTrip's ctx-derived budget, and the
+	// mutating proxy's 180s) get it honored, crushed only
+	// to the ctx remaining, never widened. Explicit is
+	// the caller's choice, not a number comparison —
+	// comparing budget == c.timeout() misclassified a
+	// deliberate 30s expand budget as implicit and crushed
+	// it to 2s (snake chain: dev→A expand i/o timeouts).
+	if budget > DialBudget {
+		if dl, ok := ctx.Deadline(); ok {
+			if rem := time.Until(dl); rem > 0 && rem < budget {
+				budget = rem
+			}
+		}
+		if !explicit {
+			budget = DialBudget
+		}
+		// Explicit: honor as crushed above.
 	}
 	ctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()

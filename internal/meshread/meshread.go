@@ -74,6 +74,20 @@ func (e *loopError) Error() string { return e.msg }
 // (~5 min at 5s ticks); sparklines need trend, not weeks.
 const HistoryCap = 60
 
+// nestedHistoryCap bounds the history window forwarded
+// on a MERGED (transitive, via) row (session 134). A
+// merged row is re-encoded by every hop above it, so a
+// 60-sample window multiplies into O(N^depth) expansion
+// payload; sparklines are still correct at 12 samples.
+const nestedHistoryCap = 12
+
+// MeshExpandDecodeLimit bounds one /peer/mesh/expand
+// response body on decode (session 134): a full mesh is
+// ~1MB with 60-sample histories per row; 16MB admits a
+// 64-peer mesh several times over while still capping
+// memory on a malicious peer.
+const MeshExpandDecodeLimit = 16 << 20
+
 // Self is the reporting peer's local identity.
 // Name is a static snapshot for backwards compat
 // only — the live value comes from NameGetter
@@ -152,6 +166,25 @@ type CarrierFetcher struct {
 // carrierRoundTrip performs one buffered HTTP call
 // over the sidecar and returns the replayed response.
 func (f *CarrierFetcher) carrierRoundTrip(ctx context.Context, base, method, target string, body []byte) (*http.Response, error) {
+	// Derive the budget from the ctx deadline (session
+	// 134): expand callers give 30s via fetchTimeout;
+	// probes give 3s. Pass it explicitly so the carrier's
+	// DialBudget clamp honors it instead of crushing
+	// every call to 2s.
+	budget := time.Duration(0)
+	if dl, ok := ctx.Deadline(); ok {
+		if rem := time.Until(dl); rem > 0 {
+			budget = rem
+		}
+	}
+	return f.carrierRoundTripBudget(ctx, base, method, target, body, budget)
+}
+
+// carrierRoundTripBudget is carrierRoundTrip with an
+// explicit dial budget (session 134): probes whose
+// ctx has already expired must not spend a slot on a
+// dial the caller cannot wait for.
+func (f *CarrierFetcher) carrierRoundTripBudget(ctx context.Context, base, method, target string, body []byte, budget time.Duration) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, method, "http://peer.invalid"+target, nil)
 	if err != nil {
 		return nil, err
@@ -160,7 +193,7 @@ func (f *CarrierFetcher) carrierRoundTrip(ctx context.Context, base, method, tar
 	if err != nil {
 		return nil, err
 	}
-	rawResp, err := f.Carrier.RoundTrip(ctx, base, raw)
+	rawResp, err := f.Carrier.RoundTripBudget(ctx, base, raw, budget)
 	if err != nil {
 		return nil, err
 	}
@@ -192,18 +225,23 @@ type HTTPFetcher struct {
 	Client *http.Client
 }
 
+// NewHTTPTransport returns the shared keep-alive
+// transport for peer HTTP reads (session 134).
+func NewHTTPTransport() *http.Transport {
+	return &http.Transport{
+		MaxIdleConns:        64,
+		MaxIdleConnsPerHost: 8,
+		IdleConnTimeout:     90 * time.Second,
+	}
+}
+
 // NewHTTPClient returns a client with a transport tuned
 // for peer fan-out: keep-alives reuse connections across
 // the sequential /peer + /manifest + /stats probes and
 // across BFS hops, instead of a fresh TCP handshake per
 // probe.
 func NewHTTPClient(timeout time.Duration) *http.Client {
-	tr := &http.Transport{
-		MaxIdleConns:        64,
-		MaxIdleConnsPerHost: 8,
-		IdleConnTimeout:     90 * time.Second,
-	}
-	return &http.Client{Timeout: timeout, Transport: tr}
+	return &http.Client{Timeout: timeout, Transport: NewHTTPTransport()}
 }
 
 // GetPeer fetches GET {base}/peer.
@@ -248,7 +286,7 @@ func (f *HTTPFetcher) GetMesh(ctx context.Context, base string, depth int, known
 		if resp, err := f.Client.Do(req); err == nil && resp.StatusCode == http.StatusOK {
 			defer func() { _ = resp.Body.Close() }()
 			var m api.PeerMeshResponse
-			if err := json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(&m); err != nil {
+			if err := json.NewDecoder(io.LimitReader(resp.Body, MeshExpandDecodeLimit)).Decode(&m); err != nil {
 				return nil, fmt.Errorf("mesh %s: decode: %w", base, err)
 			}
 			return &m, nil
@@ -275,7 +313,7 @@ func (f *HTTPFetcher) GetMesh(ctx context.Context, base string, depth int, known
 		return nil, fmt.Errorf("mesh %s: %s", base, resp.Status)
 	}
 	var m api.PeerMeshResponse
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(&m); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, MeshExpandDecodeLimit)).Decode(&m); err != nil {
 		return nil, fmt.Errorf("mesh %s: decode: %w", base, err)
 	}
 	return &m, nil
@@ -298,7 +336,7 @@ func (f *HTTPFetcher) GetStats(ctx context.Context, base string) (*api.PeerStats
 		return nil, fmt.Errorf("stats %s: %s", base, resp.Status)
 	}
 	var s api.PeerStatsResponse
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(&s); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, MeshExpandDecodeLimit)).Decode(&s); err != nil {
 		return nil, fmt.Errorf("stats %s: decode: %w", base, err)
 	}
 	return &s, nil
@@ -385,7 +423,7 @@ func (f *CarrierFetcher) GetMesh(ctx context.Context, base string, depth int, kn
 		return nil, fmt.Errorf("mesh %s: %s", base, resp.Status)
 	}
 	var m api.PeerMeshResponse
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(&m); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, MeshExpandDecodeLimit)).Decode(&m); err != nil {
 		return nil, fmt.Errorf("mesh %s: decode: %w", base, err)
 	}
 	return &m, nil
@@ -404,7 +442,7 @@ func (f *CarrierFetcher) GetStats(ctx context.Context, base string) (*api.PeerSt
 		return nil, fmt.Errorf("stats %s: %s", base, resp.Status)
 	}
 	var s api.PeerStatsResponse
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(&s); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, MeshExpandDecodeLimit)).Decode(&s); err != nil {
 		return nil, fmt.Errorf("stats %s: decode: %w", base, err)
 	}
 	return &s, nil
@@ -668,8 +706,9 @@ func (a *Aggregator) Aggregate(ctx context.Context) api.PeerMeshResponse {
 	for i := range out.Peers {
 		depthByURL[out.Peers[i].URL] = 0 // direct
 	}
-	// BFS: frontier = peer URLs whose mesh view we haven't
-	// queried yet.
+	// BFS seed: discovered = direct peers + self.
+	// Initial frontier (direct) is set below; merged
+	// peers join nextFrontier per BFS level.
 	discovered := map[string]bool{}
 	if a.SelfURL != "" {
 		discovered[a.SelfURL] = true
@@ -786,6 +825,14 @@ func (a *Aggregator) Aggregate(ctx context.Context) api.PeerMeshResponse {
 				if row.Via == "" {
 					row.Via = via
 				}
+				// Merged rows are re-encoded by every
+				// hop above this one; trim their
+				// history window harder (session
+				// 134) so expand payloads stay below
+				// the decode cap at every depth.
+				if len(row.StatsHistory) > nestedHistoryCap {
+					row.StatsHistory = append([]api.PeerStatsSample{}, row.StatsHistory[len(row.StatsHistory)-nestedHistoryCap:]...)
+				}
 				row.LoadStatus = &api.PeerLoadStatus{
 					Depth:        depth + 1,
 					DeliveredAt:  nowFn().UTC().Format(time.RFC3339),
@@ -795,14 +842,21 @@ func (a *Aggregator) Aggregate(ctx context.Context) api.PeerMeshResponse {
 				depthByURL[cand] = depth + 1
 				out.Peers = append(out.Peers, row)
 				newInLevel = true
-				// Merged rows are terminal: expanding
-				// further would mean asking the
-				// reporter to dial a peer it cannot
-				// reach. Deeper discovery flows
+				// Merged rows ARE expandable next level:
+				// the expand chain carries the deeper
+				// rows (B's view of C, C's view of D).
+				// Session 134: nextFrontier was declared
+				// but never populated — only B's peers
+				// (not C/D) ever merged. Push the merged
+				// peer as the next frontier so the BFS
+				// walks the whole chain.
+				nextFrontier = append(nextFrontier, cand)
+				// Merged rows carry Via but recurse
 				// through the next-hop expand chain
-				// (the remote peer's own BFS), which
-				// is why fetchMesh gets a remaining
-				// depth budget.
+				// (nextFrontier above) — we never dial a
+				// peer we cannot reach directly, hence
+				// the remaining depth budget to
+				// fetchMesh.
 			}
 		}
 		frontier = nextFrontier
@@ -1294,17 +1348,41 @@ func fetchMesh(ctx context.Context, fetch Fetcher, base string, timeout time.Dur
 	return m
 }
 
-// fetchTimeout is the expand-fetch budget (ADR 0046):
-// the nested Aggregate on the remote peer probes its
-// own peers serially under Timeout, so the caller
-// must wait out the fan-out, not one probe. The UI's
-// per-peer 3s budget still bounds direct probes.
+// fetchTimeout is the expand-fetch budget (ADR 0046,
+// session 134): the nested Aggregate on the remote peer
+// probes its own peers under Timeout (per-peer, in
+// parallel at a BFS level, serial across levels), so the
+// caller must wait out the fan-out, not one probe. The
+// old 30s floor was a single-level guess. Measured on
+// the snake (dev-A-B-C-D, 2026-12-04): a depth-3 nested
+// expand takes ~31s end-to-end — each level re-probes
+// the subtree below it, and the two peers under fan-out
+// saturate the host (load 40+, Docker self-monitoring
+// burns CPU). A depth-14 walk is ~63s: the old 30s
+// budget starved every nested hop past depth 2 (live
+// Mesh Map stayed at dev→A only). The floor must cover
+// the full transitive walk: diameter 16 x Timeout. The
+// UI's per-peer 3s budget still bounds direct probes.
+// The walk runs the WHOLE remote Aggregate at every
+// frontier level, so at depth 16 the cost is
+// O(levels x subtree) — under concurrent fan-out (the
+// UI polling /peer/mesh while the walk runs) 90s is
+// still not enough: measured 2026-12-05, A depth-4 takes
+// 38s alone, and a depth-16 walk from dev times out at
+// 90s (returns the 6-peer direct set, B/C/D never land).
+// The per-peer probe budget (3s) is fine; the composite
+// walk needs 180s: 16 levels × ~10s worst-case per level
+// under load (the snake peers saturate the host — load
+// 40+, Docker self-monitoring burns CPU). A 64-peer mesh
+// at depth 16 needs more headroom than measured here.
+const fetchTimeoutFloor = 180 * time.Second
+
 func fetchTimeout(timeout time.Duration) time.Duration {
 	if timeout <= 0 {
 		timeout = Timeout
 	}
-	if timeout < 30*time.Second {
-		return 30 * time.Second
+	if timeout < fetchTimeoutFloor {
+		return fetchTimeoutFloor
 	}
 	return timeout
 }
