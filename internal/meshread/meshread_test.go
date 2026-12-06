@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -551,6 +552,132 @@ func TestAggregateCacheSingleFlight(t *testing.T) {
 	}
 	if count != 1 {
 		t.Fatalf("single-flight: B probed %d times, want 1", count)
+	}
+}
+
+func TestAggregateCacheEvictsExpiredEntries(t *testing.T) {
+	// WP-6 Slice 1: expired cache entries must be evicted
+	// on access — before the fix the TTL gated reuse only
+	// and every distinct (MaxDepth, Known) key retained a
+	// full mesh response for the life of the process.
+	f := &fakeFetcher{peers: map[string]*fakePeer{
+		"http://b:8080": {peerID: "peer-b", sizes: []int64{1}},
+	}}
+	agg := &Aggregator{
+		cache:    map[cacheKey]*cachedResult{},
+		Self:     Self{PeerID: "peer-a"},
+		Peers:    []string{"http://b:8080"},
+		Fetch:    f,
+		MaxDepth: 16,
+	}
+	for i := 0; i < 5; i++ {
+		cp := *agg
+		cp.Known = []string{fmt.Sprintf("peer-%d", i)}
+		_ = cp.Aggregate(context.Background())
+	}
+	meshCacheMu.Lock()
+	if len(agg.cache) != 5 {
+		meshCacheMu.Unlock()
+		t.Fatalf("setup: cache entries = %d, want 5", len(agg.cache))
+	}
+	// Backdate every entry past the TTL (completed walks).
+	for k, r := range agg.cache {
+		r.startedAt = time.Now().Add(-meshCacheTTL - time.Second)
+		agg.cache[k] = r
+	}
+	meshCacheMu.Unlock()
+	cp := *agg
+	cp.Known = []string{"fresh-key"}
+	_ = cp.Aggregate(context.Background())
+	meshCacheMu.Lock()
+	n := len(agg.cache)
+	meshCacheMu.Unlock()
+	if n != 1 {
+		t.Fatalf("after expiry sweep: cache entries = %d, want 1 (only the fresh key)", n)
+	}
+}
+
+func TestAggregateCacheCapped(t *testing.T) {
+	// WP-6 Slice 1: retained entries are capped even when
+	// none has expired — distinct keys under churn must
+	// not accumulate without bound.
+	f := &fakeFetcher{peers: map[string]*fakePeer{
+		"http://b:8080": {peerID: "peer-b", sizes: []int64{1}},
+	}}
+	agg := &Aggregator{
+		cache:    map[cacheKey]*cachedResult{},
+		Self:     Self{PeerID: "peer-a"},
+		Peers:    []string{"http://b:8080"},
+		Fetch:    f,
+		MaxDepth: 16,
+	}
+	for i := 0; i < 40; i++ {
+		cp := *agg
+		cp.Known = []string{fmt.Sprintf("peer-%d", i)}
+		_ = cp.Aggregate(context.Background())
+	}
+	meshCacheMu.Lock()
+	n := len(agg.cache)
+	meshCacheMu.Unlock()
+	if n > meshCacheMaxEntries {
+		t.Fatalf("cache entries = %d, want <= %d", n, meshCacheMaxEntries)
+	}
+}
+
+func TestAggregateCacheKeepsInFlightEntry(t *testing.T) {
+	// WP-6 Slice 1: the expired sweep must never evict an
+	// in-flight walk — concurrent callers join on its
+	// done channel (single-flight).
+	f := &fakeFetcher{peers: map[string]*fakePeer{
+		"http://b:8080": {peerID: "peer-b", sizes: []int64{1}},
+	}}
+	agg := &Aggregator{
+		cache:    map[cacheKey]*cachedResult{},
+		Self:     Self{PeerID: "peer-a"},
+		Peers:    []string{"http://b:8080"},
+		Fetch:    f,
+		MaxDepth: 16,
+	}
+	inFlightKey := cacheKey{maxDepth: 16, known: "in-flight"}
+	inFlight := &cachedResult{done: make(chan struct{}), startedAt: time.Now().Add(-meshCacheTTL - time.Second)}
+	meshCacheMu.Lock()
+	agg.cache[inFlightKey] = inFlight
+	meshCacheMu.Unlock()
+	cp := *agg
+	cp.Known = []string{"other-key"}
+	_ = cp.Aggregate(context.Background())
+	meshCacheMu.Lock()
+	_, ok := agg.cache[inFlightKey]
+	meshCacheMu.Unlock()
+	if !ok {
+		t.Fatal("expired sweep evicted an in-flight entry — single-flight join broken")
+	}
+}
+
+func TestAggregateCacheTTLReuseStillWorks(t *testing.T) {
+	// WP-6 Slice 1 must preserve the TTL reuse contract:
+	// a second call with the same key inside the TTL
+	// must not re-walk.
+	f := &fakeFetcher{peers: map[string]*fakePeer{
+		"http://b:8080": {peerID: "peer-b", sizes: []int64{1}},
+	}}
+	agg := &Aggregator{
+		cache:    map[cacheKey]*cachedResult{},
+		Self:     Self{PeerID: "peer-a"},
+		Peers:    []string{"http://b:8080"},
+		Fetch:    f,
+		MaxDepth: 16,
+	}
+	_ = agg.Aggregate(context.Background())
+	_ = agg.Aggregate(context.Background())
+	count := 0
+	for _, p := range f.probed {
+		if strings.HasPrefix(p, "http://b:8080/peer") {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("TTL reuse: B probed %d times, want 1", count)
 	}
 }
 
@@ -1188,6 +1315,119 @@ func TestPeerCallForwardsViaNextHop(t *testing.T) {
 	// any network error surfaces.
 	if called {
 		t.Fatal("direct peer must not hop")
+	}
+}
+
+// WP-6 Slice 1: with every walk slot held, a new
+// Aggregate must degrade to the self-only shape
+// immediately — never queue, never probe — and the
+// degraded result must NOT be cached (the next
+// caller after slots free up walks for real).
+func TestAggregateWalkLimitDegrades(t *testing.T) {
+	filled := 0
+	fill := func() {
+		for filled < maxConcurrentWalks {
+			meshWalkSem <- struct{}{}
+			filled++
+		}
+	}
+	drain := func() {
+		for filled > 0 {
+			<-meshWalkSem
+			filled--
+		}
+	}
+	fill()
+	defer drain()
+	f := &fakeFetcher{peers: map[string]*fakePeer{
+		"http://b:8080": {peerID: "peer-b", version: "v1", commit: "abc"},
+	}}
+	agg := &Aggregator{
+		Self:  Self{PeerID: "peer-a"},
+		Peers: []string{"http://b:8080"},
+		Fetch: f,
+	}
+	start := time.Now()
+	resp := agg.Aggregate(context.Background())
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("degraded Aggregate took %v — it queued instead of degrading", elapsed)
+	}
+	if resp.Self.PeerID != "peer-a" {
+		t.Fatalf("self = %+v", resp.Self)
+	}
+	if len(resp.Peers) != 0 {
+		t.Fatalf("peers = %d rows, want 0 (degraded self-only)", len(resp.Peers))
+	}
+	f.mu.Lock()
+	probed := len(f.probed)
+	f.mu.Unlock()
+	if probed != 0 {
+		t.Fatalf("fetcher probed %d times — degraded walk must not probe", probed)
+	}
+	// Slots free: the same Aggregator must walk for
+	// real (degraded result was not cached).
+	drain()
+	resp = agg.Aggregate(context.Background())
+	if len(resp.Peers) != 1 || !resp.Peers[0].Reachable {
+		t.Fatalf("post-release peers = %+v, want 1 reachable row", resp.Peers)
+	}
+}
+
+// countingFetcher wraps fakeFetcher and records the
+// peak number of concurrent GetPeer calls (the
+// probe fan-out the bound must cap).
+type countingFetcher struct {
+	*fakeFetcher
+	cur int64
+	max int64
+}
+
+func (c *countingFetcher) GetPeer(ctx context.Context, base string) (*api.PeerResponse, error) {
+	n := atomic.AddInt64(&c.cur, 1)
+	for {
+		m := atomic.LoadInt64(&c.max)
+		if n <= m || atomic.CompareAndSwapInt64(&c.max, m, n) {
+			break
+		}
+	}
+	defer atomic.AddInt64(&c.cur, -1)
+	time.Sleep(50 * time.Millisecond)
+	return c.fakeFetcher.GetPeer(ctx, base)
+}
+
+// WP-6 Slice 1: with more peers than the fan-out
+// bound, concurrent probes must never exceed it —
+// and every peer must still be reached (the bound
+// must not starve the walk).
+func TestAggregateFanoutBounded(t *testing.T) {
+	const nPeers = 20
+	peers := map[string]*fakePeer{}
+	var urls []string
+	for i := 0; i < nPeers; i++ {
+		url := fmt.Sprintf("http://p%02d:8080", i)
+		peers[url] = &fakePeer{peerID: fmt.Sprintf("peer-%02d", i), version: "v1", commit: "abc"}
+		urls = append(urls, url)
+	}
+	cf := &countingFetcher{fakeFetcher: &fakeFetcher{peers: peers}}
+	agg := &Aggregator{
+		Self:  Self{PeerID: "peer-a"},
+		Peers: urls,
+		Fetch: cf,
+	}
+	resp := agg.Aggregate(context.Background())
+	if got := atomic.LoadInt64(&cf.max); got > maxMeshFanout {
+		t.Fatalf("peak concurrent probes = %d, want <= %d", got, maxMeshFanout)
+	}
+	if got := atomic.LoadInt64(&cf.max); got < 2 {
+		t.Fatalf("peak concurrent probes = %d, want real parallelism", got)
+	}
+	if len(resp.Peers) != nPeers {
+		t.Fatalf("peers = %d rows, want %d", len(resp.Peers), nPeers)
+	}
+	for _, p := range resp.Peers {
+		if !p.Reachable {
+			t.Fatalf("peer %s degraded: %+v", p.URL, p)
+		}
 	}
 }
 

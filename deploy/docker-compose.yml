@@ -28,6 +28,18 @@ services:
         FERRIAGE_VERSION: ${FERRIAGE_VERSION:-dev}
         FERRIAGE_COMMIT: ${FERRIAGE_COMMIT:-unknown}
     restart: unless-stopped
+    # WP-6 Slice 1 guardrail (tester, operator-approved fleet
+    # restart): hard cgroup cap so a memory regression OOMs
+    # this container, never the dev host. Idle peer is ~30MB
+    # and the slice pass bar is final RSS <1GB, so 2GB is
+    # ~66x idle / 2x pass bar while capping the 9.9GB storm
+    # peak. GOMEMLIMIT below is the soft GC pacing limit;
+    # this is the hard backstop.
+    mem_limit: 2g
+    deploy:
+      resources:
+        limits:
+          memory: 2G
     environment:
       # State dir inside the container; the peer binary defaults agree.
       FERRIAGE_STATE_DIR: /stacks
@@ -59,6 +71,13 @@ services:
       FERRIAGE_RESTIC_PASSWORD: ${FERRIAGE_RESTIC_PASSWORD:-}
       FERRIAGE_RESTIC_PASSWORD_FILE: ${FERRIAGE_RESTIC_PASSWORD_FILE:-}
       FERRIAGE_BACKUP_KEEP: ${FERRIAGE_BACKUP_KEEP:-7}
+      # WP-6 Slice 1 guardrail: soft Go heap limit at 75% of
+      # the 2GB container cap (1536MiB), leaving ~512MB for
+      # non-heap (buffers, stacks, sidecar in same container).
+      # Go GC works harder as heap approaches this instead of
+      # growing RSS to the cgroup OOM. Soft limit only — the
+      # mem_limit above is the hard backstop.
+      GOMEMLIMIT: 1536MiB
     volumes:
       # State lives on disk, never in a database (AGENTS.md §3).
       - ferriage_state:/stacks

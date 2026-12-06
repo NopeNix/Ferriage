@@ -83,6 +83,12 @@ overlay() {
       echo "      FERRIAGE_STATE_DIR: /stacks"
       echo "      FERRIAGE_IROH_BIND_ADDR: 0.0.0.0:$((19400 + i))"
       echo "      IROH_RELAY_MODE: disabled"
+      # WP-6 Slice 1 guardrail (inner): soft Go heap
+      # limit at 75% of the 1536MiB outer cap (dev
+      # rule; sizing in scripts/snake-peers.yml sa).
+      # Injected here, not in the .yml: the inner
+      # peer's env is written by this overlay.
+      echo "      GOMEMLIMIT: 1152MiB"
       if [ -f /tmp/snake-bootstrap-map.txt ]; then
         echo "      FERRIAGE_IROH_ADDR: $(cat /tmp/snake-bootstrap-map.txt)"
       fi

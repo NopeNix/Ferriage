@@ -122,6 +122,12 @@ overlay() {
       # peer's peer_id — the WP-3 dial substrate.
       echo "      FERRIAGE_IROH_BIND_ADDR: $bind"
       echo "      IROH_RELAY_MODE: disabled"
+      # WP-6 Slice 1 guardrail (inner): soft Go heap
+      # limit at 75% of the 1536MiB outer cap (dev
+      # rule; sizing in scripts/test-peers.yml p1).
+      # Injected here, not in the .yml: the inner
+      # peer's env is written by this overlay.
+      echo "      GOMEMLIMIT: 1152MiB"
       # Bootstrap-address map (peer_id=host:port for every
       # peer incl. the dev peer): the dial substrate when
       # relay/DNS discovery is unavailable (hermetic fleet).

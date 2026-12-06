@@ -27,10 +27,12 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
 	"regexp"
+	"sync"
 	"time"
 )
 
@@ -134,10 +136,13 @@ type response struct {
 }
 
 // Client is the Go side of the sidecar IPC. One client
-// per process; requests are serialized per connection
-// (one in flight per client, matching the sync loop's
-// tick shape); the stream relay (RoundTripStream) uses
-// its own connection per stream.
+// per process (cmd/peer `quic`), shared by the sync
+// loop, meshread, and gossip — so the call semaphore
+// below bounds all three together. Requests are
+// serialized per connection (one in flight per
+// connection); the stream relay (RoundTripStream) uses
+// its own connection per stream and is deliberately
+// NOT under the semaphore (see RoundTripStream).
 //
 // If the socket does not exist (no sidecar running),
 // every QUIC operation fails with a per-peer error —
@@ -147,6 +152,61 @@ type response struct {
 type Client struct {
 	SocketPath string
 	Timeout    time.Duration
+
+	// slots bounds concurrent call() round trips
+	// (WP-6 Slice 1). Lazily built so the zero-value
+	// Client (cmd/peer `quic`) needs no constructor.
+	slotsOnce sync.Once
+	slots     chan struct{}
+}
+
+// maxConcurrentCalls bounds in-flight carrier IPC
+// calls per Client (WP-6 Slice 1, F10). Sizing:
+// healthy peak is ~11 in-flight on the test fleet
+// and ~7 per mesh walk (one carrier call at a time
+// per probe goroutine) — 32 sits ~3-5x above the
+// healthy working set (two overlapping walks +
+// sync + gossip still fit) and ~10x below the
+// 300-500 in-flight pile-up observed under churn
+// on snake peers (slow sidecar answers let blocked
+// calls accumulate; each holds a Unix conn +
+// base64/JSON buffers until the reply). Lower
+// would risk starving 6-7-peer walks (12-32s
+// already); higher would re-admit the pile-up.
+const maxConcurrentCalls = 32
+
+// ipcLineLimit caps one IPC reply line read in call()
+// (WP-6 Slice 1, F5). Precedent: MeshExpandDecode-
+// Limit is 16MiB decoded; base64 inflates it ~4/3
+// (21.33MiB) plus the JSON envelope — 22MiB admits
+// the legitimate max with margin while making the
+// read bounded (an oversize line is a per-peer
+// error, never an unbounded ReadBytes). Framing is
+// unchanged (one JSON line per op, ADR 0034).
+const ipcLineLimit = 22 << 20
+
+// slotsChan returns the Client's call semaphore,
+// building it on first use (zero-value safe).
+func (c *Client) slotsChan() chan struct{} {
+	c.slotsOnce.Do(func() {
+		c.slots = make(chan struct{}, maxConcurrentCalls)
+	})
+	return c.slots
+}
+
+// acquire takes one call slot, respecting ctx: a
+// cancelled/timed-out ctx returns a per-peer error
+// instead of queueing behind in-flight calls. The
+// returned release func must be called when the
+// reply line has been read.
+func (c *Client) acquire(ctx context.Context) (func(), error) {
+	sem := c.slotsChan()
+	select {
+	case sem <- struct{}{}:
+		return func() { <-sem }, nil
+	case <-ctx.Done():
+		return nil, fmt.Errorf("carrier: acquire slot: %w", ctx.Err())
+	}
 }
 
 func (c *Client) path() string {
@@ -526,7 +586,15 @@ const defaultCallTimeout = 2 * time.Second
 // call performs one IPC round trip on its own
 // connection (per-operation dial is the simple correct
 // shape under mesh fan-out; connections are Unix-local
-// and cheap).
+// and cheap). The Client semaphore (WP-6 Slice 1) is
+// acquired BEFORE the dial and held until the reply
+// line is read: in-flight calls — not just dials —
+// are bounded, so a slow sidecar cannot let hundreds
+// of blocked calls accumulate. Acquisition joins the
+// caller's deadline (the defaultCallTimeout fallback
+// above applies first, so a deadline-less ctx still
+// bounds the wait): cancel/timeout is a per-peer
+// error, never an unbounded queue.
 func (c *Client) call(ctx context.Context, req request) (*response, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -543,6 +611,11 @@ func (c *Client) call(ctx context.Context, req request) (*response, error) {
 	if err != nil {
 		return nil, fmt.Errorf("carrier: encode: %w", err)
 	}
+	release, err := c.acquire(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	d := net.Dialer{}
 	conn, err := d.DialContext(ctx, "unix", c.path())
 	if err != nil {
@@ -568,10 +641,19 @@ func (c *Client) call(ctx context.Context, req request) (*response, error) {
 	if _, err := conn.Write(append(data, '\n')); err != nil {
 		return nil, fmt.Errorf("carrier: write: %w", err)
 	}
-	br := bufio.NewReader(conn)
+	// Bounded line read (WP-6 Slice 1): the reply is
+	// one JSON line (ADR 0034 framing unchanged);
+	// LimitReader caps it at ipcLineLimit so a
+	// runaway sidecar cannot grow the buffer without
+	// bound. Oversize (no newline within the cap) is
+	// a per-peer error.
+	br := bufio.NewReader(io.LimitReader(conn, ipcLineLimit))
 	line, err := br.ReadBytes('\n')
 	if err != nil && len(line) == 0 {
 		return nil, fmt.Errorf("carrier: read: %w", err)
+	}
+	if !bytes.HasSuffix(line, []byte{'\n'}) && len(line) >= ipcLineLimit {
+		return nil, fmt.Errorf("carrier: response line exceeds %d bytes", ipcLineLimit)
 	}
 	var resp response
 	if err := json.Unmarshal(line, &resp); err != nil {

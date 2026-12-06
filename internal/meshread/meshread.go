@@ -628,6 +628,55 @@ type cacheKey struct {
 // refresh stale, and at most one walk runs per TTL.
 const meshCacheTTL = 30 * time.Second
 
+// meshCacheMaxEntries bounds retained Aggregate results
+// (WP-6 Slice 1): each entry holds a full PeerMeshResponse
+// (~74KB at 4 peers with 60-sample histories, ~1MB for a
+// full mesh), and distinct (MaxDepth, Known) keys arrive
+// continuously under churn — expand chains pass a
+// different caller-known set per hop. Without a cap the
+// map grew without bound (dev peer RSS 9.9GB at storm
+// peak; restart cleared it to ~30MB). 16 entries cover
+// the legitimate working set (a few depth/known variants
+// in flight) while bounding retained heap to ~16MB
+// worst case. Expired entries are swept on access; when
+// still over the cap the oldest completed entry is
+// evicted. In-flight walks are never evicted — joiners
+// hold their done channel (single-flight).
+const meshCacheMaxEntries = 16
+
+// maxConcurrentWalks bounds concurrent aggregate()
+// executions process-wide (WP-6 Slice 1, F10):
+// distinct (MaxDepth, Known) keys each start a walk,
+// and the F1 cache cap exempts in-flight walks —
+// without this bound, churn-driven distinct keys
+// (expand chains pass a different known set per hop)
+// stack walks on top of each other, each fanning out
+// to carrier calls. Sizing: single-flight + the 30s
+// TTL keep steady state at one walk; 4 admits a UI
+// poll + an expand + a stacks burst concurrently
+// without queueing. Excess callers degrade to the
+// self-only shape (the ctx.Done() path below), never
+// queue: the next poll recovers.
+const maxConcurrentWalks = 4
+
+// meshWalkSem is the process-level walk semaphore.
+// Every Aggregator — including the per-request clones
+// in serve/serveExpand — shares it, exactly like
+// meshCacheMu (a per-instance lock would not bound
+// clones against each other).
+var meshWalkSem = make(chan struct{}, maxConcurrentWalks)
+
+// maxMeshFanout bounds concurrent probe/fetchMesh
+// goroutines inside one aggregate() (WP-6 Slice 1,
+// restoring ADR 0015's bounded semaphore for mesh
+// fan-out). Sizing: a healthy 6-7-peer mesh needs
+// at most 7 concurrent probes; 16 covers the 14-peer
+// mesh ADR 0033 sized for, while capping a 64-peer
+// pathological fan-out. Each probe holds at most one
+// carrier call at a time, so 16 stays under the
+// carrier's 32-slot bound with room for sync/gossip.
+const maxMeshFanout = 16
+
 // cachedResult is one in-flight or completed Aggregate.
 type cachedResult struct {
 	done      chan struct{}
@@ -649,6 +698,18 @@ func (a *Aggregator) Aggregate(ctx context.Context) api.PeerMeshResponse {
 	if a.cache == nil {
 		a.cache = map[cacheKey]*cachedResult{}
 	}
+	// Evict expired completed entries (WP-6 Slice 1):
+	// the TTL gated reuse only — expired entries were
+	// retained forever, so every distinct key accumulated
+	// a full mesh response for the life of the process.
+	// In-flight walks (done not yet closed) are kept:
+	// evicting one would break the single-flight join.
+	now := time.Now()
+	for k, r := range a.cache {
+		if now.Sub(r.startedAt) >= meshCacheTTL && cacheCompleted(r) {
+			delete(a.cache, k)
+		}
+	}
 	if r, ok := a.cache[key]; ok && time.Since(r.startedAt) < meshCacheTTL {
 		meshCacheMu.Unlock()
 		select {
@@ -660,10 +721,85 @@ func (a *Aggregator) Aggregate(ctx context.Context) api.PeerMeshResponse {
 	}
 	r := &cachedResult{done: make(chan struct{}), startedAt: time.Now()}
 	a.cache[key] = r
+	// Cap retained entries (WP-6 Slice 1): evict the
+	// oldest completed entries until under the cap.
+	// All-in-flight (many concurrent distinct keys) is
+	// left over-cap until the walks complete — the next
+	// call sweeps them.
+	for len(a.cache) > meshCacheMaxEntries {
+		oldest := cacheKey{}
+		var oldestAt time.Time
+		found := false
+		for k, e := range a.cache {
+			if k == key || !cacheCompleted(e) {
+				continue
+			}
+			if !found || e.startedAt.Before(oldestAt) {
+				oldest, oldestAt, found = k, e.startedAt, true
+			}
+		}
+		if !found {
+			break
+		}
+		delete(a.cache, oldest)
+	}
 	meshCacheMu.Unlock()
-	r.resp = a.aggregate(ctx)
+	// Concurrent-walk bound (WP-6 Slice 1, F10):
+	// same-key callers already joined above; a NEW
+	// walk takes a process-level slot or degrades
+	// immediately to the self-only shape — never
+	// queues. The slot is held for the whole walk.
+	select {
+	case meshWalkSem <- struct{}{}:
+		defer func() { <-meshWalkSem }()
+	default:
+		// Degrade, never queue. The cache entry
+		// created above must not linger: complete it
+		// with the degraded shape (joiners of this
+		// key get the same answer) and drop it from
+		// the cache (a degraded result must not be
+		// served from cache for the whole TTL — the
+		// next caller retries the walk).
+		r.resp = api.PeerMeshResponse{Self: api.PeerMeshSelf{PeerID: a.Self.PeerID}, Peers: []api.PeerMeshPeer{}}
+		meshCacheMu.Lock()
+		delete(a.cache, key)
+		meshCacheMu.Unlock()
+		close(r.done)
+		return r.resp
+	}
+	// Total-walk deadline (WP-6 Slice 1): independent
+	// of r.Context() (HTTP handlers pass the request
+	// ctx, which has no deadline of its own — a hung
+	// client would hold the walk forever). 3x the
+	// expand fetch budget (90s default): ~3x the worst
+	// measured walk (32s for 6-7 peers), covering a
+	// direct round (10s) plus two BFS levels (2x30s)
+	// with slack. fetchTimeoutFloor and DialBudget are
+	// untouched — concurrency is bounded first (this
+	// slice), per-hop budgets stay as tuned. Expiry
+	// degrades per-peer (probes fail into offline
+	// rows), never fails the response.
+	timeout := a.Timeout
+	if timeout <= 0 {
+		timeout = Timeout
+	}
+	wctx, cancel := context.WithTimeout(ctx, 3*fetchTimeout(timeout))
+	defer cancel()
+	r.resp = a.aggregate(wctx)
 	close(r.done)
 	return r.resp
+}
+
+// cacheCompleted reports whether an Aggregate walk has
+// finished (done closed). In-flight entries must never
+// be evicted: concurrent callers join on done.
+func cacheCompleted(r *cachedResult) bool {
+	select {
+	case <-r.done:
+		return true
+	default:
+		return false
+	}
 }
 
 func (a *Aggregator) aggregate(ctx context.Context) api.PeerMeshResponse {
@@ -742,12 +878,24 @@ func (a *Aggregator) aggregate(ctx context.Context) api.PeerMeshResponse {
 	}
 
 	// Probe peers concurrently; results land by index so
-	// the output order follows configuration.
+	// the output order follows configuration. The
+	// fan-out is bounded (WP-6 Slice 1, ADR 0015): at
+	// most maxMeshFanout probes run at once; the rest
+	// wait for a slot or degrade on walk-ctx expiry —
+	// never an unbounded goroutine pile-up.
+	fanout := make(chan struct{}, maxMeshFanout)
 	var wg sync.WaitGroup
 	for i, url := range syncPeers {
 		wg.Add(1)
 		go func(i int, url string) {
 			defer wg.Done()
+			select {
+			case fanout <- struct{}{}:
+				defer func() { <-fanout }()
+			case <-ctx.Done():
+				out.Peers[i] = api.PeerMeshPeer{URL: url, SyncPeers: []string{}, Error: ctx.Err().Error(), ErrorKind: errorKind(ctx.Err())}
+				return
+			}
 			out.Peers[i] = probe(ctx, a.fetcherFor(url, fetch), url, timeout, nowFn)
 		}(i, url)
 	}
@@ -833,6 +981,16 @@ func (a *Aggregator) aggregate(ctx context.Context) api.PeerMeshResponse {
 			fwg.Add(1)
 			go func(i int, url string) {
 				defer fwg.Done()
+				// Same bounded fan-out as the direct
+				// probes (WP-6 Slice 1): walk-ctx
+				// expiry leaves the row as-is (nil),
+				// exactly like an unreachable peer.
+				select {
+				case fanout <- struct{}{}:
+					defer func() { <-fanout }()
+				case <-ctx.Done():
+					return
+				}
 				results[i] = fetchMesh(ctx, a.fetcherFor(url, fetch), url, timeout, 1, append([]string{}, known...))
 			}(i, url)
 		}

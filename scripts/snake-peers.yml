@@ -40,6 +40,23 @@ services:
     image: docker:dind
     container_name: ferriage-snake-a
     privileged: true
+    # WP-6 Slice 1 guardrail: hard cgroup cap sized by
+    # measured idle DinD RSS (2026-12-06, fleet up
+    # fresh d9515e): snake outer cgroup A 218.6 /
+    # B 167.3 / C 221.1 / D 148.5 MiB (max 221).
+    # Inner components on A: sidecar 163MB, peer
+    # 101MB, dockerd 98MB, shims ~34MB, inner nginx
+    # ~24MB. 1536MiB is ~7x idle max and covers the
+    # 1GB peer pass bar + ~320MB non-peer idle with
+    # ~290MB slack — the storm peak (peer 9.9GB)
+    # OOMs this container, never the dev host.
+    # Inner GOMEMLIMIT 1152MiB (75% of cap, dev rule)
+    # is injected by scripts/snake-peers.sh overlay().
+    mem_limit: 1536m
+    deploy:
+      resources:
+        limits:
+          memory: 1536M
     hostname: snake-a
     command: --host=unix:///var/run/docker.sock --data-root=/var/lib/docker --tls=false
     volumes:
@@ -57,6 +74,12 @@ services:
     image: docker:dind
     container_name: ferriage-snake-b
     privileged: true
+    # WP-6 Slice 1 guardrail (see sa for sizing).
+    mem_limit: 1536m
+    deploy:
+      resources:
+        limits:
+          memory: 1536M
     hostname: snake-b
     command: --host=unix:///var/run/docker.sock --data-root=/var/lib/docker --tls=false
     volumes:
@@ -74,6 +97,12 @@ services:
     image: docker:dind
     container_name: ferriage-snake-c
     privileged: true
+    # WP-6 Slice 1 guardrail (see sa for sizing).
+    mem_limit: 1536m
+    deploy:
+      resources:
+        limits:
+          memory: 1536M
     hostname: snake-c
     command: --host=unix:///var/run/docker.sock --data-root=/var/lib/docker --tls=false
     volumes:
@@ -91,6 +120,12 @@ services:
     image: docker:dind
     container_name: ferriage-snake-d
     privileged: true
+    # WP-6 Slice 1 guardrail (see sa for sizing).
+    mem_limit: 1536m
+    deploy:
+      resources:
+        limits:
+          memory: 1536M
     hostname: snake-d
     command: --host=unix:///var/run/docker.sock --data-root=/var/lib/docker --tls=false
     volumes:

@@ -117,6 +117,17 @@ type StreamResponse struct {
 // body then runs under the caller's idle-progress
 // watchdog (the migrate TransferTimeout pattern),
 // exactly as the HTTP path does.
+//
+// WP-6 Slice 1: this path is deliberately NOT under
+// the Client call semaphore. Streams are long-lived
+// (multi-GB migrate transfers, WS consoles) — holding
+// a semaphore slot for minutes would starve the
+// bounded sync/mesh path, and the stream is not the
+// churn path (bounded dials are). The stream already
+// carries its own bounds: frames are capped at
+// frameMax (16MiB) and the head phase at
+// streamHeadTimeout; the body phase is governed by
+// the caller's ctx/watchdog.
 func (c *Client) RoundTripStream(ctx context.Context, req *StreamRequest) (*StreamResponse, error) {
 	if !IsPeerID(req.PeerID) {
 		return nil, fmt.Errorf("carrier: %q is not a peer id", req.PeerID)
