@@ -1,0 +1,49 @@
+# Orchestrator queue — WP-6 mesh resource storm + snake closeout
+
+> First orchestrated WP (WP-1 in orchestrator terms). Slices run
+> **strictly sequentially, one per session**: planner → coder →
+> tester → scribe. Each slice closes only with tester PASS
+> (+ operator approval where gated) and scribe records in the
+> same commit. Session numbers are monotonic; **next free = 144**.
+
+## Slices
+
+| Slice | Title | Depends on | File targets | Status | Session | Gate result |
+|---|---|---|---|---|---|---|
+| fd (pre-WP-6) | Sidecar fd leak — semaphore before accept, fds flat at 16 | — | Rust sidecar IPC accept loop (session 143) | **done** (session 143) | 143 | Gate `/peer/doc` 4/4, depth-16 walk 7 peers, Layer 1 6/0 |
+| 1 | Go peer memory accumulation (RSS plateau) | fd | TBD — planner to confirm owning package | planned | 144+ | — |
+| 2 | Sync convergence (delta-only transfer) | 1 | TBD — planner to confirm | planned | 144+ | — |
+| 3 | Mesh walk 45s timeout + Mesh Map visual sign-off | 2 | TBD — planner to confirm | planned | 144+ | — |
+| 4 | S2 proxy to D | 3 | TBD — planner to confirm | planned | 144+ | — |
+| 5 | S4 partition/heal | 4 | TBD — planner to confirm | planned | 144+ | — |
+
+File targets marked **TBD** are confirmed by the planner when it
+writes the slice spec; coder does not guess them.
+
+## Operator gates
+
+| Gate | Slice(s) | Required before |
+|---|---|---|
+| CDP visual sign-off (before/after PNGs + baseline + operator approval) | 3 (any UI slice) | slice 3 closes |
+| Operator ADR for any wire/format change (`AGENTS.md` §7) | any | implementation starts |
+| Operator ADR for any Zone-1 (pre-login) change (§7) | any | implementation starts |
+| Explicit confirmation for push / tag / release (§6) | any | the release side |
+| Fleet restart (snake + test fleet currently STOPPED) | 1–5 | slice live proof |
+
+## Rollback
+
+- Tag **`pre-orchestrator-2026-12-05`** at **`5587a80`**
+  (session 143 pre-orchestrator snapshot).
+- Tarball **`~/backups/Ferriage-pre-orchestrator-2026-12-05.tar.gz`**
+  (verified present).
+- Rollback = `git checkout pre-orchestrator-2026-12-05` (code) or
+  restore the tarball (full tree). Uncommitted orchestrator setup
+  files revert via `git checkout -- .` / `git clean`.
+
+## Kill authority
+
+The **orchestrator may stop stuck containers/processes** (e.g. a
+runaway peer eating RAM) to protect the dev host. The orchestrator
+**never codes** — fixes belong to coder sessions, one slice at a
+time. Fleet restarts for live proof need the operator gate above;
+stopping to protect the host does not.
