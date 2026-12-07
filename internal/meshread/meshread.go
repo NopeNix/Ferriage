@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -44,6 +45,16 @@ import (
 // (session 134: i/o timeouts at 3s left C/D unreachable
 // in live probes), so the floor is 10s.
 const Timeout = 10 * time.Second
+
+// walkLog reports one mesh-walk / BFS-level / expand
+// outcome. Logs (not wire fields) carry walk timing —
+// the PeerMeshResponse shape stays byte-identical
+// (ADR 0049, WP-6 Slice 3). One line per walk, one per
+// BFS level, one per expand attempt: the tester greps
+// these to see which level/probe timed out and why.
+func walkLog(format string, args ...any) {
+	log.Printf("mesh-walk: "+format, args...)
+}
 
 // ViaHeader carries the hop trail for next-hop proxy
 // routing (ADR 0046). Each hop appends its own peer_id;
@@ -767,27 +778,56 @@ func (a *Aggregator) Aggregate(ctx context.Context) api.PeerMeshResponse {
 		close(r.done)
 		return r.resp
 	}
-	// Total-walk deadline (WP-6 Slice 1): independent
-	// of r.Context() (HTTP handlers pass the request
-	// ctx, which has no deadline of its own — a hung
-	// client would hold the walk forever). 3x the
-	// expand fetch budget (90s default): ~3x the worst
-	// measured walk (32s for 6-7 peers), covering a
-	// direct round (10s) plus two BFS levels (2x30s)
-	// with slack. fetchTimeoutFloor and DialBudget are
-	// untouched — concurrency is bounded first (this
-	// slice), per-hop budgets stay as tuned. Expiry
-	// degrades per-peer (probes fail into offline
-	// rows), never fails the response.
+	// Total-walk deadline (WP-6 Slice 1, ADR 0049
+	// Slice 3): independent of r.Context() (HTTP
+	// handlers pass the request ctx, which has no
+	// deadline of its own — a hung client would hold
+	// the walk forever). 90s: the old 3x30s formula
+	// would be 135s at the new 45s floor, which
+	// re-admits the session-134 blowup — the total
+	// is pinned, not derived. Covers a direct round
+	// plus two BFS levels at the new per-hop budget
+	// with slack. Expiry degrades per-peer (probes
+	// fail into offline rows), never fails the
+	// response.
 	timeout := a.Timeout
 	if timeout <= 0 {
 		timeout = Timeout
 	}
-	wctx, cancel := context.WithTimeout(ctx, 3*fetchTimeout(timeout))
+	walkStart := time.Now()
+	wctx, cancel := context.WithTimeout(ctx, totalWalkBudget(timeout))
 	defer cancel()
 	r.resp = a.aggregate(wctx)
+	elapsed := time.Since(walkStart)
+	cause := "complete"
+	if wctx.Err() == context.DeadlineExceeded {
+		cause = "total-walk-deadline"
+	} else if ctx.Err() == context.DeadlineExceeded {
+		cause = "caller-deadline"
+	}
+	walkLog("walk elapsed=%s peers=%d cause=%s budget=%s", elapsed, len(r.resp.Peers), cause, totalWalkBudget(timeout))
 	close(r.done)
 	return r.resp
+}
+
+// totalWalkBudget pins the whole-walk deadline at
+// 90s (WP-6 Slice 1, ADR 0049). It is deliberately
+// NOT 3*fetchTimeout: raising the per-hop floor
+// (30s -> 45s) must not raise the total, or a
+// hung walk holds 135s of carrier slots. Small
+// test Timeouts scale the total down proportionally
+// (see fetchTimeout scaling) so unit tests stay fast.
+func totalWalkBudget(timeout time.Duration) time.Duration {
+	if timeout <= 0 {
+		timeout = Timeout
+	}
+	if timeout >= Timeout {
+		return 90 * time.Second
+	}
+	// Test-scale: keep the ratio to the default
+	// Timeout so a 100ms-Timeout test does not wait
+	// 90s. 9:1 matches 90s/10s.
+	return 9 * timeout
 }
 
 // cacheCompleted reports whether an Aggregate walk has
@@ -969,6 +1009,8 @@ func (a *Aggregator) aggregate(ctx context.Context) api.PeerMeshResponse {
 	knownOut := knownSet(out.Peers)
 	_ = knownOut
 	for depth := 0; depth < maxDepth && len(frontier) > 0; depth++ {
+		levelBudget := fetchTimeout(timeout)
+		levelStart := time.Now()
 		// Parallel frontier (ADR 0033): the 14-peer
 		// mesh waits ~14 sequential mesh roundtrips
 		// when the frontier is fetched sequentially.
@@ -989,12 +1031,19 @@ func (a *Aggregator) aggregate(ctx context.Context) api.PeerMeshResponse {
 				case fanout <- struct{}{}:
 					defer func() { <-fanout }()
 				case <-ctx.Done():
+					walkLog("level depth=%d peer=%s cause=walk-deadline", depth+1, url)
 					return
 				}
 				results[i] = fetchMesh(ctx, a.fetcherFor(url, fetch), url, timeout, 1, append([]string{}, known...))
 			}(i, url)
 		}
 		fwg.Wait()
+		levelElapsed := time.Since(levelStart)
+		levelCause := "complete"
+		if ctx.Err() == context.DeadlineExceeded {
+			levelCause = "walk-deadline"
+		}
+		walkLog("level depth=%d frontier=%d delivered=%d elapsed=%s budget=%s cause=%s", depth+1, len(frontier), len(out.Peers), levelElapsed, levelBudget, levelCause)
 		var nextFrontier []string
 		newInLevel := false
 		for i, remoteMesh := range results {
@@ -1316,16 +1365,25 @@ func probe(ctx context.Context, fetch Fetcher, base string, timeout time.Duratio
 	// whose identity + stats already arrived. Manifest
 	// failure degrades entries only (best-effort, like
 	// stats below), never the row itself.
+	peerStart := time.Now()
+	peerElapsed := func() time.Duration { return time.Since(peerStart) }
 	p, err := fetch.GetPeer(pctx, base)
+	{
+		e := peerElapsed()
+		walkLog("probe peer=%s phase=getpeer elapsed=%s budget=%s total=%s err=%v", base, e, timeout, e, err != nil)
+	}
 	if err != nil {
 		row.Error = err.Error()
 		row.ErrorKind = errorKind(err)
+		row.ProbeMs = peerElapsed().Milliseconds()
 		return row
 	}
+	manifestStart := time.Now()
 	m, err := fetch.GetManifest(pctx, base)
 	if err != nil {
 		row.ManifestErr = err.Error()
 	}
+	walkLog("probe peer=%s phase=getmanifest elapsed=%s budget=%s total=%s err=%v", base, time.Since(manifestStart), timeout, peerElapsed(), err != nil)
 
 	row.Reachable = true
 	row.PeerID = p.PeerID
@@ -1356,7 +1414,10 @@ func probe(ctx context.Context, fetch Fetcher, base string, timeout time.Duratio
 	// must not degrade the row). The full latest sample
 	// is forwarded as stats (ADR 0018); the flat
 	// hostname/uptime fields stay for older readers.
-	if s, serr := fetch.GetStats(pctx, base); serr == nil && s != nil {
+	statsStart := time.Now()
+	s, serr := fetch.GetStats(pctx, base)
+	walkLog("probe peer=%s phase=getstats elapsed=%s budget=%s total=%s err=%v", base, time.Since(statsStart), timeout, peerElapsed(), serr != nil)
+	if serr == nil && s != nil {
 		latest := s.Latest
 		row.Stats = &latest
 		// Bounded stored history (ADR 0019): the last
@@ -1565,36 +1626,61 @@ func errorKind(err error) string {
 // depth is the depth to ask the remote peer for (1 =
 // direct neighbors only; see Aggregate).
 func fetchMesh(ctx context.Context, fetch Fetcher, base string, timeout time.Duration, depth int, known []string) *api.PeerMeshResponse {
-	mctx, cancel := context.WithTimeout(ctx, fetchTimeout(timeout))
+	budget := fetchTimeout(timeout)
+	mctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
+	start := time.Now()
 	m, err := fetch.GetMesh(mctx, base, depth, known)
+	elapsed := time.Since(start)
 	if err != nil {
+		walkLog("expand peer=%s depth=%d budget=%s elapsed=%s err=%s err_kind=%s", base, depth, budget, elapsed, err, errorKind(err))
 		return nil
 	}
+	walkLog("expand peer=%s depth=%d budget=%s elapsed=%s peers=%d", base, depth, budget, elapsed, len(m.Peers))
 	return m
 }
 
 // fetchTimeout is the expand-fetch budget (ADR 0046,
 // session 134): with depth=1 expands (see Aggregate), the
-// remote peer probes its direct neighbors only — one
-// fan-out level, so the budget is one per-peer probe
-// round (Timeout) plus slack for a slow peer, not the
-// whole transitive walk. The old 30s floor was sized for
-// the maxDepth-level-1 blowup (full subtree per level);
-// with depth=1 it is pure headroom. Raised to 30s in
-// session 135: the 15s floor starved live expands when
-// the remote peer's own depth=1 walk needed >15s under
-// host load (C/D stayed unreachable from dev).
-const fetchTimeoutFloor = 30 * time.Second
+// remote peer probes its direct neighbors only.
+//
+// WP-6 Slice 3 / ADR 0049: the remote depth=1 walk
+// itself costs probe (Timeout) + one BFS level
+// (fetchTimeout) in the worst case, so the caller's
+// per-hop budget must cover that sum — the old floor
+// of 30s was smaller than probe(10s)+level(30s)=40s,
+// so a slow remote expand was cut off at the caller
+// (nil) and the BFS amputated C/D past A→B. The floor
+// is now fetchTimeoutFloor = Timeout + 30s level
+// headroom = 40s at the default Timeout, plus 5s
+// carrier acquire-wait slack for the Slice 1
+// 32-slot semaphore queueing the ADR 0049 budget
+// accounting charges to the probe window.
+// fetchTimeout stays a function of the configured
+// Timeout so tests with small Timeouts scale down;
+// only the 30s level headroom is fixed.
+//
+// History: 15s starved live expands (session 135),
+// 30s was still < 40s worst case (this slice).
+const (
+	// fetchLevelHeadroom is one BFS level's budget
+	// inside a remote depth=1 walk.
+	fetchLevelHeadroom = 30 * time.Second
+	// fetchAcquireSlack covers carrier-slot queueing
+	// (ADR 0049 §3): acquire wait counts against the
+	// probe budget, not in addition to it.
+	fetchAcquireSlack = 5 * time.Second
+)
 
-func fetchTimeout(timeout time.Duration) time.Duration {
+func fetchTimeoutFloor(timeout time.Duration) time.Duration {
 	if timeout <= 0 {
 		timeout = Timeout
 	}
-	if timeout < fetchTimeoutFloor {
-		return fetchTimeoutFloor
-	}
-	return timeout
+	return timeout + fetchLevelHeadroom + fetchAcquireSlack
+}
+
+func fetchTimeout(timeout time.Duration) time.Duration {
+	return fetchTimeoutFloor(timeout)
 }
 
 // knownSet builds the caller-known peer set for the

@@ -236,7 +236,12 @@ func main() {
 	// lets the aggregator skip a stale self entry in the
 	// peer list (e.g. FERRIAGE_PEER=http://peer:8080 on a
 	// peer named "peer") instead of recursing into itself.
-	meshClient := meshread.NewHTTPClient(30 * time.Second)
+	// WP-6 Slice 3 / ADR 0049: mesh expand budget is
+	// now 45s (probe 10s + level 30s + acquire 5s);
+	// a 30s HTTP client Timeout would clamp an HTTP
+	// expand below its ctx budget. 45s aligns the
+	// client with fetchTimeout at the default Timeout.
+	meshClient := meshread.NewHTTPClient(45 * time.Second)
 	// QUIC carrier (ADR 0034, WP-2): bare peer_id entries
 	// ride the ferriage-iroh sidecar; URL entries keep
 	// riding meshClient. No sidecar = the carrier client

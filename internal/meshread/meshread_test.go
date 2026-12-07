@@ -1,10 +1,12 @@
 package meshread
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -1452,5 +1454,182 @@ func TestPeerCallLoopIsHonestError(t *testing.T) {
 	}
 	if kind := errorKind(err); kind != "loop" {
 		t.Fatalf("errorKind = %q, want loop (%v)", kind, err)
+	}
+}
+
+// WP-6 Slice 3 / ADR 0049.
+// TestFetchTimeoutCoversRemoteWalkWorstCase: the
+// caller's per-hop budget must exceed the remote
+// depth=1 walk's worst case (probe + one level +
+// acquire slack). At the default Timeout this is
+// 10s + 30s + 5s = 45s; the total-walk budget stays
+// pinned at 90s (not 3x the new floor).
+func TestFetchTimeoutCoversRemoteWalkWorstCase(t *testing.T) {
+	if got := fetchTimeout(Timeout); got != 45*time.Second {
+		t.Fatalf("fetchTimeout(default) = %v, want 45s (10+30+5)", got)
+	}
+	if got := fetchTimeout(0); got != 45*time.Second {
+		t.Fatalf("fetchTimeout(0) = %v, want 45s (zero means default)", got)
+	}
+	// Small test Timeouts scale down so unit tests
+	// stay fast: Timeout is the probe term, the 30s
+	// level + 5s acquire slack are fixed headroom.
+	if got := fetchTimeout(100 * time.Millisecond); got != 100*time.Millisecond+fetchLevelHeadroom+fetchAcquireSlack {
+		t.Fatalf("fetchTimeout(100ms) = %v, want probe+level+acquire", got)
+	}
+	if got := totalWalkBudget(Timeout); got != 90*time.Second {
+		t.Fatalf("totalWalkBudget(default) = %v, want pinned 90s", got)
+	}
+	if got := totalWalkBudget(0); got != 90*time.Second {
+		t.Fatalf("totalWalkBudget(0) = %v, want pinned 90s", got)
+	}
+}
+
+// slowMeshFetcher wraps fakeFetcher and makes
+// GetMesh take a fixed delay (respecting ctx), so
+// the expand-budget test can place the remote walk
+// between the old 30s floor and the new 45s floor
+// — scaled down: the test Timeout drives the probe
+// term, the level headroom is the fixed 30s, so the
+// slow remote uses timeout * 2 (probe + one level
+// worth of probe terms) which exceeds the old
+// behaviour only when covered by the new floor.
+type slowMeshFetcher struct {
+	*fakeFetcher
+	meshDelay time.Duration
+}
+
+func (s *slowMeshFetcher) GetMesh(ctx context.Context, base string, depth int, known []string) (*api.PeerMeshResponse, error) {
+	select {
+	case <-time.After(s.meshDelay):
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	return s.fakeFetcher.GetMesh(ctx, base, depth, known)
+}
+
+// TestExpandBudgetMergesSlowRemote: a remote
+// expand slower than one probe Timeout but within
+// the new fetchTimeout budget must merge its rows
+// (no amputation). Timeout=100ms, mesh delay=150ms:
+// old floor (max(30s, Timeout)=30s at the old
+// derivation... in fact the old floor was an
+// absolute 30s) would also have admitted this —
+// the regression guard is that the new budget is
+// strictly larger than Timeout and covers
+// Timeout+level+acquire.
+func TestExpandBudgetMergesSlowRemote(t *testing.T) {
+	f := &slowMeshFetcher{
+		fakeFetcher: &fakeFetcher{peers: map[string]*fakePeer{
+			"http://b:8080": {peerID: "peer-b", sizes: []int64{1}, syncPeers: []string{"http://c:8080"}, meshPeers: []string{"http://c:8080"}},
+			"http://c:8080": {peerID: "peer-c", sizes: []int64{1}},
+		}},
+		meshDelay: 150 * time.Millisecond,
+	}
+	timeout := 100 * time.Millisecond
+	if fetchTimeout(timeout) <= timeout {
+		t.Fatalf("fetchTimeout(%v) = %v must exceed Timeout", timeout, fetchTimeout(timeout))
+	}
+	agg := &Aggregator{Self: Self{PeerID: "peer-a"}, Peers: []string{"http://b:8080"}, Fetch: f, Timeout: timeout, MaxDepth: 16, MaxPeers: 64}
+	start := time.Now()
+	resp := agg.Aggregate(context.Background())
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("walk took %v, want bounded by total walk budget", elapsed)
+	}
+	urls := map[string]bool{}
+	for _, p := range resp.Peers {
+		urls[p.URL] = true
+	}
+	if !urls["http://b:8080"] || !urls["http://c:8080"] {
+		t.Fatalf("Peers URLs = %v, want B + transitive C (slow expand must merge, not amputate)", resp.Peers)
+	}
+}
+
+// TestExpandBudgetHangingRemoteDegrades: a remote
+// that hangs past the new fetch budget degrades to
+// nil (row kept, BFS breaks) and the walk still
+// terminates inside the total-walk deadline —
+// never hangs.
+func TestExpandBudgetHangingRemoteDegrades(t *testing.T) {
+	f := &slowMeshFetcher{
+		fakeFetcher: &fakeFetcher{peers: map[string]*fakePeer{
+			"http://b:8080": {peerID: "peer-b", sizes: []int64{1}, syncPeers: []string{"http://c:8080"}, meshPeers: []string{"http://c:8080"}},
+			"http://c:8080": {peerID: "peer-c", sizes: []int64{1}},
+		}},
+		meshDelay: 10 * time.Second,
+	}
+	timeout := 50 * time.Millisecond
+	agg := &Aggregator{Self: Self{PeerID: "peer-a"}, Peers: []string{"http://b:8080"}, Fetch: f, Timeout: timeout, MaxDepth: 16, MaxPeers: 64}
+	start := time.Now()
+	resp := agg.Aggregate(context.Background())
+	elapsed := time.Since(start)
+	if elapsed > 5*time.Second {
+		t.Fatalf("walk took %v, want bounded by total walk budget (9*Timeout=%v)", elapsed, 9*timeout)
+	}
+	// B row is kept (direct probe succeeded);
+	// C must not appear (expand degraded to nil).
+	urls := map[string]bool{}
+	for _, p := range resp.Peers {
+		urls[p.URL] = true
+	}
+	if !urls["http://b:8080"] {
+		t.Fatalf("Peers URLs = %v, want B kept", resp.Peers)
+	}
+	if urls["http://c:8080"] {
+		t.Fatalf("Peers URLs = %v, hanging expand must not deliver C", resp.Peers)
+	}
+}
+
+// TestWalkLogEmitsDurationAndDepth: one Aggregate
+// must emit a walk line with duration, delivered
+// count, and cause. The tester greps `mesh-walk:`
+// lines on the live fleet.
+func TestWalkLogEmitsDurationAndDepth(t *testing.T) {
+	var buf bytes.Buffer
+	old := log.Writer()
+	log.SetOutput(&buf)
+	defer log.SetOutput(old)
+
+	f := &fakeFetcher{peers: map[string]*fakePeer{
+		"http://b:8080": {peerID: "peer-b", sizes: []int64{1}, syncPeers: []string{"http://c:8080"}, meshPeers: []string{"http://c:8080"}},
+		"http://c:8080": {peerID: "peer-c", sizes: []int64{1}},
+	}}
+	agg := &Aggregator{Self: Self{PeerID: "peer-a"}, Peers: []string{"http://b:8080"}, Fetch: f, MaxDepth: 16, MaxPeers: 64}
+	resp := agg.Aggregate(context.Background())
+	if len(resp.Peers) != 2 {
+		t.Fatalf("peers = %d, want 2", len(resp.Peers))
+	}
+	out := buf.String()
+	for _, want := range []string{"mesh-walk: walk elapsed=", "peers=2", "cause=complete", "mesh-walk: level depth=1", "mesh-walk: expand peer=http://b:8080", "mesh-walk: probe peer=http://b:8080 phase=getpeer"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("walk log missing %q:\n%s", want, out)
+		}
+	}
+}
+
+// TestProbeBudgetSplitLogsPhases: probe emits
+// per-phase lines (getpeer/getmanifest/getstats)
+// so a slow GetPeer vs slow GetStats is separable
+// in live logs. Behaviour is unchanged (shared
+// ctx, manifest last, stats best-effort).
+func TestProbeBudgetSplitLogsPhases(t *testing.T) {
+	var buf bytes.Buffer
+	old := log.Writer()
+	log.SetOutput(&buf)
+	defer log.SetOutput(old)
+
+	f := &fakeFetcher{peers: map[string]*fakePeer{
+		"http://b:8080": {peerID: "peer-b", sizes: []int64{7}},
+	}}
+	agg := &Aggregator{Self: Self{PeerID: "peer-a"}, Peers: []string{"http://b:8080"}, Fetch: f}
+	resp := agg.Aggregate(context.Background())
+	if !resp.Peers[0].Reachable {
+		t.Fatalf("row must stay reachable: %+v", resp.Peers[0])
+	}
+	out := buf.String()
+	for _, want := range []string{"phase=getpeer", "phase=getmanifest", "phase=getstats"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("probe log missing %q:\n%s", want, out)
+		}
 	}
 }

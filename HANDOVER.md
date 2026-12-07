@@ -5,34 +5,27 @@
 > `.openhands/memory/`. Read order: this file → memory index →
 > `AGENTS.md`.
 
-**Updated:** 2026-12-07, session 145 (**WP-6 Slice 2 PASS —
-sync convergence delta-only**): same-ns join skip
-(`hasPublished` Go + `wrote` Rust, no `drop_doc`) + BlobHash
-short-circuit (dual-hash manifest, `Apply` no-op on equal
-blake3). Windows A/B/C PASS: A converged sync 0/0/0 NetIO
-24.272MB, B identical re-publish 0/0 NetIO 24.1MB, C genuine
-delta s3probe2 4098→8194B exactly 1 file/8194B per receiver
-(18.71MB/218s, 8.7x below 163MB store). Freshness
-b5ff1f89/ee615035 all 10 peers, Layer 1 6/0, cargo 8/8, mesh
-walk 9 peers 2.28s. ~24MB/5min gossip NetIO → Slice 3, not
-a regression. Committed locally, not pushed. Detail:
+**Updated:** 2026-12-07, session 146 (**WP-6 Slice 3
+PASS-pending-visual — mesh walk budgets + sidecar STREAM_TIMEOUT**):
+ADR 0049 live — per-hop floor 45s (probe 10s + level 30s + acquire
+5s), total-walk pinned 90s (not 3x45), HTTP mesh client 45s, carrier
+acquire logging, Rust `STREAM_TIMEOUT` 15s caps `accept_uni`,
+dial path info-logged with `elapsed_ms`. Tier 2 fresh 8fb6a285 /
+d47a0534 all 10 peers: 10 depth-16 walks all 9 peers, 0.019s warm
++ 15.50–15.71s, p95 15.711s < 30s, none >=45s. Layer 1 6/0, cargo
+8/8, fds flat 11, RSS max 182.8MiB, guardrails intact. Stalls =
+connect timeout to B/C/D (ip_addrs=[], DIAL_TIMEOUT, 66 dev);
+STREAM_TIMEOUT never fired; A reachable. Fleet UP. Committed
+locally, not pushed. Detail:
+`handover/2026-12-07-146-mesh-walk-budgets.md`.
+Next: OPERATOR VISUAL SIGN-OFF (Mesh Map 1920px before/after + PNG
+diff — OPEN, slice does not close without it); then Slice 4.
+
+**Previous:** session 145 (**WP-6 Slice 2 PASS — sync convergence
+delta-only**): join skip (`hasPublished`/`wrote`, no `drop_doc`) +
+BlobHash short-circuit. Windows A/B/C PASS: converged sync 0/0/0,
+identical re-publish 0/0, genuine delta exactly 1 file/8194B per
+receiver. Fresh b5ff1f89/ee615035 all 10 peers, Layer 1 6/0, cargo
+8/8, walk 9 peers 2.28s. ~24MB/5min gossip NetIO -> Slice 3 scope
+(fenced out). Committed locally, not pushed. Detail:
 `handover/2026-12-07-145-sync-convergence.md`.
-Next: Slice 3 mesh walk timeout + Mesh Map sign-off.
-
-**Previous:** session 144 (**WP-6 Slice 1 PASS — Go peer
-memory bounds**): F1 meshread cache cap 16 retained, F10 carrier
-semaphore 32 / mesh walks 4 / IPC cap 22MB, guardrails dev
-2GB/1536MiB + snake/test 1536m/1152MiB. 30-min churn PASS
-09:14:51–09:37 UTC, 31 samples, fresh dc1700e7 all 10 peers:
-slopes deploy 0.118, snake 0.134–0.345, test 0.002–0.139 MB/min
-(all <1.0 bar), final RSS max snake-a 92.2MB, fds peer flat 11,
-mesh walk 9 peers 15.6s. Layer 1 6/0. Fleet UP. Committed locally,
-not pushed. Detail: `handover/2026-12-06-144-go-peer-memory.md`.
-Next: Slice 2 sync convergence.
-
-**Previous:** session 143 (**fd leak closed — sidecar fds flat at
-16**): semaphore acquired before accept (472+140 unconnected
-sockets piled inside spawn), `conn.close()` + QUIC
-`max_idle_timeout(30s)`, `CappedLog` 50MB. Gate `/peer/doc` 4/4,
-depth-16 walk 7 peers. Layer 1 6/0. Detail:
-`handover/2026-12-05-143-fd-leak-fixed.md`.

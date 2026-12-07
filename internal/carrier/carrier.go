@@ -28,6 +28,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"os"
@@ -194,17 +195,30 @@ func (c *Client) slotsChan() chan struct{} {
 	return c.slots
 }
 
-// acquire takes one call slot, respecting ctx: a
+// acquireOp takes one call slot, respecting ctx: a
 // cancelled/timed-out ctx returns a per-peer error
 // instead of queueing behind in-flight calls. The
 // returned release func must be called when the
 // reply line has been read.
-func (c *Client) acquire(ctx context.Context) (func(), error) {
+//
+// WP-6 Slice 3 / ADR 0049 §3: acquire wait is
+// logged (op + wait) so the tester can tell whether
+// sync/gossip queueing eats walk budgets. The wait
+// counts against the caller's ctx budget — it is
+// not in addition to it. Only waits >=100ms are
+// logged (healthy acquire is immediate); every
+// ctx-cancelled acquire is logged.
+func (c *Client) acquireOp(ctx context.Context, op string) (func(), error) {
 	sem := c.slotsChan()
+	start := time.Now()
 	select {
 	case sem <- struct{}{}:
+		if w := time.Since(start); w >= 100*time.Millisecond {
+			log.Printf("carrier: acquire op=%s wait=%s", op, w)
+		}
 		return func() { <-sem }, nil
 	case <-ctx.Done():
+		log.Printf("carrier: acquire op=%s wait=%s err=%v", op, time.Since(start), ctx.Err())
 		return nil, fmt.Errorf("carrier: acquire slot: %w", ctx.Err())
 	}
 }
@@ -611,7 +625,7 @@ func (c *Client) call(ctx context.Context, req request) (*response, error) {
 	if err != nil {
 		return nil, fmt.Errorf("carrier: encode: %w", err)
 	}
-	release, err := c.acquire(ctx)
+	release, err := c.acquireOp(ctx, req.Op)
 	if err != nil {
 		return nil, err
 	}

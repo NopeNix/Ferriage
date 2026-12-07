@@ -203,6 +203,22 @@ async fn load_bootstrap_addrs() -> Result<()> {
 /// per-peer timeouts on top of this.
 const DIAL_TIMEOUT: Duration = Duration::from_secs(15);
 
+/// Response-stream cap: the dialed peer must open its
+/// response uni stream within this bound after the
+/// request is written. WP-6 Slice 3 (session 146):
+/// tester found 10/10 mesh walks stall at probe getpeer
+/// — QUIC connects in 7–18ms and the request is written,
+/// but the response stream never opens. DIAL_TIMEOUT
+/// only wraps `endpoint.connect`, so a post-connect stall
+/// never fired it; the Rust dial task then parked in
+/// `accept_uni` unbounded, holding its IPC permit and QUIC
+/// conn until Go's ctx (10s probe) closed the IPC socket —
+/// the task didn't notice (it isn't reading IPC). This
+/// cap makes the stall a logged, bounded error and frees
+/// the conn. The streaming op (proxy body, 180s Go budget)
+/// is NOT capped — only the response-stream accept is.
+const STREAM_TIMEOUT: Duration = Duration::from_secs(15);
+
 #[derive(Deserialize)]
 struct Request {
     id: u64,
@@ -937,14 +953,32 @@ async fn serve_stream(
     id: iroh::EndpointId,
     head: Vec<u8>,
 ) -> Result<()> {
-    tracing::debug!(peer = %id, "dial-stream op received");
+    let t0 = std::time::Instant::now();
+    tracing::info!(peer = %id, "dial-stream op received");
 
-    let conn = connect_to(endpoint, id).await?;
-    tracing::debug!(peer = %id, "dial-stream connected");
-    let mut send = conn.open_uni().await.context("open uni stream")?;
-    tracing::debug!(peer = %id, head_bytes = head.len(), "dial-stream uni stream open");
-    send.write_all(&head).await.context("write head")?;
-    tracing::debug!(peer = %id, "dial-stream head written");
+    let conn = match connect_to(endpoint, id).await {
+        Ok(c) => {
+            tracing::info!(peer = %id, elapsed_ms = t0.elapsed().as_millis(), "dial-stream connected");
+            c
+        }
+        Err(e) => {
+            tracing::info!(peer = %id, elapsed_ms = t0.elapsed().as_millis(), err = format!("{e:#}"), "dial-stream dial-op-failed");
+            return Err(e);
+        }
+    };
+    let mut send = match conn.open_uni().await {
+        Ok(s) => s,
+        Err(e) => {
+            tracing::info!(peer = %id, elapsed_ms = t0.elapsed().as_millis(), err = format!("{e:#}"), "dial-stream dial-op-failed");
+            return Err(anyhow::anyhow!("open uni stream: {e:#}"));
+        }
+    };
+    tracing::info!(peer = %id, head_bytes = head.len(), elapsed_ms = t0.elapsed().as_millis(), "dial-stream uni stream open");
+    if let Err(e) = send.write_all(&head).await {
+        tracing::info!(peer = %id, elapsed_ms = t0.elapsed().as_millis(), err = format!("{e:#}"), "dial-stream dial-op-failed");
+        return Err(anyhow::anyhow!("write head: {e:#}"));
+    }
+    tracing::info!(peer = %id, elapsed_ms = t0.elapsed().as_millis(), "dial-stream request-written");
 
     // Request pump: IPC frames -> QUIC request stream.
     let req_pump = async move {
@@ -975,8 +1009,22 @@ async fn serve_stream(
     // apps to proceed. Spawn the request pump so
     // reads of frames can drain while we accept.
     let _req = tokio::spawn(req_pump);
-    let mut recv = conn.accept_uni().await.context("accept response stream")?;
-    tracing::debug!(peer = %id, "dial-stream response stream accepted");
+    // Bounded (see STREAM_TIMEOUT): the far side opens its
+    // response stream promptly after reading the head; a
+    // stall here is the Slice 3 failure signature, not a
+    // slow peer.
+    let mut recv = match tokio::time::timeout(STREAM_TIMEOUT, conn.accept_uni()).await {
+        Ok(Ok(r)) => r,
+        Ok(Err(e)) => {
+            tracing::info!(peer = %id, elapsed_ms = t0.elapsed().as_millis(), err = format!("{e:#}"), "dial-stream dial-op-failed");
+            return Err(anyhow::anyhow!("accept response stream: {e:#}"));
+        }
+        Err(_) => {
+            tracing::info!(peer = %id, elapsed_ms = t0.elapsed().as_millis(), "dial-stream dial-op-failed: response stream timeout");
+            return Err(anyhow::anyhow!("accept response stream: TimeoutError {{ timeout: {:?} }}", STREAM_TIMEOUT));
+        }
+    };
+    tracing::info!(peer = %id, elapsed_ms = t0.elapsed().as_millis(), "dial-stream response-stream-accepted");
     // Response pump: QUIC response stream -> IPC frames.
     let resp_pump = async move {
         let mut buf = [0u8; FRAME_CHUNK];
@@ -1003,45 +1051,99 @@ async fn serve_stream(
     // makes that cheap; a reusable conn is premature
     // optimisation over fd discipline.
     conn.close(0u32.into(), b"ferriage dial-stream done");
-    tracing::debug!(peer = %id, "dial-stream op done");
+    tracing::info!(peer = %id, elapsed_ms = t0.elapsed().as_millis(), "dial-stream dial-op-done");
     Ok(())
 }
 
 /// connect_to dials one peer by id (cache-aware,
 /// 15s cap). Shared by dial and dial-stream.
 async fn connect_to(endpoint: &Endpoint, id: iroh::EndpointId) -> Result<iroh::endpoint::Connection> {
+    let t0 = std::time::Instant::now();
     let addr = match endpoint_addr_of(endpoint, id).await {
         Some(a) => a,
         None => EndpointAddr::new(id),
     };
     let addr_for_cache = addr.clone();
-    tracing::debug!(peer = %id, addrs = ?addr.ip_addrs().collect::<Vec<_>>(), "dialing");
+    tracing::info!(
+        peer = %id,
+        ip_addrs = ?addr.ip_addrs().collect::<Vec<_>>(),
+        "dialing"
+    );
     let conn = tokio::time::timeout(DIAL_TIMEOUT, endpoint.connect(addr, ALPN));
     let conn = match conn.await {
         Ok(Ok(c)) => c,
-        Ok(Err(e)) => return Err(anyhow::anyhow!("connect: {e:#}")),
+        Ok(Err(e)) => {
+            tracing::info!(peer = %id, elapsed_ms = t0.elapsed().as_millis(), err = format!("{e:#}"), "dial-op-failed: connect");
+            return Err(anyhow::anyhow!("connect: {e:#}"));
+        }
         Err(_) => {
+            tracing::info!(peer = %id, elapsed_ms = t0.elapsed().as_millis(), "dial-op-failed: connect timeout");
             return Err(anyhow::anyhow!("connect: TimeoutError {{ timeout: {:?} }}", DIAL_TIMEOUT));
         }
     };
-    tracing::debug!(peer = %id, "connected");
+    tracing::info!(peer = %id, elapsed_ms = t0.elapsed().as_millis(), "connected");
     remember(addr_for_cache, &conn).await;
     Ok(conn)
 }
 
 async fn dial(endpoint: &Endpoint, id: iroh::EndpointId, req: &[u8]) -> Result<Vec<u8>> {
-    let conn = connect_to(endpoint, id).await?;
-    tracing::debug!(peer = %id, "opening uni stream");
-    let mut send = conn.open_uni().await.context("open uni stream")?;
-    send.write_all(req).await.context("write request")?;
-    send.finish().map_err(|e| anyhow::anyhow!("{e}"))?;
-    tracing::debug!(peer = %id, "request written, awaiting response stream");
-    let mut recv = conn.accept_uni().await.context("accept response stream")?;
-    let out = recv.read_to_end(usize::MAX).await.context("read response")?;
+    let t0 = std::time::Instant::now();
+    let conn = match connect_to(endpoint, id).await {
+        Ok(c) => {
+            tracing::info!(peer = %id, elapsed_ms = t0.elapsed().as_millis(), "connected");
+            c
+        }
+        Err(e) => {
+            tracing::info!(peer = %id, elapsed_ms = t0.elapsed().as_millis(), err = format!("{e:#}"), "dial-op-failed");
+            return Err(e);
+        }
+    };
+    let mut send = match conn.open_uni().await {
+        Ok(s) => s,
+        Err(e) => {
+            tracing::info!(peer = %id, elapsed_ms = t0.elapsed().as_millis(), err = format!("{e:#}"), "dial-op-failed");
+            return Err(anyhow::anyhow!("open uni stream: {e:#}"));
+        }
+    };
+    tracing::info!(peer = %id, elapsed_ms = t0.elapsed().as_millis(), "uni-stream-open");
+    if let Err(e) = send.write_all(req).await {
+        tracing::info!(peer = %id, elapsed_ms = t0.elapsed().as_millis(), err = format!("{e:#}"), "dial-op-failed");
+        return Err(anyhow::anyhow!("write request: {e:#}"));
+    }
+    if let Err(e) = send.finish() {
+        tracing::info!(peer = %id, elapsed_ms = t0.elapsed().as_millis(), err = format!("{e:#}"), "dial-op-failed");
+        return Err(anyhow::anyhow!("finish request stream: {e:#}"));
+    }
+    tracing::info!(peer = %id, elapsed_ms = t0.elapsed().as_millis(), "request-written");
+    // Bounded (see STREAM_TIMEOUT): the peer opens its
+    // response stream promptly after the request. Go's
+    // ctx closes IPC on timeout but this task must free
+    // the QUIC conn itself — unbounded accept_uni held
+    // the conn until QUIC idle timeout (30s) with no trace.
+    let mut recv = match tokio::time::timeout(STREAM_TIMEOUT, conn.accept_uni()).await {
+        Ok(Ok(r)) => r,
+        Ok(Err(e)) => {
+            tracing::info!(peer = %id, elapsed_ms = t0.elapsed().as_millis(), err = format!("{e:#}"), "dial-op-failed");
+            return Err(anyhow::anyhow!("accept response stream: {e:#}"));
+        }
+        Err(_) => {
+            tracing::info!(peer = %id, elapsed_ms = t0.elapsed().as_millis(), "dial-op-failed: response stream timeout");
+            return Err(anyhow::anyhow!("accept response stream: TimeoutError {{ timeout: {:?} }}", STREAM_TIMEOUT));
+        }
+    };
+    tracing::info!(peer = %id, elapsed_ms = t0.elapsed().as_millis(), "response-stream-accepted");
+    let out = match recv.read_to_end(usize::MAX).await {
+        Ok(o) => o,
+        Err(e) => {
+            tracing::info!(peer = %id, elapsed_ms = t0.elapsed().as_millis(), err = format!("{e:#}"), "dial-op-failed");
+            return Err(anyhow::anyhow!("read response: {e:#}"));
+        }
+    };
     // Session 143: retire the conn at end-of-op (see
     // serve_stream's note — fd discipline over reuse).
     conn.close(0u32.into(), b"ferriage dial done");
-    tracing::debug!(peer = %id, n = out.len(), "response read");
+    tracing::info!(peer = %id, elapsed_ms = t0.elapsed().as_millis(), n = out.len(), "response-read");
+    tracing::info!(peer = %id, elapsed_ms = t0.elapsed().as_millis(), "dial-op-done");
     Ok(out)
 }
 
@@ -1069,7 +1171,7 @@ impl iroh::protocol::ProtocolHandler for CarrierHandler {
                 Ok(s) => s,
                 Err(e) => { tracing::debug!(peer = %conn.remote_id(), err = format!("{e}"), "accept_uni failed"); break; }
             };
-            tracing::debug!(peer = %conn.remote_id(), "request stream accepted");
+            tracing::info!(peer = %conn.remote_id(), "request-stream-accepted");
             let remote = conn.remote_id();
             let conn2 = conn.clone();
             tokio::spawn(async move {
@@ -1108,7 +1210,7 @@ async fn accept_loop(endpoint: Endpoint) {
                     Ok(s) => s,
                     Err(e) => { tracing::debug!(peer = %conn.remote_id(), err = format!("{e}"), "accept_uni failed"); break; }
                 };
-                tracing::debug!(peer = %conn.remote_id(), "request stream accepted");
+                tracing::info!(peer = %conn.remote_id(), "request-stream-accepted");
                 let remote = conn.remote_id();
                 let conn2 = conn.clone();
                 tokio::spawn(async move {
@@ -1127,7 +1229,8 @@ async fn accept_loop(endpoint: Endpoint) {
 /// the far-side response ends at a real EOF (the
 /// keep-alive server would otherwise hold it open).
 async fn stream_into_mux(mut recv: iroh::endpoint::RecvStream, conn: iroh::endpoint::Connection, remote: iroh::EndpointId) {
-    tracing::debug!(peer = %remote, "dial-stream into mux started");
+    let t0 = std::time::Instant::now();
+    tracing::info!(peer = %remote, "into-mux started");
     // Read until the head ends (cap 64 KiB).
     let mut head = Vec::new();
     let mut buf = [0u8; 8192];
@@ -1155,7 +1258,7 @@ async fn stream_into_mux(mut recv: iroh::endpoint::RecvStream, conn: iroh::endpo
             return;
         }
     };
-    tracing::debug!(peer = %remote, head_bytes = head_end, total = head.len(), "dial-stream request head read");
+    tracing::info!(peer = %remote, head_bytes = head_end, total = head.len(), elapsed_ms = t0.elapsed().as_millis(), "into-mux request-head-read");
     // Forward the head verbatim (Content-Length or
     // Transfer-Encoding: chunked as the dialer sent
     // it): the far mux's server delimits the body by
@@ -1173,19 +1276,19 @@ async fn stream_into_mux(mut recv: iroh::endpoint::RecvStream, conn: iroh::endpo
     let mut stream = match tokio::net::UnixStream::connect(&sock).await {
         Ok(s) => s,
         Err(e) => {
-            tracing::debug!(err = format!("{e}"), "peer.sock connect failed");
+            tracing::info!(peer = %remote, elapsed_ms = t0.elapsed().as_millis(), err = format!("{e}"), "into-mux peer.sock-connect-failed");
             // No connection to answer on: the caller
             // sees a truncated response and errors.
             return;
         }
     };
     let (mut rd, mut wr) = stream.into_split();
-    tracing::debug!(peer = %remote, "dial-stream peer.sock connected");
+    tracing::info!(peer = %remote, elapsed_ms = t0.elapsed().as_millis(), "into-mux peer.sock-connected");
     if wr.write_all(&head).await.is_err() {
-        tracing::debug!(peer = %remote, "dial-stream head write failed");
+        tracing::info!(peer = %remote, elapsed_ms = t0.elapsed().as_millis(), "into-mux head-write-failed");
         return;
     }
-    tracing::debug!(peer = %remote, "dial-stream head forwarded");
+    tracing::info!(peer = %remote, elapsed_ms = t0.elapsed().as_millis(), "into-mux head-forwarded");
     // Request pump: QUIC -> peer.sock until the
     // QUIC stream ends. The pump RETURNS wr to this
     // task: dropping the write half half-closes
@@ -1220,8 +1323,11 @@ async fn stream_into_mux(mut recv: iroh::endpoint::RecvStream, conn: iroh::endpo
     // a fresh QUIC uni stream. Open it promptly — the
     // dialer waits on it after writing the request.
     let mut send = match conn.open_uni().await {
-        Ok(s) => s,
-        Err(e) => { tracing::debug!(peer = %remote, err = format!("{e}"), "open response stream failed"); return; }
+        Ok(s) => {
+            tracing::info!(peer = %remote, elapsed_ms = t0.elapsed().as_millis(), "into-mux response-stream-open");
+            s
+        }
+        Err(e) => { tracing::info!(peer = %remote, elapsed_ms = t0.elapsed().as_millis(), err = format!("{e}"), "into-mux response-stream-open-failed"); return; }
     };
     loop {
         match rd.read(&mut buf).await {
@@ -1243,7 +1349,7 @@ async fn stream_into_mux(mut recv: iroh::endpoint::RecvStream, conn: iroh::endpo
     // dropping it half-closes peer.sock, which is
     // safe only once the response is fully read.
     let _wr = pump.await;
-    tracing::debug!(peer = %remote, "streamed response done");
+    tracing::info!(peer = %remote, elapsed_ms = t0.elapsed().as_millis(), "into-mux done");
 }
 
 /// inject_connection_close makes the far-side response
