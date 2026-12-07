@@ -44,3 +44,4 @@ playwright-report/
 
 # Rust sidecar (WP-2): build artifacts
 iroh/target/
+.pm-watch/
