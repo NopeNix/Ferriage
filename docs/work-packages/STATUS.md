@@ -4,7 +4,7 @@
 > **strictly sequentially, one per session**: planner → coder →
 > tester → scribe. Each slice closes only with tester PASS
 > (+ operator approval where gated) and scribe records in the
-> same commit. Session numbers are monotonic; **next free = 149**.
+> same commit. Session numbers are monotonic; **next free = 150**.
 
 ## Slices
 
@@ -15,7 +15,7 @@
 | 2 | Sync convergence (delta-only transfer) | 1 | TBD — planner to confirm | **done** (session 145) | 145 | Gate PASS — Windows A/B/C PASS: converged sync 0/0/0, genuine delta exactly 1 file/8194B per receiver, Layer 1 6/0, cargo 8/8 |
 | 3 | Mesh walk 45s timeout + Mesh Map visual sign-off | 2 | TBD — planner to confirm | **done** (session 146, visual close-out 147) | 146 | Gate PASS — 10 depth-16 walks all 9 peers p95 15.711s <30s none ≥45s, Tier 2 fresh 8fb6a285/d47a0534, Layer 1 6/0, cargo 8/8; stalls = connect timeout B/C/D (STREAM_TIMEOUT never fired); **operator visual sign-off APPROVED AS-IS 20:52Z** — after PNG `ui-2026-12-07-wp6-slice3-mesh-map-after-1920.png` sha256 3877de202173a57a4259005bf2316216a61a5f9c43869151b5876a138bbf24cc (1920x937, 151137B); caveats: snake-b circle clipped at top viewport edge (label+edges visible, tally 9/9 delivered); height 937 not 1080; prescribed png-diff % not computable (baseline 780x493 vs after 1920x937, script verbatim 'size mismatch 780x493 vs 1920x937'; resized supplementary 7.42% differ = viewport shift + fleet 5->9) |
 | 4 | S2 proxy to D | 3 | `cmd/peer/main.go`, `internal/meshread/meshread.go`, `internal/meshread/nexthopstream_test.go` | **done** (session 148) | 148 | Gate PASS (with-flake-recorded) — Tier 1 rebuild peer `8fb6a285`→`83c45d72` all 10 peers (iroh `d47a0534` unchanged, 0 stale, 9/9 reachable); Layer 1 5/1 known-flaky `internal/sync TestPublishWithTracker_RejoinsPeriodically` passing on re-run; cargo 8/8 via `rust:1.91-alpine`; 4a envelope sha256 `1157d8ece13c…` (151B) + content `6a20117684…` == D `compose.yaml`, dev `sync_peers` no D; 4b WS console to D via UI/BFF echo proven, grep `no next-hop stream wired` == 0 on all 5 peer logs; visual Mesh Map 9/9 delivered, resized diff 6.04% viewport-only, `web/` untouched (no operator visual sign-off required, Go-only slice); no-regressions sync delta 0, `/peer/mesh` 200, walk 0.699s, fds flat 11/16, RSS 53.83MiB dev, NetIO +4.2MB/5min |
-| 5 | S4 partition/heal | 4 | TBD — planner to confirm | planned (next) | 149+ | — |
+| 5 | S4 partition/heal | 4 | `internal/sync/mesh_test.go` (+ intersection test), `internal/sync/*_test.go` test-only (5a); `scripts/test-partition.sh` (new, test-fleet only, snake-refusing) + existing `scripts/test-peers.sh` `wire_mesh()` reuse (5b) | **approved — spec v2** (harness-first 5a + test-fleet 5b confirmation; snake a–d frozen/read-only, snake B–C cut **removed — rejected-by-operator**) — coder pending (next session) | 149 (spec) / 150 (coder) | Operator APPROVED spec v2 22:42Z 2026-12-07 (PM chat: "already approved … wrap it up here our context is full next session is going to take over"); coder NOT spawned — next session spawns Slice 5 coder (5a harness tests first, per approved spec) |
 
 File targets marked **TBD** are confirmed by the planner when it
 writes the slice spec; coder does not guess them.

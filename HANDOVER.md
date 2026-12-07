@@ -5,20 +5,28 @@
 > `.openhands/memory/`. Read order: this file → memory index →
 > `AGENTS.md`.
 
-**Updated:** 2026-12-07, session 148 (**WP-6 Slice 4 DONE — S2
-proxy to D proven**): next-hop stream wiring (`cmd/peer/main.go`,
-`internal/meshread/meshread.go`, 6 new tests) proxies proxy/console
-requests to D via meshread. Gate PASS (with-flake-recorded):
-Tier 1 peer `8fb6a285`→`83c45d72` all 10 peers, iroh `d47a0534`
-unchanged, 9/9 reachable; Layer 1 5/1 known-flaky sync test
-passes on re-run; cargo 8/8; 4a envelope `1157d8ece13c…` ==
-D compose.yaml, 4b WS console to D via UI/BFF echo; walk 0.699s,
-fds flat 11/16. Committed locally, not pushed. Detail:
-`handover/2026-12-07-148-slice4-s2-proxy-to-d.md`.
-Next: Slice 5 (S4 partition/heal) planner at session 149.
+**Updated:** 2026-12-07, session 149 (**WP-6 Slice 5 spec v2
+APPROVED — coder pending**): operator approved spec v2 22:42Z
+(`docs/work-packages/WP-6-slice-5-s4-partition-heal.md`).
+Slice 4 closed at 148 (`d4f3c59`, tester PASS). Spec v2:
+harness-first 5a (intersection test in
+`internal/sync/mesh_test.go`, test-only) + test-fleet p1–p5
+confirmation 5b via new snake-refusing
+`scripts/test-partition.sh`; snake a–d frozen/read-only —
+v1 snake B–C cut removed, rejected-by-operator. No coder
+spawned (context full). Committed locally, not pushed.
+Detail: `handover/2026-12-07-149-slice5-spec-approved.md`.
 
-**Previous:** session 147 (**WP-6 Slice 3 DONE — operator visual
-sign-off**): Mesh Map after-shot approved AS-IS 20:52Z (PNG
-`3877de20…bbf24cc` 1920x937); gate 10 depth-16 walks p95
-15.711s, Layer 1 6/0, cargo 8/8. Committed locally, not pushed.
-Detail: `handover/2026-12-07-147-slice3-visual-closeout.md`.
+**Resume (fresh PM, session 150):** spawn Slice 5 coder per
+approved spec v2 — 5a harness tests first, snake untouched.
+5b test-fleet window needs separate operator confirm before
+tester runs it. Pattern per `.agents/orchestrator.md`
+(timers scaled; pm-watch flag does NOT wake PM). Server
+`max_iterations` default 500 — never override to 60 (killed
+2 coders in session 148).
+
+**Previous:** session 148 (**WP-6 Slice 4 DONE — S2 proxy to
+D**): tester PASS, peer `83c45d72`, 4a/4b proven, Layer 1
+5/1 known flake passes on re-run. Committed locally, not
+pushed. Detail:
+`handover/2026-12-07-148-slice4-s2-proxy-to-d.md`.
