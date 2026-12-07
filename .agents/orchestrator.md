@@ -49,10 +49,11 @@ agent on the wrong host with the wrong workspace).
   Verify the first real spawn carries tools (check the conversation's
   `agent.tools`) before trusting it.
 
-Then run the loop: poll `conversation_status` → `get_final_response`
-→ verify gates yourself (`execute_bash` tests, `git status/diff`) →
-tester (fresh) → scribe. Same hard rules, same gates; only the spawning
-mechanism changed. Full playbook: owui-tooling `runbooks/pm-orchestration.md`.
+Then run the loop via the zero-token watcher (NEVER in-turn sleep+poll — every poll is a full LLM turn):
+1. `start_conversation` → get id
+2. `setsid nohup scripts/pm-watch.sh <id> 30 60 >/tmp/pm-watch-<id>.log 2>&1 &` (bash+curl, no LLM, polls every 30s)
+3. End turn / set 10-min timer. Watcher writes `.pm-watch/<id>.done` on finished/error/stuck/timeout.
+4. On timer wake: check flag file → `get_final_response` → verify gates yourself (`execute_bash` tests, `git status/diff`) → tester (fresh, same watcher pattern) → scribe. Same hard rules, same gates. Full playbook: owui-tooling `runbooks/pm-orchestration.md`.
 
 Making the edit work: Ferriage/.agents is root-owned — apply with
 `sudo install -m 644 <file> .agents/orchestrator.md` then commit on
