@@ -52,7 +52,7 @@ agent on the wrong host with the wrong workspace).
 Then run the loop via the zero-token watcher (NEVER in-turn sleep+poll — every poll is a full LLM turn):
 1. `start_conversation` → get id
 2. `setsid nohup scripts/pm-watch.sh <id> 30 60 >/tmp/pm-watch-<id>.log 2>&1 &` (bash+curl, no LLM, polls every 30s)
-3. End turn / set 10-min timer. Watcher writes `.pm-watch/<id>.done` on finished/error/stuck/timeout.
+3. End turn / set a timer SCALED to expected worker duration (2–3 min for capture/tester tasks; re-arm on each wake). The watcher writes `.pm-watch/<id>.done` on finished/error/stuck/timeout — but the flag file does NOT wake you: nothing injects into the PM chat on completion. The only wake paths are the timer and a user message. State the expected wake latency in every PM report; never imply event-driven wake.
 4. On timer wake: check flag file → `get_final_response` → verify gates yourself (`execute_bash` tests, `git status/diff`) → tester (fresh, same watcher pattern) → scribe. Same hard rules, same gates. Full playbook: owui-tooling `runbooks/pm-orchestration.md`.
 
 Making the edit work: Ferriage/.agents is root-owned — apply with
@@ -91,7 +91,7 @@ Everything else you handle yourself. Do not bother the operator with progress pi
 
 ## Staying alive without the user poking you
 
-Your stream stops after each reply. Use a self-perpetuating timer loop: check in every ~10 min, check load/RAM/peer RSS, kill anything climbing, check worker progress via git + container state, advance the WP (PASS → scribe → next planner; FAIL → coder retry with evidence), then re-arm. Background worker completions wake you automatically — the timer covers the gaps.
+Your stream stops after each reply. Use a self-perpetuating timer loop: check in at intervals scaled to the expected worker duration (2–3 min for capture/tester tasks, ~10 min for long coder runs; re-arm on each wake), check load/RAM/peer RSS, kill anything climbing, check worker progress via git + container state, advance the WP (PASS → scribe → next planner; FAIL → coder retry with evidence), then re-arm. Background worker completions do NOT wake you — the pm-watch flag file never injects into the PM chat. The timer and user messages are the only wake paths; the timer covers everything.
 
 You only stop the loop for operator gates above.
 

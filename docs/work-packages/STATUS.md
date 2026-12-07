@@ -4,7 +4,7 @@
 > **strictly sequentially, one per session**: planner → coder →
 > tester → scribe. Each slice closes only with tester PASS
 > (+ operator approval where gated) and scribe records in the
-> same commit. Session numbers are monotonic; **next free = 147**.
+> same commit. Session numbers are monotonic; **next free = 148**.
 
 ## Slices
 
@@ -13,9 +13,9 @@
 | fd (pre-WP-6) | Sidecar fd leak — semaphore before accept, fds flat at 16 | — | Rust sidecar IPC accept loop (session 143) | **done** (session 143) | 143 | Gate `/peer/doc` 4/4, depth-16 walk 7 peers, Layer 1 6/0 |
 | 1 | Go peer memory accumulation (RSS plateau) | fd | TBD — planner to confirm owning package | **done** (session 144) | 144 | Gate PASS — 30-min churn slopes deploy 0.118, snake 0.134–0.345, test 0.002–0.139 MB/min, final RSS max 92.2MB, Layer 1 6/0 |
 | 2 | Sync convergence (delta-only transfer) | 1 | TBD — planner to confirm | **done** (session 145) | 145 | Gate PASS — Windows A/B/C PASS: converged sync 0/0/0, genuine delta exactly 1 file/8194B per receiver, Layer 1 6/0, cargo 8/8 |
-| 3 | Mesh walk 45s timeout + Mesh Map visual sign-off | 2 | TBD — planner to confirm | **done-pending-visual** (session 146) | 146 | Gate PASS-pending-visual — 10 depth-16 walks all 9 peers p95 15.711s <30s none ≥45s, Tier 2 fresh 8fb6a285/d47a0534, Layer 1 6/0, cargo 8/8; stalls = connect timeout B/C/D (STREAM_TIMEOUT never fired); **operator visual sign-off OPEN** |
-| 4 | S2 proxy to D | 3 | TBD — planner to confirm | planned (next) | 147+ | — |
-| 5 | S4 partition/heal | 4 | TBD — planner to confirm | planned | 144+ | — |
+| 3 | Mesh walk 45s timeout + Mesh Map visual sign-off | 2 | TBD — planner to confirm | **done** (session 146, visual close-out 147) | 146 | Gate PASS — 10 depth-16 walks all 9 peers p95 15.711s <30s none ≥45s, Tier 2 fresh 8fb6a285/d47a0534, Layer 1 6/0, cargo 8/8; stalls = connect timeout B/C/D (STREAM_TIMEOUT never fired); **operator visual sign-off APPROVED AS-IS 20:52Z** — after PNG `ui-2026-12-07-wp6-slice3-mesh-map-after-1920.png` sha256 3877de202173a57a4259005bf2316216a61a5f9c43869151b5876a138bbf24cc (1920x937, 151137B); caveats: snake-b circle clipped at top viewport edge (label+edges visible, tally 9/9 delivered); height 937 not 1080; prescribed png-diff % not computable (baseline 780x493 vs after 1920x937, script verbatim 'size mismatch 780x493 vs 1920x937'; resized supplementary 7.42% differ = viewport shift + fleet 5->9) |
+| 4 | S2 proxy to D | 3 | TBD — planner to confirm | planned (next) | 148+ | — |
+| 5 | S4 partition/heal | 4 | TBD — planner to confirm | planned | 148+ | — |
 
 File targets marked **TBD** are confirmed by the planner when it
 writes the slice spec; coder does not guess them.
