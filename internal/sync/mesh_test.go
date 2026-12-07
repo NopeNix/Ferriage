@@ -531,6 +531,226 @@ func TestBrandNewPeerJoinsThreePeerMesh(t *testing.T) {
 	})
 }
 
+// snapshotInventory records the full on-disk inventory of every
+// peer (path -> content) so a later round can prove the delta-only
+// half of Slice 5: extra converge rounds change NOTHING (Slice 2's
+// contract at policy level). The map is copied by value.
+func snapshotInventory(t *testing.T, peers []*meshPeer) map[string]map[string]string {
+	t.Helper()
+	snap := make(map[string]map[string]string, len(peers))
+	for _, p := range peers {
+		inv := map[string]string{}
+		m, err := p.store.BuildManifest()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range m.Entries {
+			data, ok := p.read(t, e.Path)
+			if !ok {
+				t.Fatalf("%s: manifest path %s unreadable", p.id, e.Path)
+			}
+			inv[e.Path] = data
+		}
+		snap[p.id] = inv
+	}
+	return snap
+}
+
+// assertSnapshotEqual fails unless every peer's current inventory
+// is byte-identical to the snapshot (same paths, same bytes).
+func assertSnapshotEqual(t *testing.T, peers []*meshPeer, snap map[string]map[string]string) {
+	t.Helper()
+	for _, p := range peers {
+		want := snap[p.id]
+		m, err := p.store.BuildManifest()
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := map[string]string{}
+		for _, e := range m.Entries {
+			data, _ := p.read(t, e.Path)
+			got[e.Path] = data
+		}
+		if len(got) != len(want) {
+			t.Fatalf("%s: inventory %v, want %v (delta-only violated)", p.id, got, want)
+		}
+		for path, content := range want {
+			if got[path] != content {
+				t.Fatalf("%s: %s = %q, want %q (delta-only violated)", p.id, path, got[path], content)
+			}
+		}
+	}
+}
+
+// TestThreePeerPartitionOriginDeleteHeals: Slice 5 headline —
+// two-sided split, far-side origin rm while cut, heal, deleted
+// path absent EVERYWHERE including the origin on its next round,
+// near writes present both ways, extra converge rounds change
+// nothing (delta-only harness half).
+//
+// Topology: {A,B} near side, C far side. Both sides write
+// while cut; C (origin of web/compose.yaml) removes it while
+// cut. Heal with a solo C round first — the tombstone lands on
+// C through its own Apply (local deletes become tombstones
+// first, pull.go) — then full converge.
+func TestThreePeerPartitionOriginDeleteHeals(t *testing.T) {
+	a := newMeshPeer(t, "peer-a")
+	b := newMeshPeer(t, "peer-b")
+	c := newMeshPeer(t, "peer-c")
+
+	// Converged baseline: C originates web, A originates db.
+	c.write(t, "web/compose.yaml", "web-v1")
+	a.write(t, "db/compose.yaml", "db-v1")
+	converge(t, []*meshPeer{a, b, c}, map[string]string{
+		"web/compose.yaml": "web-v1",
+		"db/compose.yaml":  "db-v1",
+	})
+
+	// Two-sided split: A/B sync only with each other, C only
+	// with itself. Writes happen on BOTH sides while cut.
+	time.Sleep(20 * time.Millisecond)
+	a.write(t, "near/compose.yaml", "near-v1")
+	c.write(t, "far/compose.yaml", "far-v1")
+	b.syncFrom(t, a)
+	a.syncFrom(t, b)
+	b.mustHave(t, "near/compose.yaml", "near-v1")
+	c.syncFrom(t, c)
+	c.mustHave(t, "far/compose.yaml", "far-v1")
+
+	// Far-side origin rm while the cut is in force: C removes
+	// the path it originated. A/B still hold their copies.
+	time.Sleep(20 * time.Millisecond)
+	c.remove(t, "web/compose.yaml")
+
+	// Heal. Solo C round first: C's own Apply tombstones its
+	// local delete, and its fake head carries the deletion
+	// marker (publishLocal ledger-known-delete arm) so the
+	// tombstone is the source the near side will pull.
+	c.syncFrom(t, c)
+	c.mustNotHave(t, "web/compose.yaml")
+
+	// Full converge: the origin-gated delete propagates to
+	// A/B and the near writes cross to C and vice versa.
+	converge(t, []*meshPeer{a, b, c}, map[string]string{})
+	a.mustNotHave(t, "web/compose.yaml")
+	b.mustNotHave(t, "web/compose.yaml")
+	c.mustNotHave(t, "web/compose.yaml")
+	for _, p := range []*meshPeer{a, b, c} {
+		p.mustHave(t, "db/compose.yaml", "db-v1")
+		p.mustHave(t, "near/compose.yaml", "near-v1")
+		p.mustHave(t, "far/compose.yaml", "far-v1")
+	}
+
+	// Delta-only: snapshot every peer's inventory, run extra
+	// converge rounds, prove nothing moved.
+	snap := snapshotInventory(t, []*meshPeer{a, b, c})
+	converge(t, []*meshPeer{a, b, c}, map[string]string{})
+	assertSnapshotEqual(t, []*meshPeer{a, b, c}, snap)
+}
+
+// TestThreePeerTombstoneSurvivesRejoin: both SHA arms of the
+// honored-tombstone rule (pull.go Apply tombstone pull branch).
+// Origin deletes; a stale peer still holding the bytes re-offers
+// after heal — same-SHA does NOT revive; a different, newer SHA
+// DOES revive. Extends TestApplyPullsNewerAndDeletesTombstoned
+// (sync_test.go:101) to the multi-peer shape.
+func TestThreePeerTombstoneSurvivesRejoin(t *testing.T) {
+	a := newMeshPeer(t, "peer-a")
+	b := newMeshPeer(t, "peer-b")
+	c := newMeshPeer(t, "peer-c")
+
+	a.write(t, "web/compose.yaml", "doomed")
+	converge(t, []*meshPeer{a, b, c}, map[string]string{"web/compose.yaml": "doomed"})
+
+	// Park B: it keeps holding the bytes while the origin
+	// deletes. B is the stale re-offerer below.
+	t.Cleanup(func() {})
+	time.Sleep(20 * time.Millisecond)
+	a.remove(t, "web/compose.yaml")
+	a.publishLocal(t)
+
+	// A tombstones its own delete; C learns the delete from A.
+	// B is still parked with the old bytes.
+	a.syncFrom(t, b)
+	c.syncFrom(t, a)
+	c.mustNotHave(t, "web/compose.yaml")
+	b.mustHave(t, "web/compose.yaml", "doomed") // stale holder
+
+	// Rejoin arm 1 (same-SHA): B re-offers the exact bytes it
+	// held. A's tombstone honors the same SHA forever, so the
+	// path stays dead on A (and C, via A).
+	a.syncFrom(t, b)
+	a.mustNotHave(t, "web/compose.yaml")
+	c.syncFrom(t, a, b)
+	c.mustNotHave(t, "web/compose.yaml")
+
+	// Rejoin arm 2 (different-newer-SHA): B genuinely rewrites
+	// the path with new content. The newer write revives it
+	// mesh-wide.
+	time.Sleep(20 * time.Millisecond)
+	b.write(t, "web/compose.yaml", "revived-by-b")
+	converge(t, []*meshPeer{a, b, c}, map[string]string{"web/compose.yaml": "revived-by-b"})
+	for _, p := range []*meshPeer{a, b, c} {
+		p.mustHave(t, "web/compose.yaml", "revived-by-b")
+	}
+}
+
+// TestThreePeerConcurrentEditUnderSplitConverges: the
+// concurrent-edit-under-split arm. A and B edit the same file
+// while split; one winner under (updated_at, peer_id, sha),
+// identical hash on all peers after heal. A surprising-but-
+// convergent winner is RECORDED here (t.Log), not fixed — the
+// tie-break wart is frozen by spec (next WP must not
+// re-litigate without an ADR).
+func TestThreePeerConcurrentEditUnderSplitConverges(t *testing.T) {
+	a := newMeshPeer(t, "peer-a")
+	b := newMeshPeer(t, "peer-b")
+	c := newMeshPeer(t, "peer-c")
+
+	a.write(t, "web/compose.yaml", "base")
+	converge(t, []*meshPeer{a, b, c}, map[string]string{"web/compose.yaml": "base"})
+
+	// Split: A and B edit the same file, neither sees the other.
+	time.Sleep(20 * time.Millisecond)
+	a.write(t, "web/compose.yaml", "edit-from-a")
+	b.write(t, "web/compose.yaml", "edit-from-b")
+
+	// Heal to convergence; converge with empty want re-checks
+	// only the winner agreement below.
+	converge(t, []*meshPeer{a, b, c}, map[string]string{})
+	va, _ := a.read(t, "web/compose.yaml")
+	vb, _ := b.read(t, "web/compose.yaml")
+	vc, _ := c.read(t, "web/compose.yaml")
+	if va != vb || vb != vc {
+		t.Fatalf("fork after heal: a=%q b=%q c=%q", va, vb, vc)
+	}
+	if va != "edit-from-a" && va != "edit-from-b" {
+		t.Fatalf("converged value %q is neither edit", va)
+	}
+	t.Logf("concurrent-edit winner = %q (LWW (updated_at, peer_id, sha); surprising-but-convergent winners are recorded, not fixed — frozen wart, Q8)", va)
+	if va != "edit-from-b" {
+		t.Fatalf("LWW winner = %q, want edit-from-b (strictly newer mtime wins)", va)
+	}
+
+	// Identical hash on all peers (content-addressed identity,
+	// not just the winner string).
+	ha := ""
+	for _, p := range []*meshPeer{a, b, c} {
+		m, err := p.store.BuildManifest()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(m.Entries) != 1 {
+			t.Fatalf("%s: entries = %v, want exactly the edited path", p.id, m.Entries)
+		}
+		if ha == "" {
+			ha = m.Entries[0].SHA256
+		} else if m.Entries[0].SHA256 != ha {
+			t.Fatalf("%s: hash %s != %s (winner hash not identical)", p.id, m.Entries[0].SHA256, ha)
+		}
+	}
+}
+
 // TestSyncOnceDeadPeerReturnsErrorDirectly pins the raw SyncOnce
 // contract used above: unreachable peers surface as errors, and
 // SyncOnce does not silently swallow them. (Loop-level tolerance

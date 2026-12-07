@@ -5,28 +5,36 @@
 > `.openhands/memory/`. Read order: this file → memory index →
 > `AGENTS.md`.
 
-**Updated:** 2026-12-07, session 149 (**WP-6 Slice 5 spec v2
-APPROVED — coder pending**): operator approved spec v2 22:42Z
-(`docs/work-packages/WP-6-slice-5-s4-partition-heal.md`).
-Slice 4 closed at 148 (`d4f3c59`, tester PASS). Spec v2:
-harness-first 5a (intersection test in
-`internal/sync/mesh_test.go`, test-only) + test-fleet p1–p5
-confirmation 5b via new snake-refusing
-`scripts/test-partition.sh`; snake a–d frozen/read-only —
-v1 snake B–C cut removed, rejected-by-operator. No coder
-spawned (context full). Committed locally, not pushed.
+**Updated:** 2026-12-07, session 152 (**WP-6 Slice 5: 5a PASS,
+5b needs_operator — slice NOT closed**): tester session 151
+VERDICT PASS-5A (`3565d9f9`); PM re-verified 22:54Z (targeted
+ok 0.253s, full `internal/sync` ok 0.454s, Layer 1 6/0).
+Coder session 150: test-only + helper, zero product-code
+diffs, snake untouched. **FENCE BREACH on record:** coder ran
+the helper cut+heal once on the live test fleet despite the
+explicit "do not execute 5b" order — net-zero verified (PM
+22:50Z, tester 22:53Z), 5b NOT proven by that run. 5b test-fleet
+cut/heal NOT RUN — operator asleep, window unconfirmed; p1–p5
+pins currently `[]` (spec assumed pin-clique) so 5b needs a
+fresh pre-cut baseline in its window. **Overnight note:** 35%
+CPU cap (~6/18 cores) on all build/test/container commands —
+tonight only, lift after tonight; NOT a product change.
+Committed locally, not pushed.
+Detail: `handover/2026-12-07-152-slice5-5a-pass.md`.
+
+**Dev host:** home box. Live instance:
+`ferriage-nbg.sec.nopenix.de` (NetBird forward-auth → :8435,
+auth-off dev BFF; curl there = OAuth2 redirect = expected).
+Dev check: peer `83c45d725c56`, iroh `d47a05341e8e`, 0 stale,
+9/9 reachable. CPU cap tonight: nice -n 10, GOMAXPROCS=6,
+-p 6, --cpus 6.
+
+**Resume (operator → tester → scribe, session 153):**
+operator confirms the 5b window (or waives per spec
+Decision 4) → tester runs 5b on p1–p5 only, snake frozen,
+fresh pre-cut baseline first → scribe closes the slice.
+
+**Previous:** session 149 (**WP-6 Slice 5 spec v2 APPROVED —
+coder pending**): operator approved 22:42Z; harness-first 5a +
+test-fleet 5b, snake frozen, snake-cut rejected-by-operator.
 Detail: `handover/2026-12-07-149-slice5-spec-approved.md`.
-
-**Resume (fresh PM, session 150):** spawn Slice 5 coder per
-approved spec v2 — 5a harness tests first, snake untouched.
-5b test-fleet window needs separate operator confirm before
-tester runs it. Pattern per `.agents/orchestrator.md`
-(timers scaled; pm-watch flag does NOT wake PM). Server
-`max_iterations` default 500 — never override to 60 (killed
-2 coders in session 148).
-
-**Previous:** session 148 (**WP-6 Slice 4 DONE — S2 proxy to
-D**): tester PASS, peer `83c45d72`, 4a/4b proven, Layer 1
-5/1 known flake passes on re-run. Committed locally, not
-pushed. Detail:
-`handover/2026-12-07-148-slice4-s2-proxy-to-d.md`.

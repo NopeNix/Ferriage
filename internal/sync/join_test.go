@@ -123,6 +123,95 @@ func TestJoinMeshDoc_RefusesSwitchWithLineage(t *testing.T) {
 	}
 }
 
+// TestJoinMeshDoc_RefusesSwitchUnderPartition (WP-6 Slice 5,
+// 5c harness half): the lineage refusal under the partition
+// condition that the offered ticket comes "from outside the
+// current pull set". The fake sidecar models the partition by
+// simply offering a different namespace's ticket — the carrier
+// offer IS the only input joinMeshDoc sees, so subset topology
+// adds no further mechanism. Four arms:
+//
+//  1. content-bearing head + foreign-ns ticket from outside the
+//     pull set => REFUSED (no import).
+//  2. empty head => switches (ImportTicket runs).
+//  3. IntendedNS pin binds even for an empty head (foreign ns
+//     blocked, matching ns accepted).
+//  4. same-namespace rejoin does NOT hit the refusal — it is
+//     the normal upgrade import.
+func TestJoinMeshDoc_RefusesSwitchUnderPartition(t *testing.T) {
+	// Arm 1: content-bearing peer, ticket from a peer outside
+	// its pull set carrying a foreign namespace => refuse.
+	t.Run("ContentBearerRefusesForeignFromOutsidePullSet", func(t *testing.T) {
+		fb := &joinFakeBackend{ns: joinSelfNS, head: []carrier.DocEntry{{Path: "web/compose.yaml", Author: joinSelfID, Hash: "h", Size: 3}}}
+		pub := &Publisher{
+			Backend: fb,
+			Store:   New(t.TempDir(), joinSelfID),
+			Carrier: docSidecar(t, joinOtherID, joinOtherNS, joinTicketO),
+		}
+		if !joinMeshDoc(context.Background(), pub, []string{joinOtherID}) {
+			t.Fatal("join pass should return true (handled)")
+		}
+		if fb.imports != 0 {
+			t.Fatalf("imports = %d, want 0 (foreign ticket from outside pull set refused)", fb.imports)
+		}
+	})
+	// Arm 2: empty head => switches freely.
+	t.Run("EmptySwitches", func(t *testing.T) {
+		fb := &joinFakeBackend{ns: joinSelfNS, head: nil}
+		pub := &Publisher{
+			Backend: fb,
+			Store:   New(t.TempDir(), joinSelfID),
+			Carrier: docSidecar(t, joinOtherID, joinOtherNS, joinTicketO),
+		}
+		if !joinMeshDoc(context.Background(), pub, []string{joinOtherID}) {
+			t.Fatal("join should succeed")
+		}
+		if fb.imports != 1 {
+			t.Fatalf("imports = %d, want 1 (empty head switches)", fb.imports)
+		}
+	})
+	// Arm 3: IntendedNS pin binds under partition — foreign ns
+	// blocked even for an empty head; matching ns accepted.
+	t.Run("IntendedNSPinBinds", func(t *testing.T) {
+		fb := &joinFakeBackend{ns: "ns-empty"}
+		pub := &Publisher{
+			Backend:    fb,
+			Store:      New(t.TempDir(), joinSelfID),
+			Carrier:    docSidecar(t, joinOtherID, joinOtherNS, joinTicketO),
+			IntendedNS: joinSelfNS,
+		}
+		joinMeshDoc(context.Background(), pub, []string{joinOtherID})
+		if fb.imports != 0 {
+			t.Fatalf("imports = %d, want 0 (foreign ns blocked by pin)", fb.imports)
+		}
+		fb2 := &joinFakeBackend{ns: "ns-empty"}
+		pub2 := &Publisher{
+			Backend:    fb2,
+			Store:      New(t.TempDir(), joinSelfID),
+			Carrier:    docSidecar(t, joinOtherID, joinSelfNS, joinTicketS),
+			IntendedNS: joinSelfNS,
+		}
+		joinMeshDoc(context.Background(), pub2, []string{joinOtherID})
+		if fb2.imports != 1 {
+			t.Fatalf("imports = %d, want 1 (intended ns joined)", fb2.imports)
+		}
+	})
+	// Arm 4: same-namespace rejoin does NOT hit the refusal —
+	// the normal upgrade import runs.
+	t.Run("SameNamespaceRejoinNoRefusal", func(t *testing.T) {
+		fb := &joinFakeBackend{ns: joinSelfNS, head: []carrier.DocEntry{{Path: "web/compose.yaml", Hash: "h"}}}
+		pub := &Publisher{
+			Backend: fb,
+			Store:   New(t.TempDir(), joinSelfID),
+			Carrier: docSidecar(t, joinOtherID, joinSelfNS, joinTicketS),
+		}
+		joinMeshDoc(context.Background(), pub, []string{joinOtherID})
+		if fb.imports != 1 {
+			t.Fatalf("imports = %d, want 1 (same-ns rejoin is not a refusal)", fb.imports)
+		}
+	})
+}
+
 // TestJoinMeshDoc_SwitchesWhenEmpty: no content => join proceeds.
 func TestJoinMeshDoc_SwitchesWhenEmpty(t *testing.T) {
 	fb := &joinFakeBackend{ns: joinSelfNS, head: nil}
