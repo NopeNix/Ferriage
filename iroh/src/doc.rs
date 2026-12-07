@@ -51,6 +51,7 @@
 //! (ADR 0012: mesh independence).
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result};
 use futures::StreamExt as _;
@@ -87,6 +88,15 @@ pub fn secret_file() -> PathBuf {
 pub struct Substrate {
     pub doc: tokio::sync::Mutex<iroh_docs::api::Doc>,
     pub author: iroh_docs::AuthorId,
+    /// Set on the first successful `set_file`/
+    /// `delete` (WP-6 Slice 2, defense-in-depth):
+    /// this replica is writable, so a same-
+    /// namespace `join_ticket` must not drop it.
+    /// In-memory only — one drop+reimport per
+    /// process restart is accepted (restarts are
+    /// operator actions). A never-written replica
+    /// keeps the Read->Write upgrade path.
+    pub wrote: AtomicBool,
     pub blobs: iroh_blobs::api::Store,
     pub endpoint: Endpoint,
     pub api: iroh_docs::api::DocsApi,
@@ -243,6 +253,7 @@ impl Substrate {
         Ok(Self {
             doc: tokio::sync::Mutex::new(doc),
             author,
+            wrote: AtomicBool::new(false),
             blobs: (*blobs).clone(),
             endpoint,
             api,
@@ -359,6 +370,20 @@ impl Substrate {
         // read-only replica, so the drop has to
         // actually close it first.
         if self.doc.lock().await.id() == ticket.capability.id() {
+            // Already writable: the same-namespace
+            // drop+reimport below would open an
+            // empty-head window and force a full
+            // entry re-sync for converged content
+            // (WP-6 Slice 2, M1). Refuse it — the
+            // sidecar that performs the drop must
+            // not do so for a writable replica even
+            // if a future caller asks. A never-
+            // written replica (wrote == false) falls
+            // through to the import below, preserving
+            // the Read->Write upgrade path.
+            if skip_same_ns_reimport(self.wrote.load(Ordering::SeqCst)) {
+                return Ok(self.doc.lock().await.id().to_string());
+            }
             let old = self.doc.lock().await.id();
             let _ = self.api.drop_doc(old).await;
             let doc = self.api.import(ticket.clone()).await.context("import ticket (upgrade)")?;
@@ -410,13 +435,16 @@ impl Substrate {
         let prog = doc.import_file(&self.blobs, self.author, bytes::Bytes::from(key), &abs, ImportMode::Copy)
             .await.context("import_file")?;
         let outcome = prog.await.context("import_file progress")?;
+        self.wrote.store(true, Ordering::SeqCst);
         Ok((outcome.hash.to_string(), outcome.size))
     }
 
     /// Doc-side tombstone.
     pub async fn delete(&self, path: &str) -> Result<usize> {
         let doc = { self.doc.lock().await.clone() };
-        doc.del(self.author, bytes::Bytes::from(path.to_string())).await.context("doc del")
+        let removed = doc.del(self.author, bytes::Bytes::from(path.to_string())).await.context("doc del")?;
+        self.wrote.store(true, Ordering::SeqCst);
+        Ok(removed)
     }
 
     /// Export the doc entry to an abs temp path,
@@ -563,4 +591,38 @@ fn rel_path(abs: &Path) -> Result<String> {
     let state = PathBuf::from(std::env::var("FERRIAGE_STATE_DIR").unwrap_or_else(|_| "/stacks".into()));
     let rel = abs.strip_prefix(&state).map_err(|_| anyhow::anyhow!("not under state dir"))?;
     Ok(rel.to_string_lossy().replace('\\', "/"))
+}
+
+/// Same-namespace join decision (WP-6 Slice 2):
+/// a replica that has already written is a
+/// writable replica of this namespace — a
+/// drop+reimport would only churn converged
+/// content. A never-written replica must still
+/// re-import (Read->Write upgrade preserved).
+fn skip_same_ns_reimport(wrote: bool) -> bool {
+    wrote
+}
+
+#[cfg(test)]
+mod tests {
+    use super::skip_same_ns_reimport;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[test]
+    fn writable_replica_skips_same_ns_reimport() {
+        assert!(skip_same_ns_reimport(true));
+    }
+
+    #[test]
+    fn never_written_replica_keeps_upgrade_path() {
+        assert!(!skip_same_ns_reimport(false));
+    }
+
+    #[test]
+    fn wrote_flag_starts_false_and_sticks() {
+        let wrote = AtomicBool::new(false);
+        assert!(!skip_same_ns_reimport(wrote.load(Ordering::SeqCst)));
+        wrote.store(true, Ordering::SeqCst);
+        assert!(skip_same_ns_reimport(wrote.load(Ordering::SeqCst)));
+    }
 }

@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"github.com/NopeNix/Ferriage/internal/identity"
+	"lukechampine.com/blake3"
 )
 
 // MaxBlobBytes caps a single blob (default policy in ADR 0001).
@@ -190,13 +192,14 @@ func (s *Store) BuildManifest() (*Manifest, error) {
 		if err != nil {
 			return err
 		}
-		sum, err := sha256File(path)
+		sum, blobHash, err := hashFile(path)
 		if err != nil {
 			return err
 		}
 		entries = append(entries, Entry{
 			Path:      rel,
 			SHA256:    sum,
+			BlobHash:  blobHash,
 			Size:      info.Size(),
 			MTime:     info.ModTime(),
 			UpdatedAt: info.ModTime(),
@@ -224,17 +227,25 @@ func (s *Store) originOf(path string) string {
 	return s.PeerID
 }
 
-func sha256File(path string) (string, error) {
+// hashFile returns the file's sha256 and blake3
+// (blob) digests in a single pass: one read feeds
+// both hashes, so BuildManifest never re-reads a
+// file to learn its content address. WP-6 Slice 2:
+// the local manifest must carry BlobHash so the
+// pull path can prove converged content by blake3
+// equality (the carrier projection already does).
+func hashFile(path string) (sha256Hex, blake3Hex string, err error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	defer func() { _ = f.Close() }()
-	h := sha256.New()
-	if _, err := f.WriteTo(h); err != nil {
-		return "", err
+	sha := sha256.New()
+	b3 := blake3.New(32, nil)
+	if _, err := io.Copy(io.MultiWriter(sha, b3), f); err != nil {
+		return "", "", err
 	}
-	return hex.EncodeToString(h.Sum(nil)), nil
+	return hex.EncodeToString(sha.Sum(nil)), hex.EncodeToString(b3.Sum(nil)), nil
 }
 
 // ReadBlob returns the exact bytes of a validated path.

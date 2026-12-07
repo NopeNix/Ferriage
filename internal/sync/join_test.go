@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -57,6 +58,14 @@ const (
 // docSidecar starts a fake sidecar on a unix socket that answers
 // buffered `dial` IPC ops with the given /peer/doc ticket body.
 func docSidecar(t *testing.T, peerID, ns, ticket string) *carrier.Client {
+	return docSidecarCounted(t, peerID, ns, ticket, nil)
+}
+
+// docSidecarCounted is docSidecar plus an optional
+// counter incremented per accepted dial, so the
+// periodic-join test can prove the ticket fetch
+// still runs even when the import is skipped.
+func docSidecarCounted(t *testing.T, peerID, ns, ticket string, fetches *atomic.Int32) *carrier.Client {
 	t.Helper()
 	sock := filepath.Join(t.TempDir(), "iroh.sock")
 	ln, err := net.Listen("unix", sock)
@@ -70,6 +79,9 @@ func docSidecar(t *testing.T, peerID, ns, ticket string) *carrier.Client {
 			conn, err := ln.Accept()
 			if err != nil {
 				return
+			}
+			if fetches != nil {
+				fetches.Add(1)
 			}
 			go func() {
 				defer func() { _ = conn.Close() }()
@@ -187,6 +199,29 @@ func TestJoinMeshDoc_UpgradesWhenSame(t *testing.T) {
 	}
 }
 
+// TestJoinMeshDoc_SkipsReimportWhenPublished (WP-6 Slice 2, M1):
+// same ns + hasPublished => zero ImportTicket. The
+// peer is already a writable replica; dropping and
+// re-importing it would force a full entry re-sync
+// for converged content. This is the other half of
+// the join matrix (TestJoinMeshDoc_UpgradesWhenSame
+// covers !hasPublished, preserving the upgrade).
+func TestJoinMeshDoc_SkipsReimportWhenPublished(t *testing.T) {
+	fb := &joinFakeBackend{ns: joinSelfNS, head: []carrier.DocEntry{{Path: "web/compose.yaml", Hash: "h"}}}
+	pub := &Publisher{
+		Backend: fb,
+		Store:   New(t.TempDir(), joinSelfID),
+		Carrier: docSidecar(t, joinOtherID, joinSelfNS, joinTicketS),
+	}
+	pub.hasPublished = true
+	if !joinMeshDoc(context.Background(), pub, []string{joinOtherID}) {
+		t.Fatal("join pass should return true (handled: already joined)")
+	}
+	if fb.imports != 0 {
+		t.Fatalf("imports = %d, want 0 (same-ns re-import skipped once published)", fb.imports)
+	}
+}
+
 // joinNoopFetcher answers manifest probes as empty (no pulls), so
 // the periodic loop test needs no blob path.
 type joinNoopFetcher struct{}
@@ -200,12 +235,17 @@ func (joinNoopFetcher) GetBlob(ctx context.Context, base, path string) ([]byte, 
 
 // TestPublishWithTracker_RejoinsPeriodically: the loop must re-run the
 // join past the first round (ADR 0047 convergence), not just once.
+// WP-6 Slice 2: the periodic ticket FETCH still runs (drift
+// detection), but after the first publish round the same-ns
+// destructive import is skipped — so fetches >= 2 while
+// imports == 1. An imports>=2 assertion would now be the storm.
 func TestPublishWithTracker_RejoinsPeriodically(t *testing.T) {
 	fb := &joinFakeBackend{ns: joinSelfNS}
+	var fetches atomic.Int32
 	pub := &Publisher{
 		Backend: fb,
 		Store:   New(t.TempDir(), joinSelfID),
-		Carrier: docSidecar(t, joinOtherID, joinSelfNS, joinTicketS),
+		Carrier: docSidecarCounted(t, joinOtherID, joinSelfNS, joinTicketS, &fetches),
 		Ledger:  &Ledger{Entries: map[string]LedgerEntry{}},
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -217,7 +257,10 @@ func TestPublishWithTracker_RejoinsPeriodically(t *testing.T) {
 	time.Sleep(55 * time.Millisecond)
 	cancel()
 	<-done
-	if fb.imports < 2 {
-		t.Fatalf("periodic re-join: imports = %d, want >= 2 (joinOnce regression)", fb.imports)
+	if fetches.Load() < 2 {
+		t.Fatalf("periodic re-join: ticket fetches = %d, want >= 2 (joinOnce regression)", fetches.Load())
+	}
+	if fb.imports != 1 {
+		t.Fatalf("periodic re-join: imports = %d, want 1 (first join only; same-ns re-import skipped after publish)", fb.imports)
 	}
 }

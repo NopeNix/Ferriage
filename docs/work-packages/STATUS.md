@@ -4,7 +4,7 @@
 > **strictly sequentially, one per session**: planner → coder →
 > tester → scribe. Each slice closes only with tester PASS
 > (+ operator approval where gated) and scribe records in the
-> same commit. Session numbers are monotonic; **next free = 145**.
+> same commit. Session numbers are monotonic; **next free = 146**.
 
 ## Slices
 
@@ -12,8 +12,8 @@
 |---|---|---|---|---|---|---|
 | fd (pre-WP-6) | Sidecar fd leak — semaphore before accept, fds flat at 16 | — | Rust sidecar IPC accept loop (session 143) | **done** (session 143) | 143 | Gate `/peer/doc` 4/4, depth-16 walk 7 peers, Layer 1 6/0 |
 | 1 | Go peer memory accumulation (RSS plateau) | fd | TBD — planner to confirm owning package | **done** (session 144) | 144 | Gate PASS — 30-min churn slopes deploy 0.118, snake 0.134–0.345, test 0.002–0.139 MB/min, final RSS max 92.2MB, Layer 1 6/0 |
-| 2 | Sync convergence (delta-only transfer) | 1 | TBD — planner to confirm | planned (next) | 145+ | — |
-| 3 | Mesh walk 45s timeout + Mesh Map visual sign-off | 2 | TBD — planner to confirm | planned | 144+ | — |
+| 2 | Sync convergence (delta-only transfer) | 1 | TBD — planner to confirm | **done** (session 145) | 145 | Gate PASS — Windows A/B/C PASS: converged sync 0/0/0, genuine delta exactly 1 file/8194B per receiver, Layer 1 6/0, cargo 8/8 |
+| 3 | Mesh walk 45s timeout + Mesh Map visual sign-off | 2 | TBD — planner to confirm | planned (next) | 146+ | — |
 | 4 | S2 proxy to D | 3 | TBD — planner to confirm | planned | 144+ | — |
 | 5 | S4 partition/heal | 4 | TBD — planner to confirm | planned | 144+ | — |
 

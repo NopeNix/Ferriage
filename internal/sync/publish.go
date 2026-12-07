@@ -2,18 +2,15 @@ package sync
 
 import (
 	"context"
-	"encoding/hex"
 	"encoding/json"
 	"io"
 	"log"
 	"net/http"
-	"os"
 	"strings"
 	"time"
 
 	"github.com/NopeNix/Ferriage/internal/carrier"
 	"github.com/NopeNix/Ferriage/internal/events"
-	"lukechampine.com/blake3"
 )
 
 // Publisher publishes local disk state into the
@@ -41,6 +38,20 @@ type Publisher struct {
 	// first reachable neighbor's namespace
 	// (fresh bootstrap, unchanged behavior).
 	IntendedNS string
+	// hasPublished is set at the end of the
+	// first nil-returning PublishOnce (WP-6
+	// Slice 2): once this peer has completed a
+	// publish round it is writable in its
+	// current namespace, so a same-namespace
+	// re-import (drop + re-import of the live
+	// replica) is a no-op. It is deliberately
+	// NOT set by a first Set or by the nil-
+	// backend guard — an empty peer publishes
+	// nothing yet must still be able to join.
+	// Zero value (false) is correct at startup:
+	// a never-published peer keeps the Read->
+	// Write upgrade path.
+	hasPublished bool
 }
 
 // PublishOnce reconciles disk -> doc: new or
@@ -160,16 +171,15 @@ func (p *Publisher) PublishOnce(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		// Compute the local content hash for
-		// the head check. BuildManifest's
-		// SHA256 is sha256, not blake3 — so
-		// read the file and hash it directly.
-		data, err := os.ReadFile(abs)
-		if err != nil {
-			return err
-		}
-		b3 := blake3.Sum256(data)
-		blob := hex.EncodeToString(b3[:])
+		// Local content hash for the head
+		// check: reuse the manifest's BlobHash
+		// (WP-6 Slice 2). BuildManifest now
+		// dual-hashes each file in a single
+		// pass, so this must not re-read and
+		// re-hash the file a second time per
+		// entry per tick. Equivalent by
+		// construction: same bytes, same blake3.
+		blob := e.BlobHash
 		if winner, ok := headWinner[e.Path]; ok && winner.BlobHash == blob && winner.PeerID == p.Store.PeerID {
 			continue
 		}
@@ -177,6 +187,7 @@ func (p *Publisher) PublishOnce(ctx context.Context) error {
 			return err
 		}
 	}
+	p.hasPublished = true
 	return nil
 }
 
@@ -212,6 +223,24 @@ func joinMeshDoc(ctx context.Context, pub *Publisher, roundPeers []string) bool 
 		}
 		cur, _ := pub.Backend.Namespace(ctx)
 		if cur != "" && cur == ns {
+			// Same namespace: once this peer
+			// has published it is already a
+			// writable replica of this doc.
+			// Re-importing drops the live
+			// replica and re-imports it (WP-6
+			// Slice 2, M1) — a full entry
+			// re-sync every 90s for content
+			// that is already converged. Skip
+			// it; the ticket fetch above
+			// still runs for drift detection.
+			// A never-published peer falls
+			// through to the import below,
+			// preserving the Read->Write
+			// upgrade path.
+			if pub.hasPublished {
+				log.Printf("sync: already joined mesh doc %s via %s (skipping re-import)", ns, p)
+				return true
+			}
 			if _, err := pub.Backend.ImportTicket(ctx, ticket); err != nil {
 				log.Printf("sync: upgrade %s: %v", p, err)
 			} else {

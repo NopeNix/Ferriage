@@ -8,9 +8,13 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"lukechampine.com/blake3"
 )
 
 func sha(b []byte) string { sum := sha256.Sum256(b); return hex.EncodeToString(sum[:]) }
+
+func b3hex(b []byte) string { sum := blake3.Sum256(b); return hex.EncodeToString(sum[:]) }
 
 func writeFile(t *testing.T, root, p string, data []byte) {
 	t.Helper()
@@ -152,6 +156,106 @@ func TestBrandNewPeerNeverDeletes(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(root, "local", "compose.yaml")); err != nil {
 		t.Fatalf("brand-new peer deleted local file: %v", err)
+	}
+}
+
+// TestBuildManifestPopulatesBlobHash (WP-6 Slice 2, M3):
+// the local manifest must carry the blake3 content
+// address alongside sha256, so the pull path can
+// prove converged content by blake3 equality.
+func TestBuildManifestPopulatesBlobHash(t *testing.T) {
+	root := t.TempDir()
+	data := []byte("services: {}\n")
+	writeFile(t, root, "web/compose.yaml", data)
+	m, err := New(root, "peer-a").BuildManifest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(m.Entries) != 1 {
+		t.Fatalf("entries = %d, want 1", len(m.Entries))
+	}
+	e := m.Entries[0]
+	if e.BlobHash != b3hex(data) {
+		t.Errorf("BlobHash = %q, want blake3 %q", e.BlobHash, b3hex(data))
+	}
+	if e.SHA256 != sha(data) {
+		t.Errorf("SHA256 = %q, want sha256 %q", e.SHA256, sha(data))
+	}
+}
+
+// countingFetcher counts GetBlob calls so the
+// converged-pull proof can assert zero fetches.
+type countingFetcher struct {
+	blobs map[string][]byte
+	calls int
+}
+
+func (f *countingFetcher) GetManifest(ctx context.Context, base string) (*Manifest, error) {
+	return nil, nil
+}
+func (f *countingFetcher) GetBlob(ctx context.Context, base, path string) ([]byte, error) {
+	f.calls++
+	data, ok := f.blobs[path]
+	if !ok {
+		return nil, notFound("blob not found")
+	}
+	return data, nil
+}
+
+// TestApplyConvergedContentZeroGetBlob (WP-6 Slice 2, M3):
+// a carrier-shaped manifest (SHA256 holds blake3,
+// BlobHash holds blake3) for content already on disk
+// with an identical BlobHash must not fetch the blob
+// — even when UpdatedAt/PeerID would win newer().
+// Control: a different BlobHash pulls exactly once.
+func TestApplyConvergedContentZeroGetBlob(t *testing.T) {
+	root := t.TempDir()
+	data := []byte("converged")
+	writeFile(t, root, "web/compose.yaml", data)
+	store := New(root, "peer-a")
+	ledger, err := LoadLedger(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fetch := &countingFetcher{blobs: map[string][]byte{"web/compose.yaml": data}}
+	remote := &Manifest{PeerID: "peer-b", GeneratedAt: time.Now().UTC(), Entries: []Entry{{
+		Path:      "web/compose.yaml",
+		SHA256:    b3hex(data), // carrier placeholder: blake3, not sha256
+		BlobHash:  b3hex(data),
+		Size:      int64(len(data)),
+		UpdatedAt: time.Now().Add(time.Hour), // would win newer() without the short-circuit
+		PeerID:    "peer-z",                  // greater peer id: same trap
+		OriginID:  "peer-b",
+	}}}
+	stats, err := Apply(context.Background(), store, ledger, fetch, "peer-b", remote)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fetch.calls != 0 {
+		t.Fatalf("GetBlob calls = %d, want 0 (converged content)", fetch.calls)
+	}
+	if stats.FilesPulled != 0 || stats.BytesPulled != 0 {
+		t.Fatalf("stats = %+v, want zero pulls", stats)
+	}
+	// Control: different content must pull exactly once.
+	v3 := []byte("v3-content")
+	fetch.blobs["web/compose.yaml"] = v3
+	remote.Entries[0].SHA256 = b3hex(v3)
+	remote.Entries[0].BlobHash = b3hex(v3)
+	remote.Entries[0].Size = int64(len(v3))
+	stats, err = Apply(context.Background(), store, ledger, fetch, "peer-b", remote)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fetch.calls != 1 {
+		t.Fatalf("GetBlob calls = %d, want 1 (genuine delta)", fetch.calls)
+	}
+	if stats.FilesPulled != 1 || stats.BytesPulled != int64(len(v3)) {
+		t.Fatalf("stats = %+v, want 1 pull of %d bytes", stats, len(v3))
+	}
+	got, err := os.ReadFile(filepath.Join(root, "web", "compose.yaml"))
+	if err != nil || string(got) != string(v3) {
+		t.Fatalf("after delta pull: %q, %v", got, err)
 	}
 }
 

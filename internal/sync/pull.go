@@ -135,6 +135,18 @@ func Apply(ctx context.Context, store *Store, ledger *Ledger, fetch Fetcher, bas
 			ledger.Entries[r.Path] = LedgerEntry{UpdatedAt: r.UpdatedAt, PeerID: r.PeerID, OriginID: originOfEntry(r, m.PeerID), SHA256: r.SHA256}
 			continue
 		}
+		// Converged content is a no-op (WP-6
+		// Slice 2, M3): same blake3 = same
+		// bytes by definition. This must run
+		// before the SHA256/newer path — the
+		// carrier projection carries blake3 in
+		// SHA256 while the local manifest
+		// carries sha256, so the SHA256 check
+		// below can never prove convergence
+		// and newer() then re-pulls on ties.
+		if r.BlobHash != "" && r.BlobHash == l.BlobHash {
+			continue
+		}
 		if r.SHA256 == l.SHA256 {
 			continue
 		}
