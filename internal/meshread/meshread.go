@@ -1174,6 +1174,13 @@ func (a *Aggregator) SetNextHop(fn func(ctx context.Context, via, peer, method, 
 	a.NextHop = fn
 }
 
+// SetNextHopStream registers the streaming next-hop
+// dialer (cmd/peer): the WS console recursion.
+// Tests set it directly.
+func (a *Aggregator) SetNextHopStream(fn func(ctx context.Context, via, peer, method, path string, headers http.Header, timeout time.Duration) (*carrier.StreamResponse, error)) {
+	a.NextHopStream = fn
+}
+
 // ResolveTarget answers "how do I reach peer, directly
 // or via a next hop?" (ADR 0046). It returns the direct
 // entry when peer is in the effective dial set, the

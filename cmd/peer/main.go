@@ -4,10 +4,14 @@
 package main
 
 import (
+	"bufio"
 	"context"
+	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"strconv"
@@ -308,6 +312,21 @@ func main() {
 		}
 		return meshread.NewHTTPClient(timeout).Do(req)
 	}
+	// ADR 0046 streaming twin of NextHop: one carrier
+	// stream per console hop. peer_id hops ride
+	// RoundTripStream with a nil Body (the caller owns
+	// the write side); URL hops ride a raw TCP pipe.
+	meshAgg.SetNextHopStream(func(ctx context.Context, via, peer, method, path string, headers http.Header, timeout time.Duration) (*carrier.StreamResponse, error) {
+		if carrier.IsPeerID(via) {
+			return quic.RoundTripStream(ctx, &carrier.StreamRequest{
+				PeerID:  via,
+				Method:  method,
+				Path:    path,
+				Headers: map[string][]string(headers),
+			})
+		}
+		return dialStreamViaTCP(ctx, via, method, path, headers, timeout)
+	})
 	meshread.RegisterWith(mux, meshAgg)
 	// Mesh join ticket (WP-3 ADR 0035 amendment):
 	// GET /peer/doc serves this peer's doc
@@ -532,6 +551,67 @@ func auditMaxLines() int {
 	}
 	return n
 }
+
+// dialStreamViaTCP opens a streaming hop to a URL
+// next hop (meshread's serveWS direct-URL branch,
+// extracted for the NextHopStream URL arm): connect,
+// write the upgrade head, read the response head,
+// and return a pipe the caller pumps both ways.
+func dialStreamViaTCP(ctx context.Context, via, method, path string, headers http.Header, timeout time.Duration) (*carrier.StreamResponse, error) {
+	target := strings.TrimSuffix(via, "/") + path
+	u, err := url.Parse(target)
+	if err != nil {
+		return nil, err
+	}
+	host := u.Host
+	if u.Port() == "" {
+		if u.Scheme == "https" {
+			host += ":443"
+		} else {
+			host += ":80"
+		}
+	}
+	d := &net.Dialer{Timeout: timeout}
+	conn, err := d.DialContext(ctx, "tcp", host)
+	if err != nil {
+		return nil, err
+	}
+	if err := conn.SetDeadline(time.Now().Add(timeout)); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	head := fmt.Sprintf("%s %s HTTP/1.1\r\nHost: %s\r\n", method, u.RequestURI(), host)
+	for k, vs := range headers {
+		for _, v := range vs {
+			head += k + ": " + v + "\r\n"
+		}
+	}
+	head += "\r\n"
+	if _, err := conn.Write([]byte(head)); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	br := bufio.NewReader(conn)
+	resp, err := http.ReadResponse(br, nil)
+	if err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	if err := conn.SetDeadline(time.Time{}); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	return &carrier.StreamResponse{Status: resp.StatusCode, Header: resp.Header, Body: tcpStreamBody{conn: conn, br: br}}, nil
+}
+
+type tcpStreamBody struct {
+	conn net.Conn
+	br   *bufio.Reader
+}
+
+func (b tcpStreamBody) Read(p []byte) (int, error)  { return b.br.Read(p) }
+func (b tcpStreamBody) Write(p []byte) (int, error) { return b.conn.Write(p) }
+func (b tcpStreamBody) Close() error                { return b.conn.Close() }
 
 func splitPeers(v string) []string {
 	if strings.TrimSpace(v) == "" {
