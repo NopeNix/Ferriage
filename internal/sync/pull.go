@@ -105,6 +105,7 @@ func Apply(ctx context.Context, store *Store, ledger *Ledger, fetch Fetcher, bas
 			PeerID:    le.PeerID,
 			OriginID:  le.OriginID,
 			SHA256:    le.SHA256,
+			BlobHash:  le.BlobHash,
 		}
 	}
 
@@ -117,10 +118,23 @@ func Apply(ctx context.Context, store *Store, ledger *Ledger, fetch Fetcher, bas
 		if !ok {
 			if le, has := ledger.Entries[r.Path]; has && le.Deleted {
 				// The tombstone honors the exact content it
-				// deleted (same SHA). A different, newer write
-				// revives the path: that is a genuine local
-				// rewrite, not a stale re-offer.
-				if r.SHA256 == le.SHA256 {
+				// deleted. ADR 0050: when both sides carry
+				// BlobHash, compare blake3 — the doc head is
+				// the manifest (WP-3), so the re-offered row
+				// carries blake3 in SHA256 while this tombstone
+				// carries the real sha256, and the SHA test
+				// alone would always mismatch cross-domain.
+				// Same bytes = honored-dead. A different,
+				// genuinely newer write still revives below.
+				// Pre-existing tombstones written before
+				// ADR 0050 carry no BlobHash: the old SHA
+				// path below still applies to them (documented
+				// residual — behavior unchanged).
+				if le.BlobHash != "" && r.BlobHash != "" {
+					if r.BlobHash == le.BlobHash {
+						continue // honored tombstone: same content, not healed back
+					}
+				} else if r.SHA256 == le.SHA256 {
 					continue // honored tombstone: not healed back
 				}
 				if !newer(r, Entry{UpdatedAt: le.UpdatedAt, PeerID: r.PeerID, SHA256: le.SHA256}) {
@@ -132,7 +146,7 @@ func Apply(ctx context.Context, store *Store, ledger *Ledger, fetch Fetcher, bas
 			}
 			stats.FilesPulled++
 			stats.BytesPulled += r.Size
-			ledger.Entries[r.Path] = LedgerEntry{UpdatedAt: r.UpdatedAt, PeerID: r.PeerID, OriginID: originOfEntry(r, m.PeerID), SHA256: r.SHA256}
+			ledger.Entries[r.Path] = LedgerEntry{UpdatedAt: r.UpdatedAt, PeerID: r.PeerID, OriginID: originOfEntry(r, m.PeerID), SHA256: r.SHA256, BlobHash: r.BlobHash}
 			continue
 		}
 		// Converged content is a no-op (WP-6
@@ -158,7 +172,7 @@ func Apply(ctx context.Context, store *Store, ledger *Ledger, fetch Fetcher, bas
 		}
 		stats.FilesPulled++
 		stats.BytesPulled += r.Size
-		ledger.Entries[r.Path] = LedgerEntry{UpdatedAt: r.UpdatedAt, PeerID: r.PeerID, OriginID: originOfEntry(r, m.PeerID), SHA256: r.SHA256}
+		ledger.Entries[r.Path] = LedgerEntry{UpdatedAt: r.UpdatedAt, PeerID: r.PeerID, OriginID: originOfEntry(r, m.PeerID), SHA256: r.SHA256, BlobHash: r.BlobHash}
 	}
 
 	// Delete propagation: a local path absent from the remote manifest
@@ -215,6 +229,7 @@ func Apply(ctx context.Context, store *Store, ledger *Ledger, fetch Fetcher, bas
 			PeerID:    le.PeerID,
 			OriginID:  le.OriginID,
 			SHA256:    le.SHA256,
+			BlobHash:  le.BlobHash,
 		}
 	}
 
@@ -230,7 +245,7 @@ func Apply(ctx context.Context, store *Store, ledger *Ledger, fetch Fetcher, bas
 	// claims self-origin.
 	for _, l := range local.Entries {
 		if _, ok := ledger.Entries[l.Path]; !ok {
-			ledger.Entries[l.Path] = LedgerEntry{UpdatedAt: l.MTime, PeerID: l.PeerID, OriginID: l.OriginID, SHA256: l.SHA256}
+			ledger.Entries[l.Path] = LedgerEntry{UpdatedAt: l.MTime, PeerID: l.PeerID, OriginID: l.OriginID, SHA256: l.SHA256, BlobHash: l.BlobHash}
 		}
 	}
 	return stats, ledger.Save()

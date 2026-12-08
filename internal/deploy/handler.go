@@ -740,6 +740,7 @@ func (h *Handler) deleteState(name, stackDir string) error {
 						PeerID:    e.PeerID,
 						OriginID:  e.OriginID,
 						SHA256:    e.SHA256,
+						BlobHash:  e.BlobHash,
 					}
 				}
 			}

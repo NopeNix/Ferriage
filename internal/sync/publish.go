@@ -82,13 +82,18 @@ func (p *Publisher) PublishOnce(ctx context.Context) error {
 	// gone from disk become doc tombstones.
 	// (Apply mirrors this in the ledger before
 	// pulling; publish is the doc-side shadow.)
-	for path, le := range p.Ledger.Entries {
-		if le.Deleted {
-			continue
-		}
+	for path := range p.Ledger.Entries {
 		if _, ok := localByPath[path]; ok {
 			continue
 		}
+		// Ledger-deleted missing paths emit the doc
+		// Delete (ADR 0050, M2): the doc head carries
+		// deletion markers (projected by
+		// docEntriesToManifest), so head propagation
+		// of the delete no longer depends on the
+		// manifest path alone. Non-deleted missing
+		// paths are the same emission for the same
+		// reason, as before.
 		if _, err := p.Backend.Delete(ctx, path); err != nil {
 			return err
 		}

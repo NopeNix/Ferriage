@@ -313,3 +313,48 @@ func TestSyncOnceSkipsOwnPeerID(t *testing.T) {
 		t.Fatalf("dialed = %v, want only the dead peer", calls)
 	}
 }
+
+// TestLedgerWithoutBlobHashParses (ADR 0050 back-compat):
+// a pre-ADR-0050 ledger JSON without blob_hash parses
+// with BlobHash == "" and behaves as before.
+func TestLedgerWithoutBlobHashParses(t *testing.T) {
+	root := t.TempDir()
+	legacy := `{"entries":{"web/compose.yaml":{"updated_at":"2026-12-01T00:00:00Z","peer_id":"peer-a","origin_id":"peer-a","sha256":"abc","deleted":true}}}`
+	dir := filepath.Join(root, ".ferriage")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "sync-ledger.json"), []byte(legacy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	led, err := LoadLedger(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	le, ok := led.Entries["web/compose.yaml"]
+	if !ok {
+		t.Fatal("legacy entry missing after LoadLedger")
+	}
+	if le.BlobHash != "" || !le.Deleted || le.SHA256 != "abc" {
+		t.Fatalf("legacy entry = %+v, want BlobHash empty, Deleted true, SHA256 abc", le)
+	}
+	// New entries round-trip with BlobHash intact.
+	led.Entries["web/compose.yaml"] = LedgerEntry{
+		UpdatedAt: time.Unix(1700000000, 0).UTC(),
+		PeerID:    "peer-a",
+		OriginID:  "peer-a",
+		SHA256:    "abc",
+		Deleted:   true,
+		BlobHash:  "blake3hash",
+	}
+	if err := led.Save(); err != nil {
+		t.Fatal(err)
+	}
+	re, err := LoadLedger(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if re.Entries["web/compose.yaml"].BlobHash != "blake3hash" {
+		t.Fatalf("BlobHash after Save/Load = %q, want blake3hash", re.Entries["web/compose.yaml"].BlobHash)
+	}
+}

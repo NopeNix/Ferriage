@@ -357,6 +357,16 @@ type LedgerEntry struct {
 	OriginID  string    `json:"origin_id,omitempty"`
 	SHA256    string    `json:"sha256"`
 	Deleted   bool      `json:"deleted"`
+	// BlobHash is the blake3 content address of the
+	// deleted bytes (ADR 0050), the same value
+	// Entry.BlobHash carries. The iroh-doc head is
+	// the manifest (WP-3), so a re-offered row
+	// carries blake3 in both hash fields while the
+	// ledger's SHA256 is the real sha256 — the
+	// tombstone arm compares BlobHash when both
+	// sides carry it. Optional: pre-ADR-0050
+	// tombstones have "" and keep the old SHA path.
+	BlobHash string `json:"blob_hash,omitempty"`
 }
 
 // Ledger is the durable per-peer provenance/tombstone record.
