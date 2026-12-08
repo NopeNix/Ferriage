@@ -156,3 +156,4 @@
 | 2026-12-08 | [158-5ia-harness-green](log/2026-12-08-158-5ia-harness-green.md) | mesh | ADR 0050 accepted+implemented (ledger BlobHash, tombstone arm, PublishOnce Delete); tester 157 NEEDS-WINDOW, repro 2/2, Layer 1 6/0 cargo 8/8, s5b-near LEAVE; live re-proof pending, slice not closed |
 | 2026-12-08 | [161-slice5-close](log/2026-12-08-161-slice5-close.md) | mesh | Slice 5 CLOSED: 5a+5b PASS, 5i-A PASS-LIVE (23589859, DELETE held, delta 0), 5i-B expected-view 9/9; delete-stick fixed ADR 0050; P6 next |
 
+| 2026-12-08 | [166-p6-close](log/2026-12-08-166-p6-close.md) | mesh | Slice 6 P6 + WP-6 CLOSED: stacks via next-hop (tester 165 PASS-P6, B/C/D 0->18, peer 18d6c274); PM aggregate-vs-own OPEN stands; D/F branch lesson (orchestrator-work/p6-* impossible, use p6-*); WP-7 dogfood next 167 |
