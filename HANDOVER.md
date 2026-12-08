@@ -5,42 +5,27 @@
 > `.openhands/memory/`. Read order: this file → memory index →
 > `AGENTS.md`.
 
-**Updated:** 2026-12-08, session 158 (**WP-6 Slice 5i-A:
-harness-green, NEEDS-WINDOW — slice NOT closed**): ADR 0050
-accepted 2026-12-08 (ledger `BlobHash` + tombstone-arm
-compare + `PublishOnce` doc-Delete emission, no wire change).
-Coder session 156 implemented inside ADR fence (sync.go
-+1 field, pull.go BlobHash arm + SHA fallback + 4-site
-propagation, publish.go Delete emission, handler.go +1 line;
-M3 untouched). Tester session 157 VERDICT NEEDS-WINDOW:
-repro 2/2 PASS unskipped, full `internal/sync` ok, Layer 1
-6/0, cargo 8/8, `TestLedgerWithoutBlobHashParses` green,
-zero fleet commands, tripwire intact (snake a2/b2/c2/d1,
-test `[]`). PM re-verified: repros ok 0.022s, sync ok
-0.459s, diff inside fence, pins unchanged. **s5b-near:
-LEAVE on p1-p5** (convergence control; removal = mesh
-delete via unproven path). **Live re-proof still required**
-(harness closes code ordering only — fake backend, single
-peer, fix not deployed, pre-existing tombstones on old SHA
-path). Committed locally, not pushed.
-Detail: `handover/2026-12-08-158-5ia-harness-green.md`.
+**Updated:** 2026-12-08, session 161 (**WP-6 Slice 5 CLOSED:
+5a+5b+5i-A PASS-LIVE+5i-B expected-view**): 5i-A live tester 159
+PASS-LIVE (refresh-go 83c45d72→23589859 at 640deef, DELETE held
+3m15s, 9m31s idempotency delta 0, snake byte-identical); 5i-B
+tester 160 PASS-5IB-EXPECTED-VIEW (9/9 settled, depth0 6/6,
+PNG 57160004…, baseline 3877de20… untouched). Delete-stick
+root-caused M1+M2 fixed under ADR 0050; Mesh Map 6/9 expected-view.
+Fence breach 150 stays on record. Slice 5 code at 640deef.
+Detail: `handover/2026-12-08-161-slice5-close.md`.
 
 **Dev host:** home box. Live instance:
 `ferriage-nbg.sec.nopenix.de` (NetBird forward-auth → :8435,
 auth-off dev BFF; curl there = OAuth2 redirect = expected).
 
-**Resume (operator → tester → scribe, session 159):**
-operator confirms the NEEDS-WINDOW window (PM asking
-separately) → tester runs live re-proof on p1-p5 only,
-snake frozen: fresh pre-cut baseline, cut via
-`scripts/test-partition.sh`, `DELETE /stacks/` on origin,
-9-min idempotency, s5b-far-equivalent absent on all 5 +
-s5b-near present on all 5, Tier 1 `refresh-go` before/after
-+ `scripts/dev check` hash table → scribe closes Slice 5.
-Then 5i-B (Mesh Map verify).
+**Resume:** P6 fan-out is the next slice (per WP-6 scope fence,
+its own spec/proof/rollback). Planner for P6 slice; next free
+session 162. Fleet state: peer 23589859 / iroh d47a0534, 0 stale,
+pins: test [], snake a2/b2/c2/d1, deploy 6. Push still
+operator-gated; nothing pushed.
 
-**Previous:** session 152 (**WP-6 Slice 5: 5a PASS, 5b
-needs_operator — slice NOT closed**): tester session 151
-VERDICT PASS-5A (`3565d9f9`); FENCE BREACH on record
-(coder cut+heal once on live fleet, net-zero verified).
-Detail: `handover/2026-12-07-152-slice5-5a-pass.md`.
+**Previous:** session 158 (**WP-6 Slice 5i-A: harness-green,
+NEEDS-WINDOW — slice NOT closed**): ADR 0050 accepted + implemented
+(coder 156), tester 157 NEEDS-WINDOW, live re-proof then pending.
+Detail: `handover/2026-12-08-158-5ia-harness-green.md`.

@@ -154,3 +154,5 @@
 | 2026-12-07 | [149-slice5-spec-approved](log/2026-12-07-149-slice5-spec-approved.md) | mesh | Slice 5 spec v2 APPROVED 22:42Z (harness-first 5a + test-fleet p1-p5 5b, snake frozen, snake-cut rejected-by-operator); coder NOT spawned, next session 150 spawns coder (5a first) |
 | 2026-12-07 | [152-slice5-5a-pass](log/2026-12-07-152-slice5-5a-pass.md) | mesh | Slice 5 5a PASS-5A (tester 151, Layer 1 6/0, cargo 8/8; PM re-verify 22:54Z); FENCE BREACH coder ran cut+heal once on live test fleet, net-zero verified, 5b NOT proven; 5b needs_operator, p1-p5 pins [] vs spec pin-clique finding; 35% CPU cap tonight-only, lift after |
 | 2026-12-08 | [158-5ia-harness-green](log/2026-12-08-158-5ia-harness-green.md) | mesh | ADR 0050 accepted+implemented (ledger BlobHash, tombstone arm, PublishOnce Delete); tester 157 NEEDS-WINDOW, repro 2/2, Layer 1 6/0 cargo 8/8, s5b-near LEAVE; live re-proof pending, slice not closed |
+| 2026-12-08 | [161-slice5-close](log/2026-12-08-161-slice5-close.md) | mesh | Slice 5 CLOSED: 5a+5b PASS, 5i-A PASS-LIVE (23589859, DELETE held, delta 0), 5i-B expected-view 9/9; delete-stick fixed ADR 0050; P6 next |
+
