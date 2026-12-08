@@ -1238,6 +1238,95 @@ func (a *Aggregator) fetcherFor(base string, def Fetcher) Fetcher {
 	return def
 }
 
+// nextHopFetcher is the stacks-aggregate fetcher seam
+// (P6, ADR 0046): GetStacks/GetPeer/GetStats for a
+// routed entry (Routes-learned, not in the dial set) go
+// through peerCall so the NextHop recursion, Via trail,
+// hop limit, and loop guard apply unchanged. Direct
+// entries (dial-set peer_id or URL) and unknown entries
+// keep riding fetcherFor byte-identically — including
+// the honest direct-dial error for a peer_id the dial
+// set knows but the sidecar cannot reach. GetMesh and
+// GetManifest are out (the walk already works; the doc
+// head is not a carrier call) and stay on fetcherFor.
+type nextHopFetcher struct {
+	agg     *Aggregator
+	def     Fetcher
+	timeout time.Duration
+}
+
+// routed reports whether base is a routed entry: it
+// resolves via the routing table, not the dial set.
+func (f *nextHopFetcher) routed(base string) bool {
+	_, via, ok := f.agg.ResolveTarget(base)
+	return ok && via != ""
+}
+
+// stacksFetcher returns the fetcher serve() probes
+// with: the next-hop-aware wrapper for routed entries,
+// fetcherFor for everything else.
+func (a *Aggregator) stacksFetcher(def Fetcher, timeout time.Duration) Fetcher {
+	return &nextHopFetcher{agg: a, def: def, timeout: timeout}
+}
+
+// fetchRouted performs one routed probe via peerCall
+// and decodes the JSON body like the direct fetchers.
+func (f *nextHopFetcher) fetchRouted(ctx context.Context, base, path string, out any) error {
+	resp, err := f.agg.peerCall(ctx, base, http.MethodGet, path, nil, nil, f.timeout)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("%s %s: %s", strings.ToLower(strings.TrimPrefix(path, "/")), base, resp.Status)
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 32<<20)).Decode(out); err != nil {
+		return fmt.Errorf("%s %s: decode: %w", strings.ToLower(strings.TrimPrefix(path, "/")), base, err)
+	}
+	return nil
+}
+
+func (f *nextHopFetcher) GetStacks(ctx context.Context, base string) (*api.StacksResponse, error) {
+	if !f.routed(base) {
+		return f.agg.fetcherFor(base, f.def).GetStacks(ctx, base)
+	}
+	var s api.StacksResponse
+	if err := f.fetchRouted(ctx, base, "/stacks", &s); err != nil {
+		return nil, err
+	}
+	return &s, nil
+}
+
+func (f *nextHopFetcher) GetPeer(ctx context.Context, base string) (*api.PeerResponse, error) {
+	if !f.routed(base) {
+		return f.agg.fetcherFor(base, f.def).GetPeer(ctx, base)
+	}
+	var p api.PeerResponse
+	if err := f.fetchRouted(ctx, base, "/peer", &p); err != nil {
+		return nil, err
+	}
+	return &p, nil
+}
+
+func (f *nextHopFetcher) GetStats(ctx context.Context, base string) (*api.PeerStatsResponse, error) {
+	if !f.routed(base) {
+		return f.agg.fetcherFor(base, f.def).GetStats(ctx, base)
+	}
+	var s api.PeerStatsResponse
+	if err := f.fetchRouted(ctx, base, "/peer/stats", &s); err != nil {
+		return nil, err
+	}
+	return &s, nil
+}
+
+func (f *nextHopFetcher) GetMesh(ctx context.Context, base string, depth int, known []string) (*api.PeerMeshResponse, error) {
+	return f.agg.fetcherFor(base, f.def).GetMesh(ctx, base, depth, known)
+}
+
+func (f *nextHopFetcher) GetManifest(ctx context.Context, base string) (*manifest, error) {
+	return f.agg.fetcherFor(base, f.def).GetManifest(ctx, base)
+}
+
 // peerCall is one peer-routed HTTP call under the
 // meshread per-peer budget — the shared tail of the
 // range proxy and the stack proxy (WP-2 gap 2). URL
@@ -1538,6 +1627,10 @@ func (h *StacksHandler) serve(w http.ResponseWriter, r *http.Request) {
 	if fetch == nil {
 		fetch = &HTTPFetcher{Client: NewHTTPClient(timeout)}
 	}
+	// P6: routed entries ride nextHopFetcher (peerCall
+	// -> NextHop); direct entries keep riding
+	// fetcherFor byte-identically inside the wrapper.
+	probe := agg.stacksFetcher(fetch, timeout)
 	ctx := r.Context()
 	out.Peers = make([]api.MeshStacksPeer, len(syncPeers))
 	var wg sync.WaitGroup
@@ -1549,7 +1642,7 @@ func (h *StacksHandler) serve(w http.ResponseWriter, r *http.Request) {
 			pctx, cancel := context.WithTimeout(ctx, timeout)
 			defer cancel()
 			start := time.Now()
-			s, err := agg.fetcherFor(url, fetch).GetStacks(pctx, url)
+			s, err := probe.GetStacks(pctx, url)
 			if err != nil {
 				row.Error = err.Error()
 				row.ErrorKind = errorKind(err)
@@ -1565,7 +1658,7 @@ func (h *StacksHandler) serve(w http.ResponseWriter, r *http.Request) {
 			// only — the stacks already arrived.
 			if _, via, _ := agg.ResolveTarget(url); via != "" {
 				row.PeerID = url
-			} else if p, perr := agg.fetcherFor(url, fetch).GetPeer(pctx, url); perr == nil && p != nil {
+			} else if p, perr := probe.GetPeer(pctx, url); perr == nil && p != nil {
 				row.PeerID = p.PeerID
 			}
 			// Hostname via the sampler snapshot.
@@ -1573,7 +1666,7 @@ func (h *StacksHandler) serve(w http.ResponseWriter, r *http.Request) {
 			// (ADR 0046); direct stats ride the peer.
 			// Best-effort; missing stats never
 			// degrades the row.
-			if st, serr := agg.fetcherFor(url, fetch).GetStats(pctx, url); serr == nil && st != nil {
+			if st, serr := probe.GetStats(pctx, url); serr == nil && st != nil {
 				row.Hostname = st.Latest.Hostname
 			}
 			row.Stacks = s.Stacks
