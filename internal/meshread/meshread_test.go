@@ -1633,3 +1633,385 @@ func TestProbeBudgetSplitLogsPhases(t *testing.T) {
 		}
 	}
 }
+
+// P6 (WP-6 slice 6): mesh stacks aggregate fan-out onto
+// next-hop. The fakes below are test-only (Appendix A):
+// a scripted NextHop (records every hop, serves the far
+// peer's /stacks, /peer and /peer/stats as JSON) and a
+// recording CarrierFetch (records every direct dial by
+// base; only its configured direct peers answer). A
+// routed row must be served by NextHop and must never
+// appear in CarrierFetch's calls.
+
+type hopCallRecord struct {
+	via       string
+	peer      string
+	method    string
+	path      string
+	viaHeader string
+}
+
+type scriptedNextHop struct {
+	mu        sync.Mutex
+	calls     []hopCallRecord
+	farID     string
+	farStacks []api.Stack
+	farHost   string
+	err       error
+}
+
+func (s *scriptedNextHop) fn() func(ctx context.Context, via, peer, method, path string, body []byte, headers http.Header, timeout time.Duration) (*http.Response, error) {
+	return func(ctx context.Context, via, peer, method, path string, body []byte, headers http.Header, timeout time.Duration) (*http.Response, error) {
+		s.mu.Lock()
+		s.calls = append(s.calls, hopCallRecord{via: via, peer: peer, method: method, path: path, viaHeader: headers.Get(ViaHeader)})
+		s.mu.Unlock()
+		if s.err != nil {
+			return nil, s.err
+		}
+		var payload any
+		switch path {
+		case "/stacks":
+			payload = api.StacksResponse{Stacks: s.farStacks}
+		case "/peer":
+			payload = api.PeerResponse{PeerID: s.farID, Version: "v1", Commit: "abc", SyncPeers: []string{}}
+		case "/peer/stats":
+			payload = api.PeerStatsResponse{Latest: api.PeerStatsSample{Hostname: s.farHost}}
+		default:
+			return nil, fmt.Errorf("unexpected path %q via next hop", path)
+		}
+		b, _ := json.Marshal(payload)
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(bytes.NewReader(b)), ContentLength: int64(len(b))}, nil
+	}
+}
+
+func (s *scriptedNextHop) snapshot() []hopCallRecord {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]hopCallRecord(nil), s.calls...)
+}
+
+// recordingCarrierFetch implements CarrierFetch: it
+// records every direct dial (method + base) and only
+// answers for its configured peer_id fixtures.
+type recordingCarrierFetch struct {
+	mu    sync.Mutex
+	calls []string // "GetStacks:<base>" etc.
+	peers map[string]*fakePeer
+}
+
+func (c *recordingCarrierFetch) record(method, base string) {
+	c.mu.Lock()
+	c.calls = append(c.calls, method+":"+base)
+	c.mu.Unlock()
+}
+
+func (c *recordingCarrierFetch) snapshot() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]string(nil), c.calls...)
+}
+
+func (c *recordingCarrierFetch) GetPeer(ctx context.Context, base string) (*api.PeerResponse, error) {
+	c.record("GetPeer", base)
+	p := c.peers[base]
+	if p == nil {
+		return nil, fmt.Errorf("carrier dial %s: no route", base)
+	}
+	return &api.PeerResponse{PeerID: p.peerID, Version: p.version, Commit: p.commit, SyncPeers: append([]string{}, p.syncPeers...)}, nil
+}
+
+func (c *recordingCarrierFetch) GetStats(ctx context.Context, base string) (*api.PeerStatsResponse, error) {
+	c.record("GetStats", base)
+	p := c.peers[base]
+	if p == nil {
+		return nil, fmt.Errorf("carrier dial %s: no route", base)
+	}
+	return &api.PeerStatsResponse{Latest: api.PeerStatsSample{Hostname: p.hostname, UptimeSec: p.uptime}}, nil
+}
+
+func (c *recordingCarrierFetch) GetMesh(ctx context.Context, base string, depth int, known []string) (*api.PeerMeshResponse, error) {
+	c.record("GetMesh", base)
+	p := c.peers[base]
+	if p == nil {
+		return nil, fmt.Errorf("carrier dial %s: no route", base)
+	}
+	return &api.PeerMeshResponse{Self: api.PeerMeshSelf{PeerID: p.peerID}, Peers: []api.PeerMeshPeer{}}, nil
+}
+
+func (c *recordingCarrierFetch) GetStacks(ctx context.Context, base string) (*api.StacksResponse, error) {
+	c.record("GetStacks", base)
+	p := c.peers[base]
+	if p == nil {
+		return nil, fmt.Errorf("carrier dial %s: no route", base)
+	}
+	if p.stacksErr != nil {
+		return nil, p.stacksErr
+	}
+	return &api.StacksResponse{Stacks: p.stacks}, nil
+}
+
+func (c *recordingCarrierFetch) GetManifest(ctx context.Context, base string) (*manifest, error) {
+	c.record("GetManifest", base)
+	p := c.peers[base]
+	if p == nil {
+		return nil, fmt.Errorf("carrier dial %s: no route", base)
+	}
+	return &manifest{PeerID: p.peerID}, nil
+}
+
+// carrierDirectPeerID is a 64-hex bare peer_id that is in
+// the reporting peer's dial set (Peers list), so it must
+// stay on the direct CarrierFetch path even when a
+// routing table exists for other peers.
+const carrierDirectPeerID = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+
+func p6StacksAgg(t *testing.T, fetch *fakeFetcher, carrier *recordingCarrierFetch, hop *scriptedNextHop, routes map[string]string) *Aggregator {
+	t.Helper()
+	agg := &Aggregator{
+		Self:         Self{PeerID: "peer-a"},
+		Peers:        []string{},
+		Fetch:        fetch,
+		CarrierFetch: carrier,
+		Routes:       routes,
+		SelfURL:      "http://a:8080",
+		Timeout:      5 * time.Second,
+	}
+	if hop != nil {
+		agg.NextHop = hop.fn()
+	}
+	return agg
+}
+
+func serveMeshStacks(t *testing.T, agg *Aggregator, self func() []api.Stack) api.PeerMeshStacksResponse {
+	t.Helper()
+	h := &StacksHandler{Aggregator: agg, Self: self}
+	mux := http.NewServeMux()
+	RegisterStacks(mux, agg, h.Self)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/peer/mesh/stacks", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("stacks aggregate: got %d want 200 (%s)", rec.Code, rec.Body.String())
+	}
+	var out api.PeerMeshStacksResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	return out
+}
+
+func findMeshStacksRow(t *testing.T, out api.PeerMeshStacksResponse, url string) api.MeshStacksPeer {
+	t.Helper()
+	for _, row := range out.Peers {
+		if row.URL == url {
+			return row
+		}
+	}
+	t.Fatalf("no row for %q in %+v", url, out.Peers)
+	return api.MeshStacksPeer{}
+}
+
+// carrierSaw reports recorded carrier calls naming base.
+func carrierSaw(c *recordingCarrierFetch, base string) []string {
+	var hits []string
+	for _, call := range c.snapshot() {
+		if strings.HasSuffix(call, ":"+base) {
+			hits = append(hits, call)
+		}
+	}
+	return hits
+}
+
+func farStacksFixture() []api.Stack {
+	return []api.Stack{{Name: "far-web", Origin: "adopted", RunningCount: 2, ContainerCount: 2, Services: []api.Service{}}}
+}
+
+// Acceptance 1: a routed bare-peer_id entry is fetched
+// GET /stacks via peerCall (fake NextHop observes the
+// hop: via=<next-hop>, peer=<far peer_id>, method GET,
+// path /stacks, Via appended with the reporting peer's
+// id); the far stacks come back verbatim; hostname and
+// identity ride the same row; and the carrier fake never
+// sees a direct dial for the far peer_id.
+func TestStacksHandlerRoutedFarDeliveredViaNextHop(t *testing.T) {
+	direct := &fakePeer{peerID: "peer-b", hostname: "host-b", stacks: []api.Stack{{Name: "web", Origin: "state", RunningCount: 1, ContainerCount: 1, Services: []api.Service{}}}}
+	fetch := &fakeFetcher{peers: map[string]*fakePeer{"http://b:8080": direct}}
+	carrier := &recordingCarrierFetch{peers: map[string]*fakePeer{}}
+	hop := &scriptedNextHop{farID: routedPeerID, farStacks: farStacksFixture(), farHost: "host-far"}
+	agg := p6StacksAgg(t, fetch, carrier, hop, map[string]string{routedPeerID: nextHopID})
+	agg.Peers = []string{"http://b:8080"}
+	out := serveMeshStacks(t, agg, func() []api.Stack {
+		return []api.Stack{{Name: "db", Origin: "adopted", RunningCount: 1, ContainerCount: 1, Services: []api.Service{}}}
+	})
+	if out.Self.PeerID != "peer-a" || len(out.Self.Stacks) != 1 {
+		t.Fatalf("self wrong: %+v", out.Self)
+	}
+	directRow := findMeshStacksRow(t, out, "http://b:8080")
+	if !directRow.Reachable || len(directRow.Stacks) != 1 || directRow.Stacks[0].Name != "web" {
+		t.Fatalf("direct row wrong: %+v", directRow)
+	}
+	farRow := findMeshStacksRow(t, out, routedPeerID)
+	if !farRow.Reachable {
+		t.Fatalf("routed row must be reachable via next hop: %+v", farRow)
+	}
+	if farRow.PeerID != routedPeerID {
+		t.Fatalf("routed identity = %q, want far peer_id %q", farRow.PeerID, routedPeerID)
+	}
+	if farRow.Hostname != "host-far" {
+		t.Fatalf("routed hostname = %q, want host-far (GET /peer/stats via seam)", farRow.Hostname)
+	}
+	wantJSON, _ := json.Marshal(farStacksFixture())
+	gotJSON, _ := json.Marshal(farRow.Stacks)
+	if string(gotJSON) != string(wantJSON) {
+		t.Fatalf("routed stacks not verbatim:\ngot  %s\nwant %s", gotJSON, wantJSON)
+	}
+	var sawStacks, sawStats bool
+	for _, call := range hop.snapshot() {
+		if call.via != nextHopID || call.peer != routedPeerID {
+			t.Fatalf("hop = via %q peer %q, want via %q peer %q", call.via, call.peer, nextHopID, routedPeerID)
+		}
+		if call.method != http.MethodGet {
+			t.Fatalf("hop method = %q, want GET", call.method)
+		}
+		if call.viaHeader != "peer-a" {
+			t.Fatalf("hop Via = %q, want peer-a appended", call.viaHeader)
+		}
+		switch call.path {
+		case "/stacks":
+			sawStacks = true
+		case "/peer/stats":
+			sawStats = true
+		case "/peer":
+			// Identity may ride the seam or come
+			// from the routing-table key; either
+			// is accepted (row == far peer_id is
+			// asserted above).
+		default:
+			t.Fatalf("unexpected hop path %q", call.path)
+		}
+	}
+	if !sawStacks {
+		t.Fatalf("NextHop never saw GET /stacks; calls = %+v", hop.snapshot())
+	}
+	if !sawStats {
+		t.Fatalf("NextHop never saw GET /peer/stats; calls = %+v", hop.snapshot())
+	}
+	if hits := carrierSaw(carrier, routedPeerID); len(hits) > 0 {
+		t.Fatalf("carrier fake saw direct dials for routed peer %q: %v (no direct dial allowed)", routedPeerID, hits)
+	}
+}
+
+// Acceptance 3 (direct arm): a bare peer_id that is in the
+// dial set stays on CarrierFetch (fetcherFor), and the
+// next hop is never consulted for it.
+func TestStacksHandlerDirectPeerIDStillCarrierFetch(t *testing.T) {
+	carrier := &recordingCarrierFetch{peers: map[string]*fakePeer{
+		carrierDirectPeerID: {peerID: carrierDirectPeerID, hostname: "host-direct", stacks: []api.Stack{{Name: "direct-web", Origin: "state", RunningCount: 1, ContainerCount: 1, Services: []api.Service{}}}},
+	}}
+	hop := &scriptedNextHop{farID: routedPeerID, farStacks: farStacksFixture(), farHost: "host-far"}
+	agg := p6StacksAgg(t, &fakeFetcher{peers: map[string]*fakePeer{}}, carrier, hop, nil)
+	agg.Peers = []string{carrierDirectPeerID}
+	out := serveMeshStacks(t, agg, nil)
+	row := findMeshStacksRow(t, out, carrierDirectPeerID)
+	if !row.Reachable || len(row.Stacks) != 1 || row.Stacks[0].Name != "direct-web" {
+		t.Fatalf("direct peer_id row wrong: %+v", row)
+	}
+	if row.PeerID != carrierDirectPeerID || row.Hostname != "host-direct" {
+		t.Fatalf("direct identity/hostname wrong: %+v", row)
+	}
+	if hits := carrierSaw(carrier, carrierDirectPeerID); len(hits) == 0 {
+		t.Fatalf("carrier fetch never used for dial-set peer_id; calls = %v", carrier.snapshot())
+	}
+	if calls := hop.snapshot(); len(calls) != 0 {
+		t.Fatalf("direct peer_id must not hop: %+v", calls)
+	}
+}
+
+// Acceptance 2 (no-router arm): a routed entry with
+// NextHop == nil becomes an honest unreachable row; the
+// carrier fake never sees a direct dial for it.
+func TestStacksHandlerRoutedNoRouterHonest(t *testing.T) {
+	carrier := &recordingCarrierFetch{peers: map[string]*fakePeer{}}
+	agg := p6StacksAgg(t, &fakeFetcher{peers: map[string]*fakePeer{}}, carrier, nil, map[string]string{routedPeerID: nextHopID})
+	out := serveMeshStacks(t, agg, nil)
+	row := findMeshStacksRow(t, out, routedPeerID)
+	if row.Reachable {
+		t.Fatalf("no-router routed row must be unreachable: %+v", row)
+	}
+	if !strings.Contains(row.Error, "no next-hop router wired") {
+		t.Fatalf("no-router error must name the honest cause, got %q", row.Error)
+	}
+	if hits := carrierSaw(carrier, routedPeerID); len(hits) > 0 {
+		t.Fatalf("carrier fake saw direct dials for routed peer %q: %v (no direct dial allowed)", routedPeerID, hits)
+	}
+}
+
+// Acceptance 4: a dead next hop degrades to the same
+// honest unreachable row; the aggregate still answers 200
+// and the direct rows are delivered.
+func TestStacksHandlerRoutedDeadNextHopDegrades(t *testing.T) {
+	direct := &fakePeer{peerID: "peer-b", hostname: "host-b", stacks: []api.Stack{{Name: "web", Origin: "state", RunningCount: 1, ContainerCount: 1, Services: []api.Service{}}}}
+	fetch := &fakeFetcher{peers: map[string]*fakePeer{"http://b:8080": direct}}
+	carrier := &recordingCarrierFetch{peers: map[string]*fakePeer{}}
+	hop := &scriptedNextHop{farID: routedPeerID, farStacks: farStacksFixture(), farHost: "host-far", err: fmt.Errorf("next hop dead")}
+	agg := p6StacksAgg(t, fetch, carrier, hop, map[string]string{routedPeerID: nextHopID})
+	agg.Peers = []string{"http://b:8080"}
+	out := serveMeshStacks(t, agg, nil)
+	directRow := findMeshStacksRow(t, out, "http://b:8080")
+	if !directRow.Reachable || len(directRow.Stacks) != 1 {
+		t.Fatalf("direct row must still be delivered: %+v", directRow)
+	}
+	row := findMeshStacksRow(t, out, routedPeerID)
+	if row.Reachable {
+		t.Fatalf("dead-hop routed row must be unreachable: %+v", row)
+	}
+	if !strings.Contains(row.Error, "next hop dead") {
+		t.Fatalf("dead-hop error must be honest, got %q", row.Error)
+	}
+	sawStacks := false
+	for _, call := range hop.snapshot() {
+		if call.path == "/stacks" && call.via == nextHopID && call.peer == routedPeerID {
+			sawStacks = true
+		}
+	}
+	if !sawStacks {
+		t.Fatalf("NextHop never saw GET /stacks for the routed row; calls = %+v", hop.snapshot())
+	}
+	if hits := carrierSaw(carrier, routedPeerID); len(hits) > 0 {
+		t.Fatalf("carrier fake saw direct dials for routed peer %q: %v (no direct dial allowed)", routedPeerID, hits)
+	}
+}
+
+// Acceptance 2 (loop arm): a Via trail that already
+// contains the routed target loops in peerCall before
+// any carrier dial; serve() classifies it error_kind
+// "loop". The fake NextHop re-enters peerCall the way
+// the cmd/peer wiring forwards a request onward, with
+// the far peer already in the trail (cyclic routes).
+func TestStacksHandlerRoutedLoopHonest(t *testing.T) {
+	carrier := &recordingCarrierFetch{peers: map[string]*fakePeer{}}
+	agg := p6StacksAgg(t, &fakeFetcher{peers: map[string]*fakePeer{}}, carrier, nil, map[string]string{routedPeerID: nextHopID})
+	var hops int64
+	agg.NextHop = func(ctx context.Context, via, peer, method, path string, body []byte, headers http.Header, timeout time.Duration) (*http.Response, error) {
+		atomic.AddInt64(&hops, 1)
+		fwd := headers.Clone()
+		if fwd == nil {
+			fwd = http.Header{}
+		}
+		fwd.Set(ViaHeader, peer)
+		return agg.peerCall(ctx, peer, method, path, nil, fwd, timeout)
+	}
+	out := serveMeshStacks(t, agg, nil)
+	row := findMeshStacksRow(t, out, routedPeerID)
+	if row.Reachable {
+		t.Fatalf("looping routed row must be unreachable: %+v", row)
+	}
+	if row.ErrorKind != "loop" {
+		t.Fatalf("loop row error_kind = %q, want loop (error %q)", row.ErrorKind, row.Error)
+	}
+	if atomic.LoadInt64(&hops) == 0 {
+		t.Fatal("loop arm never reached the next hop")
+	}
+	if hits := carrierSaw(carrier, routedPeerID); len(hits) > 0 {
+		t.Fatalf("carrier fake saw direct dials for routed peer %q: %v (no direct dial allowed)", routedPeerID, hits)
+	}
+}
