@@ -158,3 +158,4 @@
 
 | 2026-12-08 | [166-p6-close](log/2026-12-08-166-p6-close.md) | mesh | Slice 6 P6 + WP-6 CLOSED: stacks via next-hop (tester 165 PASS-P6, B/C/D 0->18, peer 18d6c274); PM aggregate-vs-own OPEN stands; D/F branch lesson (orchestrator-work/p6-* impossible, use p6-*); WP-7 dogfood next 167 |
 | 2026-12-09 | [174-wp7-campaign-close](log/2026-12-09-174-wp7-campaign-close.md) | mesh | WP-7 COMPLETE DG-01..50 (G1/G2 PARTIAL, G3 mostly PASS); F7/F8/F9 live PASS 0127c2ac; F2 NEEDS-ADR (0046 extension); timer-stall lesson 10-min timers only; next 175 |
+| 2026-12-09 | [175-push-wrap](log/2026-12-09-175-push-wrap.md) | mesh | PM wrap 175: operator approved push, origin/orchestrator-work @7054c93 (6 commits since 595575f not 4); no tag/release, main untouched; F2 ADR spec deferred to next session, next 176 |
