@@ -157,3 +157,4 @@
 | 2026-12-08 | [161-slice5-close](log/2026-12-08-161-slice5-close.md) | mesh | Slice 5 CLOSED: 5a+5b PASS, 5i-A PASS-LIVE (23589859, DELETE held, delta 0), 5i-B expected-view 9/9; delete-stick fixed ADR 0050; P6 next |
 
 | 2026-12-08 | [166-p6-close](log/2026-12-08-166-p6-close.md) | mesh | Slice 6 P6 + WP-6 CLOSED: stacks via next-hop (tester 165 PASS-P6, B/C/D 0->18, peer 18d6c274); PM aggregate-vs-own OPEN stands; D/F branch lesson (orchestrator-work/p6-* impossible, use p6-*); WP-7 dogfood next 167 |
+| 2026-12-09 | [174-wp7-campaign-close](log/2026-12-09-174-wp7-campaign-close.md) | mesh | WP-7 COMPLETE DG-01..50 (G1/G2 PARTIAL, G3 mostly PASS); F7/F8/F9 live PASS 0127c2ac; F2 NEEDS-ADR (0046 extension); timer-stall lesson 10-min timers only; next 175 |

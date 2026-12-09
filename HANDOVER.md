@@ -5,34 +5,26 @@
 > `.openhands/memory/`. Read order: this file → memory index →
 > `AGENTS.md`.
 
-**Updated:** 2026-12-08, session 166 (**WP-6 Slice 6 (P6) CLOSED +
-WP-6 DONE**): coder A core 4bc2f54 (meshread.go nextHopFetcher seam,
-main.go untouched) + coder B tests bc0ac95 (routed matrix); PM merged
-1d7233e + 39b0c02 (B rebased, 4 RED→4 GREEN, zero test edits).
-Tester 165 PASS-P6: 69 meshread PASS, go test ./... green, Layer 1
-6/0, cargo 8/8. Live 23589859→18d6c274 (iroh d47a0534 unchanged,
-0 stale): B/C/D false/0 → true/18 each (== 02f8 synced set); Slice 4
-regressions PASS (4a 1157d8ec…, 4b WS 101, 0/5 next-hop-stream greps,
-depth16 0.62s); Mesh Map PNG /tmp/p6-meshmap-1920.png 23c2ce7d… 9/9,
-baseline 3877de20… untouched, no web/ change. Snake byte-identical,
-pins test []/snake a2/b2/c2/d1/deploy 6 throughout. **PM judgement:**
-aggregate-vs-own delta (api own-only, s3probe-a agg-only, D own 19)
-is a known semantic OPEN, PASS stands — operator may revert in the
-morning. Detail: `handover/2026-12-08-166-p6-close.md`.
+**Updated:** 2026-12-09, session 174 (**WP-7 dogfood migration campaign COMPLETE + CLOSED**): 3 tester groups DG-01..DG-50 (planner 167, savepoint 3ac05af3...); F7/F8/F9 merged 12565da + live-proven 173 PASS; F2 NEEDS-ADR (ADR 0046 extension). Detail: `handover/2026-12-09-174-wp7-campaign-close.md`.
+
+Gates: G1 168 PARTIAL, G2 169 PARTIAL, G3 171 mostly PASS; per-family Layer 1 6/0 (F family 5/1 flake re-ran 6/0); fleet 0 wp7-* after each group, 9/9.
+Rebuild: peer 18d6c274->0127c2ac @12565da, iroh d47a0534 unchanged, 0 stale. PM verified: pins intact, git clean, dev check 0127c2ac/matches/0-stale.
 
 **Dev host:** home box. Live instance:
 `ferriage-nbg.sec.nopenix.de` (NetBird forward-auth → :8435,
 auth-off dev BFF; curl there = OAuth2 redirect = expected).
 
-**Resume:** WP-7 dogfood campaign — operator granted autonomous
-overnight run (~50 realistic UI/MCP/migration scenarios through the
-snake, dev host only, local commits only, visual items
-`needs_visual_signoff` for morning, no push/tag). PM auto-starts the
-WP-7 planner next; next free session 167. Fleet state: peer 18d6c274 /
-iroh d47a0534, 0 stale, pins as above. Push still operator-gated;
-nothing pushed.
+**Resume (morning):**
+- F2 ADR spec candidate (migrate Validate next-hop acceptance; buffered+streaming+blob relay)
+- F10/F11/F12/F13 coder candidates (MCP export corrupt, partition leak, migrate msg hides default, deploy bare 500)
+- F3 visual (snake-b/c/d radios all snake-a; AGENTS.md §2 procedure + sign-off)
+- DG-37 restic password on deploy peer (operator env item)
+- F1 tombstone lag (>60s, reproduced again)
+- F4 sync pre-seeds / F5 spec wording / F6 MCP gap (new tools = feature/ADR)
+- ALL DG PNGs needs_visual_signoff (baselines untouched)
 
-**Previous:** session 161 (**WP-6 Slice 5 CLOSED: 5a+5b+5i-A
-PASS-LIVE+5i-B expected-view**): 5i-A PASS-LIVE (DELETE held 3m15s,
-delta 0); 5i-B PASS-5IB-EXPECTED-VIEW 9/9; delete-stick fixed ADR
-0050. Detail: `handover/2026-12-08-161-slice5-close.md`.
+Fleet now: peer 0127c2ac / iroh d47a0534, 0 stale, pins test [] / snake a2/b2/c2/d1 / deploy 6, s5b-near present, 0 DG-*/wp7-*/dg173 remains, HEAD 12565da. Nothing pushed/tagged/released — push decision operator-gated.
+
+**Next free session: 175.**
+
+**Previous:** session 166 (**WP-6 Slice 6 (P6) CLOSED + WP-6 DONE**): coder A core 4bc2f54 + coder B tests bc0ac95, PM merged 1d7233e + 39b0c02; tester 165 PASS-P6: meshread 69 PASS, Layer 1 6/0, cargo 8/8, B/C/D false/0 -> true/18, peer 23589859->18d6c274. Detail: `handover/2026-12-08-166-p6-close.md`.
