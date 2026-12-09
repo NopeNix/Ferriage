@@ -14,7 +14,7 @@ Rebuild: peer 18d6c274->0127c2ac @12565da, iroh d47a0534 unchanged, 0 stale. PM 
 `ferriage-nbg.sec.nopenix.de` (NetBird forward-auth → :8435,
 auth-off dev BFF; curl there = OAuth2 redirect = expected).
 
-**Resume (morning):**
+**Resume:** operator approved order — (1) push decision first (4 local commits since 595575f, nothing pushed), (2) F2 ADR spec, (3) F10–F13 coder batch, (4) F3 visual + DG-37 restic, (5) F1/F4/F5/F6.
 - F2 ADR spec candidate (migrate Validate next-hop acceptance; buffered+streaming+blob relay)
 - F10/F11/F12/F13 coder candidates (MCP export corrupt, partition leak, migrate msg hides default, deploy bare 500)
 - F3 visual (snake-b/c/d radios all snake-a; AGENTS.md §2 procedure + sign-off)
@@ -23,7 +23,7 @@ auth-off dev BFF; curl there = OAuth2 redirect = expected).
 - F4 sync pre-seeds / F5 spec wording / F6 MCP gap (new tools = feature/ADR)
 - ALL DG PNGs needs_visual_signoff (baselines untouched)
 
-Fleet now: peer 0127c2ac / iroh d47a0534, 0 stale, pins test [] / snake a2/b2/c2/d1 / deploy 6, s5b-near present, 0 DG-*/wp7-*/dg173 remains, HEAD 12565da. Nothing pushed/tagged/released — push decision operator-gated.
+Fleet now: peer 0127c2ac / iroh d47a0534, 0 stale, pins test [] / snake a2/b2/c2/d1 / deploy 6, s5b-near present, 0 DG-*/wp7-*/dg173 remains, HEAD ecdcddb. Nothing pushed/tagged/released — push decision operator-gated.
 
 **Next free session: 175.**
 
