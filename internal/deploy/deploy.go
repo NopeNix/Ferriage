@@ -206,17 +206,115 @@ func DeployProject(ctx context.Context, project, file, stackDir string, cfg Conf
 	// --remove-orphans on stop removes instead of
 	// stopping (down -v semantics the operator did not
 	// ask for).
-	cmd := composeCmdProject(cfg.Compose, project, file, stackDir, "up", "-d", "--remove-orphans")
-	cmd.Dir = stackDir
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
+	runUp := func() error {
+		cmd := composeCmdProject(cfg.Compose, project, file, stackDir, "up", "-d", "--remove-orphans")
+		cmd.Dir = stackDir
+		var e bytes.Buffer
+		cmd.Stderr = &e
+		if err := cmd.Run(); err != nil {
+			stderr = e
+			return err
+		}
+		return nil
+	}
+	if err := runUp(); err != nil {
 		if upCtx.Err() == context.DeadlineExceeded {
 			return nil, internal("docker compose up timed out")
 		}
-		return nil, internal(fmt.Sprintf("docker compose up: %v: %s", err, errText(stderr.Bytes())))
+		// F7 (WP-7 DG-21/DG-23): the project-name container
+		// is raw-run adopted (same name, compose labels but
+		// no compose ownership) — compose up conflicts on
+		// the name instead of adopting it, and the handler
+		// 500s. One deterministic retry: remove the
+		// conflicting container daemon-direct (it is the
+		// adopted stack's own container; compose recreates
+		// it from the checkout model), then up again.
+		// A genuinely foreign name-holder (another
+		// project's container) never matches the label
+		// check, so the conflict still 500s honestly.
+		// The existing container is REMOVED and RECREATED
+		// by compose (same name, checkout spec); state
+		// stacks with compose-owned containers never hit
+		// this branch (their up succeeds first try).
+		if !strings.Contains(stderr.String(), "is already in use by container") || !removeNameConflicts(upCtx, project) {
+			return nil, internal(fmt.Sprintf("docker compose up: %v: %s", err, errText(stderr.Bytes())))
+		}
+		if err := runUp(); err != nil {
+			if upCtx.Err() == context.DeadlineExceeded {
+				return nil, internal("docker compose up timed out")
+			}
+			return nil, internal(fmt.Sprintf("docker compose up: %v: %s", err, errText(stderr.Bytes())))
+		}
 	}
 
 	return gateProject(upCtx, project, cfg, nil)
+}
+
+// removeNameConflicts removes containers of project whose
+// name compose would reuse for a service (project-svc-N
+// or project-svc-<n> with a numeric suffix) and which
+// compose does not own (no config-hash label). Owned
+// containers are never removed. One-off containers
+// (docker compose run) are untouched.
+func removeNameConflicts(ctx context.Context, project string) bool {
+	cli, err := client.NewClientWithOpts(client.FromEnv)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = cli.Close() }()
+	containers, err := cli.ContainerList(ctx, container.ListOptions{All: true})
+	if err != nil {
+		return false
+	}
+	removed := false
+	for _, c := range containers {
+		if c.Labels["com.docker.compose.project"] != project {
+			continue
+		}
+		if c.Labels["com.docker.compose.oneoff"] == "True" {
+			continue
+		}
+		if _, owned := c.Labels["com.docker.compose.config-hash"]; owned {
+			continue
+		}
+		name := strings.TrimPrefix(firstName(c.Names), "/")
+		svc := c.Labels["com.docker.compose.service"]
+		if name != project+"-"+svc && !numericSuffixName(name, project+"-"+svc+"-") {
+			continue
+		}
+		_ = cli.ContainerStop(ctx, c.ID, container.StopOptions{Timeout: intPtr(5)})
+		if err := cli.ContainerRemove(ctx, c.ID, container.RemoveOptions{Force: true}); err == nil {
+			removed = true
+		}
+	}
+	return removed
+}
+
+// numericSuffixName reports whether name is base + digits
+// (the compose replica suffix, e.g. app-1).
+func numericSuffixName(name, base string) bool {
+	if !strings.HasPrefix(name, base) {
+		return false
+	}
+	rest := name[len(base):]
+	if rest == "" {
+		return false
+	}
+	for _, r := range rest {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// firstName returns the container's first name (Docker
+// summaries carry "/name"; callers trim the slash).
+func firstName(names []string) string {
+	if len(names) == 0 {
+		return ""
+	}
+	return names[0]
 }
 
 // Down runs `docker compose down` for the stack

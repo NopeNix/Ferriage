@@ -281,6 +281,11 @@ type PeerLister interface {
 type adoptedStack struct {
 	Name     string
 	Services []adoptedService
+	// WorkingDir/ComposeFile come from the daemon labels
+	// (prodPeers carries them); the checkout deploy path
+	// (ADR 0041) resolves them like the deploy handler.
+	WorkingDir  string
+	ComposeFile string
 }
 
 // adoptedService is one running service's image reference.

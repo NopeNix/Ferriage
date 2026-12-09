@@ -35,13 +35,9 @@ func TestRemoveMissingIs404(t *testing.T) {
 }
 
 // TestRemoveAdoptedIs409Not404: an adopted stack with
-// no services at all (labels only, nothing to remove)
-// still 409s. The daemon-direct remove path (session
-// 104 #7) handles adopted stacks with containers —
-// covered live, since the direct path needs a real
-// daemon; here the Lister reports a project with no
-// services, so lifecycleDirect declines and the 409
-// stands for a ghost-adjacent adopted stack.
+// no services at all (labels only) still 409s
+// (ADR 0040/0041 — the session-104 daemon-direct
+// remove was withdrawn in session 172; see remove).
 func TestRemoveAdoptedIs409Not404(t *testing.T) {
 	mux := http.NewServeMux()
 	h := &Handler{StateDir: t.TempDir(), Lister: func(context.Context) ([]adopt.Stack, error) {
@@ -239,4 +235,34 @@ func readBody(resp *http.Response) (string, error) {
 	defer resp.Body.Close() //nolint:errcheck
 	b, err := io.ReadAll(resp.Body)
 	return string(b), err
+}
+
+// TestRemoveAdoptedWithServicesIs409: F8 — the ADR
+// 0040/0041 matrix says DELETE on an adopted stack is
+// 409 (adopt-state first). The session-104
+// daemon-direct remove (200, containers gone, checkout
+// intact) was withdrawn in session 172; this pins the
+// with-services arm.
+func TestRemoveAdoptedWithServicesIs409(t *testing.T) {
+	h := &Handler{StateDir: t.TempDir(), Lister: func(context.Context) ([]adopt.Stack, error) {
+		return []adopt.Stack{{
+			Name:       "labelonly",
+			WorkingDir: "/nonexistent/checkout",
+			Services:   []adopt.Service{{Name: "app", Image: "alpine:3.19"}},
+		}}, nil
+	}}
+	mux := http.NewServeMux()
+	mux.HandleFunc("DELETE /stacks/{name}", h.remove)
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	req, _ := http.NewRequest(http.MethodDelete, srv.URL+"/stacks/labelonly", nil)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := readBody(resp)
+	if resp.StatusCode != http.StatusConflict {
+		t.Errorf("adopted remove w/ services: got %d (%s), want 409", resp.StatusCode, body)
+	}
 }
