@@ -228,10 +228,10 @@ func (h *Handler) writeResolveErr(w http.ResponseWriter, r *http.Request, name s
 // with a write already made by the caller); handled=false
 // means "not adopted / no containers — caller writes the
 // 409/404". The action name is the wire action (start /
-// stop / restart / remove / update); remove drops the
-// containers (volumes per flag) but never the checkout
-// dir or a state dir — adopted stacks have no state dir
-// to delete. Start/restart are direct ContainerStart /
+// stop / restart / update); remove is NOT handled here
+// — DELETE on adopted stacks 409s (ADR 0040/0041, the
+// session-104 remove was withdrawn in session 172; see
+// remove). Start/restart are direct ContainerStart /
 // ContainerRestart; update (deploy) additionally pulls
 // the images first (the deploy path), since recreate
 // from an inspect needs an image ref, and the gate is
@@ -668,20 +668,17 @@ func (h *Handler) restart(w http.ResponseWriter, r *http.Request) {
 // stop, and it is not down-v (which keeps the dir). The
 // UI double-confirms, but the peer enforces nothing
 // extra: the request IS the confirmation.
+//
+// Adopted stacks 409 here (ADR 0040 matrix + ADR 0041
+// "Still 409 on adopted: DELETE (remove)"). The
+// session-104 daemon-direct remove was withdrawn
+// (session 172): it destroyed the running containers
+// while leaving the operator checkout intact, so the
+// stack reappeared on the next adopt/sync — the same
+// lie as a remove that leaves the compose file syncing
+// (ADR 0029). The checkout is operator-owned; adopting
+// it into Ferriage first is the honest path.
 func (h *Handler) remove(w http.ResponseWriter, r *http.Request) {
-	// Session 104 #7: adopted stacks are removable
-	// daemon-direct. Check before stackCompose — it
-	// writes its 409 eagerly, and net/http serves the
-	// first WriteHeader, so a direct success after the
-	// 409 would be invisible. Only for valid names.
-	if valid, okName := nameOf(r); okName && !state.IsStateStack(h.StateDir, valid) {
-		if handled, err := h.lifecycleDirect(r.Context(), valid, "remove", r.URL.Query().Get("volumes") == "true"); handled {
-			h.finishDirect(w, r, valid, "remove", err, func() {
-				_ = state.NewStoppedStore(h.StateDir).SetStopped(valid, time.Time{})
-			})
-			return
-		}
-	}
 	name, stackDir, _, ok := h.stackCompose(r, w)
 	if !ok {
 		return

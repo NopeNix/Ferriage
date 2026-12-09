@@ -27,7 +27,7 @@ func (prodPeers) List(ctx context.Context) ([]adoptedStack, error) {
 	}
 	out := make([]adoptedStack, 0, len(stacks))
 	for _, s := range stacks {
-		a := adoptedStack{Name: s.Name}
+		a := adoptedStack{Name: s.Name, WorkingDir: s.WorkingDir, ComposeFile: s.ComposeFile}
 		for _, svc := range s.Services {
 			if svc.Image == "" {
 				continue
@@ -44,6 +44,79 @@ func (prodPeers) List(ctx context.Context) ([]adoptedStack, error) {
 type prodUpdater struct {
 	StateDir string
 	PeerID   string
+	// Lister overrides the adopted listing (tests); nil =
+	// the daemon via prodPeers. Deploy resolves an
+	// adopted stack's checkout through it.
+	Lister func(context.Context) ([]adoptedStack, error)
+}
+
+// checkoutDir resolves an adopted stack's checkout
+// directory (ADR 0041): the label working_dir through
+// /host-root (peer container) else same-fs, requiring the
+// compose file to exist there. False = not adopted or
+// unreachable — the caller keeps the state-dir path.
+// Mirrors deploy.Handler.adoptedDir, without importing
+// the deploy handler (this package only needs the dir).
+func checkoutDir(ctx context.Context, list func(context.Context) ([]adoptedStack, error), stack string) (string, string, bool) {
+	if list == nil {
+		list = prodPeers{}.List
+	}
+	stacks, err := list(ctx)
+	if err != nil {
+		return "", "", false
+	}
+	var s *adoptedStack
+	for i := range stacks {
+		if stacks[i].Name == stack {
+			s = &stacks[i]
+			break
+		}
+	}
+	if s == nil {
+		return "", "", false
+	}
+	file := "compose.yaml"
+	if s.ComposeFile != "" {
+		file = filepath.Base(s.ComposeFile)
+	}
+	candidates := []string{}
+	if s.WorkingDir != "" {
+		candidates = append(candidates, s.WorkingDir)
+		if p, ok := adopt.HostRootPath(s.WorkingDir); ok {
+			candidates = append(candidates, p)
+		}
+	}
+	if s.ComposeFile != "" {
+		dir := filepath.Dir(s.ComposeFile)
+		candidates = append(candidates, dir)
+		if p, ok := adopt.HostRootPath(dir); ok {
+			candidates = append(candidates, p)
+		}
+	}
+	for _, dir := range candidates {
+		if st, err := os.Stat(dir); err == nil && st.IsDir() {
+			if _, err := os.Stat(filepath.Join(dir, file)); err == nil {
+				return dir, file, true
+			}
+		}
+	}
+	return "", "", false
+}
+
+func isAdopted(ctx context.Context, list func(context.Context) ([]adoptedStack, error), stack string) bool {
+	if list == nil {
+		list = prodPeers{}.List
+	}
+	stacks, err := list(ctx)
+	if err != nil {
+		return false
+	}
+	for _, s := range stacks {
+		if s.Name == stack {
+			return true
+		}
+	}
+	return false
 }
 
 func (p *prodUpdater) Snapshot(ctx context.Context, stack string) (string, error) {
@@ -78,18 +151,29 @@ func (p *prodUpdater) Snapshot(ctx context.Context, stack string) (string, error
 	return filepath.Join("snapshots", stack, name), nil
 }
 
-// Deploy runs the deploy flow for a stack: state dir
-// via deploy.Deploy. Adopted checkouts need the same
-// "checkout first, daemon-direct second" precedence as
-// the deploy handler — that precedence lives in
-// deploy.Handler (composeRun + lifecycleDirect), which
-// this package cannot reuse without an HTTP round-trip,
-// so adopted deploys go through the peer's own deploy
-// endpoint only when a checkout is reachable; otherwise
-// the daemon-direct update path runs here (session 104
-// #7). See composeRun in internal/deploy.
+// Deploy runs the deploy flow for a stack (ADR 0041,
+// resolution order like deploy.Handler.composeRun):
+// state dir first; an adopted stack deploys from its
+// checkout (label working_dir / /host-root), never
+// from the state dir — the pre-172 code unconditionally
+// joined StateDir+stack, so run_update on an adopted
+// stack died `chdir /stacks/<name>: no such file`
+// (WP-7 DG-24, F9). An adopted stack whose checkout is
+// unreachable answers (false, detail, nil) honestly
+// rather than dying on a bogus chdir.
 func (p *prodUpdater) Deploy(ctx context.Context, stack string) (bool, string, error) {
-	res, err := deploy.Deploy(ctx, filepath.Join(p.StateDir, stack), deploy.DefaultConfig())
+	stackDir := filepath.Join(p.StateDir, stack)
+	var res *deploy.Result
+	var err error
+	if _, serr := os.Stat(filepath.Join(stackDir, "compose.yaml")); serr == nil {
+		res, err = deploy.Deploy(ctx, stackDir, deploy.DefaultConfig())
+	} else if dir, file, ok := checkoutDir(ctx, p.Lister, stack); ok {
+		res, err = deploy.DeployProject(ctx, stack, file, dir, deploy.DefaultConfig())
+	} else if isAdopted(ctx, p.Lister, stack) {
+		return false, "stack \"" + stack + "\" is adopted only and its checkout is not reachable on this host — adopt it into Ferriage first (POST /stacks/" + stack + "/adopt-state) or restore the checkout", nil
+	} else {
+		res, err = deploy.Deploy(ctx, stackDir, deploy.DefaultConfig())
+	}
 	if err != nil {
 		if res != nil {
 			return false, res.Detail, err
