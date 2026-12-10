@@ -4,7 +4,7 @@
 > **strictly sequentially, one per session**: planner → coder →
 > tester → scribe. Each slice closes only with tester PASS
 > (+ operator approval where gated) and scribe records in the
-> same commit. Session numbers are monotonic; **next free = 200**. Push executed 2026-12-09 (session 175): `origin/orchestrator-work` @ `7054c93`, no tag/release, `main` untouched.
+> same commit. Session numbers are monotonic; **next free = 205**. Push executed 2026-12-09 (session 175): `origin/orchestrator-work` @ `7054c93`, no tag/release, `main` untouched.
 
 ## Slices
 
@@ -47,6 +47,8 @@ writes the slice spec; coder does not guess them.
 | 197 | F2-A coder (coordinator-push-buffered, 9 product files) | coder |
 | 198 | F2-A tester (VERDICT PASS) | PASS — DG-11 job 72c31c0542c7fc2a1de87623 done 8/8 sha eefad4c0a2cd77146580c81a753ece199d5b29c280cf6efd34de02aff7693e97, DG-13 PASS, Gate1/2 PASS Layer1 6/0, fleet peer 86f195019d5d9b9b71fb281d40ba0e09 iroh d47a05341e8ee0d3f9ad00b53e186ee9 0 stale 9/9, evidence /tmp/wp7-evidence/F2-A-reslice/ |
 | 199 | F2-A re-slice close (scribe) + F3 visual sign-off APPROVED operator 2026-12-10 (PNG bf793e64cc4dbcd2abb6d342829a1ec1500d5d50ced12cd083c8013cffea3195, no baseline minted) | **F2-A done, F3 done**; next coder F2-B 200 per ADR-0051 D3 |
+| 200-203 | F2-B coder/tester chain (tester 203 VERDICT PASS) | **F2-B done** — DG-11 volume job aad4470331c2ba2213836ef3 done 8/8 marker wp7-marker-f2b sha 07d4ea1b compose 763c6931, DG-13 compose-only job 49d020a205b15053a399a1fd done 8/8, Gate1 128 tests Gate2 6/0, fleet peer 8e9be477be4a4f68404370089911a653 iroh d47a05341e8ee0d3f9ad00b53e186ee9 0 stale 9/9, evidence /tmp/wp7-evidence/F2-B-retry/ + /tmp/wp7-evidence/F2-B/ |
+| 204 | F2-B close (scribe) | **F2-B done**; DG-13 volume blob-fetch OPEN for F2-C (gzip arrives now, blob direct dial fails — D4 scope); L6 proxy 502 transient noted; next coder F2-C 205 per ADR-0051 D4 |
 
 ## Operator gates
 

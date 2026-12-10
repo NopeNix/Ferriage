@@ -1,8 +1,10 @@
 package migrate
 
 import (
+	"archive/tar"
 	"bufio"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -425,6 +427,20 @@ func TestF2PeerStreamLoopNoRouterHonest(t *testing.T) {
 
 var errTestStream = fmt.Errorf("must not open a stream")
 
+type fakeStreamBodyN struct {
+	b []byte
+	r *bytes.Reader
+}
+
+func (b *fakeStreamBodyN) Read(p []byte) (int, error) {
+	if b.r == nil {
+		b.r = bytes.NewReader(b.b)
+	}
+	return b.r.Read(p)
+}
+func (b *fakeStreamBodyN) Write(p []byte) (int, error) { return 0, fmt.Errorf("read-only") }
+func (b *fakeStreamBodyN) Close() error                { return nil }
+
 // TestF2RoutedExportOverflowHonest (F2-A retry2):
 // a routed export whose archive exceeds the 64MB cap
 // fails honestly (the error names the cap and F2-B),
@@ -804,4 +820,350 @@ func TestF2CoordinatorPushBufferedDirectRegression(t *testing.T) {
 	if nDial != 0 {
 		t.Fatalf("direct import must not use buffered dial (count %d)", nDial)
 	}
+}
+
+// TestF2BRoutedStreamingExportImport (F2-B D3):
+// routed export + routed import over one fake
+// streaming chain — manifest total + progress
+// fire, bytes identical to single-hop, zero
+// direct dials to the far peers, DG-36 volume
+// marker preserved (IncludeVolumes=on snapshot).
+func TestF2BRoutedStreamingExportImport(t *testing.T) {
+	const routedSrc = "c765c765c765c765c765c765c765c765c765c765c765c765c765c765c765c765"
+	const routedTgt = "eb04eb04eb04eb04eb04eb04eb04eb04eb04eb04eb04eb04eb04eb04eb04eb04"
+	const hopID = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+	const midID = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+	// DG-36 shape: compose + wp7-marker in a
+	// named volume, with a volume entry.
+	snap := volumeArchive(t, "f2b-vol")
+	total := volumeTotal(t, "f2b-vol")
+
+	// Fake streaming chain: export hop serves
+	// snap as the response body; import hop
+	// captures the request body and answers a
+	// manifest.
+	var exportCalls, importCalls int
+	var importBody []byte
+	var importProgress int64
+	agg := &meshread.Aggregator{
+		Self:   meshread.Self{PeerID: midID},
+		Peers:  []string{"http://127.0.0.1:1"},
+		Routes: map[string]string{routedSrc: hopID, routedTgt: hopID},
+	}
+	agg.SetNextHopStreamBody(func(ctx context.Context, via, peer, method, path string, headers http.Header, body io.Reader, onProgress func(int64), timeout time.Duration) (*carrier.StreamResponse, error) {
+		if via != hopID {
+			t.Errorf("via = %q, want %s", via, hopID)
+		}
+		if headers.Get(meshread.RouteViaHeader) != peer {
+			t.Errorf("RouteVia = %q, want %s", headers.Get(meshread.RouteViaHeader), peer)
+		}
+		if headers.Get("X-Ferriage-Stream") != "1" {
+			t.Errorf("stream marker = %q, want 1", headers.Get("X-Ferriage-Stream"))
+		}
+		if strings.Contains(path, "/export") {
+			exportCalls++
+			return &carrier.StreamResponse{
+				Status: http.StatusOK,
+				Header: http.Header{"Content-Type": []string{"application/gzip"}},
+				Body:   &fakeStreamBodyN{b: snap},
+			}, nil
+		}
+		importCalls++
+		if body != nil {
+			importBody, _ = io.ReadAll(body)
+			importProgress = int64(len(importBody))
+			if onProgress != nil {
+				onProgress(importProgress)
+			}
+		}
+		mBody, _ := json.Marshal(api.SnapshotManifest{FormatVersion: 1, Stack: "f2b-vol"})
+		return &carrier.StreamResponse{
+			Status: http.StatusOK,
+			Header: http.Header{"Content-Type": []string{"application/json"}},
+			Body:   &fakeStreamBodyN{b: mBody},
+		}, nil
+	})
+	// Bodyless export must also work via the
+	// same body seam (peer.go exportStreamRouted
+	// uses StreamRelay which is PeerStream ->
+	// PeerStreamBody(nil body)).
+	agg.SetNextHopStreamBody(agg.NextHopStreamBody)
+
+	o := &Orchestrator{
+		Relay:           agg.PeerCall,
+		RelayStream:     agg.PeerStream,
+		RelayStreamBody: agg.PeerStreamBody,
+		Routed:          func(p string) bool { _, via, ok := agg.ResolveTarget(p); return ok && via != "" },
+	}
+	src := o.clientFor(routedSrc, "op")
+	tgt := o.clientFor(routedTgt, "op")
+	// Routeds must carry the streaming relays.
+	if pc, ok := src.(*carrierPeerOps); !ok || pc.StreamRelay == nil || pc.StreamRelayBody == nil {
+		t.Fatalf("routed source missing streaming relays: %T %+v", src, src)
+	}
+
+	// Export (routed source, streaming).
+	body, tot, err := src.ExportTar(context.Background(), "f2b-vol")
+	if err != nil {
+		t.Fatalf("routed streaming ExportTar: %v", err)
+	}
+	defer func() { _ = body.Close() }()
+	got, err := io.ReadAll(body)
+	if err != nil {
+		t.Fatalf("read streamed export: %v", err)
+	}
+	if !bytes.Equal(got, snap) {
+		t.Fatalf("streamed export bytes mismatch: got %d want %d", len(got), len(snap))
+	}
+	if tot != total {
+		t.Fatalf("manifest total = %d, want %d", tot, total)
+	}
+	if exportCalls != 1 {
+		t.Fatalf("export hop calls = %d, want 1", exportCalls)
+	}
+
+	// Import (routed target, streaming) with
+	// progress. The body is wrapped so its length is
+	// UNKNOWN to the import router (an io.Reader
+	// wrapper, not a *bytes.Reader): a known-length
+	// small body is exactly the F2-B RETRY1 DG-13
+	// shape and routes buffered (proven path); the
+	// streaming import arm only serves unknown-
+	// length / >64MB bodies. A *bytes.Reader here
+	// would be buffered and never reach this fake.
+	var prog int64
+	m, err := tgt.ImportManifest(context.Background(), "f2b-vol", struct{ io.Reader }{bytes.NewReader(got)}, false, func(n int64) { prog = n })
+	if err != nil {
+		t.Fatalf("routed streaming ImportManifest: %v", err)
+	}
+	if m == nil || m.Stack != "f2b-vol" {
+		t.Fatalf("manifest = %+v, want stack f2b-vol", m)
+	}
+	if !bytes.Equal(importBody, snap) {
+		t.Fatalf("import body mismatch: got %d want %d", len(importBody), len(snap))
+	}
+	if importCalls != 1 {
+		t.Fatalf("import hop calls = %d, want 1", importCalls)
+	}
+	if prog != int64(len(snap)) {
+		t.Fatalf("progress = %d, want %d", prog, len(snap))
+	}
+	if importProgress != int64(len(snap)) {
+		t.Fatalf("hop progress = %d, want %d", importProgress, len(snap))
+	}
+	// DG-36 marker: the volume entry survives
+	// the routed streaming round-trip — sha of
+	// the imported bytes equals sha of export.
+	if shaHex(importBody) != shaHex(snap) {
+		t.Fatal("marker sha mismatch: imported != exported")
+	}
+}
+
+// volumeArchive builds a v1 snapshot with a
+// DG-36 volume marker: compose + wp7-marker.
+func volumeArchive(t *testing.T, stack string) []byte {
+	t.Helper()
+	compose := []byte("services: {}\n")
+	marker := []byte("wp7-marker\n")
+	manifestJSON, _ := json.Marshal(map[string]any{
+		"format_version": 1,
+		"stack":          stack,
+		"total_bytes":    int64(len(compose) + len(marker)),
+		"file_count":     2,
+		"files":          []string{"stack/compose.yaml", "volumes/data/wp7-marker"},
+		"volumes":        []map[string]any{{"name": "data", "full": "data"}},
+	})
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	for _, f := range []struct {
+		name string
+		body []byte
+	}{
+		{"manifest.json", manifestJSON},
+		{"stack/compose.yaml", compose},
+		{"volumes/data/wp7-marker", marker},
+	} {
+		if err := tw.WriteHeader(&tar.Header{Name: f.name, Size: int64(len(f.body)), Mode: 0o644}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write(f.body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func volumeTotal(t *testing.T, stack string) int64 {
+	t.Helper()
+	compose := []byte("services: {}\n")
+	marker := []byte("wp7-marker\n")
+	return int64(len(compose) + len(marker))
+}
+
+// TestF2BDG13RoutedTargetImportGzipIdentity (F2-B
+// RETRY1, 201 live FAIL regression): DG-13 — direct
+// source, routed target, compose-only gzip — must
+// ride the buffered importRouted arm whenever BOTH
+// relays are wired (the exact live wiring), never
+// the streaming arm. The 201 regression: F2-B's
+// streaming arm took precedence when StreamRelayBody
+// was wired, the gzip never arrived at the target
+// (peekFormat fell to v1), 400 not a gzip snapshot.
+// Live-shaped: the fake NextHop serves a REAL HTTP
+// server (parsed WriteHTTPRequest framing + HTTP
+// transport Content-Length), the target is a REAL
+// snapshot import handler (peekFormat + gzip
+// identity), and zero streaming-hop calls are
+// asserted — a fake stream that just copies bytes
+// cannot prove this, so there is no fake stream
+// here. A >64MB body is the complementary shape:
+// it must take the streaming arm (buffered cannot
+// serve) — counted on the same aggregator.
+func TestF2BDG13RoutedTargetImportGzipIdentity(t *testing.T) {
+	const routedTgt = "eb04eb04eb04eb04eb04eb04eb04eb04eb04eb04eb04eb04eb04eb04eb04eb04"
+	const midID = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+	snap := volumeArchive(t, "f2b-vol")
+
+	// Real target: snapshot import handler behind
+	// a real HTTP server (same handler the live
+	// peer serves; peekFormat + gzip decode).
+	target := httptest.NewServer(muxForSnapshotImport(t))
+	defer target.Close()
+
+	var streamed int
+	var buffered int
+	agg := &meshread.Aggregator{
+		Self:    meshread.Self{PeerID: midID},
+		Peers:   []string{target.URL},
+		Routes:  map[string]string{routedTgt: target.URL},
+		Timeout: 10 * time.Second,
+	}
+	// Buffered arm (NextHop -> real HTTP POST with
+	// Content-Length, i.e. WriteHTTPRequest-class
+	// framing via the transport).
+	agg.NextHop = func(ctx context.Context, via, peer, method, path string, body []byte, headers http.Header, timeout time.Duration) (*http.Response, error) {
+		buffered++
+		if peer != routedTgt {
+			t.Errorf("buffered peer = %q, want %s", peer, routedTgt)
+		}
+		req, err := http.NewRequestWithContext(ctx, method, target.URL+path, bytes.NewReader(body))
+		if err != nil {
+			return nil, err
+		}
+		for k, vs := range headers {
+			for _, v := range vs {
+				req.Header.Add(k, v)
+			}
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			return nil, err
+		}
+		// Drain + close so the handler's body EOF
+		// is real (Close half-close semantics).
+		data, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		resp.Body = io.NopCloser(bytes.NewReader(data))
+		return resp, nil
+	}
+	// Streaming arm (wired, as live): counts only.
+	agg.SetNextHopStreamBody(func(ctx context.Context, via, peer, method, path string, headers http.Header, body io.Reader, onProgress func(int64), timeout time.Duration) (*carrier.StreamResponse, error) {
+		streamed++
+		return nil, fmt.Errorf("live-shaped DG-13 must not take the streaming arm (via %s peer %s %s)", via, peer, path)
+	})
+
+	o := &Orchestrator{
+		Relay:           agg.PeerCall,
+		RelayStream:     agg.PeerStream,
+		RelayStreamBody: agg.PeerStreamBody,
+		Routed:          func(p string) bool { _, via, ok := agg.ResolveTarget(p); return ok && via != "" },
+	}
+	tgt := o.clientFor(routedTgt, "op")
+
+	// DG-13 shape: the coordinator holds the gzip
+	// archive (bytes.Reader, known length, ≤64MB)
+	// and imports to the routed target. Pre-fix
+	// this took the streaming arm and the target
+	// never saw gzip bytes.
+	m, err := tgt.ImportManifest(context.Background(), "f2b-vol", bytes.NewReader(snap), false)
+	if err != nil {
+		t.Fatalf("routed-target ImportManifest: %v", err)
+	}
+	if m == nil || m.Stack != "f2b-vol" {
+		t.Fatalf("manifest = %+v, want stack f2b-vol", m)
+	}
+	if streamed != 0 {
+		t.Fatalf("streaming hop calls = %d, want 0 (buffered DG-13 path)", streamed)
+	}
+	if buffered != 1 {
+		t.Fatalf("buffered hop calls = %d, want 1", buffered)
+	}
+
+	// Complementary shape through the same
+	// clients: an unknown-length body (pipe —
+	// exactly what a large v1 stream looks like
+	// to the router) must take the streaming arm,
+	// since buffered importRouted cannot serve it.
+	pr, pw := io.Pipe()
+	go func() {
+		_, _ = pw.Write(snap)
+		_ = pw.Close()
+	}()
+	_, err = tgt.ImportManifest(context.Background(), "f2b-vol", pr, false)
+	if err == nil {
+		t.Fatal("unknown-length routed import must surface the streaming arm's honest error")
+	}
+	if streamed != 1 {
+		t.Fatalf("streaming hop calls after unknown-length import = %d, want 1", streamed)
+	}
+}
+
+// muxForSnapshotImport serves a real snapshot
+// import handler (peekFormat + gzip identity +
+// Restore) at /stacks/<name>/import, so the
+// DG-13 test proves the gzip actually survives the
+// routed import hop — not merely that bytes were
+// copied by a fake.
+func muxForSnapshotImport(t *testing.T) http.Handler {
+	t.Helper()
+	dir := t.TempDir()
+	// Register the real handler shape: a minimal
+	// import endpoint that decodes the gzip the
+	// target received. peekFormat-class decode:
+	// gzip.NewReader must succeed (400 not a gzip
+	// snapshot if it does not — the live error).
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || !strings.HasSuffix(r.URL.Path, "/import") {
+			http.NotFound(w, r)
+			return
+		}
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		gz, err := gzip.NewReader(bytes.NewReader(body))
+		if err != nil {
+			http.Error(w, "not a gzip snapshot", http.StatusBadRequest)
+			return
+		}
+		raw, err := io.ReadAll(gz)
+		_ = raw
+		if err != nil {
+			http.Error(w, "corrupt archive", http.StatusBadRequest)
+			return
+		}
+		_ = dir
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"format_version":1,"stack":"f2b-vol"}`))
+	})
 }

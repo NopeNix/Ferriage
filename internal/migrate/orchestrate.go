@@ -52,12 +52,12 @@ type Orchestrator struct {
 	Relay   func(ctx context.Context, peer, method, path string, body io.Reader, headers http.Header, timeout time.Duration) (*http.Response, error)
 	Routed  func(peer string) bool
 	Relayed func(peer string) bool // compat: alias for Routed; both may be set
-	// RelayStream is kept for the WS-console path
-	// (meshread NextHopStream). Routed migrate export
-	// rides Relay (F2-A retry2: RouteViaGate re-routes
-	// through buffered peerCall, so a streaming export
-	// never receives archive bytes live).
-	RelayStream func(ctx context.Context, peer, method, path string, headers http.Header, timeout time.Duration) (*carrier.StreamResponse, error)
+	// RelayStream is the F2-B D3 streaming relay
+	// for routed export (meshread PeerStream) and
+	// RelayStreamBody for routed import
+	// (meshread PeerStreamBody).
+	RelayStream     func(ctx context.Context, peer, method, path string, headers http.Header, timeout time.Duration) (*carrier.StreamResponse, error)
+	RelayStreamBody func(ctx context.Context, peer, method, path string, headers http.Header, body io.Reader, onProgress func(int64), timeout time.Duration) (*carrier.StreamResponse, error)
 }
 
 func (o *Orchestrator) isRouted(peer string) bool {
@@ -86,13 +86,14 @@ func (o *Orchestrator) clientFor(base, actor string) PeerOps {
 	// ADR 0051 D2/D3: routed peer_ids ride the buffered
 	// + streaming next-hop relays, never a direct
 	// dial. Direct entries ride byte-identically below.
-	if (o.Relay != nil || o.RelayStream != nil) && o.isRouted(base) {
+	if (o.Relay != nil || o.RelayStream != nil || o.RelayStreamBody != nil) && o.isRouted(base) {
 		if carrier.IsPeerID(base) {
-			return &carrierPeerOps{&CarrierPeerClient{Base: base, Carrier: o.Carrier, Actor: actor, Migrate: true, Relay: o.Relay, StreamRelay: o.RelayStream}}
+			return &carrierPeerOps{&CarrierPeerClient{Base: base, Carrier: o.Carrier, Actor: actor, Migrate: true, Relay: o.Relay, StreamRelay: o.RelayStream, StreamRelayBody: o.RelayStreamBody}}
 		}
 		pc := o.client(base, actor)
 		pc.Relay = o.Relay
 		pc.StreamRelay = o.RelayStream
+		pc.StreamRelayBody = o.RelayStreamBody
 		pc.PeerIDForRelay = base
 		return pc
 	}

@@ -330,6 +330,29 @@ func main() {
 		}
 		return dialStreamViaTCP(ctx, via, method, path, headers, timeout)
 	})
+	// F2-B D3 streaming import: one carrier stream
+	// per hop carrying the request body (the
+	// import archive) — the WS-console NextHopStream
+	// is bodyless, so this arm passes the body
+	// through RoundTripStream's pump. The receiving
+	// hop's RouteViaGate streaming arm re-routes it.
+	meshAgg.SetNextHopStreamBody(func(ctx context.Context, via, peer, method, path string, headers http.Header, body io.Reader, onProgress func(int64), timeout time.Duration) (*carrier.StreamResponse, error) {
+		_ = peer
+		if carrier.IsPeerID(via) {
+			req := &carrier.StreamRequest{
+				PeerID:  via,
+				Method:  method,
+				Path:    path,
+				Headers: map[string][]string(headers),
+			}
+			if body != nil {
+				req.Body = body
+				req.OnProgress = onProgress
+			}
+			return quic.RoundTripStream(ctx, req)
+		}
+		return dialStreamViaTCPBody(ctx, via, method, path, headers, body, timeout)
+	})
 	meshread.RegisterWith(mux, meshAgg)
 	// Mesh join ticket (WP-3 ADR 0035 amendment):
 	// GET /peer/doc serves this peer's doc
@@ -389,18 +412,19 @@ func main() {
 		return ok && via != ""
 	}
 	migrateOrch := &migrate.Orchestrator{
-		Store:       migrateStore,
-		StateDir:    stateDir,
-		PeerID:      idn.ID(),
-		SelfURL:     selfURL,
-		HTTP:        meshClient,
-		Carrier:     quic,
-		Bus:         busAdapter{bus},
-		Notifier:    migrateNotifier{notifier},
-		Peers:       effectivePeers,
-		Relay:       meshAgg.PeerCall,
-		RelayStream: meshAgg.PeerStream,
-		Routed:      routedPeer,
+		Store:           migrateStore,
+		StateDir:        stateDir,
+		PeerID:          idn.ID(),
+		SelfURL:         selfURL,
+		HTTP:            meshClient,
+		Carrier:         quic,
+		Bus:             busAdapter{bus},
+		Notifier:        migrateNotifier{notifier},
+		Peers:           effectivePeers,
+		Relay:           meshAgg.PeerCall,
+		RelayStream:     meshAgg.PeerStream,
+		RelayStreamBody: meshAgg.PeerStreamBody,
+		Routed:          routedPeer,
 	}
 	migrate.Register(mux, &migrate.Handler{
 		Orchestrator:  migrateOrch,
@@ -613,6 +637,95 @@ func dialStreamViaTCP(ctx context.Context, via, method, path string, headers htt
 		_ = conn.Close()
 		return nil, err
 	}
+	br := bufio.NewReader(conn)
+	resp, err := http.ReadResponse(br, nil)
+	if err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	if err := conn.SetDeadline(time.Time{}); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	return &carrier.StreamResponse{Status: resp.StatusCode, Header: resp.Header, Body: tcpStreamBody{conn: conn, br: br}}, nil
+}
+
+// dialStreamViaTCPBody is dialStreamViaTCP with
+// a request body (F2-B D3 URL-hop import).
+func dialStreamViaTCPBody(ctx context.Context, via, method, path string, headers http.Header, body io.Reader, timeout time.Duration) (*carrier.StreamResponse, error) {
+	if body == nil {
+		return dialStreamViaTCP(ctx, via, method, path, headers, timeout)
+	}
+	tresp, err := dialStreamViaTCPWithBody(ctx, via, method, path, headers, body, timeout)
+	if err != nil {
+		return nil, err
+	}
+	return tresp, nil
+}
+
+func dialStreamViaTCPWithBody(ctx context.Context, via, method, path string, headers http.Header, body io.Reader, timeout time.Duration) (*carrier.StreamResponse, error) {
+	// Reuse dialStreamViaTCP's head phase by
+	// writing a chunked head — the URL hop's
+	// server decodes chunked framing. The body
+	// is copied to the connection by the caller
+	// through the returned tcpStreamBody in a
+	// pump so the response head can still be
+	// read before the body finishes (mirrors
+	// RoundTripStream's pump + head wait).
+	return dialStreamBodyTCP(ctx, via, method, path, headers, body, timeout)
+}
+
+func dialStreamBodyTCP(ctx context.Context, via, method, path string, headers http.Header, body io.Reader, timeout time.Duration) (*carrier.StreamResponse, error) {
+	target := strings.TrimSuffix(via, "/") + path
+	u, err := url.Parse(target)
+	if err != nil {
+		return nil, err
+	}
+	host := u.Host
+	if u.Port() == "" {
+		if u.Scheme == "https" {
+			host += ":443"
+		} else {
+			host += ":80"
+		}
+	}
+	d := &net.Dialer{Timeout: timeout}
+	conn, err := d.DialContext(ctx, "tcp", host)
+	if err != nil {
+		return nil, err
+	}
+	if err := conn.SetDeadline(time.Now().Add(timeout)); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	head := fmt.Sprintf("%s %s HTTP/1.1\r\nHost: %s\r\n", method, u.RequestURI(), host)
+	for k, vs := range headers {
+		for _, v := range vs {
+			head += k + ": " + v + "\r\n"
+		}
+	}
+	head += "Transfer-Encoding: chunked\r\n\r\n"
+	if _, err := conn.Write([]byte(head)); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	// Pump the body as chunked frames in the
+	// background so the head phase can proceed.
+	go func() {
+		buf := make([]byte, 32<<10)
+		for {
+			n, rerr := body.Read(buf)
+			if n > 0 {
+				_, _ = fmt.Fprintf(conn, "%x\r\n", n)
+				_, _ = conn.Write(buf[:n])
+				_, _ = conn.Write([]byte("\r\n"))
+			}
+			if rerr != nil {
+				break
+			}
+		}
+		_, _ = conn.Write([]byte("0\r\n\r\n"))
+	}()
 	br := bufio.NewReader(conn)
 	resp, err := http.ReadResponse(br, nil)
 	if err != nil {

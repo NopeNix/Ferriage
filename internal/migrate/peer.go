@@ -43,13 +43,18 @@ type PeerClient struct {
 	// direct-dial (set by the orchestrator for routed bases).
 	Relay          func(ctx context.Context, peer, method, path string, body io.Reader, headers http.Header, timeout time.Duration) (*http.Response, error)
 	PeerIDForRelay string
-	// StreamRelay is retained for the WS-console path.
-	// Routed export rides Relay (retry2: the receiving
-	// hop's RouteViaGate re-routes through buffered
-	// peerCall, so a NextHopStream export never sees
-	// archive bytes live). Nil means direct HTTP
-	// (direct entries only).
+	// StreamRelay is the F2-B D3 streaming next-hop
+	// for routed export (bodyless) — meshread.
+	// Aggregator.PeerStream. Nil means no streaming
+	// relay (routed export falls back to buffered
+	// Relay, the F2-A path).
 	StreamRelay func(ctx context.Context, peer, method, path string, headers http.Header, timeout time.Duration) (*carrier.StreamResponse, error)
+	// StreamRelayBody is the F2-B D3 streaming
+	// next-hop with a request body for routed
+	// import — meshread.Aggregator.PeerStreamBody.
+	// Nil means routed import stays buffered
+	// (importRouted, the DG-13 proven path).
+	StreamRelayBody func(ctx context.Context, peer, method, path string, headers http.Header, body io.Reader, onProgress func(int64), timeout time.Duration) (*carrier.StreamResponse, error)
 	// PushBuffered mirrors CarrierPeerClient.PushBuffered
 	// on the URL arm: the orchestrator sets it on the
 	// DG-11 target client so a coordinator-held archive
@@ -321,18 +326,20 @@ func (c *PeerClient) ExportTar(ctx context.Context, name string) (io.ReadCloser,
 
 func (c *PeerClient) export(ctx context.Context, name string, forceTar bool) (io.ReadCloser, int64, error) {
 	ctx, w := newTransferWatchdog(ctx, TransferTimeout)
-	// ADR 0051 F2-A retry2: a routed base rides the
-	// buffered next-hop (Relay), never a direct dial
-	// and never NextHopStream. The receiving hop's
-	// RouteViaGate re-routes through buffered peerCall
-	// (NextHop + carrierCall), so a streaming export
-	// never receives archive bytes live (193). The
-	// archive is collected whole (64MB cap, honest
-	// overflow below), then replayed locally like
-	// the proven direct path. Direct bases ride HTTP
-	// below, byte-identically.
-	if c.Relay != nil && c.PeerIDForRelay != "" {
-		return c.exportRouted(ctx, w, forceTar, "/stacks/"+name+"/export")
+	// F2-B D3: a routed base rides the streaming
+	// next-hop (StreamRelay) — never a direct dial.
+	// The receiving hop's RouteViaGate streaming
+	// arm forwards the stream. Only when no
+	// streaming relay is wired does it fall back
+	// to the F2-A buffered Relay (64MB cap).
+	// Direct bases ride HTTP below, byte-identically.
+	if c.PeerIDForRelay != "" {
+		if c.StreamRelay != nil {
+			return c.exportStreamRouted(ctx, w, forceTar, "/stacks/"+name+"/export")
+		}
+		if c.Relay != nil {
+			return c.exportRouted(ctx, w, forceTar, "/stacks/"+name+"/export")
+		}
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.url("/stacks/"+name+"/export"), nil)
 	if err != nil {
@@ -409,6 +416,49 @@ func (c *PeerClient) exportRouted(ctx context.Context, w *transferWatchdog, forc
 		return nil, 0, &peerError{Status: resp.StatusCode, Msg: errBody(data)}
 	}
 	return &bufferedBody{Reader: bytes.NewReader(data), w: w}, totalFromArchive(bytes.NewReader(data)), nil
+}
+
+// exportStreamRouted streams a routed export
+// through the NextHopStream relay (F2-B D3). The
+// response body streams verbatim; the manifest
+// total is peeked and replayed exactly like the
+// direct path. The caller owns the body; the
+// idle watchdog is the per-hop one plus the
+// transfer watchdog above it.
+func (c *PeerClient) exportStreamRouted(ctx context.Context, w *transferWatchdog, forceTar bool, path string) (io.ReadCloser, int64, error) {
+	if c.StreamRelay == nil || c.PeerIDForRelay == "" {
+		w.stop()
+		return nil, 0, fmt.Errorf("peer: routed export: no stream relay wired")
+	}
+	hdr := http.Header{}
+	if c.Actor != "" {
+		hdr.Set("X-Ferriage-Actor", c.Actor)
+	}
+	if c.Migrate {
+		hdr.Set("X-Ferriage-Migrate", "1")
+	}
+	if forceTar {
+		hdr.Set("Accept", "application/tar")
+	}
+	hdr.Set("X-Ferriage-Stream", "1")
+	stream, err := c.StreamRelay(ctx, c.PeerIDForRelay, http.MethodPost, path, hdr, TransferTimeout)
+	if err != nil {
+		w.stop()
+		return nil, 0, err
+	}
+	if stream.Status != http.StatusOK {
+		defer func() { _ = stream.Body.Close() }()
+		data, _ := io.ReadAll(io.LimitReader(stream.Body, 1<<20))
+		w.stop()
+		return nil, 0, &peerError{Status: stream.Status, Msg: errBody(data)}
+	}
+	body := &progressBody{ReadCloser: stream.Body, w: w}
+	peek, total, peekErr := peekManifestTotal(body)
+	if peekErr != nil {
+		_ = body.Close()
+		return nil, 0, peekErr
+	}
+	return &replayedBody{Reader: io.MultiReader(bytes.NewReader(peek), body), rc: body}, total, nil
 }
 
 // peekManifestTotal reads the first tar entry of a gzip
@@ -538,6 +588,24 @@ func totalFromArchive(r io.Reader) int64 {
 	return total
 }
 
+// bufferedImportFits reports whether r's length is
+// known AND fits the 64MB buffered importRouted cap.
+// Only bytes.Reader (always a known length, incl. the
+// orchestrator's bytes.NewReader archives) and
+// bytes.Buffer qualify; every other reader is unknown
+// length and the caller routes it to the streaming
+// arm, where buffered cannot serve. Shared by both
+// import clients (F2-B RETRY1).
+func bufferedImportFits(r io.Reader) bool {
+	switch v := r.(type) {
+	case *bytes.Reader:
+		return int64(v.Len()) <= 64<<20
+	case *bytes.Buffer:
+		return int64(v.Len()) <= 64<<20
+	}
+	return false
+}
+
 // progressBody wraps a transfer response body, touching
 // the watchdog on every successful read.
 type progressBody struct {
@@ -642,15 +710,31 @@ func (c *PeerClient) importManifestFrom(ctx context.Context, name string, r io.R
 	if overwriteVolumes {
 		path += "?overwrite_volumes=true"
 	}
-	// ADR 0051 D3 seam limit: routed import rides the
-	// buffered next-hop relay with the whole body
-	// (compose-only is small; 64MB cap, honest error
-	// above it). Never a direct dial. Streaming
-	// import is F2-B. Direct bases stream below,
-	// unchanged. Coordinator-push-buffered (re-slice
-	// 197): the DG-11 target (PushBuffered, direct)
-	// rides the same buffered importRouted.
-	if c.PushBuffered || (c.Relay != nil && c.PeerIDForRelay != "") {
+	// F2-B D3: routed import rides the streaming
+	// next-hop with the body (StreamRelayBody).
+	// Never a direct dial. Coordinator-push-buffered
+	// (re-slice 197): the DG-11 target (PushBuffered,
+	// direct) always rides the buffered importRouted —
+	// PushBuffered wins over streaming. F2-B RETRY1
+	// (201 live FAIL): buffered importRouted also
+	// takes precedence for routed-target imports
+	// whose body fits the 64MB buffered cap (DG-13
+	// proven path — the streaming arm took precedence
+	// whenever wired, the gzip never arrived,
+	// peekFormat fell to v1, 400 not a gzip snapshot).
+	// The streaming arm only takes over where
+	// buffered cannot (>64MB or unknown length).
+	// Direct bases stream below, unchanged.
+	if c.PushBuffered {
+		return c.importRouted(ctx, path, r, fromPeerID, overwriteVolumes, cb)
+	}
+	if c.PeerIDForRelay != "" && c.Relay != nil && bufferedImportFits(r) {
+		return c.importRouted(ctx, path, r, fromPeerID, overwriteVolumes, cb)
+	}
+	if c.PeerIDForRelay != "" && c.StreamRelayBody != nil {
+		return c.importStreamRouted(ctx, path, r, fromPeerID, overwriteVolumes, cb, w)
+	}
+	if c.Relay != nil && c.PeerIDForRelay != "" {
 		return c.importRouted(ctx, path, r, fromPeerID, overwriteVolumes, cb)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.url(path),
@@ -689,6 +773,53 @@ func (c *PeerClient) importManifestFrom(ctx context.Context, name string, r io.R
 		return nil, &conflictError{msg: errBody(data)}
 	}
 	return nil, &peerError{Status: status, Msg: errBody(data)}
+}
+
+// importStreamRouted posts the import body
+// through the streaming next-hop relay (F2-B
+// D3). The body streams verbatim; progress
+// fires on the delivered bytes. Keeps the
+// direct arm's status/manifest mapping.
+func (c *PeerClient) importStreamRouted(ctx context.Context, path string, r io.Reader, fromPeerID string, overwriteVolumes bool, cb func(int64), w *transferWatchdog) (*api.SnapshotManifest, error) {
+	if c.StreamRelayBody == nil || c.PeerIDForRelay == "" {
+		return nil, fmt.Errorf("peer: routed import: no stream relay wired")
+	}
+	hdr := http.Header{}
+	if c.Actor != "" {
+		hdr.Set("X-Ferriage-Actor", c.Actor)
+	}
+	if c.Migrate {
+		hdr.Set("X-Ferriage-Migrate", "1")
+	}
+	if overwriteVolumes {
+		hdr.Set("x-overwrite-volumes", "true")
+	}
+	if fromPeerID != "" {
+		hdr.Set("X-Ferriage-Blob-Source", fromPeerID)
+	}
+	hdr.Set("X-Ferriage-Stream", "1")
+	// The progress reader caps the body read by
+	// the caller's r; the relay pumps it.
+	stream, err := c.StreamRelayBody(ctx, c.PeerIDForRelay, http.MethodPost, path, hdr, &progressReader{Reader: r, w: w, onProgress: cb}, cb, TransferTimeout)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = stream.Body.Close() }()
+	data, err := io.ReadAll(io.LimitReader(stream.Body, 32<<20))
+	if err != nil {
+		return nil, err
+	}
+	if stream.Status == http.StatusOK {
+		var m api.SnapshotManifest
+		if len(data) > 0 && json.Unmarshal(data, &m) == nil {
+			return &m, nil
+		}
+		return nil, nil
+	}
+	if stream.Status == http.StatusConflict {
+		return nil, &conflictError{msg: errBody(data)}
+	}
+	return nil, &peerError{Status: stream.Status, Msg: errBody(data)}
 }
 
 // importRouted posts the import body through the

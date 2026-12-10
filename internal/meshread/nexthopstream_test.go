@@ -300,3 +300,146 @@ func TestPeerStreamRouted(t *testing.T) {
 		t.Fatalf("unknown opened %d streams, want 0", opened)
 	}
 }
+
+// TestPeerStreamBodyRouted (F2-B D3): a routed
+// streaming import rides NextHopStreamBody with
+// the request body intact, Via/RouteVia stamped,
+// and progress forwarded.
+func TestPeerStreamBodyRouted(t *testing.T) {
+	var gotVia, gotPeer, gotMethod, gotPath, gotRouteVia string
+	var gotBody []byte
+	var progress int64
+	body := []byte("streamed import body")
+	agg := routedAgg()
+	agg.SetNextHopStreamBody(func(ctx context.Context, via, peer, method, path string, headers http.Header, body io.Reader, onProgress func(int64), timeout time.Duration) (*carrier.StreamResponse, error) {
+		gotVia, gotPeer, gotMethod, gotPath = via, peer, method, path
+		gotRouteVia = headers.Get(RouteViaHeader)
+		if headers.Get(ViaHeader) != "self-peer" {
+			t.Errorf("Via = %q, want self-peer", headers.Get(ViaHeader))
+		}
+		if headers.Get("X-Ferriage-Stream") != "1" {
+			t.Errorf("stream marker = %q, want 1", headers.Get("X-Ferriage-Stream"))
+		}
+		if body != nil {
+			gotBody, _ = io.ReadAll(body)
+			if onProgress != nil {
+				progress = int64(len(gotBody))
+				onProgress(progress)
+			}
+		}
+		return &carrier.StreamResponse{
+			Status: http.StatusOK,
+			Header: http.Header{},
+			Body:   &wsPipeBody{rd: strings.NewReader("ok"), rc: io.NopCloser(strings.NewReader("")), writes: new(bytes.Buffer)},
+		}, nil
+	})
+	resp, err := agg.PeerStreamBody(context.Background(), routedPeerID, http.MethodPost, "/stacks/web/import", http.Header{"X-Ferriage-Stream": []string{"1"}}, bytes.NewReader(body), func(n int64) { progress = n }, time.Second)
+	if err != nil {
+		t.Fatalf("PeerStreamBody routed: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	b, _ := io.ReadAll(resp.Body)
+	if string(b) != "ok" {
+		t.Fatalf("body = %q, want ok", b)
+	}
+	if gotVia != nextHopID || gotPeer != routedPeerID || gotMethod != http.MethodPost || gotPath != "/stacks/web/import" {
+		t.Fatalf("hop = via %q peer %q %q %q", gotVia, gotPeer, gotMethod, gotPath)
+	}
+	if gotRouteVia != routedPeerID {
+		t.Fatalf("RouteVia = %q, want %s", gotRouteVia, routedPeerID)
+	}
+	if !bytes.Equal(gotBody, body) {
+		t.Fatalf("forwarded body = %q, want %q", gotBody, body)
+	}
+	if progress != int64(len(body)) {
+		t.Fatalf("progress = %d, want %d", progress, len(body))
+	}
+}
+
+// TestPeerStreamBodyNilRouterHonest: nil
+// NextHopStreamBody with a body fails honestly.
+func TestPeerStreamBodyNilRouterHonest(t *testing.T) {
+	agg := routedAgg()
+	if _, err := agg.PeerStreamBody(context.Background(), routedPeerID, http.MethodPost, "/stacks/web/import", nil, bytes.NewReader([]byte("x")), nil, time.Second); err == nil {
+		t.Fatal("nil-router PeerStreamBody must fail honestly")
+	} else if !strings.Contains(err.Error(), "no next-hop stream wired") {
+		t.Fatalf("err = %v, want no next-hop stream wired", err)
+	}
+}
+
+// TestPeerStreamBodyLoopHonest: Via loop dies
+// before any stream opens.
+func TestPeerStreamBodyLoopHonest(t *testing.T) {
+	agg := routedAgg()
+	var opened int
+	agg.SetNextHopStreamBody(func(ctx context.Context, via, peer, method, path string, headers http.Header, body io.Reader, onProgress func(int64), timeout time.Duration) (*carrier.StreamResponse, error) {
+		opened++
+		return nil, errors.New("must not open")
+	})
+	hdrs := http.Header{}
+	hdrs.Set(ViaHeader, nextHopID)
+	if _, err := agg.PeerStreamBody(context.Background(), routedPeerID, http.MethodPost, "/stacks/web/import", hdrs, bytes.NewReader([]byte("x")), nil, time.Second); err == nil {
+		t.Fatal("loop must fail honestly")
+	} else if !strings.Contains(err.Error(), "loop") {
+		t.Fatalf("err = %v, want loop", err)
+	}
+	if opened != 0 {
+		t.Fatalf("loop opened %d streams, want 0", opened)
+	}
+}
+
+// stallBody blocks on Read until closed.
+type stallBody struct {
+	closed chan struct{}
+}
+
+func (b *stallBody) Read(p []byte) (int, error) {
+	<-b.closed
+	return 0, io.ErrClosedPipe
+}
+func (b *stallBody) Write(p []byte) (int, error) { return 0, io.ErrClosedPipe }
+func (b *stallBody) Close() error {
+	select {
+	case <-b.closed:
+	default:
+		close(b.closed)
+	}
+	return nil
+}
+
+// TestStreamWatchdogStallKill (F2-B D3): a hop
+// that stops flowing kills with the idle
+// timeout, not a hang.
+func TestStreamWatchdogStallKill(t *testing.T) {
+	sb := &stallBody{closed: make(chan struct{})}
+	agg := routedAgg()
+	agg.StreamIdleTimeout = 40 * time.Millisecond
+	agg.SetNextHopStreamBody(func(ctx context.Context, via, peer, method, path string, headers http.Header, body io.Reader, onProgress func(int64), timeout time.Duration) (*carrier.StreamResponse, error) {
+		return &carrier.StreamResponse{Status: http.StatusOK, Header: http.Header{}, Body: sb}, nil
+	})
+	resp, err := agg.PeerStreamBody(context.Background(), routedPeerID, http.MethodPost, "/stacks/web/export", nil, nil, nil, time.Second)
+	if err != nil {
+		t.Fatalf("PeerStreamBody: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	// The stall body blocks forever; the per-hop
+	// watchdog must close it within ~2s.
+	deadline := time.After(2 * time.Second)
+	done := make(chan struct{})
+	go func() {
+		buf := make([]byte, 8)
+		_, _ = resp.Body.Read(buf)
+		close(done)
+	}()
+	select {
+	case <-done:
+	// Read returned (EOF/err) after close.
+	case <-deadline:
+		t.Fatal("watchdog did not kill a stalled hop (hang)")
+	}
+	select {
+	case <-sb.closed:
+	default:
+		t.Fatal("stall body was not closed by the watchdog")
+	}
+}
