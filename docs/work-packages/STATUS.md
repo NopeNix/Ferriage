@@ -4,7 +4,7 @@
 > **strictly sequentially, one per session**: planner → coder →
 > tester → scribe. Each slice closes only with tester PASS
 > (+ operator approval where gated) and scribe records in the
-> same commit. Session numbers are monotonic; **next free = 176**. Push executed 2026-12-09 (session 175): `origin/orchestrator-work` @ `7054c93`, no tag/release, `main` untouched.
+> same commit. Session numbers are monotonic; **next free = 190**. Push executed 2026-12-09 (session 175): `origin/orchestrator-work` @ `7054c93`, no tag/release, `main` untouched.
 
 ## Slices
 
@@ -21,6 +21,25 @@
 
 File targets marked **TBD** are confirmed by the planner when it
 writes the slice spec; coder does not guess them.
+
+## WP-7 tail (176-189)
+
+| Session | Item | Verdict |
+|---|---|---|
+| 176 | F2 ADR spec planner 59b0f964 | spec done |
+| 177 | F10-F13 specs 24a10f20 | specs done |
+| 178 | F1/F4/F5/F6 specs 8c7814ca | specs done |
+| 179 | F3/DG-37 plan 6da82a99 | plan done |
+| 180 | ADR-0051 e5eb2527 (accepted, operator full-go 2026-12-09; D1(b) D2 stack-proxy D3 per-hop watchdog D4(b)+(c), Go-only no wire change) | ADR accepted |
+| 181 | DG-37 tester e4e0eb8e | PASS |
+| 182 | F3 coder e05a85d8 | coder |
+| 183 | F3 tester 47519849 | FAIL (snake-d 404) |
+| 184 | F3 coder bc449089 retry1 | coder |
+| 185 | F3 tester 64e8eaf0 | FAIL (2-hop loop) |
+| 186 | F3 coder f54bd383 | ERROR (empty output, tree red) |
+| 187 | F3 coder de2a19c8 cross-edge fix | coder |
+| 188 | F3 tester 4d250d2e (2026-12-10T08:19:50Z) | PASS, needs_visual_signoff (PNG bf793e64..., fleet abcd558c 0 stale 9/9) |
+| 189 | F3 recovery close (scribe; PM chat f5aa5611 recovery, no F2 coder spawned) | recorded |
 
 ## Operator gates
 

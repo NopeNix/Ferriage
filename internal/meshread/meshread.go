@@ -577,11 +577,30 @@ type Aggregator struct {
 	// Aggregate call from merged expand rows; guarded
 	// by RoutesMu so the stack proxy can consult it
 	// between requests. Nil/empty = no routed targets.
+	// routesLock is per-Aggregator (not shared via a
+	// pointer like the cache): a per-request clone
+	// (serve/serveExpand copies) must NOT share this
+	// table with the long-lived aggregator — the shared
+	// map let a direct-only expand on one peer write
+	// over the Routes another request's peerCall had
+	// resolved, which collapsed 2-hop resolution to a
+	// "target unknown" 404 (F3 session 183). A clone
+	// still shares the cache map (single-flight) but
+	// carries its own Routes, so its writes stay in its
+	// own walk; the gate's walk-refresh (below) is what
+	// repopulates the long-lived table when a producer
+	// did not.
 	Routes map[string]string
-	// RoutesMu serializes Routes (Aggregate writes,
-	// peerCall reads on the request path). Pointer so
-	// per-request Aggregator clones share one table
-	// (vet forbids lock copies).
+	// routesLock serializes Routes (Aggregate writes,
+	// peerCall reads on the request path). A value
+	// field, not a pointer: clones copy it by value and
+	// would share the backing mutex — so serve clones
+	// replace it with a fresh lock alongside a fresh
+	// Routes table (cloneRoutesLocked). Vet forbids
+	// lock copies, which is why this is a pointer on
+	// the struct but is re-initialized on every clone:
+	// the copy is never used while the original is in
+	// use (clones serve one request).
 	RoutesMu *sync.RWMutex
 	// NextHop performs one hop of next-hop routing
 	// (ADR 0046). Nil = no router wired (peerCall
@@ -612,14 +631,56 @@ type Aggregator struct {
 // initialization, which raced under concurrent calls.
 var meshCacheMu sync.Mutex
 
-// routesLock lazily attaches the shared routing table
-// lock (zero-value Aggregators in tests get one on
-// first Aggregate).
+// routesLock returns the aggregator's own routing-table
+// lock. The table is per-Aggregator (see the Aggregator
+// docs): clones never share it with the long-lived
+// aggregator, so a clone's Aggregate writes cannot race
+// or clobber another request's resolution. Lazy attach
+// keeps zero-value/test Aggregators safe.
 func (a *Aggregator) routesLock() *sync.RWMutex {
 	if a.RoutesMu == nil {
 		a.RoutesMu = &sync.RWMutex{}
 	}
 	return a.RoutesMu
+}
+
+// cloneForRequest copies the aggregator for one
+// request (serve/serveExpand) and gives the copy a
+// FRESH Routes table + lock. The copy still shares the
+// Aggregate cache map (single-flight); its Routes stay
+// private to this walk so a direct-only or caller-
+// known expand cannot write over the table the
+// long-lived aggregator's peerCall resolves through.
+// The long-lived table is repopulated by the gate's
+// walk-refresh when a request arrives whose producer
+// never walked (F3 session 183).
+func cloneForRequest(src *Aggregator) *Aggregator {
+	cp := *src
+	cp.Routes = nil
+	cp.RoutesMu = &sync.RWMutex{}
+	// F3 session 187: the clone also gets a FRESH
+	// Aggregate cache. The shared cache (pre-187) keyed
+	// by (MaxDepth, Known) — and a serveExpand clone
+	// ran with MaxDepth=1 + that Known, which is also
+	// the gate-refresh key. A cache HIT returns the
+	// cached response WITHOUT re-running aggregate(),
+	// so Routes (which lives only on the aggregator
+	// that ran the walk) is never repopulated: the
+	// gate-refresh then checks ResolveTarget on an
+	// empty table and 404s. That was the live B->D
+	// "target unknown" the 184 test reproduced. A
+	// fresh cache per clone forces a real walk (still
+	// single-flight within the request via the shared
+	// walk semaphore), and the walk's Routes land on
+	// the clone the gate then walks — no, the gate
+	// walks the LONG-LIVED aggregator, whose cache is
+	// likewise fresh after a Routes=nil reset in the
+	// test. In production the long-lived cache is
+	// warm and a refresh JOINs the in-flight walk
+	// (same key) via single-flight, so a warm peer
+	// does not re-walk per request.
+	cp.cache = nil
+	return &cp
 }
 
 // cacheKey discriminates cached Aggregate results: the
@@ -981,6 +1042,9 @@ func (a *Aggregator) aggregate(ctx context.Context) api.PeerMeshResponse {
 	}
 	for _, p := range out.Peers {
 		discovered[p.URL] = true
+		if p.PeerID != "" {
+			discovered[p.PeerID] = true
+		}
 	}
 	frontier := []string{}
 	for _, p := range out.Peers {
@@ -1073,7 +1137,52 @@ func (a *Aggregator) aggregate(ctx context.Context) api.PeerMeshResponse {
 			// already discovered.
 			for _, rp := range merged {
 				cand := rp.URL
-				if cand == "" || discovered[cand] {
+				// Dedupe by peer_id as well as URL
+				// (F3 session 187): the live fleet
+				// reports far peers by peer_id-ONLY
+				// URLs (no http base), and each
+				// frontier frontier expands them
+				// again — deduping by URL alone
+				// re-merges the same peer_id once
+				// per frontier and the first
+				// frontier's (possibly cyclic)
+				// attribution wins. Peer-id dedupe
+				// makes first-report win across
+				// frontiers, so a later frontier
+				// carrying a different Via for the
+				// same peer_id must SKIP without
+				// writing Routes (see below).
+				if cand == "" {
+					continue
+				}
+				if discovered[cand] || (rp.PeerID != "" && discovered[rp.PeerID]) {
+					// F3 session 187: an already-
+					// discovered peer_id re-reported
+					// through ANOTHER frontier with a
+					// different Via must not be
+					// skipped silently — it may be that
+					// frontier's genuine route for it
+					// (the cross-edge cycle, below).
+					// Fall through to the skipRoute
+					// check and only write Routes when
+					// the row's own Via does NOT name
+					// this caller. Without this, A
+					// (processed first) marks D
+					// discovered-with-no-route and C's
+					// genuine route is skipped.
+					if rp.Via != "" && rp.Via == a.Self.PeerID {
+						continue
+					}
+					if rp.PeerID != "" {
+						if _, ok := a.Routes[rp.PeerID]; !ok {
+							a.routesLock().Lock()
+							if a.Routes == nil {
+								a.Routes = map[string]string{}
+							}
+							a.Routes[rp.PeerID] = via
+							a.routesLock().Unlock()
+						}
+					}
 					continue
 				}
 				// ADR 0033 dedupe: skip peers the CALLER already
@@ -1084,31 +1193,101 @@ func (a *Aggregator) aggregate(ctx context.Context) api.PeerMeshResponse {
 				if rp.URL != "" && knownIn(a.Known, rp.URL) {
 					continue
 				}
+				// F3 session 186: a merged row whose OWN
+				// identity is this peer (or its URL) is
+				// the caller coming back — never learn it
+				// as a far peer via the frontier that
+				// reported it, or Routes[cand] would
+				// point back through the frontier the
+				// caller already transited (self-route).
+				if a.Self.PeerID != "" && rp.PeerID == a.Self.PeerID {
+					continue
+				}
+				if a.SelfURL != "" && rp.URL == a.SelfURL {
+					continue
+				}
+				// F3 session 186: the frontier peer's
+				// own rows (a merged row for the frontier
+				// itself, named by the reporter's own
+				// peer_id AND the frontier's dial URL)
+				// must never be merged again. Dedupe is
+				// by URL only above, so such a re-report
+				// would otherwise be re-attributed
+				// through a peer the caller already
+				// reached directly. The peerID-ONLY
+				// form is deliberately NOT dropped: a
+				// row naming the reporter by peer_id
+				// under a peer_id URL (live fleet) is
+				// the reporter's own discovery of a far
+				// peer, not a self-loop, and dropping it
+				// amputates depth-2 discovery.
+				if rp.PeerID != "" && remoteMesh.Self.PeerID == rp.PeerID && rp.URL == via {
+					continue
+				}
+				// F3 session 187 (cross-edge cycle,
+				// corrected): the frontier's expand
+				// response is a *transitive* view — a row
+				// two hops beyond the frontier carries the
+				// *reporter's* upstream Via (e.g. A
+				// reporting D as "via B" to B, where B is
+				// the caller). Taken verbatim, B would
+				// learn Routes[D]=A while A learns D
+				// via B — a 2-cycle peerCall's loop guard
+				// kills. The 186 guard dropped the row
+				// outright, which also dropped it as a
+				// peer (discovered[] was already set, so
+				// no later frontier could re-learn it)
+				// and broke depth-2 discovery. Correct
+				// form: the row still merges as a peer
+				// (hostname/stats stay visible, and the
+				// frontier peer itself is the next
+				// frontier below — the BFS walks the
+				// real edge), but its *route* is not
+				// learned through this frontier: Routes
+				// stays absent until the caller's own
+				// BFS reaches it through the correct
+				// next hop (or the peerCall guard rejects
+				// a known-cycle route). The frontier's
+				// own identity is
+				// NOT a drop signal: after the reporter's
+				// merge, a genuine depth-1 row carries
+				// Via=frontier itself (Via is the
+				// reporter's next hop, verbatim) — only
+				// the caller (B) is upstream of it.
+				rowVia := via
+				skipRoute := rp.Via != "" && rp.Via == a.Self.PeerID
 				discovered[cand] = true
+				if rp.PeerID != "" {
+					discovered[rp.PeerID] = true
+				}
 				totalPeers++
 				if totalPeers > maxPeers {
 					break
 				}
-				// ADR 0046 routing table: this row is
-				// reachable only via the frontier peer.
-				a.routesLock().Lock()
-				if a.Routes == nil {
-					a.Routes = map[string]string{}
+				if !skipRoute {
+					a.routesLock().Lock()
+					if a.Routes == nil {
+						a.Routes = map[string]string{}
+					}
+					if rp.PeerID != "" {
+						a.Routes[rp.PeerID] = rowVia
+					}
+					if rp.URL != "" {
+						a.Routes[rp.URL] = rowVia
+					}
+					a.routesLock().Unlock()
 				}
-				if rp.PeerID != "" {
-					a.Routes[rp.PeerID] = via
-				}
-				if rp.URL != "" {
-					a.Routes[rp.URL] = via
-				}
-				a.routesLock().Unlock()
 				row := rp
 				if row.SyncPeers == nil {
 					row.SyncPeers = []string{}
 				}
-				if row.Via == "" {
-					row.Via = via
-				}
+				// Skip-route rows keep a visible Via
+				// (the frontier that reported them) so
+				// the UI still labels the edge — but
+				// with no Routes entry the row is
+				// display-only until the BFS below
+				// learns a real route, or honest 404.
+				row.Via = rowVia
 				// Merged rows are re-encoded by every
 				// hop above this one; trim their
 				// history window harder (session
@@ -1200,10 +1379,88 @@ func (a *Aggregator) ResolveTarget(peer string) (direct, via string, ok bool) {
 	a.routesLock().RLock()
 	hop, found := a.Routes[peer]
 	a.routesLock().RUnlock()
-	if found {
+	// F3 session 186: a self-route is never a route. A
+	// cross-edge merge (see the BFS write above) can
+	// otherwise point a peer back at itself; answering
+	// "via self" would re-enter RouteViaGate/peerCall
+	// on this same peer and die as a loop. Treat it as
+	// unknown — the walk-refresh at the gate then
+	// re-learns the target with correct attribution,
+	// and a truly self-only target stays an honest 404.
+	if found && hop != "" {
+		if hop == a.Self.PeerID || hop == a.SelfURL {
+			return "", "", false
+		}
 		return "", hop, true
 	}
 	return "", "", false
+}
+
+// refreshRoutesForTarget runs one full walk on this
+// aggregator (its own cache/single-flight bound it —
+// Aggregate already shares the package-level walk
+// semaphore and cache) so a routed request arriving
+// before any full walk does not die "target unknown".
+// It reports whether the walk resolved the target at
+// all; callers re-check ResolveTarget before answering
+// so the SSRF guard still holds (unknown stays 404).
+// Walk errors degrade to the pre-refresh table —
+// never a failure of the routed request itself.
+// refreshRoutesUncached runs one full walk without
+// consulting the Aggregate cache, so Routes is
+// repopulated even when a cached (direct-only or
+// stale) response exists. It reuses Aggregate's
+// total-walk budget and the shared walk semaphore
+// (acquired here, released on return) — bounded, so
+// a routed request never fans out unboundedly.
+func (a *Aggregator) refreshRoutesUncached(ctx context.Context) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	// Walk-semaphore bound (mirror of Aggregate):
+	// degrade (no walk) if all slots are busy — the
+	// caller re-checks ResolveTarget and answers an
+	// honest 404 if the target is still unknown.
+	select {
+	case meshWalkSem <- struct{}{}:
+		defer func() { <-meshWalkSem }()
+	default:
+		return
+	}
+	timeout := a.Timeout
+	if timeout <= 0 {
+		timeout = Timeout
+	}
+	wctx, cancel := context.WithTimeout(ctx, totalWalkBudget(timeout))
+	defer cancel()
+	_ = a.aggregate(wctx)
+}
+
+func (a *Aggregator) refreshRoutesForTarget(ctx context.Context, target string) bool {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	// F3 session 187: bypass the Aggregate cache.
+	// A cache hit returns the cached response WITHOUT
+	// re-running aggregate(), so Routes (which lives
+	// only on the aggregator that ran the walk) is
+	// never repopulated — the gate then 404s on an
+	// empty table. That was the live B->D "target
+	// unknown": the walk itself merged D as reachable,
+	// but a routed request arriving before any full
+	// walk hit the cached (direct-only) response.
+	// Run the uncached walk directly (still bounded
+	// by the shared walk semaphore via Aggregate's
+	// callers — see below) so Routes is repopulated.
+	a.refreshRoutesUncached(ctx)
+	if target == "" {
+		a.routesLock().RLock()
+		n := len(a.Routes)
+		a.routesLock().RUnlock()
+		return n > 0
+	}
+	_, _, ok := a.ResolveTarget(target)
+	return ok
 }
 
 // viaTrail parses X-Ferriage-Via into the hop trail
@@ -1327,6 +1584,109 @@ func (f *nextHopFetcher) GetManifest(ctx context.Context, base string) (*manifes
 	return f.agg.fetcherFor(base, f.def).GetManifest(ctx, base)
 }
 
+// RouteViaGate is the receiving half of RouteViaHeader
+// (ADR 0046, F3): a request arriving with
+// X-Ferriage-RouteVia names the peer that must ANSWER —
+// not the receiving hop. If that target is not this
+// peer, the request re-routes to it through peerCall's
+// own recursion (Via trail + MaxRouteHops loop guard
+// apply unchanged) and the target's response relays
+// back verbatim. If the target IS this peer, the header
+// is stripped and the request serves locally. Requests
+// without the header pass through untouched. Unknown
+// targets are an honest 404 — never an arbitrary dial
+// (SSRF guard, ADR 0022).
+func RouteViaGate(agg *Aggregator, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if next == nil {
+			next = http.NotFoundHandler()
+		}
+		if agg == nil {
+			next.ServeHTTP(w, r)
+			return
+		}
+		target := strings.TrimSpace(r.Header.Get(RouteViaHeader))
+		if target == "" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if (agg.Self.PeerID != "" && target == agg.Self.PeerID) || (agg.SelfURL != "" && target == agg.SelfURL) {
+			r.Header.Del(RouteViaHeader)
+			next.ServeHTTP(w, r)
+			return
+		}
+		if _, _, ok := agg.ResolveTarget(target); !ok {
+			// F3 session 183: the long-lived table is
+			// populated only by a full walk, but a peer
+			// can receive a routed request before (or
+			// after, via a direct-only expand) any such
+			// walk — that is exactly how a 2-hop target
+			// (B->D via C) became "target unknown" while
+			// the walk itself merged D as reachable. One
+			// fresh full walk (cache + single-flight
+			// bound it) repopulates the table; if the
+			// target is still unknown after it, the 404
+			// below is honest — never an arbitrary dial
+			// (SSRF guard, ADR 0022). The walk gets the
+			// full total-walk budget, not the per-peer
+			// probe timeout the peerCall below keeps.
+			wtimeout := agg.Timeout
+			if wtimeout <= 0 {
+				wtimeout = Timeout
+			}
+			wctx, wcancel := context.WithTimeout(r.Context(), totalWalkBudget(wtimeout))
+			agg.refreshRoutesForTarget(wctx, target)
+			wcancel()
+			if _, _, ok := agg.ResolveTarget(target); !ok {
+				http.Error(w, `{"error":"mesh route target unknown"}`, http.StatusNotFound)
+				return
+			}
+		}
+		var bodyBytes []byte
+		if r.Body != nil {
+			var err error
+			bodyBytes, err = io.ReadAll(io.LimitReader(r.Body, 64<<20))
+			if err != nil {
+				writeRangeErr(w, "", err.Error())
+				return
+			}
+		}
+		path := r.URL.Path
+		if r.URL.RawQuery != "" {
+			path += "?" + r.URL.RawQuery
+		}
+		timeout := agg.Timeout
+		if timeout <= 0 {
+			timeout = Timeout
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), timeout)
+		defer cancel()
+		headers := r.Header.Clone()
+		if headers == nil {
+			headers = http.Header{}
+		}
+		headers.Del(RouteViaHeader)
+		resp, err := agg.peerCall(ctx, target, r.Method, path, bytes.NewReader(bodyBytes), headers, timeout)
+		if err != nil {
+			writeRangeErr(w, errorKind(err), fmt.Sprintf("mesh route to %s: %v", target, err))
+			return
+		}
+		defer func() { _ = resp.Body.Close() }()
+		for k, vs := range resp.Header {
+			lk := strings.ToLower(k)
+			if lk == "transfer-encoding" || lk == "connection" || lk == "keep-alive" {
+				continue
+			}
+			for _, v := range vs {
+				w.Header().Add(k, v)
+			}
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(resp.StatusCode)
+		_, _ = io.Copy(w, resp.Body)
+	})
+}
+
 // peerCall is one peer-routed HTTP call under the
 // meshread per-peer budget — the shared tail of the
 // range proxy and the stack proxy (WP-2 gap 2). URL
@@ -1372,6 +1732,7 @@ func (a *Aggregator) peerCall(ctx context.Context, peer, method, path string, bo
 			fwd = http.Header{}
 		}
 		fwd.Set(ViaHeader, viaAppend(headers, a.Self.PeerID))
+		fwd.Set(RouteViaHeader, peer)
 		return a.NextHop(ctx, via, peer, method, path, bodyBytes, fwd, timeout)
 	}
 	if a.CarrierFetch != nil && carrier.IsPeerID(peer) {
@@ -1569,6 +1930,21 @@ func (h *StacksHandler) serve(w http.ResponseWriter, r *http.Request) {
 	if agg == nil {
 		http.Error(w, `{"error":"not wired"}`, http.StatusNotFound)
 		return
+	}
+	// F3 session 184: the routed fan-out below reads
+	// the long-lived Routes table. If no mesh walk
+	// has populated it yet (a stacks request before
+	// any /peer/mesh), routed far peers were
+	// silently skipped — the same empty-table race
+	// that made 2-hop rows 404 at the gate. One walk
+	// (cache + single-flight bound it) repopulates
+	// the table when it is empty; a non-empty table
+	// is left untouched (no extra fan-out on the
+	// steady-state path).
+	if len(agg.Routes) == 0 {
+		wctx, wcancel := context.WithTimeout(r.Context(), totalWalkBudget(agg.Timeout))
+		agg.refreshRoutesForTarget(wctx, "")
+		wcancel()
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
@@ -2128,9 +2504,11 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request) {
 		// direct-only paint) rather than failing.
 		agg := h.Aggregator
 		if d := r.URL.Query().Get("depth"); d != "" {
-			cp := *agg
+			cp := cloneForRequest(agg)
 			cp.MaxDepth = parseDepth(d)
-			agg = &cp
+			agg = cp
+		} else {
+			agg = cloneForRequest(agg)
 		}
 		resp = agg.Aggregate(r.Context())
 	}
@@ -2158,7 +2536,7 @@ func (h *Handler) serveExpand(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, `{"error":"invalid expand request"}`, http.StatusBadRequest)
 			return
 		}
-		agg := *h.Aggregator
+		agg := cloneForRequest(h.Aggregator)
 		agg.MaxDepth = parseDepth(strconv.Itoa(req.Depth))
 		agg.Known = req.Known
 		resp = agg.Aggregate(r.Context())

@@ -1,30 +1,48 @@
 # Ferriage — handover (current state)
 
 > Rewritten at the end of every session. Keep it short (~40 lines).
-> Frozen detail lives in `handover/`; learnings in
-> `.openhands/memory/`. Read order: this file → memory index →
-> `AGENTS.md`.
+> Frozen detail in `handover/`; learnings in `.openhands/memory/`.
+> Read order: this file → memory index → `AGENTS.md`.
 
-**Updated:** 2026-12-09, session 175 (**PM wrap: PUSH EXECUTED, WP-7 closed**): operator approved push; `origin/orchestrator-work` @ `7054c93` (local==remote verified, no tag/release, `main` untouched @ `1431cc04`). Detail: `.openhands/memory/log/2026-12-09-175-push-wrap.md`.
+**Updated:** 2026-12-10, session 189 (**F3 recovery close —
+tester 188 PASS, needs_visual_signoff**): PM chat f5aa5611 died
+on 187-check wake ~00:31Z; recovery ran pending step only (no
+F2 coder), then close.
+Detail: `.openhands/memory/log/2026-12-10-189-f3-recovery-close.md`.
 
-Gates: G1 168 PARTIAL, G2 169 PARTIAL, G3 171 mostly PASS; per-family Layer 1 6/0 (F family 5/1 flake re-ran 6/0); fleet 0 wp7-* after each group, 9/9.
-Rebuild: peer 18d6c274->0127c2ac @12565da, iroh d47a0534 unchanged, 0 stale. PM verified: pins intact, git clean, dev check 0127c2ac/matches/0-stale.
+F3: 182 coder → 183 FAIL snake-d 404 → 184 retry1 → 185 FAIL
+2-hop loop → 186 ERROR tree red → 187 cross-edge fix de2a19c8
+→ 188 PASS abcd558c 08:19:50Z (PM-verified 08:22Z): harness ok,
+Layer 1 6/0, stacks 4 distinct (a 02f8 18/b c765 18/c 386c
+18/d eb04 19), B->D snake-d 200, depth-16 9/9, PNG bf793e64...
+1920x937 153013B, fleet abcd558c/iroh d47a0534, 0 stale, 9/9.
+Diff: meshread.go/test, cmd/peer/main.go; no web/, no wire
+change, baselines untouched.
 
 **Dev host:** home box. Live instance:
 `ferriage-nbg.sec.nopenix.de` (NetBird forward-auth → :8435,
 auth-off dev BFF; curl there = OAuth2 redirect = expected).
 
-**Resume:** push DONE (was item 1). Next session 176: (1) F2 ADR spec (read-only planner), (2) F10–F13 coder batch, (3) F3 visual + DG-37 restic, (4) F1/F4/F5/F6.
-- F2 ADR spec candidate (migrate Validate next-hop acceptance; buffered+streaming+blob relay)
-- F10/F11/F12/F13 coder candidates (MCP export corrupt, partition leak, migrate msg hides default, deploy bare 500)
-- F3 visual (snake-b/c/d radios all snake-a; AGENTS.md §2 procedure + sign-off)
-- DG-37 restic password on deploy peer (operator env item)
-- F1 tombstone lag (>60s, reproduced again)
-- F4 sync pre-seeds / F5 spec wording / F6 MCP gap (new tools = feature/ADR)
-- ALL DG PNGs needs_visual_signoff (baselines untouched)
+**Resume (session 190):** (1) operator F3 visual sign-off on PNG
+bf793e64cc4dbcd2abb6d342829a1ec1500d5d50ced12cd083c8013cffea3195
+(`/tmp/wp7-evidence/F3-retry2/ui-migrate-dialog-after-1920.png`),
+(2) F2-A coder per ADR-0051 D1(b)+D2 — gate approved
+(operator full-go 2026-12-09), (3) F10-F13, (4) F1/F4/F5/F6.
+DG-37 vault job: restic password file 0600 at
+~/.config/ferriage/restic-password (outside repo) — move to
+vault; never print/store password.
 
-Fleet now: peer 0127c2ac / iroh d47a0534, 0 stale, pins test [] / snake a2/b2/c2/d1 / deploy 6, s5b-near present, 0 DG-*/wp7-*/dg173 remains. `origin/orchestrator-work` @ `7054c93` pushed 2026-12-09; wrap commit follows in same push. Nothing tagged/released; `main` untouched.
+Frozen: tester 188 `/tmp/wp7-evidence/F3-retry2/`; rollback tag
+`pre-orchestrator-2026-12-05` @ `5587a80`; specs
+`docs/work-packages/WP-7-{f2-adr-spec,f10-f13-slice-specs,
+f1-f4-f5-f6-slice-specs,f3-dg37-plan}.md`; ADR
+`docs/decisions/0051-migrate-validate-next-hop.md`.
 
-**Next free session: 176.**
+Fleet now: peer abcd558c / iroh d47a0534, 0 stale, 9/9. No
+tag/release/push; `main` untouched.
 
-**Previous:** session 174 (**WP-7 dogfood campaign COMPLETE + CLOSED**): DG-01..50, F7/F8/F9 live PASS, F2 NEEDS-ADR. Detail: `handover/2026-12-09-174-wp7-campaign-close.md`.
+**Next free session: 190.**
+
+**Previous:** session 175 (**push executed 7054c93, WP-7
+closed, F2 ADR deferred**):
+`.openhands/memory/log/2026-12-09-175-push-wrap.md`.

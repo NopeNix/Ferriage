@@ -266,7 +266,10 @@ func main() {
 	// peerCall recursion against its own list. URL
 	// hops dial HTTP; peer_id hops ride the sidecar.
 	// The Via trail + hop limit live in meshread
-	// (peerCall); this is only the transport.
+	// (peerCall); this is only the transport. The
+	// RouteVia target rides the forwarded headers
+	// verbatim (peerCall sets it); the receiving
+	// peer's RouteViaGate re-routes to that target.
 	meshAgg.NextHop = func(ctx context.Context, via, peer, method, path string, body []byte, headers http.Header, timeout time.Duration) (*http.Response, error) {
 		if carrier.IsPeerID(via) {
 			req, err := http.NewRequestWithContext(ctx, method, "http://peer.invalid"+path, nil)
@@ -410,8 +413,11 @@ func main() {
 	// operator API (UI/BFF/CLI — unchanged), and a
 	// Unix socket for the sidecar's incoming QUIC
 	// streams. Same handler, same audit middleware, two
-	// substrates.
-	handler := audit.Middleware(auditStore, mux)
+	// substrates. RouteViaGate sits inside the audit
+	// middleware: a request carrying X-Ferriage-RouteVia
+	// names a far target, and this peer re-routes it via
+	// peerCall (F3) while everyone else passes through.
+	handler := audit.Middleware(auditStore, meshread.RouteViaGate(meshAgg, mux))
 	srv := &http.Server{
 		Addr:              addr,
 		Handler:           handler,

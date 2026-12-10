@@ -1291,6 +1291,9 @@ func TestPeerCallForwardsViaNextHop(t *testing.T) {
 		if got := headers.Get(ViaHeader); got != "peer-a" {
 			t.Fatalf("Via = %q, want peer-a appended", got)
 		}
+		if got := headers.Get(RouteViaHeader); got != "peer-c" {
+			t.Fatalf("RouteVia = %q, want target peer-c (F3: hop must know it answers for the target, not itself)", got)
+		}
 		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/plain"}}, Body: io.NopCloser(strings.NewReader("ok"))}, nil
 	}
 	resp, err := agg.peerCall(context.Background(), "peer-c", http.MethodGet, "/stacks/x/compose", nil, nil, time.Second)
@@ -1644,11 +1647,12 @@ func TestProbeBudgetSplitLogsPhases(t *testing.T) {
 // appear in CarrierFetch's calls.
 
 type hopCallRecord struct {
-	via       string
-	peer      string
-	method    string
-	path      string
-	viaHeader string
+	via            string
+	peer           string
+	method         string
+	path           string
+	viaHeader      string
+	routeViaHeader string
 }
 
 type scriptedNextHop struct {
@@ -1663,7 +1667,7 @@ type scriptedNextHop struct {
 func (s *scriptedNextHop) fn() func(ctx context.Context, via, peer, method, path string, body []byte, headers http.Header, timeout time.Duration) (*http.Response, error) {
 	return func(ctx context.Context, via, peer, method, path string, body []byte, headers http.Header, timeout time.Duration) (*http.Response, error) {
 		s.mu.Lock()
-		s.calls = append(s.calls, hopCallRecord{via: via, peer: peer, method: method, path: path, viaHeader: headers.Get(ViaHeader)})
+		s.calls = append(s.calls, hopCallRecord{via: via, peer: peer, method: method, path: path, viaHeader: headers.Get(ViaHeader), routeViaHeader: headers.Get(RouteViaHeader)})
 		s.mu.Unlock()
 		if s.err != nil {
 			return nil, s.err
@@ -1807,6 +1811,17 @@ func findMeshStacksRow(t *testing.T, out api.PeerMeshStacksResponse, url string)
 		}
 	}
 	t.Fatalf("no row for %q in %+v", url, out.Peers)
+	return api.MeshStacksPeer{}
+}
+
+func findMeshStacksRowByPeerID(t *testing.T, out api.PeerMeshStacksResponse, peerID string) api.MeshStacksPeer {
+	t.Helper()
+	for _, row := range out.Peers {
+		if row.PeerID == peerID {
+			return row
+		}
+	}
+	t.Fatalf("no row peer_id=%q in %+v", peerID, out.Peers)
 	return api.MeshStacksPeer{}
 }
 
@@ -2013,5 +2028,685 @@ func TestStacksHandlerRoutedLoopHonest(t *testing.T) {
 	}
 	if hits := carrierSaw(carrier, routedPeerID); len(hits) > 0 {
 		t.Fatalf("carrier fake saw direct dials for routed peer %q: %v (no direct dial allowed)", routedPeerID, hits)
+	}
+}
+
+// routeViaTarget is one far peer's own answer under the
+// F3 contract: the hostname and stacks only that peer
+// holds.
+type routeViaTarget struct {
+	host   string
+	stacks []api.Stack
+}
+
+// gateNextHop simulates the receiving hop exactly as
+// the wired peer behaves: when the forwarded request
+// carries RouteViaHeader it answers for the NAMED
+// target (the fix); when the header is absent it
+// answers for ITSELF (the F3 bug — every routed row
+// collapsed to the hop's hostname and stacks).
+type gateNextHop struct {
+	mu      sync.Mutex
+	calls   []hopCallRecord
+	hop     routeViaTarget
+	targets map[string]routeViaTarget
+}
+
+func (g *gateNextHop) fn() func(ctx context.Context, via, peer, method, path string, body []byte, headers http.Header, timeout time.Duration) (*http.Response, error) {
+	return func(ctx context.Context, via, peer, method, path string, body []byte, headers http.Header, timeout time.Duration) (*http.Response, error) {
+		g.mu.Lock()
+		g.calls = append(g.calls, hopCallRecord{via: via, peer: peer, method: method, path: path, viaHeader: headers.Get(ViaHeader), routeViaHeader: headers.Get(RouteViaHeader)})
+		g.mu.Unlock()
+		ans := g.hop
+		if target := headers.Get(RouteViaHeader); target != "" {
+			t, ok := g.targets[target]
+			if !ok {
+				return nil, fmt.Errorf("routeVia target %q unknown to hop", target)
+			}
+			ans = t
+		}
+		var payload any
+		switch path {
+		case "/stacks":
+			payload = api.StacksResponse{Stacks: ans.stacks}
+		case "/peer":
+			payload = api.PeerResponse{PeerID: peer, Version: "v1", Commit: "abc", SyncPeers: []string{}}
+		case "/peer/stats":
+			payload = api.PeerStatsResponse{Latest: api.PeerStatsSample{Hostname: ans.host}}
+		default:
+			return nil, fmt.Errorf("unexpected path %q via next hop", path)
+		}
+		b, _ := json.Marshal(payload)
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(bytes.NewReader(b)), ContentLength: int64(len(b))}, nil
+	}
+}
+
+func (g *gateNextHop) snapshot() []hopCallRecord {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return append([]hopCallRecord(nil), g.calls...)
+}
+
+// F3 regression (A.5 step 5): two routed far peers
+// behind one next hop must surface their OWN hostnames
+// and stacks — distinct per row — never the hop's. The
+// gateNextHop fake answers for itself when RouteViaHeader
+// is absent, so this test fails on the pre-fix code
+// (both rows collapse to the hop) and passes once
+// peerCall carries the target.
+func TestStacksHandlerRoutedDistinctHostnamesPerTarget(t *testing.T) {
+	const (
+		farB  = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+		farC  = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+		hopID = "1111111111111111111111111111111111111111111111111111111111111111"
+	)
+	stacksB := []api.Stack{{Name: "b-stack", Origin: "adopted", RunningCount: 1, ContainerCount: 1, Services: []api.Service{}}}
+	stacksC := []api.Stack{{Name: "c-stack", Origin: "adopted", RunningCount: 2, ContainerCount: 2, Services: []api.Service{}}}
+	hop := &gateNextHop{
+		hop: routeViaTarget{host: "host-hop", stacks: []api.Stack{{Name: "hop-stack", Origin: "state", RunningCount: 1, ContainerCount: 1, Services: []api.Service{}}}},
+		targets: map[string]routeViaTarget{
+			farB: {host: "host-b", stacks: stacksB},
+			farC: {host: "host-c", stacks: stacksC},
+		},
+	}
+	agg := &Aggregator{
+		Self:         Self{PeerID: "peer-a"},
+		Peers:        []string{},
+		Fetch:        &fakeFetcher{peers: map[string]*fakePeer{}},
+		CarrierFetch: &recordingCarrierFetch{peers: map[string]*fakePeer{}},
+		Routes:       map[string]string{farB: hopID, farC: hopID},
+		SelfURL:      "http://a:8080",
+		Timeout:      5 * time.Second,
+		NextHop:      hop.fn(),
+	}
+	out := serveMeshStacks(t, agg, nil)
+	bRow := findMeshStacksRow(t, out, farB)
+	if !bRow.Reachable || bRow.Hostname != "host-b" {
+		t.Fatalf("farB row must carry the target hostname host-b, got reachable=%v hostname=%q", bRow.Reachable, bRow.Hostname)
+	}
+	cRow := findMeshStacksRow(t, out, farC)
+	if !cRow.Reachable || cRow.Hostname != "host-c" {
+		t.Fatalf("farC row must carry the target hostname host-c, got reachable=%v hostname=%q", cRow.Reachable, cRow.Hostname)
+	}
+	if bRow.Hostname == cRow.Hostname {
+		t.Fatalf("routed hostnames collapsed: both rows read %q", bRow.Hostname)
+	}
+	wantB, _ := json.Marshal(stacksB)
+	gotB, _ := json.Marshal(bRow.Stacks)
+	if string(gotB) != string(wantB) {
+		t.Fatalf("farB stacks not the target's:\ngot  %s\nwant %s", gotB, wantB)
+	}
+	wantC, _ := json.Marshal(stacksC)
+	gotC, _ := json.Marshal(cRow.Stacks)
+	if string(gotC) != string(wantC) {
+		t.Fatalf("farC stacks not the target's:\ngot  %s\nwant %s", gotC, wantC)
+	}
+	for _, call := range hop.snapshot() {
+		if call.via != hopID {
+			t.Fatalf("hop via = %q, want next hop %q", call.via, hopID)
+		}
+		if call.routeViaHeader != call.peer {
+			t.Fatalf("hop RouteVia = %q for peer %q, want the target carried", call.routeViaHeader, call.peer)
+		}
+		if call.viaHeader != "peer-a" {
+			t.Fatalf("hop Via = %q, want peer-a appended", call.viaHeader)
+		}
+	}
+}
+
+// RouteViaGate: a request named for this peer itself
+// strips the header and serves locally (never
+// re-routes, never loops).
+func TestRouteViaGateSelfServesLocally(t *testing.T) {
+	agg := &Aggregator{Self: Self{PeerID: routedPeerID}, Timeout: time.Second}
+	var sawHeader, served bool
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		served = true
+		sawHeader = r.Header.Get(RouteViaHeader) != ""
+		w.WriteHeader(http.StatusNoContent)
+	})
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/peer/stats", nil)
+	req.Header.Set(RouteViaHeader, routedPeerID)
+	RouteViaGate(agg, next).ServeHTTP(rec, req)
+	if rec.Code != http.StatusNoContent || !served {
+		t.Fatalf("self target must serve locally: code=%d served=%v", rec.Code, served)
+	}
+	if sawHeader {
+		t.Fatal("RouteViaHeader must be stripped before local handlers run")
+	}
+}
+
+// RouteViaGate: a request naming an unknown target is
+// an honest 404; the local handler never runs and
+// nothing is dialed (SSRF guard).
+func TestRouteViaGateUnknownTargetIsHonest404(t *testing.T) {
+	agg := &Aggregator{Self: Self{PeerID: "peer-a"}, Timeout: time.Second}
+	served := false
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { served = true })
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/peer/stats", nil)
+	req.Header.Set(RouteViaHeader, "not-a-known-peer")
+	RouteViaGate(agg, next).ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("unknown target code = %d, want 404", rec.Code)
+	}
+	if served {
+		t.Fatal("unknown target must not reach local handlers")
+	}
+}
+
+// RouteViaGate loop arm: a Via trail that already
+// contains the next hop dies in peerCall's guard as an
+// honest 502 error_kind loop — immediately, never a
+// hang (A.7 risk).
+func TestRouteViaGateLoopHonest(t *testing.T) {
+	const far = routedPeerID
+	const hop = "9999999999999999999999999999999999999999999999999999999999999999"
+	agg := &Aggregator{
+		Self:    Self{PeerID: "peer-a"},
+		Routes:  map[string]string{far: hop},
+		Timeout: time.Second,
+	}
+	agg.NextHop = func(ctx context.Context, via, peer, method, path string, body []byte, headers http.Header, timeout time.Duration) (*http.Response, error) {
+		t.Fatal("loop must not hop again")
+		return nil, nil
+	}
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/peer/stats", nil)
+	req.Header.Set(RouteViaHeader, far)
+	req.Header.Set(ViaHeader, hop)
+	start := time.Now()
+	RouteViaGate(agg, http.NotFoundHandler()).ServeHTTP(rec, req)
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("loop gate took %v — it hung instead of answering", elapsed)
+	}
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("loop gate code = %d, want 502", rec.Code)
+	}
+	var body map[string]string
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("loop gate body not JSON: %v (%q)", err, rec.Body.String())
+	}
+	if body["error_kind"] != "loop" {
+		t.Fatalf("loop gate error_kind = %q, want loop (body %q)", body["error_kind"], rec.Body.String())
+	}
+}
+
+// routeVia two-hop chain fake (F3 session 184): a
+// B -> C -> D chain where D is reachable from B only
+// through C. Each peer is a full Aggregator + mux
+// (the handlers production wires), so the test runs
+// the real RouteViaGate + peerCall recursion end to
+// end over httptest — no scripted NextHop stubs that
+// could hide a broken hop. D serves its own
+// /peer/stats + /stacks locally; C and B route D's
+// requests onward. The chain Topology: D is in C's
+// dial set (Peers) AND in C's Routes via a fake
+// direct entry; B knows D only via C (Routes), and
+// B's Routes is intentionally EMPTY at request time —
+// the gate's walk-refresh (live B -> C expand chain)
+// must repopulate it, which is the exact 404 the
+// tester measured.
+type routeViaHopID struct {
+	agg *Aggregator
+	mux *http.ServeMux
+	srv *httptest.Server
+}
+
+func routeViaChainPeer(t *testing.T, id string, routes map[string]string, peers []string, stacks []api.Stack, host string, fetch Fetcher, hopServers map[string]string) *routeViaHopID {
+	t.Helper()
+	agg := &Aggregator{
+		Self:    Self{PeerID: id},
+		Peers:   peers,
+		Fetch:   fetch,
+		Routes:  routes,
+		Timeout: 5 * time.Second,
+	}
+	// Live HTTP hop transport: in production the
+	// via hop rides the QUIC carrier / HTTP NextHop;
+	// here a plain HTTP hop to the far test server
+	// exercises the identical header contract (RouteVia
+	// carried, Via appended) without a sidecar.
+	agg.NextHop = func(ctx context.Context, via, peer, method, path string, body []byte, headers http.Header, timeout time.Duration) (*http.Response, error) {
+		// via is the routing-table value: for URLs it
+		// is the dial URL itself (production NextHop
+		// dials it directly); for bare peer_ids it is
+		// a known hop id whose server URL is in the
+		// map.
+		srvURL, ok := hopServers[via]
+		if !ok {
+			if strings.HasPrefix(via, "http") {
+				srvURL = via
+			} else {
+				return nil, fmt.Errorf("hop via %q: no test server", via)
+			}
+		}
+		req, err := http.NewRequestWithContext(ctx, method, srvURL+path, bytes.NewReader(body))
+		if err != nil {
+			return nil, err
+		}
+		for k, vs := range headers {
+			for _, v := range vs {
+				req.Header.Add(k, v)
+			}
+		}
+		return http.DefaultClient.Do(req)
+	}
+	mux := http.NewServeMux()
+	// Local answers for D's own handlers (meshread
+	// only proxies these; the real handlers live in
+	// peerstats/stacks packages, out of scope here).
+	mux.HandleFunc("/peer/stats", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(api.PeerStatsResponse{Latest: api.PeerStatsSample{Hostname: host}})
+	})
+	mux.HandleFunc("/stacks", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(api.StacksResponse{Stacks: stacks})
+	})
+	RegisterWith(mux, agg)
+	RegisterStacks(mux, agg, nil)
+	h := RouteViaGate(agg, mux)
+	srv := httptest.NewServer(h)
+	t.Cleanup(srv.Close)
+	return &routeViaHopID{agg: agg, mux: mux, srv: srv}
+}
+
+type liveMeshFetcher struct {
+	fake    *fakeFetcher
+	servers map[string]*httptest.Server
+	urls    map[string]string
+}
+
+func (l *liveMeshFetcher) GetPeer(ctx context.Context, base string) (*api.PeerResponse, error) {
+	return l.fake.GetPeer(ctx, base)
+}
+func (l *liveMeshFetcher) GetManifest(ctx context.Context, base string) (*manifest, error) {
+	return l.fake.GetManifest(ctx, base)
+}
+func (l *liveMeshFetcher) GetStats(ctx context.Context, base string) (*api.PeerStatsResponse, error) {
+	return l.fake.GetStats(ctx, base)
+}
+func (l *liveMeshFetcher) GetStacks(ctx context.Context, base string) (*api.StacksResponse, error) {
+	return l.fake.GetStacks(ctx, base)
+}
+func (l *liveMeshFetcher) GetMesh(ctx context.Context, base string, depth int, known []string) (*api.PeerMeshResponse, error) {
+	srv, ok := l.servers[l.urls[base]]
+	if !ok {
+		return nil, fmt.Errorf("expand %s: no live server", base)
+	}
+	payload, _ := json.Marshal(api.PeerMeshExpandRequest{Depth: depth, Known: known})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+"/peer/mesh/expand", bytes.NewReader(payload))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("expand %s: %s", base, resp.Status)
+	}
+	var m api.PeerMeshResponse
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 16<<20)).Decode(&m); err != nil {
+		return nil, fmt.Errorf("expand %s: decode: %w", base, err)
+	}
+	return &m, nil
+}
+
+// crossEdgeExpandFetcher simulates what a TRANSITIVE
+// expand reply looks like on a live line topology
+// (F3 session 186): peer X's expand view carries rows
+// the caller does NOT yet know, and a row two hops
+// beyond X carries X's own upstream Via. The fake
+// returns canned PeerMeshResponse rows verbatim for
+// GetMesh but probes/fetches locally for the dial set
+// (the test drives a Routes cycle through the B walker
+// itself, not a full live chain).
+type crossEdgeExpandFetcher struct {
+	fake      *fakeFetcher
+	responses map[string]*api.PeerMeshResponse
+}
+
+func (f *crossEdgeExpandFetcher) GetPeer(ctx context.Context, base string) (*api.PeerResponse, error) {
+	return f.fake.GetPeer(ctx, base)
+}
+func (f *crossEdgeExpandFetcher) GetManifest(ctx context.Context, base string) (*manifest, error) {
+	return f.fake.GetManifest(ctx, base)
+}
+func (f *crossEdgeExpandFetcher) GetStats(ctx context.Context, base string) (*api.PeerStatsResponse, error) {
+	return f.fake.GetStats(ctx, base)
+}
+func (f *crossEdgeExpandFetcher) GetStacks(ctx context.Context, base string) (*api.StacksResponse, error) {
+	return f.fake.GetStacks(ctx, base)
+}
+func (f *crossEdgeExpandFetcher) GetMesh(ctx context.Context, base string, depth int, known []string) (*api.PeerMeshResponse, error) {
+	if r, ok := f.responses[base]; ok {
+		return r, nil
+	}
+	return f.fake.GetMesh(ctx, base, depth, known)
+}
+
+// TestRoutesCrossEdgeCycle reproduces the live F3
+// failure (snake B->D 502 "loop ... via B itself"):
+// B's BFS frontier includes A (back-hop reporting),
+// and A's transitive expand reply carries D with
+// Via=B — the upstream hop behind A. Pre-fix, the
+// merge overwrote row.Via with the frontier ("A"),
+// so B learned Routes[D]=A; A already learns D via
+// B, A's forwarded request looped forever through
+// B->A->B->A..., and the loop guard killed it as
+// "loop". The live-faithful cycle the 184 chain test
+// never built: the upstream row is attributed by the
+// frontier reporting it, not by the caller's BFS.
+//
+// Post-fix (session 187, corrected): the row whose
+// Via names the caller/self is never learned as a
+// route through that frontier — but it still merges
+// as a peer and its edge stays walkable (the frontier
+// peer itself is the next frontier; the reporter's
+// expand chain carries the real next hop). B learns
+// D via C — its other direct neighbour, attributed
+// by C's expand, which reports D with an empty Via —
+// not via A, whose row is the cross-edge cycle, and
+// the B->C->D leg resolves without cycling. Note the
+// 186 form of this test returned canned expand rows
+// WITHOUT Via for genuine depth-1 rows; live expands
+// carry Via=frontier (the reporter's own merge), so
+// C's D row below carries Via=C to be faithful — the
+// guard must not drop it for naming the frontier.
+func TestRoutesCrossEdgeCycle(t *testing.T) {
+	const (
+		peerA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		peerB = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+		peerD = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+	)
+	// F3 session 186 cycle topology: B is dialing
+	// A AND C (both direct via peer_id fetch). A is the
+	// back-hop that reports D as "via B" — the cycle.
+	// C reports D with Via="" (its direct neighbour) —
+	// the correct attribution B must win.
+	//
+	// The fake fetchers are keyed by URL for probes
+	// (direct rows) and by peer_id for expands.
+	fA := &fakeFetcher{peers: map[string]*fakePeer{}}
+	fB := &fakeFetcher{peers: map[string]*fakePeer{}}
+	fC := &fakeFetcher{peers: map[string]*fakePeer{}}
+	fD := &fakeFetcher{peers: map[string]*fakePeer{}}
+	// Wire the dial sets: B dials A and C by URL base;
+	// A dials B; C dials D.
+	urlA := "http://a:8080"
+	urlB := "http://b:8080"
+	urlC := "http://c:8080"
+	urlD := "http://d:8080"
+	// Direct probe rows (reached, live).
+	fB.peers[urlA] = &fakePeer{peerID: peerA, hostname: "host-a"}
+	fB.peers[urlC] = &fakePeer{peerID: "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", hostname: "host-c"}
+	fA.peers[urlB] = &fakePeer{peerID: peerB, hostname: "host-b"}
+	fC.peers[urlD] = &fakePeer{peerID: peerD, hostname: "host-d"}
+	// Expand replies: A reports D via B (the cycle —
+	// D is behind B from A's vantage). C reports D
+	// directly (correct: D via C from B's vantage).
+	respA := &api.PeerMeshResponse{
+		Self:  api.PeerMeshSelf{PeerID: peerA},
+		Peers: []api.PeerMeshPeer{{URL: peerD, PeerID: peerD, Reachable: true, Hostname: "host-d", Via: peerB, SyncPeers: []string{}}},
+	}
+	// Live-faithful: after C's own merge a genuine
+	// depth-1 row carries Via=C (C is the reporter's
+	// next hop, verbatim). The 186 guard dropped it
+	// for naming the frontier itself.
+	peerC := "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+	respC := &api.PeerMeshResponse{
+		Self:  api.PeerMeshSelf{PeerID: peerC},
+		Peers: []api.PeerMeshPeer{{URL: peerD, PeerID: peerD, Reachable: true, Hostname: "host-d", Via: peerC, SyncPeers: []string{}}},
+	}
+	expandB := &crossEdgeExpandFetcher{
+		fake:      fB,
+		responses: map[string]*api.PeerMeshResponse{urlA: respA, urlC: respC},
+	}
+	// B's aggregator: direct peers A and C (URLs).
+	aggB := &Aggregator{
+		Self:    Self{PeerID: peerB},
+		Peers:   []string{urlA, urlC},
+		Fetch:   expandB,
+		Timeout: 5 * time.Second,
+	}
+	_ = fA
+	_ = fD
+	// Walk from B.
+	walk := aggB.Aggregate(context.Background())
+	t.Logf("walk peers=%+v routes=%v", walk.Peers, aggB.Routes)
+	// D must resolve via C, never via A (the cycle).
+	_, via, ok := aggB.ResolveTarget(peerD)
+	if !ok {
+		t.Fatalf("B did not learn D after cross-edge walk (want via C); walk=%+v routes=%v", walk.Peers, aggB.Routes)
+	}
+	// peer_id Via must name the reporting frontier's
+	// peer_id (frontierPeerID), never the URL dialed.
+	// Accept either form but it must be C, not A/self.
+	if via == peerA {
+		t.Fatalf("B learned D via A (the cycle): Routes[D]=A; want via C")
+	}
+	if via == "" {
+		t.Fatalf("B learned D with empty via (lost next hop)")
+	}
+	// The Via must point at the neighbour that
+	// actually transits to D: C. The frontier URL
+	// for C is urlC; the normalized peer_id is
+	// "cccc...". Either is honest — but it must NOT
+	// be A/self and must resolve back to C.
+	if via != "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc" && via != urlC {
+		t.Fatalf("B learned D via %q, want C (url %q or peer_id cccc...)", via, urlC)
+	}
+	// peerCall from B to D must NOT loop and must
+	// forward via C (not A). Wire a recording NextHop.
+	hopVia := ""
+	aggB.NextHop = func(ctx context.Context, via, peer, method, path string, body []byte, headers http.Header, timeout time.Duration) (*http.Response, error) {
+		hopVia = via
+		if peer != peerD {
+			t.Fatalf("hop targets peer %q, want D", peer)
+		}
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/plain"}}, Body: io.NopCloser(strings.NewReader("ok"))}, nil
+	}
+	resp, err := aggB.peerCall(context.Background(), peerD, http.MethodGet, "/peer/stats", nil, nil, time.Second)
+	if err != nil {
+		t.Fatalf("peerCall B->D via C errored (loop guard?): %v; want a forwarded hop, not a loop", err)
+	}
+	_ = resp.Body.Close()
+	if hopVia != "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc" && hopVia != urlC {
+		t.Fatalf("peerCall forwarded via %q, want C hop; the cycle would forward via A", hopVia)
+	}
+	// Direct 1-hop behaviour from 182/184 stays:
+	// ResolveTarget still answers the direct dial
+	// set, and unknown stays 404-honest.
+	if d, via, ok := aggB.ResolveTarget(urlA); !ok || d != urlA || via != "" {
+		t.Fatalf("direct resolve A = (%q,%q,%v), want direct", d, via, ok)
+	}
+	if _, _, ok := aggB.ResolveTarget("not-a-peer"); ok {
+		t.Fatal("unknown target must never resolve (SSRF guard)")
+	}
+	// Self-route refusal: an explicitly self-pointing
+	// Routes entry must never resolve.
+	aggSelf := &Aggregator{Self: Self{PeerID: peerB}, Routes: map[string]string{peerD: peerB}}
+	if _, _, ok := aggSelf.ResolveTarget(peerD); ok {
+		t.Fatal("self-route Routes[D]=B must never resolve (would re-enter and loop)")
+	}
+	if _, _, ok := aggSelf.ResolveTarget(peerD); ok {
+		t.Fatal("self-route must stay unknown after guard")
+	}
+	// Via-loop guard still honest: a trail that
+	// already contains the next hop dies as loop,
+	// never hangs.
+	aggLoop := &Aggregator{
+		Self:    Self{PeerID: peerB},
+		Routes:  map[string]string{peerD: "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"},
+		Timeout: time.Second,
+	}
+	aggLoop.NextHop = func(ctx context.Context, via, peer, method, path string, body []byte, headers http.Header, timeout time.Duration) (*http.Response, error) {
+		t.Fatal("genuine loop must not hop again")
+		return nil, nil
+	}
+	hdrs := http.Header{}
+	hdrs.Set(ViaHeader, "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc")
+	_, err = aggLoop.peerCall(context.Background(), peerD, http.MethodGet, "/peer/stats", nil, hdrs, time.Second)
+	if err == nil || !strings.Contains(err.Error(), "loop") {
+		t.Fatalf("genuine loop peerCall err = %v, want loop error (error_kind:loop arm)", err)
+	}
+	if errorKind(err) != "loop" {
+		t.Fatalf("loop err errorKind = %q, want loop", errorKind(err))
+	}
+}
+
+func TestRouteViaGateTwoHopDistinctHostnames(t *testing.T) {
+	const (
+		peerB = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+		peerC = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+		peerD = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+	)
+	dStacks := []api.Stack{{Name: "d-stack", Origin: "adopted", RunningCount: 3, ContainerCount: 3, Services: []api.Service{}}}
+
+	// Chain peers are URL bases (production snake
+	// dials HTTP URLs, not bare peer_ids): each peer's
+	// Aggregator dial set is []string{<scheme URL>},
+	// but peer_ids still name the chain in Routes.
+	// routeViaChainPeer creates the test server
+	// first, so the dial URL is known only after
+	// construction — peer fields point at placeholder
+	// URLs that get patched below via PeerList.
+	type chainURLs struct{ b, c, d string }
+	urls := chainURLs{}
+
+	// liveMeshFetcher POSTS GetMesh to the far
+	// peer's live /peer/mesh/expand over the
+	// gate-mux (production bytes), while probes stay
+	// local fakes. The walk must exercise real
+	// RouteViaGate -> peerCall -> real Aggregator —
+	// never a canned meshPeers row.
+	servers := map[string]*httptest.Server{}
+	urlMap := map[string]string{}
+	liveB := &liveMeshFetcher{fake: &fakeFetcher{peers: map[string]*fakePeer{}}, servers: servers, urls: urlMap}
+	liveC := &liveMeshFetcher{fake: &fakeFetcher{peers: map[string]*fakePeer{}}, servers: servers, urls: urlMap}
+	liveD := &liveMeshFetcher{fake: &fakeFetcher{peers: map[string]*fakePeer{}}, servers: servers, urls: urlMap}
+
+	// hopURLs lets each NextHop dial its via server
+	// by peer_id.
+	hopURLs := map[string]string{}
+
+	// D: serves locally, no peers, no routes. Dial URL
+	// placeholder until construction assigns it.
+	dPeer := routeViaChainPeer(t, peerD, nil, []string{"http://d:8080"}, dStacks, "host-d", liveD, hopURLs)
+	dPeer.agg.SelfURL = dPeer.srv.URL
+	dPeer.agg.Peers = []string{}
+	servers[peerD] = dPeer.srv
+	hopURLs[peerD] = dPeer.srv.URL
+	urls.d = dPeer.srv.URL
+	urlMap[peerD] = dPeer.srv.URL
+	urlMap[dPeer.srv.URL] = peerD
+	liveD.fake.peers[peerD] = &fakePeer{peerID: peerD}
+	// C: D in its dial set (like the live C). No
+	// canned row shortcuts the chain: its expand
+	// goes live to D, and probes stay fake. Routes
+	// maps D -> D (C dials D directly; peerCall
+	// checks Routes first but via == peer still
+	// resolves to a direct hop through NextHop).
+	cPeer := routeViaChainPeer(t, peerC, map[string]string{peerD: peerD}, []string{"http://b:8080", "http://d:8080"}, nil, "host-c", liveC, hopURLs)
+	cPeer.agg.SelfURL = cPeer.srv.URL
+	servers[peerC] = cPeer.srv
+	hopURLs[peerC] = cPeer.srv.URL
+	urls.c = cPeer.srv.URL
+	urlMap[peerC] = cPeer.srv.URL
+	urlMap[cPeer.srv.URL] = peerC
+	liveC.fake.peers[peerD] = &fakePeer{peerID: peerD, version: "v1", commit: "abc", hostname: "host-d", syncPeers: []string{}, meshPeers: []string{}, stacks: dStacks}
+	// Patch dial set URLs now that servers exist.
+	cPeer.agg.Peers = []string{urls.b, urls.d}
+	// B: knows C directly; knows D ONLY via C — and
+	// its Routes starts empty (the live B had the
+	// same: a deploy-time walk never populated the
+	// long-lived table before the stacks request).
+	bPeer := routeViaChainPeer(t, peerB, nil, []string{"http://c:8080"}, nil, "host-b", liveB, hopURLs)
+	bPeer.agg.SelfURL = bPeer.srv.URL
+	servers[peerB] = bPeer.srv
+	hopURLs[peerB] = bPeer.srv.URL
+	urls.b = bPeer.srv.URL
+	urlMap[peerB] = bPeer.srv.URL
+	urlMap[bPeer.srv.URL] = peerB
+	// All fake keys are URL bases now (frontier is
+	// URLs, not peer_ids, matching production).
+	liveC.fake.peers[urls.b] = liveC.fake.peers[peerB]
+	delete(liveC.fake.peers, peerB)
+	liveC.fake.peers[urls.d] = liveC.fake.peers[peerD]
+	delete(liveC.fake.peers, peerD)
+	liveB.fake.peers[urls.c] = &fakePeer{peerID: peerC, version: "v1", commit: "abc", hostname: "host-c", syncPeers: []string{peerB, peerD}, meshPeers: []string{}}
+	bPeer.agg.Peers = []string{urls.c}
+	_ = urls
+	// B aggregate: D must be reachable via C through
+	// the real walk (B -> C expand), proving B learns
+	// the 2-hop route before any stacks request does.
+	walkCtx, wcancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer wcancel()
+	walk := bPeer.agg.Aggregate(walkCtx)
+	found := false
+	for _, row := range walk.Peers {
+		if row.PeerID == peerD {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("B walk did not discover D via C: %+v", walk.Peers)
+	}
+	if _, _, ok := bPeer.agg.ResolveTarget(peerD); !ok {
+		t.Fatalf("B did not learn D after walk: ResolveTarget unknown")
+	}
+	// Reset B's table to the live broken state: a
+	// stacks request arrives whose producer never
+	// walked (empty long-lived table). The gate's
+	// refresh must repopulate it — no 404, so clear
+	// the cache too (Aggregate cache would otherwise
+	// return immediately without re-walking).
+	bPeer.agg.Routes = nil
+	bPeer.agg.cache = nil
+
+	// Now ask B for D's stats through the gate
+	// exactly as peerCall would: RouteVia=D.
+	req := httptest.NewRequest(http.MethodGet, "/peer/stats", nil)
+	req.Header.Set(RouteViaHeader, peerD)
+	rec := httptest.NewRecorder()
+	RouteViaGate(bPeer.agg, bPeer.mux).ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("2-hop routed stats: got %d want 200 (%s)", rec.Code, rec.Body.String())
+	}
+	var stats api.PeerStatsResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &stats); err != nil {
+		t.Fatalf("decode stats: %v", err)
+	}
+	if stats.Latest.Hostname != "host-d" {
+		t.Fatalf("2-hop routed hostname = %q, want host-d (D's own, not B's or C's)", stats.Latest.Hostname)
+	}
+
+	// Stacks fan-out via B's StacksHandler: D row
+	// carries D's hostname and D's stacks, distinct
+	// from B and C. Fresh table again so the fan-out
+	// re-walks.
+	bPeer.agg.Routes = nil
+	bPeer.agg.cache = nil
+	out := serveMeshStacks(t, bPeer.agg, nil)
+	dRow := findMeshStacksRowByPeerID(t, out, peerD)
+	if !dRow.Reachable || dRow.Hostname != "host-d" {
+		t.Fatalf("D stacks row: reachable=%v hostname=%q, want reachable host-d", dRow.Reachable, dRow.Hostname)
+	}
+	want, _ := json.Marshal(dStacks)
+	got, _ := json.Marshal(dRow.Stacks)
+	if string(got) != string(want) {
+		t.Fatalf("D stacks not D's:\ngot  %s\nwant %s", got, want)
+	}
+	// Unknown targets stay 404/never-dialed (SSRF).
+	req2 := httptest.NewRequest(http.MethodGet, "/peer/stats", nil)
+	req2.Header.Set(RouteViaHeader, "not-a-peer")
+	rec2 := httptest.NewRecorder()
+	RouteViaGate(bPeer.agg, bPeer.mux).ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusNotFound {
+		t.Fatalf("unknown 2-hop target: got %d want 404", rec2.Code)
 	}
 }
