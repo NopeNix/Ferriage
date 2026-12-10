@@ -608,8 +608,9 @@ type Aggregator struct {
 	// an unknown peer). Tests set it to fake the hop.
 	NextHop func(ctx context.Context, via, peer, method, path string, body []byte, headers http.Header, timeout time.Duration) (*http.Response, error)
 	// NextHopStream opens a streaming next hop for WS
-	// upgrades (ADR 0046). Nil = routed consoles answer
-	// an honest error (buffered proxy still works).
+	// upgrades (ADR 0046) and migrate export (ADR
+	// 0051 D3). Nil = routed streaming answers an
+	// honest error (buffered proxy still works).
 	NextHopStream func(ctx context.Context, via, peer, method, path string, headers http.Header, timeout time.Duration) (*carrier.StreamResponse, error)
 	// cache serializes Aggregate calls (session 134):
 	// the UI polls /peer/mesh every 60s, so overlapping
@@ -1685,6 +1686,72 @@ func RouteViaGate(agg *Aggregator, next http.Handler) http.Handler {
 		w.WriteHeader(resp.StatusCode)
 		_, _ = io.Copy(w, resp.Body)
 	})
+}
+
+// PeerCall is the exported form of peerCall for
+// migrate's buffered relay (ADR 0051 D2): routed targets
+// ride the same NextHop recursion, Via trail, hop limit
+// and loop guard. Callers close resp.Body.
+func (a *Aggregator) PeerCall(ctx context.Context, peer, method, path string, body io.Reader, headers http.Header, timeout time.Duration) (*http.Response, error) {
+	return a.peerCall(ctx, peer, method, path, body, headers, timeout)
+}
+
+// PeerStream is the streaming twin of PeerCall for
+// migrate's bodyless export relay (ADR 0051 D3, minimal
+// F2-A seam): routed targets ride the NextHopStream
+// recursion with the Via trail, hop limit and loop guard
+// peerCall enforces; direct peer_ids dial the sidecar
+// stream, direct URLs dial TCP. The request carries no
+// body (snapshot export is bodyless) — the caller owns
+// resp.Body and the idle watchdog. Nil router stays
+// honest ("no next-hop stream wired"); unknown peers
+// are never dialed (SSRF). Full D3 (import body,
+// per-hop watchdog/progress) is F2-B (session 195).
+func (a *Aggregator) PeerStream(ctx context.Context, peer, method, path string, headers http.Header, timeout time.Duration) (*carrier.StreamResponse, error) {
+	direct, via, ok := a.ResolveTarget(peer)
+	if !ok || (direct == "" && via == "") {
+		return nil, fmt.Errorf("peer %s: target unknown", peer)
+	}
+	if via != "" {
+		trail := viaTrail(headers)
+		if len(trail) >= MaxRouteHops {
+			return nil, &loopError{msg: fmt.Sprintf("mesh route to %s exceeded %d hops", peer, MaxRouteHops)}
+		}
+		for _, t := range trail {
+			if t == via || t == peer {
+				return nil, &loopError{msg: fmt.Sprintf("mesh route loop at %s (via %s)", peer, via)}
+			}
+		}
+		if a.NextHopStream == nil {
+			return nil, fmt.Errorf("peer %s: no next-hop stream wired (via %s)", peer, via)
+		}
+		fwd := headers.Clone()
+		if fwd == nil {
+			fwd = http.Header{}
+		}
+		fwd.Set(ViaHeader, viaAppend(headers, a.Self.PeerID))
+		fwd.Set(RouteViaHeader, peer)
+		return a.NextHopStream(ctx, via, peer, method, path, fwd, timeout)
+	}
+	if a.CarrierFetch != nil && carrier.IsPeerID(direct) {
+		cf, ok := a.CarrierFetch.(*CarrierFetcher)
+		if !ok || cf.Carrier == nil {
+			return nil, fmt.Errorf("peer %s: carrier not wired", peer)
+		}
+		return cf.Carrier.RoundTripStream(ctx, &carrier.StreamRequest{
+			PeerID:  direct,
+			Method:  method,
+			Path:    path,
+			Headers: map[string][]string(headers),
+		})
+	}
+	if carrier.IsPeerID(direct) {
+		return nil, fmt.Errorf("peer %s: carrier not wired", peer)
+	}
+	// Direct URL arm: plain HTTP streaming. Migrate
+	// reaches PeerStream only with peer_ids; the URL
+	// arm serves meshread-internal/future callers.
+	return peerStreamHTTP(ctx, direct, method, path, headers, timeout)
 }
 
 // peerCall is one peer-routed HTTP call under the
@@ -3051,3 +3118,43 @@ func (h *StackProxyHandler) resolvePeer(r *http.Request) (string, bool) {
 func rewritePath(p string) string {
 	return strings.Replace(p, "/peer/mesh/stacks", "/stacks", 1)
 }
+
+// peerStreamHTTP is PeerStream's direct-URL arm: a plain
+// HTTP request whose response body streams verbatim.
+// The body is never buffered; the head timeout is
+// generous like transferTransport (volume capture emits
+// no bytes for minutes); the body phase runs under the
+// caller's idle watchdog.
+func peerStreamHTTP(ctx context.Context, base, method, path string, headers http.Header, timeout time.Duration) (*carrier.StreamResponse, error) {
+	target := strings.TrimSuffix(base, "/") + path
+	req, err := http.NewRequestWithContext(ctx, method, target, nil)
+	if err != nil {
+		return nil, err
+	}
+	for k, vs := range headers {
+		lk := strings.ToLower(k)
+		if lk == "connection" || lk == "keep-alive" || lk == "transfer-encoding" || lk == "content-length" {
+			continue
+		}
+		for _, v := range vs {
+			req.Header.Add(k, v)
+		}
+	}
+	client := &http.Client{Transport: &http.Transport{ResponseHeaderTimeout: 10 * time.Minute}}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	return &carrier.StreamResponse{Status: resp.StatusCode, Header: resp.Header, Body: &readOnlyStreamBody{rc: resp.Body}}, nil
+}
+
+// readOnlyStreamBody adapts a read-only HTTP response
+// body to carrier.StreamBody (Write is a no-op error:
+// export is bodyless; the caller only reads).
+type readOnlyStreamBody struct{ rc io.ReadCloser }
+
+func (b *readOnlyStreamBody) Read(p []byte) (int, error) { return b.rc.Read(p) }
+func (b *readOnlyStreamBody) Write(p []byte) (int, error) {
+	return 0, fmt.Errorf("stream body is read-only")
+}
+func (b *readOnlyStreamBody) Close() error { return b.rc.Close() }

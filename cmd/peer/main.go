@@ -376,24 +376,40 @@ func main() {
 	if err != nil {
 		log.Fatalf("migrate store: %v", err)
 	}
+	// ADR 0051 F2-A: the orchestrator resolver closure
+	// beside meshAgg (ADR 0046 next-hop rule). ResolveTarget
+	// is the direct ∪ routed gate for Validate; PeerCall
+	// is the buffered next-hop for routed migrate calls.
+	resolveTarget := func(peer string) bool {
+		_, _, ok := meshAgg.ResolveTarget(peer)
+		return ok
+	}
+	routedPeer := func(peer string) bool {
+		_, via, ok := meshAgg.ResolveTarget(peer)
+		return ok && via != ""
+	}
 	migrateOrch := &migrate.Orchestrator{
-		Store:    migrateStore,
-		StateDir: stateDir,
-		PeerID:   idn.ID(),
-		SelfURL:  selfURL,
-		HTTP:     meshClient,
-		Carrier:  quic,
-		Bus:      busAdapter{bus},
-		Notifier: migrateNotifier{notifier},
-		Peers:    effectivePeers,
+		Store:       migrateStore,
+		StateDir:    stateDir,
+		PeerID:      idn.ID(),
+		SelfURL:     selfURL,
+		HTTP:        meshClient,
+		Carrier:     quic,
+		Bus:         busAdapter{bus},
+		Notifier:    migrateNotifier{notifier},
+		Peers:       effectivePeers,
+		Relay:       meshAgg.PeerCall,
+		RelayStream: meshAgg.PeerStream,
+		Routed:      routedPeer,
 	}
 	migrate.Register(mux, &migrate.Handler{
-		Orchestrator: migrateOrch,
-		Store:        migrateStore,
-		Peers:        effectivePeers,
-		SelfURL:      selfURL,
-		SelfID:       idn.ID(),
-		Bus:          busAdapter{bus},
+		Orchestrator:  migrateOrch,
+		Store:         migrateStore,
+		Peers:         effectivePeers,
+		ResolveTarget: resolveTarget,
+		SelfURL:       selfURL,
+		SelfID:        idn.ID(),
+		Bus:           busAdapter{bus},
 	})
 	if os.Getenv("FERRIAGE_PEER_STATS_DISABLE") == "1" {
 		log.Printf("ferriage peerstats: disabled (FERRIAGE_PEER_STATS_DISABLE=1)")

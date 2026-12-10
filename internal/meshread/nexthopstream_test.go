@@ -250,3 +250,53 @@ func TestNextHopStreamCarrierBranch(t *testing.T) {
 		t.Fatal("empty response status")
 	}
 }
+
+// TestPeerStreamRouted (F2-A retry1 D3 seam): a routed
+// PeerStream resolves via the routing table, stamps Via +
+// RouteVia, and opens exactly one NextHopStream with
+// the caller's method/path. Unknown peers are never
+// dialed (SSRF); loop/nil-router stay honest.
+func TestPeerStreamRouted(t *testing.T) {
+	var gotVia, gotPeer, gotMethod, gotPath, gotRouteVia string
+	agg := routedAgg()
+	agg.SetNextHopStream(func(ctx context.Context, via, peer, method, path string, headers http.Header, timeout time.Duration) (*carrier.StreamResponse, error) {
+		gotVia, gotPeer, gotMethod, gotPath = via, peer, method, path
+		gotRouteVia = headers.Get(RouteViaHeader)
+		if headers.Get(ViaHeader) != "self-peer" {
+			t.Errorf("Via = %q, want self-peer", headers.Get(ViaHeader))
+		}
+		return &carrier.StreamResponse{
+			Status: http.StatusOK,
+			Header: http.Header{},
+			Body:   &wsPipeBody{rd: strings.NewReader("hello"), rc: io.NopCloser(strings.NewReader("")), writes: new(bytes.Buffer)},
+		}, nil
+	})
+	resp, err := agg.PeerStream(context.Background(), routedPeerID, http.MethodPost, "/stacks/web/export", nil, time.Second)
+	if err != nil {
+		t.Fatalf("PeerStream routed: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, _ := io.ReadAll(resp.Body)
+	if string(body) != "hello" {
+		t.Fatalf("stream body = %q, want hello", body)
+	}
+	if gotVia != nextHopID || gotPeer != routedPeerID || gotMethod != http.MethodPost || gotPath != "/stacks/web/export" {
+		t.Fatalf("hop = via %q peer %q %q %q", gotVia, gotPeer, gotMethod, gotPath)
+	}
+	if gotRouteVia != routedPeerID {
+		t.Fatalf("RouteVia = %q, want %s", gotRouteVia, routedPeerID)
+	}
+
+	// Unknown peer: honest error, zero stream opens.
+	var opened int
+	agg.SetNextHopStream(func(ctx context.Context, via, peer, method, path string, headers http.Header, timeout time.Duration) (*carrier.StreamResponse, error) {
+		opened++
+		return nil, errors.New("must not open")
+	})
+	if _, err := agg.PeerStream(context.Background(), "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff", http.MethodPost, "/stacks/web/export", nil, time.Second); err == nil {
+		t.Fatal("unknown PeerStream must fail honestly")
+	}
+	if opened != 0 {
+		t.Fatalf("unknown opened %d streams, want 0", opened)
+	}
+}

@@ -43,6 +43,31 @@ type Orchestrator struct {
 	// Carrier, when set, is the QUIC transport for bare
 	// peer_id bases (WP-2/ADR 0034). Nil = HTTP only.
 	Carrier *carrier.Client
+	// Relay is the ADR 0051 D2 buffered next-hop
+	// (meshread.Aggregator.PeerCall, wired in cmd/peer
+	// beside meshAgg). Routed returns true when base is
+	// routed (not direct) so clientFor attaches the
+	// relay instead of a direct-dial client. Both nil
+	// means direct-only.
+	Relay   func(ctx context.Context, peer, method, path string, body io.Reader, headers http.Header, timeout time.Duration) (*http.Response, error)
+	Routed  func(peer string) bool
+	Relayed func(peer string) bool // compat: alias for Routed; both may be set
+	// RelayStream is kept for the WS-console path
+	// (meshread NextHopStream). Routed migrate export
+	// rides Relay (F2-A retry2: RouteViaGate re-routes
+	// through buffered peerCall, so a streaming export
+	// never receives archive bytes live).
+	RelayStream func(ctx context.Context, peer, method, path string, headers http.Header, timeout time.Duration) (*carrier.StreamResponse, error)
+}
+
+func (o *Orchestrator) isRouted(peer string) bool {
+	if o.Routed != nil {
+		return o.Routed(peer)
+	}
+	if o.Relayed != nil {
+		return o.Relayed(peer)
+	}
+	return false
 }
 
 // clientFor returns the PeerOps for one base: self and
@@ -54,6 +79,22 @@ func (o *Orchestrator) clientFor(base, actor string) PeerOps {
 	// HTTP client like "" / "self".
 	if o.PeerID != "" && base == o.PeerID {
 		base = ""
+	}
+	if base == "" || base == "self" {
+		return o.client(base, actor)
+	}
+	// ADR 0051 D2/D3: routed peer_ids ride the buffered
+	// + streaming next-hop relays, never a direct
+	// dial. Direct entries ride byte-identically below.
+	if (o.Relay != nil || o.RelayStream != nil) && o.isRouted(base) {
+		if carrier.IsPeerID(base) {
+			return &carrierPeerOps{&CarrierPeerClient{Base: base, Carrier: o.Carrier, Actor: actor, Migrate: true, Relay: o.Relay, StreamRelay: o.RelayStream}}
+		}
+		pc := o.client(base, actor)
+		pc.Relay = o.Relay
+		pc.StreamRelay = o.RelayStream
+		pc.PeerIDForRelay = base
+		return pc
 	}
 	if base != "" && base != "self" && o.Carrier != nil && carrier.IsPeerID(base) {
 		return &carrierPeerOps{&CarrierPeerClient{Base: base, Carrier: o.Carrier, Actor: actor, Migrate: true}}
@@ -534,6 +575,23 @@ func peerBaseOf(ops PeerOps) string {
 	}
 }
 
+// setPushBuffered arms the coordinator-push-buffered
+// import on a target client (re-slice 197): the
+// DG-11 shape (routed source already buffered at the
+// coordinator, direct target) posts the archive
+// through the buffered importRouted arm instead of
+// the streaming import, so the target hop is never a
+// dial-stream (195). Non migrate clients are
+// untouched (no-op).
+func setPushBuffered(ops PeerOps) {
+	switch v := ops.(type) {
+	case *PeerClient:
+		v.PushBuffered = true
+	case *carrierPeerOps:
+		v.PushBuffered = true
+	}
+}
+
 func (o *Orchestrator) stopStack(ctx context.Context, src PeerOps, name, origin string) error {
 	if origin == "adopted" {
 		// Adopted stacks have no state dir: compose stop 409s.
@@ -769,6 +827,45 @@ func (o *Orchestrator) transferBlobSet(ctx context.Context, src, tgt PeerOps, na
 	// header fails the target's restore).
 	if srcPeerID == "" || srcPeerID == "self" || srcPeerID == o.SelfURL {
 		srcPeerID = o.PeerID
+	}
+	// ADR 0051 F2-A seam (D4 left for F2-C): a routed
+	// source has no direct blob-fetch path (D3/D4 not
+	// built). Take the existing tar fallback instead
+	// of posting a v2 manifest the target cannot
+	// restore — the honest v1-tar path.
+	//
+	// Re-slice 197 coordinator-push-buffered: the
+	// export above already buffers the whole archive
+	// at the coordinator (exportRouted, 64MB cap).
+	// The import must therefore ride the buffered
+	// importRouted arm even when the target is
+	// direct — the streaming import's dial-stream
+	// hop parks (195: 15s response-stream timeout,
+	// target mux never writes a head). Arm the
+	// target for the buffered arm, count the
+	// coordinator-held bytes directly (no
+	// countEntryPayload pipe — the DG-11 import is
+	// not a streaming pipe), and post the buffered
+	// archive. Routed-target DG-13 does not enter
+	// this fork (routed source only) and direct
+	// jobs never reach it.
+	if o.Relay != nil && o.isRouted(srcPeerID) {
+		body, total, err := src.ExportTar(ctx, name)
+		if err != nil {
+			return nil, nil, err
+		}
+		defer func() { _ = body.Close() }()
+		archive, err := readBufferedCap(body, 64<<20)
+		if err != nil {
+			return nil, nil, err
+		}
+		setPushBuffered(tgt)
+		m, err := tgt.ImportManifest(ctx, name, bytes.NewReader(archive), overwriteVolumes)
+		prog := &transferProgress{TotalBytes: total, ProgressBytes: totalFromArchive(bytes.NewReader(archive))}
+		if err != nil {
+			return nil, prog, err
+		}
+		return m, prog, nil
 	}
 	if !carrier.IsPeerID(srcPeerID) {
 		// URL source with no peer_id: the target

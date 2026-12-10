@@ -33,11 +33,55 @@ type CarrierPeerClient struct {
 	// (I-091-01). See PeerClient.
 	Migrate bool
 	IsSelf  bool
+	// Relay, when set, is the ADR 0051 D2 buffered
+	// next-hop for routed peer_ids (meshread.PeerCall).
+	// Nil means direct-dial (direct entries only).
+	Relay func(ctx context.Context, peer, method, path string, body io.Reader, headers http.Header, timeout time.Duration) (*http.Response, error)
+	// StreamRelay is retained for the WS-console path.
+	// Routed export rides Relay (retry2: the receiving
+	// hop's RouteViaGate re-routes through buffered
+	// peerCall, so a NextHopStream export never sees
+	// archive bytes live). Nil means direct
+	// RoundTripStream (direct entries only).
+	StreamRelay func(ctx context.Context, peer, method, path string, headers http.Header, timeout time.Duration) (*carrier.StreamResponse, error)
+	// PushBuffered, when true, routes this client's
+	// import through the buffered importRouted arm
+	// even on a direct entry (no Relay needed). Set by
+	// the orchestrator for the DG-11 shape (routed
+	// source, direct target): the coordinator already
+	// holds the whole <=64MB archive, so the target hop
+	// must be the buffered PeerCall, never a streaming
+	// RoundTripStream dial-stream (195). Direct jobs
+	// leave this false and ride RoundTripStream
+	// byte-identically.
+	PushBuffered bool
 }
 
 func (c *CarrierPeerClient) do(ctx context.Context, method, path string, body io.Reader, applyTimeout time.Duration) (int, []byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, applyTimeout)
 	defer cancel()
+	// ADR 0051 D2: routed peer_ids ride the next-hop
+	// relay, never a direct dial. Direct entries ride
+	// Carrier.RoundTrip byte-identically below.
+	if c.Relay != nil {
+		headers := http.Header{}
+		if c.Actor != "" {
+			headers.Set("X-Ferriage-Actor", c.Actor)
+		}
+		if c.Migrate {
+			headers.Set("X-Ferriage-Migrate", "1")
+		}
+		resp, err := c.Relay(ctx, c.Base, method, path, body, headers, applyTimeout)
+		if err != nil {
+			return 0, nil, err
+		}
+		defer func() { _ = resp.Body.Close() }()
+		data, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+		if err != nil {
+			return resp.StatusCode, nil, err
+		}
+		return resp.StatusCode, data, nil
+	}
 	var bodyBytes []byte
 	if body != nil {
 		var err error
@@ -204,16 +248,21 @@ func (c *CarrierPeerClient) export(ctx context.Context, name string, forceTar bo
 	if forceTar {
 		headers["Accept"] = []string{"application/tar"}
 	}
-	stream, err := c.Carrier.RoundTripStream(ctx, &carrier.StreamRequest{
-		PeerID:  c.Base,
-		Method:  http.MethodPost,
-		Path:    "/stacks/" + name + "/export",
-		Headers: headers,
-		Body:    bytes.NewReader(nil), // empty: EOF-framed immediately
-		// -1: no body to speak of; the export's
-		// response side is the stream that matters.
-		ContentLength: -1,
-	})
+	// ADR 0051 F2-A retry2: a routed source rides the
+	// buffered next-hop (Relay), never a direct dial
+	// and never NextHopStream. The receiving hop's
+	// RouteViaGate re-routes through buffered peerCall
+	// (NextHop + carrierCall), so a streaming export
+	// never receives archive bytes live (193). The
+	// archive is collected whole (64MB cap, honest
+	// overflow below), then replayed locally like
+	// the proven direct path. Direct entries ride
+	// RoundTripStream byte-identically below via
+	// streamExport.
+	if c.Relay != nil {
+		return c.exportRouted(ctx, w, headers, "/stacks/"+name+"/export")
+	}
+	stream, err := c.streamExport(ctx, headers, "/stacks/"+name+"/export")
 	if err != nil {
 		w.stop()
 		return nil, 0, err
@@ -231,6 +280,62 @@ func (c *CarrierPeerClient) export(ctx context.Context, name string, forceTar bo
 		return nil, 0, peekErr
 	}
 	return &replayedBody{Reader: io.MultiReader(bytes.NewReader(peek), body), rc: body}, total, nil
+}
+
+// exportRouted collects a routed export through the
+// buffered next-hop (F2-A retry2). The whole archive
+// sits in memory under the 64MB cap (compose-only is
+// small; volume-bearing routed transfer is F2-B) and
+// is replayed locally like the direct path. Any hop
+// still answers error text rather than archive bytes
+// — that surfaces here as the honest peerError, the
+// same status mapping as the streaming arm.
+func (c *CarrierPeerClient) exportRouted(ctx context.Context, w *transferWatchdog, headers map[string][]string, path string) (io.ReadCloser, int64, error) {
+	if c.Relay == nil {
+		w.stop()
+		return nil, 0, fmt.Errorf("carrier: routed export: no relay wired")
+	}
+	hdr := http.Header{}
+	for k, vs := range headers {
+		for _, v := range vs {
+			hdr.Add(k, v)
+		}
+	}
+	if c.Migrate {
+		hdr.Set("X-Ferriage-Migrate", "1")
+	}
+	resp, err := c.Relay(ctx, c.Base, http.MethodPost, path, nil, hdr, TransferTimeout)
+	if err != nil {
+		w.stop()
+		return nil, 0, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	data, err := readBufferedCap(resp.Body, 64<<20)
+	if err != nil {
+		w.stop()
+		return nil, 0, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		w.stop()
+		return nil, 0, &peerError{Status: resp.StatusCode, Msg: errBody(data)}
+	}
+	return &bufferedBody{Reader: bytes.NewReader(data), w: w}, totalFromArchive(bytes.NewReader(data)), nil
+}
+
+// streamExport opens one bodyless export stream: direct
+// peers through the carrier's RoundTripStream. Routed
+// peers never use streaming (exportRouted above).
+func (c *CarrierPeerClient) streamExport(ctx context.Context, headers map[string][]string, path string) (*carrier.StreamResponse, error) {
+	return c.Carrier.RoundTripStream(ctx, &carrier.StreamRequest{
+		PeerID:  c.Base,
+		Method:  http.MethodPost,
+		Path:    path,
+		Headers: headers,
+		Body:    bytes.NewReader(nil), // empty: EOF-framed immediately
+		// -1: no body to speak of; the export's
+		// response side is the stream that matters.
+		ContentLength: -1,
+	})
 }
 
 func (c *CarrierPeerClient) Import(ctx context.Context, name string, r io.Reader) error {
@@ -290,6 +395,23 @@ func (c *CarrierPeerClient) importManifestRemote(ctx context.Context, name strin
 	// without the request pump's socket half-closing
 	// (I-2); chunked would also work now that the
 	// sidecar forwards it verbatim.
+	// ADR 0051 D3 seam limit: there is no request-body
+	// next-hop seam yet (streaming import is F2-B).
+	// A routed target's import rides the buffered
+	// next-hop relay with the whole body — compose-
+	// only is small; the buffered path caps at 64MB
+	// and fails honestly above it. Never a direct
+	// dial. Direct entries stream below, unchanged.
+	// Coordinator-push-buffered (re-slice 197): the
+	// DG-11 shape (routed source, direct target) is
+	// also PushBuffered — the coordinator already
+	// holds the archive, so the direct-target hop
+	// rides the same buffered importRouted instead
+	// of a streaming dial-stream (195). Direct jobs
+	// stay on RoundTripStream below.
+	if c.Relay != nil || c.PushBuffered {
+		return c.importRouted(ctx, path, headers, r, cb, w)
+	}
 	contentLength := int64(-1)
 	if br, ok := r.(*bytes.Reader); ok {
 		contentLength = int64(br.Len())
@@ -321,6 +443,108 @@ func (c *CarrierPeerClient) importManifestRemote(ctx context.Context, name strin
 		return nil, &conflictError{msg: errBody(data)}
 	}
 	return nil, &peerError{Status: stream.Status, Msg: errBody(data)}
+}
+
+// importRouted posts the import body through the
+// buffered next-hop relay (F2-A D3 seam limit; see
+// importManifestRemote). Keeps the direct arm's
+// status/manifest mapping byte-identical. Coordinator-
+// push-buffered (re-slice 197): on a direct target
+// (PushBuffered) the same buffered POST rides the
+// direct carrierCall — the buffered RoundTrip, never
+// RoundTripStream — so the target hop carries a
+// Content-Length body, not a dial-stream body pump.
+func (c *CarrierPeerClient) importRouted(ctx context.Context, path string, headers map[string][]string, r io.Reader, cb func(int64), w *transferWatchdog) (*api.SnapshotManifest, error) {
+	_ = w
+	hdr := http.Header{}
+	for k, vs := range headers {
+		for _, v := range vs {
+			hdr.Add(k, v)
+		}
+	}
+	var bodyBytes []byte
+	if r != nil {
+		var err error
+		bodyBytes, err = io.ReadAll(io.LimitReader(r, 64<<20))
+		if err != nil {
+			return nil, err
+		}
+		if cb != nil {
+			cb(int64(len(bodyBytes)))
+		}
+	}
+	if c.Relay == nil {
+		if c.Carrier == nil {
+			return nil, fmt.Errorf("carrier: buffered import: no relay or carrier wired")
+		}
+		return c.importBufferedDirect(ctx, path, hdr, bodyBytes)
+	}
+	resp, err := c.Relay(ctx, c.Base, http.MethodPost, path, bytes.NewReader(bodyBytes), hdr, TransferTimeout)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode == http.StatusOK {
+		var m api.SnapshotManifest
+		if len(data) > 0 && json.Unmarshal(data, &m) == nil {
+			return &m, nil
+		}
+		return nil, nil
+	}
+	if resp.StatusCode == http.StatusConflict {
+		return nil, &conflictError{msg: errBody(data)}
+	}
+	return nil, &peerError{Status: resp.StatusCode, Msg: errBody(data)}
+}
+
+// importBufferedDirect is the direct-target form of the
+// coordinator-push-buffered import: the same buffered
+// POST shape as importRouted, over the carrier's
+// buffered RoundTrip (the direct carrierCall) instead
+// of the next-hop relay. Status/manifest mapping is
+// identical to importRouted. Never RoundTripStream.
+func (c *CarrierPeerClient) importBufferedDirect(ctx context.Context, path string, hdr http.Header, bodyBytes []byte) (*api.SnapshotManifest, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://peer.invalid"+path, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, err
+	}
+	for k, vs := range hdr {
+		for _, v := range vs {
+			req.Header.Add(k, v)
+		}
+	}
+	raw, err := carrier.WriteHTTPRequest(req, bodyBytes)
+	if err != nil {
+		return nil, err
+	}
+	rawResp, err := c.Carrier.RoundTrip(ctx, c.Base, raw)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := carrier.ParseHTTPResponse(rawResp)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode == http.StatusOK {
+		var m api.SnapshotManifest
+		if len(data) > 0 && json.Unmarshal(data, &m) == nil {
+			return &m, nil
+		}
+		return nil, nil
+	}
+	if resp.StatusCode == http.StatusConflict {
+		return nil, &conflictError{msg: errBody(data)}
+	}
+	return nil, &peerError{Status: resp.StatusCode, Msg: errBody(data)}
 }
 
 func (c *CarrierPeerClient) Deploy(ctx context.Context, name string) (healthy bool, detail string, err error) {

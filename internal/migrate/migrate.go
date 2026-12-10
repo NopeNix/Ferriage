@@ -274,11 +274,29 @@ func Now() string { return time.Now().UTC().Format(time.RFC3339) }
 // Validate checks a migrate request before a job exists.
 // selfID is the reporting peer's own peer_id ("" when
 // unknown): a peer_id equal to it is self, never a
-// remote source or target (WP-2).
+// remote source or target (WP-2). resolved (nil when
+// unwired) is the ADR 0051 D1(b) ResolveTarget gate:
+// a peer is accepted if it is direct (in peers) or
+// routed (resolvable via the routing table). Unknown
+// peers still 400 and are never dialed (SSRF). A nil
+// resolver is pins-only (tests, unwired peers).
 func Validate(items []Item, target string, peers []string, selfURL string, selfID ...string) error {
+	return ValidateResolved(items, target, peers, selfURL, nil, selfID...)
+}
+
+// ValidateResolved is Validate with an explicit resolver:
+// resolved(peer) reports mesh-reachability the way
+// Aggregator.ResolveTarget does (direct ∪ routed).
+func ValidateResolved(items []Item, target string, peers []string, selfURL string, resolved func(string) bool, selfID ...string) error {
 	ownID := ""
 	if len(selfID) > 0 {
 		ownID = selfID[0]
+	}
+	accepted := func(p string) bool {
+		if contains(peers, p) {
+			return true
+		}
+		return resolved != nil && resolved(p)
 	}
 	if len(items) == 0 {
 		return fmt.Errorf("at least one stack is required")
@@ -294,11 +312,11 @@ func Validate(items []Item, target string, peers []string, selfURL string, selfI
 			return fmt.Errorf("duplicate stack %q", name)
 		}
 		seen[key] = true
-		if it.Peer != "" && it.Peer != "self" && it.Peer != selfURL && (ownID == "" || it.Peer != ownID) && !contains(peers, it.Peer) {
+		if it.Peer != "" && it.Peer != "self" && it.Peer != selfURL && (ownID == "" || it.Peer != ownID) && !accepted(it.Peer) {
 			return fmt.Errorf("source peer %q is not in this peer's mesh config", it.Peer)
 		}
-		// Target must be self or a configured peer.
-		if target != "" && target != "self" && target != selfURL && (ownID == "" || target != ownID) && !contains(peers, target) {
+		// Target must be self or a known peer (direct ∪ routed).
+		if target != "" && target != "self" && target != selfURL && (ownID == "" || target != ownID) && !accepted(target) {
 			return fmt.Errorf("target peer %q is not in this peer's mesh config", target)
 		}
 	}

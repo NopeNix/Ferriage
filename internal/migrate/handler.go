@@ -25,6 +25,10 @@ type Handler struct {
 	Store        *Store
 	// Peers is the live sync-peer list (peerconfig.Provider).
 	Peers func() []string
+	// ResolveTarget is the ADR 0051 D1(b) resolver gate
+	// (nil = pins-only). Reports direct ∪ routed via
+	// meshread.Aggregator.ResolveTarget semantics.
+	ResolveTarget func(peer string) bool
 	// SelfURL is this peer's own base URL ("" = self by
 	// empty base in PeerClient). SelfID is this peer's
 	// own peer_id ("" when unknown).
@@ -94,7 +98,7 @@ func (h *Handler) start(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	peers := h.peerList()
-	if err := Validate(req.Items, req.Target, peers, h.SelfURL, h.SelfID); err != nil {
+	if err := ValidateResolved(req.Items, req.Target, peers, h.SelfURL, h.ResolveTarget, h.SelfID); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}

@@ -4,7 +4,7 @@
 > **strictly sequentially, one per session**: planner → coder →
 > tester → scribe. Each slice closes only with tester PASS
 > (+ operator approval where gated) and scribe records in the
-> same commit. Session numbers are monotonic; **next free = 190**. Push executed 2026-12-09 (session 175): `origin/orchestrator-work` @ `7054c93`, no tag/release, `main` untouched.
+> same commit. Session numbers are monotonic; **next free = 200**. Push executed 2026-12-09 (session 175): `origin/orchestrator-work` @ `7054c93`, no tag/release, `main` untouched.
 
 ## Slices
 
@@ -22,7 +22,7 @@
 File targets marked **TBD** are confirmed by the planner when it
 writes the slice spec; coder does not guess them.
 
-## WP-7 tail (176-189)
+## WP-7 tail (176-199)
 
 | Session | Item | Verdict |
 |---|---|---|
@@ -40,6 +40,13 @@ writes the slice spec; coder does not guess them.
 | 187 | F3 coder de2a19c8 cross-edge fix | coder |
 | 188 | F3 tester 4d250d2e (2026-12-10T08:19:50Z) | PASS, needs_visual_signoff (PNG bf793e64..., fleet abcd558c 0 stale 9/9) |
 | 189 | F3 recovery close (scribe; PM chat f5aa5611 recovery, no F2 coder spawned) | recorded |
+| 191 | F2-A coder/tester attempt | FAIL |
+| 193 | F2-A retry | FAIL |
+| 195 | F2-A retry | FAIL |
+| 196 | F2-A planner re-slice (operator approval 2026-12-10) | spec WP-7-f2a-routed-source-reslice.md approved |
+| 197 | F2-A coder (coordinator-push-buffered, 9 product files) | coder |
+| 198 | F2-A tester (VERDICT PASS) | PASS — DG-11 job 72c31c0542c7fc2a1de87623 done 8/8 sha eefad4c0a2cd77146580c81a753ece199d5b29c280cf6efd34de02aff7693e97, DG-13 PASS, Gate1/2 PASS Layer1 6/0, fleet peer 86f195019d5d9b9b71fb281d40ba0e09 iroh d47a05341e8ee0d3f9ad00b53e186ee9 0 stale 9/9, evidence /tmp/wp7-evidence/F2-A-reslice/ |
+| 199 | F2-A re-slice close (scribe) + F3 visual sign-off APPROVED operator 2026-12-10 (PNG bf793e64cc4dbcd2abb6d342829a1ec1500d5d50ced12cd083c8013cffea3195, no baseline minted) | **F2-A done, F3 done**; next coder F2-B 200 per ADR-0051 D3 |
 
 ## Operator gates
 
