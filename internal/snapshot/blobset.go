@@ -5,6 +5,8 @@ import (
 	"archive/tar"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -42,6 +44,20 @@ type BlobOps interface {
 // files directly instead of via temp tars.
 type BlobStoreOps interface {
 	BlobOps
+}
+
+// BlobFetchVia is the ADR 0051 D4(b) proxied-fetch
+// capability: this peer reaches fromID via the
+// next-hop mesh path (not a direct iroh dial), and the
+// fetch lands in the caller's local store. Implementations
+// ride the peer's own HTTP/mesh mux (RouteViaGate +
+// peerCall recursion) against the source's snapshot
+// blob-serve endpoint. It is optional: a BlobOps
+// without it keeps the direct BlobFetch path
+// byte-identically (direct sources) — and a routed
+// source without it is the D4(c) tar-fallback trigger.
+type BlobFetchVia interface {
+	BlobFetchVia(ctx context.Context, hash, fromID string) (int64, error)
 }
 
 // BlobAvailable is the live capability probe
@@ -282,6 +298,57 @@ func RestoreBlobSet(ctx context.Context, r io.Reader, stateDir, stack string, vo
 	return restoreBlobSetOpts(ctx, r, stateDir, stack, vols, blobs, sourcePeer, false)
 }
 
+// BlobPushInline is the orchestrator-push capability
+// (F2-C re-slice Option B): missing blobs ride inline
+// in the archive the orchestrator posts, so the target
+// imports them from inline bytes and never dials or
+// proxied-fetches anyone. The wire is the D4(c)
+// tar-entry shape (one entry per file path, sha in the
+// manifest) — no new header, op, or endpoint.
+type BlobPushInline interface {
+	HasInlineBlobs(ctx context.Context) bool
+}
+
+// BlobRouted is the routed-reachability probe a
+// BlobOps may implement (ADR 0051 D4): IsRouted
+// reports whether fromID needs the proxied path.
+// Unimplemented = direct (the historical default).
+type BlobRouted interface {
+	IsRouted(ctx context.Context, fromID string) bool
+}
+
+// isRoutedSource reports whether fromID is routed
+// per the store's own probe. A store without the
+// probe is direct — every pre-F2-C caller and test
+// fake stays on the direct path byte-identically.
+func isRoutedSource(ctx context.Context, blobs BlobOps, fromID string) bool {
+	if r, ok := blobs.(BlobRouted); ok {
+		return r.IsRouted(ctx, fromID)
+	}
+	return false
+}
+
+// fetchBlobVia is the D4(b) proxied fetch: the
+// target pulls one missing blob from a routed source
+// over the next-hop HTTP path (BlobFetchVia seam),
+// never a direct iroh dial. It returns
+// (handled=true) when the seam is wired, so
+// restoreBlobSetOpts can distinguish "proxied fetch
+// supplied the blob" from "no proxied path — the
+// caller must take the D4(c) tar fallback". A nil
+// BlobFetchVia leaves every direct-source restore
+// byte-identical to the direct BlobFetch path.
+func fetchBlobVia(ctx context.Context, blobs BlobOps, hash, sourcePeer string) (bool, error) {
+	fv, ok := blobs.(BlobFetchVia)
+	if !ok {
+		return false, nil
+	}
+	if _, err := fv.BlobFetchVia(ctx, hash, sourcePeer); err != nil {
+		return true, err
+	}
+	return true, nil
+}
+
 // RestoreBlobSetOverwrite is RestoreBlobSet with
 // overwriteVolumes=true.
 func RestoreBlobSetOverwrite(ctx context.Context, r io.Reader, stateDir, stack string, vols Backend, blobs BlobOps, sourcePeer string) (*Manifest, error) {
@@ -310,7 +377,16 @@ func restoreBlobSetOpts(ctx context.Context, r io.Reader, stateDir, stack string
 	defer func() { _ = gz.Close() }()
 	tw := tar.NewReader(gz)
 
+	// Orchestrator-push (F2-C re-slice Option B): the
+	// coordinator posts manifest + blobs inline. The
+	// target restores from inline bytes and never
+	// fetches. The first pass collects the manifest
+	// and every inline entry (one per blob file path);
+	// a plain v2 archive (manifest only) is the
+	// zero-inline case and restores byte-identically.
 	var manifest *Manifest
+	inline := map[string][]byte{}
+	var inlineOrder []string
 	for {
 		hdr, err := tw.Next()
 		if err == io.EOF {
@@ -340,14 +416,27 @@ func restoreBlobSetOpts(ctx context.Context, r io.Reader, stateDir, stack string
 				}
 			}
 		} else {
-			// v2 carries no tar entries; any
-			// entry besides manifest is an error.
-			return nil, badRequest("v2 blob-set carries only manifest.json")
+			data, err := io.ReadAll(io.LimitReader(tw, 64<<20+1))
+			if err != nil {
+				return nil, badRequest("corrupt archive")
+			}
+			if int64(len(data)) > 64<<20 {
+				return nil, badRequest("inline blob exceeds 64MiB cap: " + hdr.Name)
+			}
+			name := strings.TrimPrefix(filepath.ToSlash(hdr.Name), "./")
+			if err := safeArcPath(name); err != nil {
+				return nil, err
+			}
+			if _, dup := inline[name]; !dup {
+				inlineOrder = append(inlineOrder, name)
+			}
+			inline[name] = data
 		}
 	}
 	if manifest == nil {
 		return nil, badRequest("archive has no manifest")
 	}
+	_ = inlineOrder
 
 	// Fetch blobs delta-only (ADR 0037). For each
 	// file: probe the target store first; a present
@@ -356,42 +445,118 @@ func restoreBlobSetOpts(ctx context.Context, r io.Reader, stateDir, stack string
 	// peer and verified before install — the sha256
 	// check is defense in depth (the blobs store
 	// verifies BLAKE3 by address).
-	for _, bf := range manifest.BlobFiles {
-		dest, err := entryDest(tmpDir, bf.Path)
-		if err != nil {
-			return nil, err
-		}
-		have, err := blobs.BlobExists(ctx, bf.BlobHash)
-		if err != nil {
-			return nil, fmt.Errorf("snapshot: probe blob %s: %w", bf.Path, err)
-		}
-		if !have {
-			if sourcePeer == "" {
-				return nil, badRequest("blob missing locally and no blob source given: " + bf.Path)
+	//
+	// Orchestrator-push (F2-C re-slice Option B) is
+	// the routed arm: the coordinator already pulled
+	// every missing blob through its own relay and
+	// posted them inline — the target imports from
+	// inline bytes and never fetches. Any inline
+	// entry present selects this arm; a plain v2
+	// archive has none and takes the historical
+	// fetch below byte-identically.
+	if len(inline) > 0 {
+		for _, bf := range manifest.BlobFiles {
+			dest, err := entryDest(tmpDir, bf.Path)
+			if err != nil {
+				return nil, err
 			}
-			if _, err := blobs.BlobFetch(ctx, bf.BlobHash, sourcePeer); err != nil {
-				return nil, fmt.Errorf("snapshot: fetch blob %s: %w", bf.Path, err)
+			have, err := blobs.BlobExists(ctx, bf.BlobHash)
+			if err != nil {
+				return nil, fmt.Errorf("snapshot: probe blob %s: %w", bf.Path, err)
 			}
-			have, err = blobs.BlobExists(ctx, bf.BlobHash)
-			if err != nil || !have {
-				return nil, fmt.Errorf("snapshot: blob still missing after fetch: %s", bf.Path)
+			if !have {
+				data, ok := inline[bf.Path]
+				if !ok {
+					return nil, badRequest("pushed blob missing inline: " + bf.Path)
+				}
+				if int64(len(data)) != bf.Size {
+					return nil, badRequest("pushed blob size mismatch: " + bf.Path)
+				}
+				sum := sha256.Sum256(data)
+				if hex.EncodeToString(sum[:]) != bf.SHA256 {
+					return nil, badRequest("pushed blob sha mismatch: " + bf.Path)
+				}
+				tmp, err := os.CreateTemp("", "ferriage-blob-push-*")
+				if err != nil {
+					return nil, fmt.Errorf("snapshot: temp pushed blob: %w", err)
+				}
+				tmpPath := tmp.Name()
+				if _, err := tmp.Write(data); err != nil {
+					_ = tmp.Close()
+					_ = os.Remove(tmpPath)
+					return nil, fmt.Errorf("snapshot: stage pushed blob: %w", err)
+				}
+				if err := tmp.Close(); err != nil {
+					_ = os.Remove(tmpPath)
+					return nil, fmt.Errorf("snapshot: stage pushed blob: %w", err)
+				}
+				got, _, err := blobs.BlobImport(ctx, tmpPath)
+				_ = os.Remove(tmpPath)
+				if err != nil {
+					return nil, fmt.Errorf("snapshot: import pushed blob %s: %w", bf.Path, err)
+				}
+				if got != bf.BlobHash {
+					return nil, badRequest("pushed blob address mismatch: " + bf.Path)
+				}
 			}
-		}
-		tmp, err := os.CreateTemp("", "ferriage-blob-get-*")
-		if err != nil {
-			return nil, fmt.Errorf("snapshot: temp blob: %w", err)
-		}
-		tmpPath := tmp.Name()
-		_ = tmp.Close()
-		if _, err := blobs.BlobExport(ctx, bf.BlobHash, tmpPath); err != nil {
+			tmp, err := os.CreateTemp("", "ferriage-blob-get-*")
+			if err != nil {
+				return nil, fmt.Errorf("snapshot: temp blob: %w", err)
+			}
+			tmpPath := tmp.Name()
+			_ = tmp.Close()
+			if _, err := blobs.BlobExport(ctx, bf.BlobHash, tmpPath); err != nil {
+				_ = os.Remove(tmpPath)
+				return nil, fmt.Errorf("snapshot: export local blob %s: %w", bf.Path, err)
+			}
+			if err := verifyAndCopy(tmpPath, dest, bf); err != nil {
+				_ = os.Remove(tmpPath)
+				return nil, err
+			}
 			_ = os.Remove(tmpPath)
-			return nil, fmt.Errorf("snapshot: export local blob %s: %w", bf.Path, err)
 		}
-		if err := verifyAndCopy(tmpPath, dest, bf); err != nil {
+	} else {
+		for _, bf := range manifest.BlobFiles {
+			dest, err := entryDest(tmpDir, bf.Path)
+			if err != nil {
+				return nil, err
+			}
+			have, err := blobs.BlobExists(ctx, bf.BlobHash)
+			if err != nil {
+				return nil, fmt.Errorf("snapshot: probe blob %s: %w", bf.Path, err)
+			}
+			if !have {
+				if sourcePeer == "" {
+					return nil, badRequest("blob missing locally and no blob source given: " + bf.Path)
+				}
+				if isRoutedSource(ctx, blobs, sourcePeer) {
+					if _, ferr := fetchBlobVia(ctx, blobs, bf.BlobHash, sourcePeer); ferr != nil {
+						return nil, fmt.Errorf("snapshot: proxied fetch blob %s: %w", bf.Path, ferr)
+					}
+				} else if _, err := blobs.BlobFetch(ctx, bf.BlobHash, sourcePeer); err != nil {
+					return nil, fmt.Errorf("snapshot: fetch blob %s: %w", bf.Path, err)
+				}
+				have, err = blobs.BlobExists(ctx, bf.BlobHash)
+				if err != nil || !have {
+					return nil, fmt.Errorf("snapshot: blob still missing after fetch: %s", bf.Path)
+				}
+			}
+			tmp, err := os.CreateTemp("", "ferriage-blob-get-*")
+			if err != nil {
+				return nil, fmt.Errorf("snapshot: temp blob: %w", err)
+			}
+			tmpPath := tmp.Name()
+			_ = tmp.Close()
+			if _, err := blobs.BlobExport(ctx, bf.BlobHash, tmpPath); err != nil {
+				_ = os.Remove(tmpPath)
+				return nil, fmt.Errorf("snapshot: export local blob %s: %w", bf.Path, err)
+			}
+			if err := verifyAndCopy(tmpPath, dest, bf); err != nil {
+				_ = os.Remove(tmpPath)
+				return nil, err
+			}
 			_ = os.Remove(tmpPath)
-			return nil, err
 		}
-		_ = os.Remove(tmpPath)
 	}
 
 	// Same volume-install logic as v1 Restore:

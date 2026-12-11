@@ -2710,3 +2710,397 @@ func TestRouteViaGateTwoHopDistinctHostnames(t *testing.T) {
 		t.Fatalf("unknown 2-hop target: got %d want 404", rec2.Code)
 	}
 }
+
+// TestRoutesColdWalkPopulatesGateTable is the F2-C
+// (tester 206) live-shaped Routes-population proof,
+// mirroring the deploy orchestrator's situation.
+//
+// Live fleet shape: deploy dials 6 peers (5 test +
+// snake-A at depth 0), snake-A's direct neighbors
+// learn B/C/D at depth 1 via A's expand, and the
+// snake B/C/D peer_ids/URLs never enter deploy's
+// dial set. Under tester 206 the seeded f2c-vol
+// jobs hit Validate on deploy with a cold long-lived
+// Routes table (deploy's own /peer/mesh walks were
+// clone-backed — cloneForRequest gives every
+// serve/serveExpand walk a fresh Routes table — so
+// they never wrote to the long-lived table that
+// cmd/peer/main.go's resolveTarget closure consults)
+// and 400'd, while the external mesh view (from the
+// clone walk itself) showed B/C/D reachable at
+// depth 1. That is the timing race: Routes only
+// repopulate via explicit refresh (gate/stack arm)
+// or via a long-lived Aggregate walk — the latter
+// never happens from the migrate HTTP path.
+//
+// This test builds that exact shape: a cold
+// Aggregator (empty Routes, empty cache) whose
+// dial set is a single neighbor (snake-A stand-in)
+// reporting B/C/D through its depth-1 expand, and
+// proves (a) ResolveTarget is unknown before any
+// walk — the 400 condition — and (b) one
+// long-lived Aggregate walk populates Routes so
+// B/C/D resolve via the neighbor — the priming
+// fix — and (c) the on-demand refreshRoutesForTarget
+// path repopulates equivalently from cold, so the
+// honest None is preserved when the fleet is not
+// yet up (unknown stays unknown, never guessed).
+func TestRoutesColdWalkPopulatesGateTable(t *testing.T) {
+	const (
+		peerDeploy = "1111111111111111111111111111111111111111111111111111111111111111"
+		peerHead   = "2222222222222222222222222222222222222222222222222222222222222222"
+		peerB      = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+		peerC      = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+		peerD      = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+	)
+	urlHead := "http://head:8080"
+	urlB := "http://b:8080"
+	urlC := "http://c:8080"
+	urlD := "http://d:8080"
+
+	// Neighbor (snake-A stand-in): dials B/C/D
+	// directly and reports them via its own
+	// depth-1 expand, exactly like the live A
+	// whose /peer/mesh/expand returns B/C/D (the
+	// 198/203 live proof flow). The fake's
+	// GetMesh emits rows for its meshPeers (B, C,
+	// D) and the known-set filter drops any the
+	// caller already knows — replicating the
+	// production expand→depth1 BFS hop that
+	// populates Routes in aggregate().
+	f := &fakeFetcher{
+		peers: map[string]*fakePeer{
+			urlHead: {peerID: peerHead, version: "v1", commit: "abc", hostname: "host-head",
+				syncPeers: []string{peerB, peerC, peerD},
+				meshPeers: []string{urlB, urlC, urlD}},
+			urlB: {peerID: peerB, version: "v1", commit: "abc", hostname: "host-b"},
+			urlC: {peerID: peerC, version: "v1", commit: "abc", hostname: "host-c"},
+			urlD: {peerID: peerD, version: "v1", commit: "abc", hostname: "host-d"},
+		},
+	}
+	// Cold gate aggregator: exactly the deploy
+	// peer at tester-206 time — empty Routes, empty
+	// cache, dial set = only the neighbor head.
+	cold := &Aggregator{
+		Self:    Self{PeerID: peerDeploy},
+		Peers:   []string{urlHead},
+		Fetch:   f,
+		Timeout: 5 * time.Second,
+	}
+
+	// (a) Before any walk, B/C/D are unknown —
+	// the honest 400 condition Validate produces.
+	for _, id := range []string{peerB, peerC, peerD} {
+		if _, _, ok := cold.ResolveTarget(id); ok {
+			t.Fatalf("cold aggregator must not resolve %q before any walk (Routes empty, fleet not yet primed)", id)
+		}
+	}
+	if len(cold.Routes) != 0 {
+		t.Fatalf("cold aggregator Routes = %v, want empty", cold.Routes)
+	}
+
+	// (b) One long-lived Aggregate walk (the priming
+	// protocol: GET /peer/mesh?depth=16 on the
+	// long-lived aggregator — equivalently any
+	// RouteViaGate/stacks read that triggers
+	// refreshRoutesForTarget) populates Routes.
+	wctx, wcancel := context.WithTimeout(context.Background(), 10*time.Second)
+	walk := cold.Aggregate(wctx)
+	wcancel()
+	byID := map[string]bool{}
+	for _, row := range walk.Peers {
+		if row.PeerID != "" {
+			byID[row.PeerID] = true
+		}
+	}
+	for _, id := range []string{peerB, peerC, peerD} {
+		if !byID[id] {
+			t.Fatalf("priming walk did not discover %q: walk=%+v", id, walk.Peers)
+		}
+		_, via, ok := cold.ResolveTarget(id)
+		if !ok {
+			t.Fatalf("primed aggregator did not resolve %q after walk (want routed)", id)
+		}
+		if via == "" {
+			t.Fatalf("primed %q resolved without a next hop (via empty)", id)
+		}
+		if via == peerDeploy || via == cold.Self.PeerID {
+			t.Fatalf("primed %q resolved via self (via %q): self-route must never resolve", id, via)
+		}
+	}
+	// Unknown far peer stays unknown after priming
+	// — never guessed, never dialed.
+	if _, _, ok := cold.ResolveTarget("eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"); ok {
+		t.Fatal("unknown peer must stay unknown after priming walk (SSRF guard)")
+	}
+
+	// (c) From a fresh cold aggregator, the
+	// on-demand refreshRoutesForTarget path
+	// repopulates identically — proving the
+	// gate/stack arm exists for exactly the
+	// cold-arrival case and needs no manual
+	// priming. A cold unknown stays unknown.
+	cold2 := &Aggregator{
+		Self:    Self{PeerID: peerDeploy},
+		Peers:   []string{urlHead},
+		Fetch:   f,
+		Timeout: 5 * time.Second,
+	}
+	rctx, rcancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ok := cold2.refreshRoutesForTarget(rctx, peerD)
+	rcancel()
+	if !ok {
+		t.Fatalf("refreshRoutesForTarget(cold, D) = false, want true (walk populates)")
+	}
+	if _, _, ok := cold2.ResolveTarget(peerD); !ok {
+		t.Fatalf("after refreshRoutesForTarget, D still unknown; Routes=%v", cold2.Routes)
+	}
+	cold3 := &Aggregator{
+		Self:    Self{PeerID: peerDeploy},
+		Peers:   []string{urlHead},
+		Fetch:   f,
+		Timeout: 5 * time.Second,
+	}
+	if ok := cold3.refreshRoutesForTarget(context.Background(), "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"); ok {
+		t.Fatal("refreshRoutesForTarget on unknown must stay false (honest None)")
+	}
+}
+
+// TestF2CColdValidateTimingPrimedAccepts is the
+// migrate-handler half of the tester-206
+// failure-driven harness (meshread side of the
+// pair): the cold mesh-walk timing is honest —
+// Validate 400s until a walk populates Routes.
+//
+// The production priming protocol tester retry 208
+// must follow (proven here, not patched in product
+// code): after every fleet (re)create / refresh-go,
+// BEFORE the first routed migrate POST, run a
+// depth-16 mesh walk on each orchestrator (deploy),
+// timed AFTER the snake has converged. Until the
+// long-lived gate table is populated, a routed
+// migrate POST must — and does — 400 honestly (SSRF
+// guard); guessing would fabricate reachability.
+func TestF2CColdValidateTimingPrimedAccepts(t *testing.T) {
+	const (
+		peerDeploy = "1111111111111111111111111111111111111111111111111111111111111111"
+		peerHead   = "2222222222222222222222222222222222222222222222222222222222222222"
+		peerB      = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+		peerC      = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+		peerD      = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+	)
+	const unknownID = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+	urlHead := "http://head:8080"
+
+	f := &fakeFetcher{
+		peers: map[string]*fakePeer{
+			urlHead: {peerID: peerHead, version: "v1", commit: "abc", hostname: "host-head",
+				syncPeers: []string{peerB, peerC, peerD},
+				meshPeers: []string{peerB, peerC, peerD}},
+			peerB: {peerID: peerB, version: "v1", commit: "abc", hostname: "host-b"},
+			peerC: {peerID: peerC, version: "v1", commit: "abc", hostname: "host-c"},
+			peerD: {peerID: peerD, version: "v1", commit: "abc", hostname: "host-d"},
+		},
+	}
+	// peer_id-shaped meshPeers entries: the fake
+	// expands by peer_id keys, and its known-set
+	// filter drops any the caller already knows —
+	// the production depth-1 expand shape.
+	agg := &Aggregator{
+		Self:    Self{PeerID: peerDeploy},
+		Peers:   []string{urlHead},
+		Fetch:   f,
+		Timeout: 5 * time.Second,
+	}
+	resolveTarget := func(p string) bool { _, _, ok := agg.ResolveTarget(p); return ok }
+	routed := func(p string) bool { _, via, ok := agg.ResolveTarget(p); return ok && via != "" }
+	configured := agg.PeerListURLs()
+
+	validateOK := func(src, tgt string) bool {
+		// Local ValidateResolved mirror: the
+		// migrate package's gate calls the same
+		// Resolver closure shape (direct ∪
+		// routed via ResolveTarget). Written
+		// inline to avoid an import cycle
+		// (migrate imports meshread).
+		for _, want := range []string{src, tgt} {
+			if want == "" || want == "self" {
+				continue
+			}
+			direct := false
+			for _, u := range configured {
+				if u == want {
+					direct = true
+				}
+			}
+			if direct {
+				continue
+			}
+			if !resolveTarget(want) {
+				return false
+			}
+		}
+		return true
+	}
+
+	// Phase 0: cold, unprimed — honest 400.
+	if validateOK(peerB, "") {
+		t.Fatal("cold: routed source B must fail honestly (no walk yet)")
+	}
+	if validateOK("", peerD) {
+		t.Fatal("cold: routed target D must fail honestly (no walk yet)")
+	}
+
+	// Phase 1: priming protocol — one long-lived
+	// walk on the gate aggregator (what the
+	// tester must do live: GET /peer/mesh?depth=16
+	// on deploy after the snake converges, then
+	// the migrate POST).
+	wctx, wcancel := context.WithTimeout(context.Background(), 10*time.Second)
+	_ = agg.Aggregate(wctx)
+	wcancel()
+
+	if !validateOK(peerB, "") {
+		t.Fatalf("primed: routed source B must pass; Routes=%v", agg.Routes)
+	}
+	if !validateOK("", peerD) {
+		t.Fatalf("primed: routed target D must pass; Routes=%v", agg.Routes)
+	}
+	if !validateOK(peerC, peerD) {
+		t.Fatal("primed: routed C source + D target must pass")
+	}
+	for _, id := range []string{peerB, peerC, peerD} {
+		if !routed(id) {
+			t.Fatalf("primed: routed(%q) = false, want true (relay must engage)", id)
+		}
+	}
+	if validateOK(unknownID, "") {
+		t.Fatal("primed: unknown source must still fail (SSRF guard)")
+	}
+	if !validateOK("", urlHead) {
+		t.Fatal("primed: direct head must pass (direct arm, byte-identical)")
+	}
+}
+
+// TestF2CBlobRelayColdRoutesRideNextHop is the F2-C
+// RETRY2 bug (1) harness: the target peer (P3)
+// receives a routed blob relay for a far source
+// (B) whose peer_id is NOT in P3's dial set and
+// NOT yet in P3's long-lived Routes table (priming
+// ran on the orchestrator + gate, not on the
+// target). PeerCall must (a) walk-refresh its
+// Routes (refreshRoutesForTarget precedent), (b)
+// ride NextHop via the learned hop, and (c) never
+// direct-dial the far peer_id (the live error was
+// "carrier: dial dfeba97c...: No addressing
+// information"). A truly unknown peer_id stays an
+// honest None — never dialed.
+func TestF2CBlobRelayColdRoutesRideNextHop(t *testing.T) {
+	const (
+		peerHead  = "2222222222222222222222222222222222222222222222222222222222222222"
+		peerB     = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+		peerFar   = "dfeba97c0100d36df2244e19795e8c25bb0b1b56050ffcffd4c86d963122e4d5"
+		peerOther = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+	)
+	urlHead := "http://head:8080"
+
+	// Target P3 stand-in: dial set = only the head
+	// neighbor. The head's expand reports B (the
+	// far source) at depth 1 — so one walk learns
+	// B via the head, exactly the deployment shape.
+	f := &fakeFetcher{
+		peers: map[string]*fakePeer{
+			urlHead: {peerID: peerHead, version: "v1", commit: "abc", hostname: "host-head",
+				syncPeers: []string{peerB},
+				meshPeers: []string{peerB}},
+			peerB: {peerID: peerB, version: "v1", commit: "abc", hostname: "host-b"},
+		},
+	}
+	// CarrierFetch records every direct dial. It
+	// must see ZERO calls for peerB (the far dial
+	// was the live bug) and ZERO for the unknown.
+	carrier := &recordingCarrierFetch{peers: map[string]*fakePeer{}}
+
+	// Cold target aggregator: empty Routes, empty
+	// cache — the exact P3 state at tester 208.
+	agg := &Aggregator{
+		Self:         Self{PeerID: "3333333333333333333333333333333333333333333333333333333333"},
+		Peers:        []string{urlHead},
+		Fetch:        f,
+		CarrierFetch: carrier,
+		Timeout:      5 * time.Second,
+	}
+	// NextHop serves the far blob-serve path and
+	// records the hop. Via must be the head URL
+	// (the learned next hop), never the far peer.
+	var hopVia, hopPeer, hopPath string
+	agg.NextHop = func(ctx context.Context, via, peer, method, path string, body []byte, headers http.Header, timeout time.Duration) (*http.Response, error) {
+		hopVia, hopPeer, hopPath = via, peer, path
+		if got := headers.Get(RouteViaHeader); got != peer {
+			t.Errorf("RouteVia = %q, want far peer %q", got, peer)
+		}
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/octet-stream"}}, Body: io.NopCloser(strings.NewReader("blob-bytes"))}, nil
+	}
+
+	// Sanity: cold — B is unknown in the dial set.
+	if _, _, ok := agg.ResolveTarget(peerB); ok {
+		t.Fatal("cold target must not resolve B before the walk")
+	}
+
+	// The blob relay call from cold Routes: must
+	// walk-refresh, then ride the next hop.
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	resp, err := agg.peerCall(ctx, peerB, http.MethodPost, "/peer/blob/serve", strings.NewReader(`{"hash":"`+strings.Repeat("a", 64)+`"}`), http.Header{}, 5*time.Second)
+	if err != nil {
+		t.Fatalf("peerCall cold blob relay: %v; want walk + next-hop ride", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if string(body) != "blob-bytes" {
+		t.Fatalf("blob body = %q, want blob-bytes", body)
+	}
+	if hopPeer != peerB || hopPath != "/peer/blob/serve" {
+		t.Fatalf("hop = peer %q path %q, want B /peer/blob/serve", hopPeer, hopPath)
+	}
+	if hopVia != urlHead {
+		t.Fatalf("hop via = %q, want learned head %q (next hop, not far peer)", hopVia, urlHead)
+	}
+	// Zero direct dials to the far peer_id for
+	// the blob relay. The walk's own depth-1
+	// expand of B (GetMesh) rides CarrierFetch —
+	// that is the mesh walk learning the route,
+	// not the blob dial. What must NOT appear is
+	// any peer/stat/stacks/manifest direct dial to
+	// B (the blob-serve shape), and the blob call
+	// itself must have ridden NextHop (hopVia
+	// above, not a direct dial).
+	for _, c := range carrier.snapshot() {
+		if strings.Contains(c, peerB) && !strings.HasPrefix(c, "GetMesh:") {
+			t.Fatalf("direct dial recorded for far peer B (blob shape): %v", carrier.snapshot())
+		}
+	}
+	// Routes are now populated for the next call.
+	if _, via, ok := agg.ResolveTarget(peerB); !ok || via != urlHead {
+		t.Fatalf("after relay, ResolveTarget(B) = via %q ok %v, want via head", via, ok)
+	}
+
+	// Truly unknown peer_id: honest None, never dialed.
+	hopVia = ""
+	_, err = agg.peerCall(ctx, peerOther, http.MethodPost, "/peer/blob/serve", strings.NewReader(`{"hash":"`+strings.Repeat("a", 64)+`"}`), http.Header{}, 5*time.Second)
+	if err == nil {
+		t.Fatal("unknown peer_id must fail honestly (target unknown)")
+	}
+	if !strings.Contains(err.Error(), "target unknown") {
+		t.Fatalf("unknown peer error = %v, want 'target unknown'", err)
+	}
+	if hopVia != "" {
+		t.Fatalf("unknown peer rode next hop via %q, want none", hopVia)
+	}
+	for _, c := range carrier.snapshot() {
+		if strings.Contains(c, peerOther) {
+			t.Fatalf("direct dial recorded for unknown peer: %v", carrier.snapshot())
+		}
+	}
+	_ = peerFar
+}

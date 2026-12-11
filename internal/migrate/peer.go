@@ -61,6 +61,9 @@ type PeerClient struct {
 	// posts through the buffered importRouted arm even
 	// on a direct target. Set by the orchestrator only.
 	PushBuffered bool
+	// BlobVia mirrors CarrierPeerClient.BlobVia on
+	// the URL arm (orchestrator-push restore).
+	BlobVia bool
 }
 
 type peerError struct {
@@ -751,6 +754,9 @@ func (c *PeerClient) importManifestFrom(ctx context.Context, name string, r io.R
 	if fromPeerID != "" {
 		req.Header.Set("X-Ferriage-Blob-Source", fromPeerID)
 	}
+	if c.BlobVia && fromPeerID != "" {
+		req.Header.Set("X-Ferriage-Blob-Push", "1")
+	}
 	client := &http.Client{Transport: transferTransport()}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -797,6 +803,9 @@ func (c *PeerClient) importStreamRouted(ctx context.Context, path string, r io.R
 	if fromPeerID != "" {
 		hdr.Set("X-Ferriage-Blob-Source", fromPeerID)
 	}
+	if c.BlobVia && fromPeerID != "" {
+		hdr.Set("X-Ferriage-Blob-Push", "1")
+	}
 	hdr.Set("X-Ferriage-Stream", "1")
 	// The progress reader caps the body read by
 	// the caller's r; the relay pumps it.
@@ -839,6 +848,9 @@ func (c *PeerClient) importRouted(ctx context.Context, path string, r io.Reader,
 	}
 	if fromPeerID != "" {
 		hdr.Set("X-Ferriage-Blob-Source", fromPeerID)
+	}
+	if c.BlobVia && fromPeerID != "" {
+		hdr.Set("X-Ferriage-Blob-Push", "1")
 	}
 	var bodyBytes []byte
 	if r != nil {
@@ -916,6 +928,81 @@ func (c *PeerClient) importBufferedDirect(ctx context.Context, path string, hdr 
 		return nil, &conflictError{msg: errBody(data)}
 	}
 	return nil, &peerError{Status: resp.StatusCode, Msg: errBody(data)}
+}
+
+// blobCall POSTs one blob-serve / blob-has
+// request through the client's own transport
+// (Relay when routed, plain HTTP otherwise).
+func (c *PeerClient) blobCall(ctx context.Context, path string, hash string) ([]byte, int, error) {
+	body := []byte(`{"hash":"` + hash + `"}`)
+	ctx, cancel := context.WithTimeout(ctx, TransferTimeout)
+	defer cancel()
+	hdr := http.Header{}
+	hdr.Set("Content-Type", "application/json")
+	if c.Actor != "" {
+		hdr.Set("X-Ferriage-Actor", c.Actor)
+	}
+	if c.Migrate {
+		hdr.Set("X-Ferriage-Migrate", "1")
+	}
+	var resp *http.Response
+	var err error
+	if c.Relay != nil && c.PeerIDForRelay != "" {
+		resp, err = c.Relay(ctx, c.PeerIDForRelay, http.MethodPost, path, bytes.NewReader(body), hdr, TransferTimeout)
+	} else {
+		req, rerr := http.NewRequestWithContext(ctx, http.MethodPost, c.url(path), bytes.NewReader(body))
+		if rerr != nil {
+			return nil, 0, rerr
+		}
+		for k, vs := range hdr {
+			for _, v := range vs {
+				req.Header.Add(k, v)
+			}
+		}
+		client := &http.Client{Transport: transferTransport()}
+		resp, err = client.Do(req)
+	}
+	if err != nil {
+		return nil, 0, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20+1))
+	if err != nil {
+		return nil, resp.StatusCode, err
+	}
+	return data, resp.StatusCode, nil
+}
+
+// BlobServe pulls one blob's raw bytes from this
+// peer (the orchestrator-push pull arm).
+func (c *PeerClient) BlobServe(ctx context.Context, hash string) ([]byte, error) {
+	data, status, err := c.blobCall(ctx, "/peer/blob/serve", hash)
+	if err != nil {
+		return nil, err
+	}
+	if status != http.StatusOK {
+		return nil, &peerError{Status: status, Msg: errBody(data)}
+	}
+	return data, nil
+}
+
+// BlobHas probes whether this peer already holds
+// the blob (the orchestrator-push dedup probe).
+func (c *PeerClient) BlobHas(ctx context.Context, hash string) (bool, error) {
+	data, status, err := c.blobCall(ctx, "/peer/blob/has", hash)
+	if err != nil {
+		return false, err
+	}
+	if status != http.StatusOK {
+		return false, &peerError{Status: status, Msg: errBody(data)}
+	}
+	var resp struct {
+		Has bool `json:"has"`
+	}
+	if err := json.Unmarshal(data, &resp); err != nil {
+		return false, fmt.Errorf("decode blob has: %w", err)
+	}
+	return resp.Has, nil
 }
 
 // Deploy runs the health-gated deploy (POST .../deploy).
@@ -1079,3 +1166,7 @@ type carrierPeerOps struct{ *CarrierPeerClient }
 
 var _ PeerOps = (*PeerClient)(nil)
 var _ PeerOps = (*carrierPeerOps)(nil)
+var _ blobServeClient = (*PeerClient)(nil)
+var _ blobHasClient = (*PeerClient)(nil)
+var _ blobServeClient = (*carrierPeerOps)(nil)
+var _ blobHasClient = (*carrierPeerOps)(nil)

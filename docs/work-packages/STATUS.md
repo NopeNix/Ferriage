@@ -4,7 +4,7 @@
 > **strictly sequentially, one per session**: planner → coder →
 > tester → scribe. Each slice closes only with tester PASS
 > (+ operator approval where gated) and scribe records in the
-> same commit. Session numbers are monotonic; **next free = 205**. Push executed 2026-12-09 (session 175): `origin/orchestrator-work` @ `7054c93`, no tag/release, `main` untouched.
+> same commit. Session numbers are monotonic; **next free = 216**. Push executed 2026-12-09 (session 175): `origin/orchestrator-work` @ `7054c93`, no tag/release, `main` untouched.
 
 ## Slices
 
@@ -49,6 +49,8 @@ writes the slice spec; coder does not guess them.
 | 199 | F2-A re-slice close (scribe) + F3 visual sign-off APPROVED operator 2026-12-10 (PNG bf793e64cc4dbcd2abb6d342829a1ec1500d5d50ced12cd083c8013cffea3195, no baseline minted) | **F2-A done, F3 done**; next coder F2-B 200 per ADR-0051 D3 |
 | 200-203 | F2-B coder/tester chain (tester 203 VERDICT PASS) | **F2-B done** — DG-11 volume job aad4470331c2ba2213836ef3 done 8/8 marker wp7-marker-f2b sha 07d4ea1b compose 763c6931, DG-13 compose-only job 49d020a205b15053a399a1fd done 8/8, Gate1 128 tests Gate2 6/0, fleet peer 8e9be477be4a4f68404370089911a653 iroh d47a05341e8ee0d3f9ad00b53e186ee9 0 stale 9/9, evidence /tmp/wp7-evidence/F2-B-retry/ + /tmp/wp7-evidence/F2-B/ |
 | 204 | F2-B close (scribe) | **F2-B done**; DG-13 volume blob-fetch OPEN for F2-C (gzip arrives now, blob direct dial fails — D4 scope); L6 proxy 502 transient noted; next coder F2-C 205 per ADR-0051 D4 |
+| 205-214 | F2-C coder/tester chain (tester 214 VERDICT PASS, falsifier direction-holds) + arch deep-dive 212 | **F2 DONE (A+B+C)** — DG-11 vol job fa1fb10c7058833e8b51bc90 done 8/8 marker wp7-marker-f2c sha f334ae18 compose 763c6931, DG-13 vol job 54d084e4f13644e587f9b43b done 8/8 marker identical DinD, Gate1/2 PASS 6/0, fleet peer 6da1e6c7a7495fbf7042893f7570a8b3 iroh d47a05341e8ee0d3f9ad00b53e186ee9 0 stale 9/9, evidence /tmp/wp7-evidence/F2-C-push/; arch PARTIAL recorded (212 spec), SERVE-OK fence, Routes priming rejected |
+| 215 | F2 close (scribe) | **F2 DONE**; OPEN F4/F10/F6, F14 backlog; next coder F4 216 API-only |
 
 ## Operator gates
 

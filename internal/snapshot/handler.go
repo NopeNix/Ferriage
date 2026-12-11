@@ -34,11 +34,28 @@ func Register(mux *http.ServeMux, stateDir, peerID string) {
 	RegisterWith(mux, stateDir, peerID, nil)
 }
 
+// blobPushWired reports whether this peer's
+// snapshot handler accepts orchestrator-pushed
+// blobs (F2-C re-slice Option B). The push wire
+// is the D4(c) tar-entry shape plus the approved
+// X-Ferriage-Blob-Push header — no new op or
+// endpoint. cmd/peer sets it once at startup;
+// the handler reads it per request.
+var blobPushWired bool
+
+// SetBlobPushWired marks the orchestrator-push
+// restore arm as wired. Unset = pushed restores
+// take the plain v2 path (no inline entries).
+func SetBlobPushWired(wired bool) {
+	blobPushWired = wired
+}
+
 // RegisterWith wires snapshot with an event bus.
 func RegisterWith(mux *http.ServeMux, stateDir, peerID string, bus interface{ Publish(events.Topic) }) {
 	h := &Handler{StateDir: stateDir, PeerID: peerID, Bus: bus}
 	mux.HandleFunc("POST /stacks/{name}/export", h.export)
 	mux.HandleFunc("POST /stacks/{name}/import", h.importSnapshot)
+	mux.HandleFunc("POST "+BlobServePath, h.serveBlob)
 }
 
 // RegisterWithBlobs wires snapshot with a blobs store
@@ -51,6 +68,8 @@ func RegisterWithBlobs(mux *http.ServeMux, stateDir, peerID string, bus interfac
 	h := &Handler{StateDir: stateDir, PeerID: peerID, Bus: bus, Blobs: blobs}
 	mux.HandleFunc("POST /stacks/{name}/export", h.export)
 	mux.HandleFunc("POST /stacks/{name}/import", h.importSnapshot)
+	mux.HandleFunc("POST "+BlobServePath, h.serveBlob)
+	mux.HandleFunc("POST "+BlobHasPath, h.hasBlob)
 }
 
 type Handler struct {
@@ -285,6 +304,15 @@ func (h *Handler) importSnapshot(w http.ResponseWriter, r *http.Request) {
 	// caller knowing to set a header. An explicit header
 	// always wins.
 	sourcePeer := r.Header.Get("X-Ferriage-Blob-Source")
+	// Orchestrator-push (F2-C re-slice Option B):
+	// X-Ferriage-Blob-Push: 1 marks a restore whose
+	// blobs ride inline (the coordinator pulled
+	// them through its own relay). The target
+	// never fetches. The legacy X-Ferriage-Blob-Via
+	// target-pull header is retired on routed
+	// paths and ignored here; the inline entries
+	// in the body select the push arm.
+	blobPush := strings.EqualFold(r.Header.Get("X-Ferriage-Blob-Push"), "1") && blobPushWired
 	var body io.Reader = r.Body
 	var m *Manifest
 	if h.Blobs != nil {
@@ -296,6 +324,9 @@ func (h *Handler) importSnapshot(w http.ResponseWriter, r *http.Request) {
 			if sourcePeer == "" {
 				sourcePeer = peeked.createdBy
 			}
+			// Direct restores (no push header)
+			// keep the store byte-identical.
+			_ = blobPush
 			if overwrite {
 				m, err = RestoreBlobSetOverwrite(r.Context(), peeked.r, h.StateDir, name, backend, h.Blobs, sourcePeer)
 			} else {

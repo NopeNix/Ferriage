@@ -333,6 +333,50 @@ func TestSearchHandler(t *testing.T) {
 	}
 }
 
+// TestBlobServeExemptFromMiddleware: the D4(b)
+// read-only blob serve (POST in form, GET in
+// nature) is not audited, like /peer/mesh/expand.
+func TestBlobServeExemptFromMiddleware(t *testing.T) {
+	dir := t.TempDir()
+	s := New(dir, 0, false)
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /peer/blob/serve", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("ok"))
+	})
+	h := Middleware(s, mux)
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/peer/blob/serve", strings.NewReader(`{"hash":"abc"}`))
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /peer/blob/serve via middleware = %d", rec.Code)
+	}
+	if got := s.Query(Filter{}); len(got) != 0 {
+		t.Errorf("blob-serve recorded %d entries, want 0 (read-only exempt)", len(got))
+	}
+}
+
+// TestBlobHasExemptFromMiddleware: the dedup
+// presence probe (POST in form, GET in nature) is
+// not audited, like /peer/blob/serve.
+func TestBlobHasExemptFromMiddleware(t *testing.T) {
+	dir := t.TempDir()
+	s := New(dir, 0, false)
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /peer/blob/has", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"has":false}`))
+	})
+	h := Middleware(s, mux)
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/peer/blob/has", strings.NewReader(`{"hash":"abc"}`))
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /peer/blob/has via middleware = %d", rec.Code)
+	}
+	if got := s.Query(Filter{}); len(got) != 0 {
+		t.Errorf("blob-has recorded %d entries, want 0 (read-only exempt)", len(got))
+	}
+}
+
 func TestSearchExemptFromMiddleware(t *testing.T) {
 	dir := t.TempDir()
 	s := New(dir, 0, false)

@@ -49,6 +49,12 @@ import (
 	"github.com/NopeNix/Ferriage/internal/update"
 )
 
+// snapshotBlobPushWired marks the snapshot
+// handler's orchestrator-push restore arm as
+// wired (F2-C re-slice Option B): the target
+// restores from inline blobs and never fetches.
+var snapshotBlobPushWired bool
+
 func main() {
 	addr := os.Getenv("FERRIAGE_ADDR")
 	if addr == "" {
@@ -151,6 +157,16 @@ func main() {
 	// starts late or restarts must not leave the
 	// peer downgraded (mesh independence again).
 	snapshot.RegisterWithBlobs(mux, stateDir, idn.ID(), bus, quic)
+	// Wire the orchestrator-push restore arm
+	// into the snapshot handler (F2-C re-slice
+	// Option B): read at request time, so the
+	// post-meshAgg set below is the only assignment.
+	snapshot.SetBlobPushWired(true)
+	// The push seam is wired below (meshAgg.PeerCall)
+	// beside the migrate orchestrator. The snapshot
+	// handler only marks the arm when the migrator
+	// names it; the set runs after meshAgg exists.
+	_ = snapshotBlobPushWired
 	// /sync/manifest + /sync/blob are retired (WP-3,
 	// ADR 0035): the iroh-doc head is the manifest.
 	// GET /peer/doc (mesh join ticket) is wired
@@ -425,7 +441,12 @@ func main() {
 		RelayStream:     meshAgg.PeerStream,
 		RelayStreamBody: meshAgg.PeerStreamBody,
 		Routed:          routedPeer,
+		BlobViaWired:    true,
 	}
+	// Orchestrator-push: the orchestrator pulls
+	// routed blobs through its own next-hop relay
+	// — meshAgg.PeerCall. The target never fetches.
+	snapshotBlobPushWired = true
 	migrate.Register(mux, &migrate.Handler{
 		Orchestrator:  migrateOrch,
 		Store:         migrateStore,

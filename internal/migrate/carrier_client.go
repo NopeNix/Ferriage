@@ -60,6 +60,14 @@ type CarrierPeerClient struct {
 	// leave this false and ride RoundTripStream
 	// byte-identically.
 	PushBuffered bool
+	// BlobVia, when true, marks the import as an
+	// orchestrator-push restore (F2-C re-slice
+	// Option B): the target's handler restores
+	// from inline blobs and never fetches. Set by
+	// the orchestrator only when the push seam is
+	// wired end to end; otherwise the D4(c) tar
+	// arm owns the transfer and this stays false.
+	BlobVia bool
 }
 
 func (c *CarrierPeerClient) do(ctx context.Context, method, path string, body io.Reader, applyTimeout time.Duration) (int, []byte, error) {
@@ -430,6 +438,9 @@ func (c *CarrierPeerClient) importManifestRemote(ctx context.Context, name strin
 	if fromPeerID != "" {
 		headers["X-Ferriage-Blob-Source"] = []string{fromPeerID}
 	}
+	if c.BlobVia && fromPeerID != "" {
+		headers["X-Ferriage-Blob-Push"] = []string{"1"}
+	}
 	// Known-length shortcut: a *bytes.Reader knows its
 	// length, take it. A v2 blob-set archive is tiny
 	// (manifest only) and arrives here as a
@@ -642,6 +653,101 @@ func (c *CarrierPeerClient) importBufferedDirect(ctx context.Context, path strin
 		return nil, &conflictError{msg: errBody(data)}
 	}
 	return nil, &peerError{Status: resp.StatusCode, Msg: errBody(data)}
+}
+
+// blobCall POSTs one blob-serve / blob-has
+// request through the same transport the client's
+// method set uses (Relay when routed, direct
+// carrier otherwise) — the DG-13 proven shape.
+// The orchestrator pulls blobs from the source
+// and probes the target through it, so the pull
+// honours whatever route the import would take.
+func (c *CarrierPeerClient) blobCall(ctx context.Context, path string, hash string) ([]byte, int, error) {
+	body := []byte(`{"hash":"` + hash + `"}`)
+	resp, err := c.callForBlob(ctx, path, bytes.NewReader(body))
+	if err != nil {
+		return nil, 0, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20+1))
+	if err != nil {
+		return nil, resp.StatusCode, err
+	}
+	return data, resp.StatusCode, nil
+}
+
+func (c *CarrierPeerClient) callForBlob(ctx context.Context, path string, body io.Reader) (*http.Response, error) {
+	ctx, cancel := context.WithTimeout(ctx, TransferTimeout)
+	defer cancel()
+	hdr := http.Header{}
+	hdr.Set("Content-Type", "application/json")
+	if c.Actor != "" {
+		hdr.Set("X-Ferriage-Actor", c.Actor)
+	}
+	if c.Migrate {
+		hdr.Set("X-Ferriage-Migrate", "1")
+	}
+	if c.Relay != nil {
+		return c.Relay(ctx, c.Base, http.MethodPost, path, body, hdr, TransferTimeout)
+	}
+	var bodyBytes []byte
+	if body != nil {
+		var err error
+		bodyBytes, err = io.ReadAll(body)
+		if err != nil {
+			return nil, err
+		}
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://peer.invalid"+path, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, err
+	}
+	for k, vs := range hdr {
+		for _, v := range vs {
+			req.Header.Add(k, v)
+		}
+	}
+	raw, err := carrier.WriteHTTPRequest(req, bodyBytes)
+	if err != nil {
+		return nil, err
+	}
+	rawResp, err := c.Carrier.RoundTrip(ctx, c.Base, raw)
+	if err != nil {
+		return nil, err
+	}
+	return carrier.ParseHTTPResponse(rawResp)
+}
+
+// BlobServe pulls one blob's raw bytes from this
+// peer (the orchestrator-push pull arm).
+func (c *CarrierPeerClient) BlobServe(ctx context.Context, hash string) ([]byte, error) {
+	data, status, err := c.blobCall(ctx, "/peer/blob/serve", hash)
+	if err != nil {
+		return nil, err
+	}
+	if status != http.StatusOK {
+		return nil, &peerError{Status: status, Msg: errBody(data)}
+	}
+	return data, nil
+}
+
+// BlobHas probes whether this peer already holds
+// the blob (the orchestrator-push dedup probe).
+func (c *CarrierPeerClient) BlobHas(ctx context.Context, hash string) (bool, error) {
+	data, status, err := c.blobCall(ctx, "/peer/blob/has", hash)
+	if err != nil {
+		return false, err
+	}
+	if status != http.StatusOK {
+		return false, &peerError{Status: status, Msg: errBody(data)}
+	}
+	var resp struct {
+		Has bool `json:"has"`
+	}
+	if err := json.Unmarshal(data, &resp); err != nil {
+		return false, fmt.Errorf("decode blob has: %w", err)
+	}
+	return resp.Has, nil
 }
 
 func (c *CarrierPeerClient) Deploy(ctx context.Context, name string) (healthy bool, detail string, err error) {

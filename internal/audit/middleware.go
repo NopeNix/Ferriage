@@ -135,6 +135,21 @@ func classify(r *http.Request) (Action, string, bool) {
 		// /update/{name}/check exemption below).
 		return "", "", false
 	}
+	if p == "/peer/blob/serve" {
+		// ADR 0051 D4(b): read-only blob serve
+		// with the hash in the request body
+		// (ADR 0033): POST in form, GET in
+		// nature — it changes no durable state
+		// (a copy out of the local store), so
+		// it is not audited.
+		return "", "", false
+	}
+	if p == "/peer/blob/has" {
+		// Read-only presence probe (ADR 0033):
+		// POST in form, GET in nature — it
+		// changes no durable state.
+		return "", "", false
+	}
 	if p == "/audit/search" {
 		// Read-only audit search with the filter in
 		// the request body (ADR 0039): POST in form,

@@ -5,6 +5,8 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -58,6 +60,14 @@ type Orchestrator struct {
 	// (meshread PeerStreamBody).
 	RelayStream     func(ctx context.Context, peer, method, path string, headers http.Header, timeout time.Duration) (*carrier.StreamResponse, error)
 	RelayStreamBody func(ctx context.Context, peer, method, path string, headers http.Header, body io.Reader, onProgress func(int64), timeout time.Duration) (*carrier.StreamResponse, error)
+	// BlobViaWired reports whether the orchestrator-
+	// push seam is wired end to end (the target
+	// handler accepts pushed blobs). Set in
+	// cmd/peer beside Relay. Unset = routed v2
+	// sources take the D4(c) tar arm, the honest
+	// fallback — never a v2 manifest the target
+	// cannot restore.
+	BlobViaWired bool
 }
 
 func (o *Orchestrator) isRouted(peer string) bool {
@@ -593,6 +603,36 @@ func setPushBuffered(ops PeerOps) {
 	}
 }
 
+// setBlobVia arms the orchestrator-push restore on
+// a target client (F2-C re-slice Option B): the
+// target's handler restores from inline bytes and
+// never fetches. Set by transferBlobSet only when
+// BlobViaWired. Non-migrate clients are untouched
+// (no-op).
+func setBlobVia(ops PeerOps) {
+	switch v := ops.(type) {
+	case *PeerClient:
+		v.BlobVia = true
+	case *carrierPeerOps:
+		v.BlobVia = true
+	}
+}
+
+// blobServeClient moves the routed blob transfer
+// off the PeerOps surface: the orchestrator pulls
+// blobs from the source through its own Relay
+// (the DG-13-proven PeerCall shape), so the pull
+// is a one-off Relay call, never a client export.
+type blobServeClient interface {
+	BlobServe(ctx context.Context, hash string) ([]byte, error)
+}
+
+// blobHasClient is the dedup probe the
+// orchestrator asks the target before pulling.
+type blobHasClient interface {
+	BlobHas(ctx context.Context, hash string) (bool, error)
+}
+
 func (o *Orchestrator) stopStack(ctx context.Context, src PeerOps, name, origin string) error {
 	if origin == "adopted" {
 		// Adopted stacks have no state dir: compose stop 409s.
@@ -829,11 +869,17 @@ func (o *Orchestrator) transferBlobSet(ctx context.Context, src, tgt PeerOps, na
 	if srcPeerID == "" || srcPeerID == "self" || srcPeerID == o.SelfURL {
 		srcPeerID = o.PeerID
 	}
-	// ADR 0051 F2-A seam (D4 left for F2-C): a routed
-	// source has no direct blob-fetch path (D3/D4 not
-	// built). Take the existing tar fallback instead
-	// of posting a v2 manifest the target cannot
-	// restore — the honest v1-tar path.
+	// Orchestrator-push (F2-C re-slice Option B):
+	// the routed-source fork below splits in two.
+	// When the push seam is wired end to end
+	// (BlobViaWired), the orchestrator pulls
+	// missing blobs from the source through its
+	// own Relay and posts manifest+blobs inline —
+	// the D4(b2) arm (handleRoutedBlobSet). When
+	// it is not wired (or a blob exceeds the cap),
+	// the existing tar fallback below is the
+	// honest D4(c) arm — never a v2 manifest the
+	// target cannot restore.
 	//
 	// Re-slice 197 coordinator-push-buffered: the
 	// export above already buffers the whole archive
@@ -851,6 +897,29 @@ func (o *Orchestrator) transferBlobSet(ctx context.Context, src, tgt PeerOps, na
 	// this fork (routed source only) and direct
 	// jobs never reach it.
 	if o.Relay != nil && o.isRouted(srcPeerID) {
+		if o.BlobViaWired {
+			// D4(b2): orchestrator-push blob
+			// transfer. The orchestrator pulls
+			// missing blobs from the source
+			// through its own Relay and posts
+			// manifest+blobs inline; the target
+			// never fetches. A blob the push
+			// cannot carry (oversize, unreachable
+			// hop) falls back to the tar arm
+			// below — the stated D4(c) trigger,
+			// never partial.
+			m, prog, ferr := o.handleRoutedBlobSet(ctx, src, tgt, name, srcPeerID, includeVolumes, overwriteVolumes, onProgress)
+			if ferr == nil {
+				return m, prog, nil
+			}
+			if !isBlobViaFallback(ferr) {
+				return nil, nil, ferr
+			}
+			// D4(c): the push could not supply
+			// a blob; take the tar arm below
+			// (honest fallback, tar is the push
+			// with blobs inline).
+		}
 		body, total, err := src.ExportTar(ctx, name)
 		if err != nil {
 			return nil, nil, err
@@ -910,12 +979,217 @@ func (o *Orchestrator) transferBlobSet(ctx context.Context, src, tgt PeerOps, na
 			return nil, nil, err
 		}
 	}
+	// Orchestrator-push (F2-C re-slice Option B):
+	// a routed TARGET takes the same push arm as
+	// a routed source. The orchestrator already
+	// holds the export archive in memory above; it
+	// pulls missing blobs from the (here direct)
+	// source through its own Relay and posts
+	// manifest+blobs inline. Direct/direct stays
+	// byte-identical (no header, direct BlobFetch).
+	tgtPeerID := peerBaseOf(tgt)
+	if tgtPeerID == "" || tgtPeerID == "self" || tgtPeerID == o.SelfURL {
+		tgtPeerID = "" // self target: direct by definition
+	}
+	if o.BlobViaWired && o.Relay != nil && o.isRouted(tgtPeerID) {
+		m, prog, ferr := o.handleRoutedBlobSet(ctx, src, tgt, name, srcPeerID, includeVolumes, overwriteVolumes, onProgress)
+		if ferr == nil {
+			return m, prog, nil
+		}
+		if !isBlobViaFallback(ferr) {
+			return nil, nil, ferr
+		}
+		body, total2, terr := src.ExportTar(ctx, name)
+		if terr != nil {
+			return nil, nil, terr
+		}
+		defer func() { _ = body.Close() }()
+		archive2, rerr := readBufferedCap(body, 64<<20)
+		if rerr != nil {
+			return nil, nil, rerr
+		}
+		setPushBuffered(tgt)
+		m2, err := tgt.ImportManifest(ctx, name, bytes.NewReader(archive2), overwriteVolumes)
+		prog2 := &transferProgress{TotalBytes: total2, ProgressBytes: totalFromArchive(bytes.NewReader(archive2))}
+		if err != nil {
+			return nil, prog2, err
+		}
+		return m2, prog2, nil
+	}
 	m, err := tgt.ImportManifestFrom(ctx, name, bytes.NewReader(archive), srcPeerID, overwriteVolumes)
 	prog := &transferProgress{TotalBytes: total, ProgressBytes: manifest.TotalBytes}
 	if err != nil {
 		return nil, prog, err
 	}
 	return m, prog, nil
+}
+
+// blobViaFallback is the D4(c) trigger: the
+// proxied path reported it cannot supply a blob
+// (oversize, unknown length, unreachable). The
+// caller falls back to the tar arm — the stated
+// fallback rule, never partial restore.
+type blobViaFallback struct{ msg string }
+
+func (e *blobViaFallback) Error() string { return e.msg }
+
+func isBlobViaFallback(err error) bool {
+	_, ok := err.(*blobViaFallback)
+	return ok
+}
+
+// handleRoutedBlobSet is the orchestrator-push arm
+// (F2-C re-slice Option B, D4(b2)) for a routed
+// source or target: export the v2 manifest,
+// probe the target for present hashes (dedup), pull
+// each missing blob from the source through the
+// orchestrator's own Relay, and post manifest +
+// blobs inline — the tar-fallback-shaped archive —
+// through the buffered importRouted arm. The target
+// never fetches. A blob the push cannot carry
+// (oversize / unreachable) returns *blobViaFallback
+// so the caller takes the D4(c) tar arm — which is
+// the same push with blobs inline.
+func (o *Orchestrator) handleRoutedBlobSet(ctx context.Context, src, tgt PeerOps, name, srcPeerID string, includeVolumes, overwriteVolumes bool, onProgress func(got, total int64)) (*api.SnapshotManifest, *transferProgress, error) {
+	body, total, err := src.Export(ctx, name)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { _ = body.Close() }()
+	archive, err := readBufferedCap(body, 64<<20)
+	if err != nil {
+		return nil, nil, err
+	}
+	manifest, err := peekBlobSetManifest(bytes.NewReader(archive))
+	if err != nil {
+		return nil, nil, err
+	}
+	if !includeVolumes {
+		archive, err = stripBlobSetVolumes(archive)
+		if err != nil {
+			return nil, nil, err
+		}
+		manifest, err = peekBlobSetManifest(bytes.NewReader(archive))
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	// The push carries blobs inline under the
+	// buffered cap. A manifest whose total already
+	// exceeds it cannot be carried — that is the
+	// stated D4(c) trigger, decided here before
+	// any import is posted (never partial).
+	if manifest.TotalBytes > 64<<20 {
+		return nil, nil, &blobViaFallback{msg: fmt.Sprintf("orchestrator-push cannot carry %d bytes (cap %d); tar fallback", manifest.TotalBytes, 64<<20)}
+	}
+	// Dedup: ask the target which hashes it
+	// already holds; present hashes are never
+	// re-pulled from the source (mesh-dedup, ADR
+	// 0037). The probe rides the same Relay the
+	// pull rides, so the target hop is whatever
+	// the import hop would be.
+	var inline [][]byte
+	var inlineNames []string
+	for _, bf := range manifest.BlobFiles {
+		if hc, ok := tgt.(blobHasClient); ok {
+			has, herr := hc.BlobHas(ctx, bf.BlobHash)
+			if herr != nil {
+				return nil, nil, &blobViaFallback{msg: fmt.Sprintf("dedup probe %s: %v; tar fallback", bf.BlobHash, herr)}
+			}
+			if has {
+				continue
+			}
+		}
+		sc, ok := src.(blobServeClient)
+		if !ok {
+			return nil, nil, &blobViaFallback{msg: fmt.Sprintf("source cannot serve blob %s; tar fallback", bf.BlobHash)}
+		}
+		data, serr := sc.BlobServe(ctx, bf.BlobHash)
+		if serr != nil {
+			return nil, nil, &blobViaFallback{msg: fmt.Sprintf("pull blob %s: %v; tar fallback", bf.BlobHash, serr)}
+		}
+		if int64(len(data)) != bf.Size {
+			return nil, nil, &blobViaFallback{msg: fmt.Sprintf("pulled blob %s size %d, want %d; tar fallback", bf.BlobHash, len(data), bf.Size)}
+		}
+		sum := sha256.Sum256(data)
+		if hex.EncodeToString(sum[:]) != bf.SHA256 {
+			return nil, nil, &blobViaFallback{msg: fmt.Sprintf("pulled blob %s sha mismatch; tar fallback", bf.BlobHash)}
+		}
+		if int64(len(data)) > 64<<20 {
+			return nil, nil, &blobViaFallback{msg: fmt.Sprintf("pulled blob %s exceeds %d bytes; tar fallback", bf.BlobHash, 64<<20)}
+		}
+		inline = append(inline, data)
+		inlineNames = append(inlineNames, bf.Path)
+	}
+	// Rebuild the archive as tar-fallback-shaped:
+	// manifest.json + one entry per pushed blob,
+	// named by its file path (the D4(c) body shape).
+	pushed, err := rebuildPushedArchive(archive, inlineNames, inline)
+	if err != nil {
+		return nil, nil, err
+	}
+	setBlobVia(tgt)
+	// PushBuffered arms the buffered import on
+	// the target: the archive is coordinator-held
+	// (bytes.Reader), and the DG-11/195 shape
+	// demands the buffered importRouted arm —
+	// never a streaming dial-stream, on any tier.
+	// The target hop (direct or routed) carries a
+	// Content-Length body.
+	setPushBuffered(tgt)
+	m, err := tgt.ImportManifestFrom(ctx, name, bytes.NewReader(pushed), srcPeerID, overwriteVolumes)
+	prog := &transferProgress{TotalBytes: total, ProgressBytes: manifest.TotalBytes}
+	if err != nil {
+		return nil, prog, err
+	}
+	return m, prog, nil
+}
+
+// rebuildPushedArchive rewrites a v2 blob-set
+// archive as manifest + inline blob entries (one
+// per pushed blob, named by file path). The
+// manifest entry is preserved byte-identical.
+func rebuildPushedArchive(archive []byte, names []string, blobs [][]byte) ([]byte, error) {
+	gz, err := gzip.NewReader(bytes.NewReader(archive))
+	if err != nil {
+		return nil, fmt.Errorf("rebuild pushed archive: %w", err)
+	}
+	tr := tar.NewReader(gz)
+	hdr, err := tr.Next()
+	if err != nil {
+		return nil, fmt.Errorf("rebuild pushed archive: %w", err)
+	}
+	if hdr.Name != "manifest.json" {
+		return nil, fmt.Errorf("rebuild pushed archive: first entry is %q", hdr.Name)
+	}
+	mb, err := io.ReadAll(io.LimitReader(tr, 4<<20))
+	if err != nil {
+		return nil, fmt.Errorf("rebuild pushed archive: %w", err)
+	}
+	var buf bytes.Buffer
+	gw := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gw)
+	if err := tw.WriteHeader(&tar.Header{Name: "manifest.json", Mode: 0o644, Size: int64(len(mb))}); err != nil {
+		return nil, fmt.Errorf("rebuild pushed archive: %w", err)
+	}
+	if _, err := tw.Write(mb); err != nil {
+		return nil, fmt.Errorf("rebuild pushed archive: %w", err)
+	}
+	for i, n := range names {
+		if err := tw.WriteHeader(&tar.Header{Name: n, Mode: 0o644, Size: int64(len(blobs[i]))}); err != nil {
+			return nil, fmt.Errorf("rebuild pushed archive: %w", err)
+		}
+		if _, err := tw.Write(blobs[i]); err != nil {
+			return nil, fmt.Errorf("rebuild pushed archive: %w", err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		return nil, fmt.Errorf("rebuild pushed archive: %w", err)
+	}
+	if err := gw.Close(); err != nil {
+		return nil, fmt.Errorf("rebuild pushed archive: %w", err)
+	}
+	return buf.Bytes(), nil
 }
 
 // stripBlobSetVolumes rewrites a v2 blob-set archive

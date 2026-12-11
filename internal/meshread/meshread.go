@@ -2050,6 +2050,43 @@ func (a *Aggregator) peerCall(ctx context.Context, peer, method, path string, bo
 		fwd.Set(RouteViaHeader, peer)
 		return a.NextHop(ctx, via, peer, method, path, bodyBytes, fwd, timeout)
 	}
+	// F2-C RETRY2 bug (1): a bare peer_id that is
+	// neither in the dial set nor in the routing
+	// table fell through to a direct carrier dial
+	// (carrierCall -> dial <far peer>: "No addressing
+	// information"). That is exactly the SSRF shape
+	// ADR 0046 forbids: unknown peers are never
+	// dialed. One walk (refreshRoutesForTarget, the
+	// RouteViaGate precedent) may still learn the
+	// route; if it does, ride the next hop. Only a
+	// peer that is direct (in PeerListURLs) keeps
+	// the direct dial — and ResolveTarget already
+	// answered direct above, so reaching here with
+	// a bare peer_id means unknown. Refuse honestly
+	// instead of dialing.
+	if carrier.IsPeerID(peer) {
+		if _, _, ok := a.ResolveTarget(peer); !ok {
+			if a.CarrierFetch != nil {
+				wtimeout := a.Timeout
+				if wtimeout <= 0 {
+					wtimeout = Timeout
+				}
+				wctx, wcancel := context.WithTimeout(ctx, totalWalkBudget(wtimeout))
+				a.refreshRoutesForTarget(wctx, peer)
+				wcancel()
+				if direct, via, ok := a.ResolveTarget(peer); ok && via != "" {
+					_ = direct
+					return a.peerCall(ctx, peer, method, path, body, headers, timeout)
+				} else if ok && direct != "" {
+					peer = direct
+				} else {
+					return nil, fmt.Errorf("peer %s: target unknown", peer)
+				}
+			} else {
+				return nil, fmt.Errorf("peer %s: target unknown", peer)
+			}
+		}
+	}
 	if a.CarrierFetch != nil && carrier.IsPeerID(peer) {
 		return a.carrierCall(ctx, peer, method, path, body, headers, timeout)
 	}
