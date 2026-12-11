@@ -325,11 +325,25 @@ func (o *Orchestrator) runStack(ctx context.Context, job Job, item Item, save fu
 	step("resolve-source", true, fmt.Sprintf("origin=%s running=%d/%d", origin, srcStack.RunningCount, srcStack.ContainerCount))
 
 	// 2. Preflight: name conflict on target (ADR 0025: refuse
-	// that stack, continue with the rest).
+	// that stack, continue with the rest). Settings.
+	// OverwriteStack (F4, WP-7) is the explicit operator
+	// opt-in to proceed past the conflict: the migrate then
+	// runs the version + source preflights below and the
+	// import-merge path (the target's snapshot import
+	// already merges into an existing synced state dir,
+	// ADR 0025 — no new wire field). When unset, behaviour
+	// is byte-identical to before (skip). This gate sits
+	// before any mutation, so a force migrate still fails
+	// clean at the version/source preflights.
+	// Applies to routed peers too: the gate is on the
+	// orchestrator-side preflight, independent of the
+	// transport (direct vs routed) that carries the
+	// import — after F2, a routed target that already
+	// holds the synced copy behaves identically.
 	if _, exists, err := tgt.FindStack(ctx, item.Stack); err != nil {
 		step("preflight-target", false, err.Error())
 		return fail(err.Error())
-	} else if exists {
+	} else if exists && !job.Settings.OverwriteStack {
 		step("preflight-target", false, "stack already exists on target")
 		res.Status = StatusSkipped
 		return res
@@ -447,12 +461,21 @@ func (o *Orchestrator) runStack(ctx context.Context, job Job, item Item, save fu
 		}
 	})
 	if err != nil {
-		if ce, ok := err.(*conflictError); ok {
+		if ce, ok := err.(*conflictError); ok && !job.Settings.OverwriteStack {
 			// Replace the running step with the skip.
 			res.Steps = res.Steps[:len(res.Steps)-1]
 			step("import-target", false, ce.msg)
 			res.Status = StatusSkipped
 			return res
+		}
+		if ce, ok := err.(*conflictError); ok {
+			// Force-on (OverwriteStack): a target-side
+			// 409 is a real failure, never a skip —
+			// the operator explicitly opted into
+			// overwriting, so skipping would hide
+			// the conflict the import refused.
+			replaceRunning("snapshot-transfer", false, ce.msg)
+			return fail(ce.msg)
 		}
 		replaceRunning("snapshot-transfer", false, err.Error())
 		return fail(err.Error())

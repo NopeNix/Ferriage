@@ -2268,7 +2268,8 @@ const Document = `{
           "verify_render": { "type": "boolean" },
           "backup_source_first": { "type": "boolean" },
           "notify": { "type": "boolean" },
-          "overwrite_volumes": { "type": "boolean" }
+          "overwrite_volumes": { "type": "boolean" },
+          "overwrite_stack": { "type": "boolean" }
         }
       },
       "MigrationStep": {

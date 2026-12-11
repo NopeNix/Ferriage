@@ -906,6 +906,12 @@ type MigrationSettings struct {
 	// Destructive; the modal requires an explicit
 	// confirmation, mirroring move-full.
 	OverwriteVolumes bool `json:"overwrite_volumes"`
+	// OverwriteStack (F4, WP-7) proceeds past the
+	// name-conflict preflight into the import-merge path
+	// instead of skipping. Destructive; default off.
+	// API-only in this slice — UI checkbox + destructive
+	// confirm is a follow-up.
+	OverwriteStack bool `json:"overwrite_stack"`
 }
 
 // MigrationStep is one recorded orchestration step.

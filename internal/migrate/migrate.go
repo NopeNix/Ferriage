@@ -83,6 +83,18 @@ type Settings struct {
 	// Destructive; the modal requires an explicit
 	// confirmation, mirroring move-full.
 	OverwriteVolumes bool `json:"overwrite_volumes"`
+	// OverwriteStack (F4, WP-7): when set, a name-conflict
+	// preflight hit on the target does not skip — the
+	// migrate proceeds to the version + source preflights
+	// and the import-merge path (the target's snapshot
+	// import already merges into an existing synced state
+	// dir, ADR 0025). Destructive: a genuinely different
+	// same-name target stack is overwritten/merged into.
+	// Mirrors overwrite_volumes/move-full: default off,
+	// explicit operator opt-in only. API-only in this
+	// slice; the MigrateDialog checkbox + destructive
+	// confirm is a UI follow-up (see OPEN).
+	OverwriteStack bool `json:"overwrite_stack"`
 }
 
 // DefaultSettings are the modal defaults (ADR 0025).

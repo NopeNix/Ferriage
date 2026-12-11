@@ -4,43 +4,42 @@
 > Frozen detail in `handover/`; learnings in `.openhands/memory/`.
 > Read order: this file → memory index → `AGENTS.md`.
 
-**Updated:** 2026-12-11, session 215 (**F2 DONE, F2-C PASS**):
-tester 214 VERDICT PASS, falsifier direction-holds.
-Scribe close only.
-Detail: `.openhands/memory/log/2026-12-11-215-f2-close.md`.
+**Updated:** 2026-12-11, session 218 (**F4 PASS**, tester 217
+PASS-F4, DG-15 both ways). Scribe close only.
+Detail: `.openhands/memory/log/2026-12-11-218-f4-close.md`.
 
-F2-C (orchestrator-push blob, both directions compose):
-DG-11 vol job fa1fb10c7058833e8b51bc90 done 8/8 marker
-wp7-marker-f2c sha f334ae18 compose 763c6931,
-DG-13 vol job 54d084e4f13644e587f9b43b done 8/8 marker
-identical DinD, Gate1/2 PASS 6/0, fleet peer
-6da1e6c7a7495fbf7042893f7570a8b3 iroh
-d47a05341e8ee0d3f9ad00b53e186ee9 0 stale 9/9.
-Evidence `/tmp/wp7-evidence/F2-C-push/`. Arch verdict
-PARTIAL recorded (212 spec: gossip no-flaw, Routes
-lifecycle + target-pull YES-flaw, push correction),
-SERVE-OK fence on `/peer/blob/serve`, priming protocol
-rejected/recorded.
+F4 (overwrite_stack, API-only):
+DG-15 force-off job 00ce0ed6 skipped verbatim,
+force-on job b3670c2e done 9 steps,
+sha eefad4c0,
+regression arms PASS (DIFF force-off skipped /
+force-on done 9, NONSYNC-default done 9,
+VOL-forceon-novolo done 9), Gate1 57/57,
+Gate2 6/0, fleet peer 5275943e86e87cf57739192e7d0e3ba4
+iroh d47a0534 0 stale 9/9.
+Evidence `/tmp/wp7-evidence/F4/`.
+
+OPEN: routed live + volume marker partial + UI follow-up
+(MigrateDialog checkbox + destructive confirm) + fleet
+quirks (nc PUT bug, stale-binary trap, namespace fork).
 
 **Dev host:** home box. Live instance:
 `ferriage-nbg.sec.nopenix.de` (NetBird forward-auth → :8435,
 auth-off dev BFF; curl there = OAuth2 redirect = expected).
 
-**Resume (session 216):** coder F4, API-only.
-Then F10/F6, F14 backlog. DG-37 vault job still
-open: restic password file 0600 at
+**Resume (session 219):** coder F10. Then F6, F14 backlog.
+DG-37 vault job still open: restic password file 0600 at
 ~/.config/ferriage/restic-password (outside repo) — move to
 vault; never print/store password.
 
-Frozen: tester 214 `/tmp/wp7-evidence/F2-C-push/`;
+Frozen: tester 217 `/tmp/wp7-evidence/F4/`;
 rollback tag `pre-orchestrator-2026-12-05` @ `5587a80`;
 ADR `docs/decisions/0051-migrate-validate-next-hop.md`.
 
-Fleet now: peer 6da1e6c7 / iroh d47a0534, 0 stale, 9/9. No
+Fleet now: peer 5275943e / iroh d47a0534, 0 stale, 9/9. No
 tag/release/push; `main` untouched.
 
-**Next free session: 216.**
+**Next free session: 219.**
 
-**Previous:** session 204 (**F2-B close, tester
-203 PASS**):
-`.openhands/memory/log/2026-12-10-204-f2b-close.md`.
+**Previous:** session 215 (**F2 close, tester 214 PASS**):
+`.openhands/memory/log/2026-12-11-215-f2-close.md`.

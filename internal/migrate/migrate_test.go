@@ -40,6 +40,12 @@ type fakePeer struct {
 	// importManifest, when non-nil, is returned as the import
 	// response body (a manifest with skipped volumes).
 	importManifest *api.SnapshotManifest
+	// importConflict, when true, makes the import endpoint
+	// refuse with 409 even for a stack the peer does not
+	// hold (a stale preflight window, or an old binary
+	// without the synced-dir merge). Used to exercise the
+	// orchestrator's import-target conflict arm directly.
+	importConflict bool
 }
 
 func newFakePeer() *fakePeer {
@@ -96,11 +102,18 @@ func (f *fakePeer) handler() http.Handler {
 	})
 	mux.HandleFunc("POST /stacks/{name}/import", func(w http.ResponseWriter, r *http.Request) {
 		name := r.PathValue("name")
-		if _, ok := f.stacks[name]; ok {
+		if f.importConflict {
 			w.WriteHeader(http.StatusConflict)
 			_ = json.NewEncoder(w).Encode(api.ErrorResponse{Error: "stack already exists"})
 			return
 		}
+		// Existing stack (a sync-pre-seeded copy): the
+		// real import merges into the synced state dir
+		// (ADR 0025, Restore/RestoreBlobSet merge when
+		// the dir exists), so the fake records the
+		// merged bytes and keeps the stack entry —
+		// never a 409. The orchestrator's preflight
+		// gate (not the import) is what skips.
 		body, _ := readAll(r)
 		f.imported[name] = body
 		f.stacks[name] = &api.Stack{Name: name, Origin: "state", Services: []api.Service{}, RunningCount: 0, ContainerCount: 0}
@@ -334,6 +347,132 @@ func TestMigrateConflictSkips(t *testing.T) {
 	// Skipped = deliberate refuse, not a job failure.
 	if got.Status != StatusDone {
 		t.Fatalf("job status = %s, want done (skip is not failure)", got.Status)
+	}
+	// Force-off is byte-identical to before F4: no import,
+	// no deploy, no source mutation.
+	if len(tgt.imported) != 0 || tgt.deployed["web"] {
+		t.Errorf("force-off skip must not import/deploy: imported=%v deployed=%v", tgt.imported, tgt.deployed)
+	}
+	if src.stopped["web"] || src.downV["web"] {
+		t.Errorf("force-off skip must not mutate source: stopped=%v downV=%v", src.stopped, src.downV)
+	}
+}
+
+// TestMigrateOverwriteStackProceeds (F4, WP-7): with
+// Settings.OverwriteStack set, a name-conflict preflight
+// hit on the target (a sync-pre-seeded copy) does NOT
+// skip — the migrate proceeds to the version + source
+// preflights and the import-merge path and completes
+// done. The paired force-off row is
+// TestMigrateConflictSkips above.
+func TestMigrateOverwriteStackProceeds(t *testing.T) {
+	src := newFakePeer()
+	src.stacks["web"] = &api.Stack{Name: "web", Origin: "state", RunningCount: 1, ContainerCount: 1}
+	tgt := newFakePeer()
+	tgt.stacks["web"] = &api.Stack{Name: "web", Origin: "state"}
+	o, store := testOrchestrator(t, src, tgt)
+	srcURL := sourceBase(t, o)
+	s := DefaultSettings()
+	s.OverwriteStack = true
+	job := Job{
+		ID:         "t2-force",
+		Actor:      "dev",
+		Source:     srcURL,
+		Target:     "self",
+		Settings:   s,
+		StackNames: []string{srcURL + "\x00web"},
+		Status:     StatusQueued,
+	}
+	_ = o.Run(context.Background(), job)
+	got, _ := store.Get("t2-force")
+	if len(got.Results) != 1 {
+		t.Fatalf("want one result, got %+v", got.Results)
+	}
+	if got.Results[0].Status != StatusDone {
+		t.Fatalf("force-on status = %s, want done (%+v)", got.Results[0].Status, got.Results[0].Steps)
+	}
+	if got.Status != StatusDone {
+		t.Fatalf("job status = %s, want done", got.Status)
+	}
+	// The import-merge path ran: bytes landed on the
+	// target and the running source was deployed there.
+	if _, ok := tgt.imported["web"]; !ok {
+		t.Errorf("force-on must import-merge into the pre-seeded target copy")
+	}
+	if !tgt.deployed["web"] {
+		t.Errorf("force-on must deploy the running source on the target")
+	}
+	// Move-stop semantics unchanged: source stopped,
+	// never down-v'd (no tombstone).
+	if !src.stopped["web"] {
+		t.Errorf("move-stop must stop the source")
+	}
+	if src.downV["web"] {
+		t.Errorf("force-on move-stop must not down-v the source")
+	}
+	// Preflight steps still run in order and pass.
+	var names []string
+	for _, st := range got.Results[0].Steps {
+		names = append(names, st.Name)
+		if st.Name == "preflight-target" && !st.OK {
+			t.Errorf("preflight-target = %+v, want ok under force-on", st)
+		}
+	}
+	want := []string{"resolve-source", "preflight-target", "preflight-source"}
+	if len(names) < len(want) {
+		t.Fatalf("steps = %v, want prefix %v", names, want)
+	}
+	for i := range want {
+		if names[i] != want[i] {
+			t.Fatalf("steps = %v, want prefix %v", names, want)
+		}
+	}
+}
+
+// TestMigrateOverwriteStackImportConflictFails (F4): a
+// target-side 409 at import time (a stale preflight
+// window) under force-on is a FAILURE, never a skip —
+// the operator opted into overwriting, so skipping
+// would hide the conflict the import refused. The
+// force-off twin is the import-target skip arm in
+// runStack (byte-identical to before F4).
+func TestMigrateOverwriteStackImportConflictFails(t *testing.T) {
+	src := newFakePeer()
+	src.stacks["web"] = &api.Stack{Name: "web", Origin: "state", RunningCount: 1, ContainerCount: 1}
+	tgt := newFakePeer()
+	tgt.importConflict = true
+	o, store := testOrchestrator(t, src, tgt)
+	srcURL := sourceBase(t, o)
+	s := DefaultSettings()
+	s.OverwriteStack = true
+	job := Job{
+		ID:         "t2-force-409",
+		Actor:      "dev",
+		Source:     srcURL,
+		Target:     "self",
+		Settings:   s,
+		StackNames: []string{srcURL + "\x00web"},
+		Status:     StatusQueued,
+	}
+	_ = o.Run(context.Background(), job)
+	got, _ := store.Get("t2-force-409")
+	if len(got.Results) != 1 {
+		t.Fatalf("want one result, got %+v", got.Results)
+	}
+	if got.Results[0].Status != StatusFailed {
+		t.Fatalf("force-on import 409 status = %s, want failed (%+v)", got.Results[0].Status, got.Results[0].Steps)
+	}
+	if tgt.deployed["web"] {
+		t.Errorf("failed import must not deploy")
+	}
+	// Source was stopped before the transfer (stop-
+	// before-snapshot) — the failure blocks cleanup,
+	// it does not resurrect the source.
+	if !src.stopped["web"] {
+		t.Errorf("stop-before-snapshot must have stopped the source")
+	}
+	if src.downV["web"] {
+		t.Errorf("failed import must not down-v the source")
 	}
 }
 
@@ -846,11 +985,15 @@ func TestVerifyPreflightFailuresBlockCleanup(t *testing.T) {
 }
 
 // DefaultSettings must be the operator-signed defaults:
-// both verify switches ON.
+// both verify switches ON, and overwrite_stack OFF
+// (destructive — explicit opt-in only, F4).
 func TestDefaultSettingsVerifyOn(t *testing.T) {
 	s := DefaultSettings()
 	if !s.VerifyRender || !s.PullImages {
 		t.Errorf("DefaultSettings verify_render=%v pull_images=%v, want true/true", s.VerifyRender, s.PullImages)
+	}
+	if s.OverwriteStack {
+		t.Errorf("DefaultSettings overwrite_stack = true, want false (destructive, opt-in only)")
 	}
 }
 
@@ -861,6 +1004,18 @@ func TestToAPISettingsCarriesVerify(t *testing.T) {
 	out := toAPISettings(in)
 	if out.VerifyRender || out.PullImages {
 		t.Errorf("toAPISettings dropped the switches: %+v", out)
+	}
+}
+
+// TestToAPISettingsCarriesOverwriteStack (F4): the force
+// flag must round-trip into the API job view so the
+// persisted job record shows what the operator confirmed.
+func TestToAPISettingsCarriesOverwriteStack(t *testing.T) {
+	in := DefaultSettings()
+	in.OverwriteStack = true
+	out := toAPISettings(in)
+	if !out.OverwriteStack {
+		t.Errorf("toAPISettings dropped overwrite_stack: %+v", out)
 	}
 }
 

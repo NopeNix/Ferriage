@@ -4,7 +4,7 @@
 > **strictly sequentially, one per session**: planner → coder →
 > tester → scribe. Each slice closes only with tester PASS
 > (+ operator approval where gated) and scribe records in the
-> same commit. Session numbers are monotonic; **next free = 216**. Push executed 2026-12-09 (session 175): `origin/orchestrator-work` @ `7054c93`, no tag/release, `main` untouched.
+> same commit. Session numbers are monotonic; **next free = 219**. Push executed 2026-12-09 (session 175): `origin/orchestrator-work` @ `7054c93`, no tag/release, `main` untouched.
 
 ## Slices
 
@@ -51,6 +51,8 @@ writes the slice spec; coder does not guess them.
 | 204 | F2-B close (scribe) | **F2-B done**; DG-13 volume blob-fetch OPEN for F2-C (gzip arrives now, blob direct dial fails — D4 scope); L6 proxy 502 transient noted; next coder F2-C 205 per ADR-0051 D4 |
 | 205-214 | F2-C coder/tester chain (tester 214 VERDICT PASS, falsifier direction-holds) + arch deep-dive 212 | **F2 DONE (A+B+C)** — DG-11 vol job fa1fb10c7058833e8b51bc90 done 8/8 marker wp7-marker-f2c sha f334ae18 compose 763c6931, DG-13 vol job 54d084e4f13644e587f9b43b done 8/8 marker identical DinD, Gate1/2 PASS 6/0, fleet peer 6da1e6c7a7495fbf7042893f7570a8b3 iroh d47a05341e8ee0d3f9ad00b53e186ee9 0 stale 9/9, evidence /tmp/wp7-evidence/F2-C-push/; arch PARTIAL recorded (212 spec), SERVE-OK fence, Routes priming rejected |
 | 215 | F2 close (scribe) | **F2 DONE**; OPEN F4/F10/F6, F14 backlog; next coder F4 216 API-only |
+| 216-217 | F4 coder/tester chain (tester 217 VERDICT PASS-F4) | **F4 done** — overwrite_stack API-only; DG-15 force-off job 00ce0ed6 skipped verbatim, force-on job b3670c2e done 9 steps sha eefad4c0, regression arms PASS (DIFF force-off skipped / force-on done 9, NONSYNC-default done 9, VOL-forceon-novolo done 9), Gate1 57/57 Gate2 6/0, fleet peer 5275943e86e87cf57739192e7d0e3ba4 iroh d47a05341e8ee0d3f9ad00b53e186ee9 0 stale 9/9, evidence /tmp/wp7-evidence/F4/ |
+| 218 | F4 close (scribe) | **F4 done**; OPEN routed live + volume marker partial + UI follow-up (MigrateDialog overwrite_stack checkbox + destructive confirm) + fleet quirks (nc PUT bug, stale-binary trap, namespace fork); next coder F10 219 |
 
 ## Operator gates
 
