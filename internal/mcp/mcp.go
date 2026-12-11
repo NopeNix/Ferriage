@@ -16,9 +16,11 @@ package mcp
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -279,24 +281,41 @@ func (h *Handler) callTool(ctx context.Context, r *http.Request, name string, ar
 	if h.Audit != nil {
 		audit.Record(h.Audit, in, rec.Code)
 	}
-	return toolResult(rec.Code, rec.Body.Bytes()), nil
+	return toolResult(rec.Code, rec.Header().Get("Content-Type"), rec.Body.Bytes()), nil
 }
 
 // toolResult packages an HTTP response as an MCP CallToolResult:
 // text content is the peer's JSON response verbatim (agents
-// parse it directly), with isError set on non-2xx. Large
-// bodies stay verbatim — truncation would hide the operation
-// outcome from the agent.
-func toolResult(code int, body []byte) map[string]any {
+// parse it directly), with isError set on non-2xx. A binary
+// body (application/gzip, the export_stack snapshot) is
+// returned base64-encoded, matching import_stack's
+// archive_b64 input; any other body stays verbatim. Error
+// bodies are never base64-wrapped. Large bodies stay
+// verbatim — truncation would hide the operation outcome
+// from the agent.
+func toolResult(code int, contentType string, body []byte) map[string]any {
 	isErr := code < 200 || code >= 300
-	text := strings.TrimSpace(string(body))
-	if text == "" {
-		text = fmt.Sprintf("peer returned HTTP %d", code)
+	var text string
+	if !isErr && isBinaryContentType(contentType) {
+		text = base64.StdEncoding.EncodeToString(body)
+	} else {
+		text = strings.TrimSpace(string(body))
+		if text == "" {
+			text = fmt.Sprintf("peer returned HTTP %d", code)
+		}
 	}
 	return map[string]any{
 		"content": []any{map[string]any{"type": "text", "text": text}},
 		"isError": isErr,
 	}
+}
+
+func isBinaryContentType(contentType string) bool {
+	media, _, err := mime.ParseMediaType(contentType)
+	if err != nil {
+		return contentType == "application/gzip"
+	}
+	return media == "application/gzip"
 }
 
 // toolNames returns the tool names in table order (deterministic

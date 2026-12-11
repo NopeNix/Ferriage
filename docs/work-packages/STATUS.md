@@ -4,7 +4,7 @@
 > **strictly sequentially, one per session**: planner → coder →
 > tester → scribe. Each slice closes only with tester PASS
 > (+ operator approval where gated) and scribe records in the
-> same commit. Session numbers are monotonic; **next free = 219**. Push executed 2026-12-09 (session 175): `origin/orchestrator-work` @ `7054c93`, no tag/release, `main` untouched.
+> same commit. Session numbers are monotonic; **next free = 223**. Push executed 2026-12-09 (session 175): `origin/orchestrator-work` @ `7054c93`, no tag/release, `main` untouched.
 
 ## Slices
 
@@ -53,6 +53,8 @@ writes the slice spec; coder does not guess them.
 | 215 | F2 close (scribe) | **F2 DONE**; OPEN F4/F10/F6, F14 backlog; next coder F4 216 API-only |
 | 216-217 | F4 coder/tester chain (tester 217 VERDICT PASS-F4) | **F4 done** — overwrite_stack API-only; DG-15 force-off job 00ce0ed6 skipped verbatim, force-on job b3670c2e done 9 steps sha eefad4c0, regression arms PASS (DIFF force-off skipped / force-on done 9, NONSYNC-default done 9, VOL-forceon-novolo done 9), Gate1 57/57 Gate2 6/0, fleet peer 5275943e86e87cf57739192e7d0e3ba4 iroh d47a05341e8ee0d3f9ad00b53e186ee9 0 stale 9/9, evidence /tmp/wp7-evidence/F4/ |
 | 218 | F4 close (scribe) | **F4 done**; OPEN routed live + volume marker partial + UI follow-up (MigrateDialog overwrite_stack checkbox + destructive confirm) + fleet quirks (nc PUT bug, stale-binary trap, namespace fork); next coder F10 219 |
+| 219-221 | F10 coder/tester chain (tester 221 FRESH retry PASS DG-35 import arm) | **F10 done** — MCP export gzip base64 PASS (b64 516->386B sha 184d3f76 manifest eefad4c0 U+FFFD 0), MCP import p2+p3 sha eefad4c0 PASS, JSON byte-identical, Gate1 19/19 Gate2 6/0, fleet peer 1468dfe744ea46116893e0a285de2f3f iroh d47a05341e8ee0d3f9ad00b53e186ee9 0 stale 9/9, evidence /tmp/wp7-evidence/F10/ + F10-retry/ |
+| 222 | F10 close (scribe) | **F10 done**; OPEN REST import 503 patchy residual (not F10 scope, MCP gate PASS) + fleet quirks; next planner F6 ADR 223 |
 
 ## Operator gates
 
