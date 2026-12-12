@@ -92,14 +92,47 @@ func TestToolsList(t *testing.T) {
 			t.Errorf("tool %v missing annotations", m["name"])
 		}
 	}
-	if !names["list_stacks"] || !names["deploy_stack"] {
-		t.Errorf("expected tools missing: %v", names)
+	// Exact catalog (ADR 0052, F6): the 27 pre-existing names
+	// in table order, then the 8 appended rows after
+	// remove_stack (migrate pair + 6 lifecycle rows).
+	want := []string{
+		"list_stacks", "list_mesh_stacks", "get_peer", "deploy_stack",
+		"export_stack", "import_stack", "adopt_plan", "adopt_stack",
+		"get_logs", "get_stats", "exec_in_service", "get_compose",
+		"save_compose", "check_update", "set_update_policy", "run_update",
+		"get_audit", "onboard_host", "get_known_hosts", "get_peer_config",
+		"set_peer_config", "remove_host", "list_backups", "run_backup",
+		"restore_backup", "forget_backups", "remove_stack",
+		"migrate_stack", "get_migration",
+		"start_stack", "stop_stack", "restart_stack",
+		"start_service", "stop_service", "restart_service",
 	}
-	// Every tool in the table appears exactly once.
-	for _, tool := range tools {
-		if !names[tool.Name] {
-			t.Errorf("table tool %q missing from tools/list", tool.Name)
+	if len(list) != len(want) {
+		t.Fatalf("tools/list count = %d, want %d", len(list), len(want))
+	}
+	for i, name := range want {
+		got := list[i].(map[string]any)["name"].(string)
+		if got != name {
+			t.Errorf("tools[%d] = %q, want %q", i, got, name)
 		}
+	}
+	// Annotation contract (ADR 0052): every mutating F6 row
+	// is readOnly:false + destructive:true; get_migration is
+	// the read-only poll companion.
+	byName := map[string]map[string]any{}
+	for _, entry := range list {
+		m := entry.(map[string]any)
+		byName[m["name"].(string)] = m
+	}
+	for _, name := range []string{"migrate_stack", "start_stack", "stop_stack", "restart_stack", "start_service", "stop_service", "restart_service"} {
+		ann := byName[name]["annotations"].(map[string]any)
+		if ann["readOnlyHint"] != false || ann["destructiveHint"] != true {
+			t.Errorf("%s annotations = %v, want readOnly:false destructive:true", name, ann)
+		}
+	}
+	ann := byName["get_migration"]["annotations"].(map[string]any)
+	if ann["readOnlyHint"] != true || ann["destructiveHint"] != false {
+		t.Errorf("get_migration annotations = %v, want readOnly:true destructive:false", ann)
 	}
 }
 
@@ -288,6 +321,177 @@ func TestRemoveStackBuildsDelete(t *testing.T) {
 	// Missing stack is a tool error.
 	if _, _, _, err := tool.build(map[string]any{"volumes": true}); err == nil {
 		t.Errorf("missing stack accepted")
+	}
+}
+
+func TestMigrateStackBuildsMigrateRequest(t *testing.T) {
+	tool := findTool("migrate_stack")
+	if tool == nil {
+		t.Fatal("migrate_stack not found")
+	}
+	if tool.ReadOnly || !tool.Destructive {
+		t.Errorf("migrate_stack hints: readOnly=%v destructive=%v, want false/true", tool.ReadOnly, tool.Destructive)
+	}
+	// Minimal call: the explicit settings object must carry
+	// the DefaultSettings mirror, including
+	// include_volumes=true (ADR 0052) — omitting it would
+	// silently skip volumes at the handler.
+	method, path, body, err := tool.build(map[string]any{"stack": "web", "target": "self"})
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	if method != "POST" || path != "/peer/mesh/migrate" {
+		t.Errorf("got %s %s, want POST /peer/mesh/migrate", method, path)
+	}
+	var req struct {
+		Items []struct {
+			Stack string `json:"stack"`
+			Peer  string `json:"peer"`
+		} `json:"items"`
+		Target string `json:"target"`
+		Set    struct {
+			IncludeVolumes            bool   `json:"include_volumes"`
+			StopBeforeSnapshot        bool   `json:"stop_before_snapshot"`
+			SourceAction              string `json:"source_action"`
+			RemoveSourceOnlyIfHealthy bool   `json:"remove_source_only_if_healthy"`
+			StartMode                 string `json:"start_mode"`
+			PullImages                bool   `json:"pull_images"`
+			VerifyRender              bool   `json:"verify_render"`
+			BackupSourceFirst         bool   `json:"backup_source_first"`
+			Notify                    bool   `json:"notify"`
+			OverwriteVolumes          bool   `json:"overwrite_volumes"`
+			OverwriteStack            bool   `json:"overwrite_stack"`
+		} `json:"settings"`
+	}
+	if err := json.Unmarshal(body, &req); err != nil {
+		t.Fatalf("body: %v (%s)", err, body)
+	}
+	if len(req.Items) != 1 || req.Items[0].Stack != "web" || req.Items[0].Peer != "" {
+		t.Errorf("items = %+v, want one {web \"\"}", req.Items)
+	}
+	if req.Target != "self" {
+		t.Errorf("target = %q, want self", req.Target)
+	}
+	if !req.Set.IncludeVolumes || !req.Set.StopBeforeSnapshot || !req.Set.RemoveSourceOnlyIfHealthy ||
+		!req.Set.PullImages || !req.Set.VerifyRender || !req.Set.Notify {
+		t.Errorf("settings defaults = %+v, want DefaultSettings trues", req.Set)
+	}
+	if req.Set.SourceAction != "move-stop" || req.Set.StartMode != "preserve" {
+		t.Errorf("enum defaults = %q/%q, want move-stop/preserve", req.Set.SourceAction, req.Set.StartMode)
+	}
+	if req.Set.BackupSourceFirst || req.Set.OverwriteVolumes || req.Set.OverwriteStack {
+		t.Errorf("settings = %+v, want backup/overwrite false", req.Set)
+	}
+	// Explicit args override the mirror.
+	_, _, body, err = tool.build(map[string]any{
+		"stack": "web", "target": "http://peer:9443",
+		"source_peer": "http://src:9443", "source_action": "copy",
+		"start_mode": "never", "include_volumes": false,
+		"overwrite_stack": true, "overwrite_volumes": true,
+	})
+	if err != nil {
+		t.Fatalf("build override: %v", err)
+	}
+	var req2 struct {
+		Items []struct {
+			Stack string `json:"stack"`
+			Peer  string `json:"peer"`
+		} `json:"items"`
+		Target string `json:"target"`
+		Set    struct {
+			IncludeVolumes   bool   `json:"include_volumes"`
+			SourceAction     string `json:"source_action"`
+			StartMode        string `json:"start_mode"`
+			OverwriteVolumes bool   `json:"overwrite_volumes"`
+			OverwriteStack   bool   `json:"overwrite_stack"`
+		} `json:"settings"`
+	}
+	if err := json.Unmarshal(body, &req2); err != nil {
+		t.Fatalf("body override: %v (%s)", err, body)
+	}
+	if len(req2.Items) != 1 || req2.Items[0].Peer != "http://src:9443" || req2.Target != "http://peer:9443" {
+		t.Errorf("items/target = %+v/%q, want source peer + target URL", req2.Items, req2.Target)
+	}
+	if req2.Set.SourceAction != "copy" || req2.Set.StartMode != "never" || req2.Set.IncludeVolumes ||
+		!req2.Set.OverwriteStack || !req2.Set.OverwriteVolumes {
+		t.Errorf("settings override = %+v", req2.Set)
+	}
+	// Validation: missing stack/target, bad enums, and
+	// non-boolean flags are tool errors.
+	for _, args := range []map[string]any{
+		{"target": "self"},
+		{"stack": "web"},
+		{"stack": "web", "target": "self", "source_action": "bogus"},
+		{"stack": "web", "target": "self", "start_mode": "bogus"},
+		{"stack": "web", "target": "self", "include_volumes": "yes"},
+		{"stack": "web", "target": "self", "overwrite_stack": "yes"},
+	} {
+		if _, _, _, err := tool.build(args); err == nil {
+			t.Errorf("args %v accepted", args)
+		}
+	}
+}
+
+func TestGetMigrationBuildsGet(t *testing.T) {
+	tool := findTool("get_migration")
+	if tool == nil {
+		t.Fatal("get_migration not found")
+	}
+	if !tool.ReadOnly || tool.Destructive {
+		t.Errorf("get_migration hints: readOnly=%v destructive=%v, want true/false", tool.ReadOnly, tool.Destructive)
+	}
+	method, path, body, err := tool.build(map[string]any{"id": "job-42"})
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	if method != "GET" || path != "/peer/mesh/migrations/job-42" || body != nil {
+		t.Errorf("got %s %s body=%q, want GET /peer/mesh/migrations/job-42 nil", method, path, body)
+	}
+	if _, _, _, err := tool.build(map[string]any{}); err == nil {
+		t.Errorf("missing id accepted")
+	}
+}
+
+func TestLifecycleBuildsPostPaths(t *testing.T) {
+	cases := []struct {
+		tool   string
+		args   map[string]any
+		method string
+		path   string
+	}{
+		{"start_stack", map[string]any{"stack": "web"}, "POST", "/stacks/web/start"},
+		{"stop_stack", map[string]any{"stack": "web"}, "POST", "/stacks/web/stop"},
+		{"restart_stack", map[string]any{"stack": "web"}, "POST", "/stacks/web/restart"},
+		{"start_service", map[string]any{"stack": "web", "service": "api"}, "POST", "/stacks/web/services/api/start"},
+		{"stop_service", map[string]any{"stack": "web", "service": "api"}, "POST", "/stacks/web/services/api/stop"},
+		{"restart_service", map[string]any{"stack": "web", "service": "api"}, "POST", "/stacks/web/services/api/restart"},
+	}
+	for _, tc := range cases {
+		tool := findTool(tc.tool)
+		if tool == nil {
+			t.Fatalf("%s not found", tc.tool)
+		}
+		if tool.ReadOnly || !tool.Destructive {
+			t.Errorf("%s hints: readOnly=%v destructive=%v, want false/true", tc.tool, tool.ReadOnly, tool.Destructive)
+		}
+		method, path, body, err := tool.build(tc.args)
+		if err != nil {
+			t.Fatalf("%s build: %v", tc.tool, err)
+		}
+		if method != tc.method || path != tc.path || body != nil {
+			t.Errorf("%s: got %s %s body=%q, want %s %s nil", tc.tool, method, path, body, tc.method, tc.path)
+		}
+	}
+	// Missing stack/service are tool errors.
+	for _, name := range []string{"start_stack", "stop_stack", "restart_stack"} {
+		if _, _, _, err := findTool(name).build(map[string]any{}); err == nil {
+			t.Errorf("%s missing stack accepted", name)
+		}
+	}
+	for _, name := range []string{"start_service", "stop_service", "restart_service"} {
+		if _, _, _, err := findTool(name).build(map[string]any{"stack": "web"}); err == nil {
+			t.Errorf("%s missing service accepted", name)
+		}
 	}
 }
 

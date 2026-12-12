@@ -613,6 +613,209 @@ var tools = []tool{
 			return "DELETE", "/stacks/" + url.PathEscape(stack) + volumes, nil, nil
 		},
 	},
+	{
+		Name:        "migrate_stack",
+		Description: "Move a stack to another mesh peer (async, ADR 0025): exports the stack (with volumes per settings) from the source peer and imports it on the target. Returns the 202 body with the job id; poll get_migration until the job reaches a terminal status.",
+		ReadOnly:    false,
+		Destructive: true,
+		Properties: map[string]any{
+			"stack":             map[string]any{"type": "string", "description": "Stack name to migrate"},
+			"target":            map[string]any{"type": "string", "description": "Destination peer URL (\"\" or \"self\" = this peer)"},
+			"source_peer":       map[string]any{"type": "string", "description": "Source peer URL (empty = this peer)"},
+			"source_action":     map[string]any{"type": "string", "enum": []string{"copy", "move-stop", "move-full"}, "description": "What happens to the source (default move-stop)"},
+			"start_mode":        map[string]any{"type": "string", "enum": []string{"preserve", "always", "never"}, "description": "Whether the stack starts on the target (default preserve)"},
+			"include_volumes":   map[string]any{"type": "boolean", "description": "Include the stack's named volumes (default true, the modal default in migrate.DefaultSettings)"},
+			"overwrite_stack":   map[string]any{"type": "boolean", "description": "Overwrite/merge an existing same-name stack on the target (default false)"},
+			"overwrite_volumes": map[string]any{"type": "boolean", "description": "Replace existing target volumes of the same name (default false)"},
+		},
+		Required: []string{"stack", "target"},
+		build: func(args map[string]any) (string, string, []byte, error) {
+			stack := stringArg(args, "stack")
+			if stack == "" {
+				return "", "", nil, fmt.Errorf("migrate_stack requires argument \"stack\"")
+			}
+			rawTarget, ok := args["target"]
+			if !ok {
+				return "", "", nil, fmt.Errorf("migrate_stack requires argument \"target\"")
+			}
+			target, _ := rawTarget.(string)
+			// The full settings object mirrors
+			// migrate.DefaultSettings (the modal defaults):
+			// the handler only fills the enum defaults and
+			// cannot tell explicit false from unset, so
+			// omitting include_volumes would silently skip
+			// volumes (ADR 0052).
+			settings := map[string]any{
+				"include_volumes":               true,
+				"stop_before_snapshot":          true,
+				"source_action":                 "move-stop",
+				"remove_source_only_if_healthy": true,
+				"start_mode":                    "preserve",
+				"pull_images":                   true,
+				"verify_render":                 true,
+				"backup_source_first":           false,
+				"notify":                        true,
+				"overwrite_volumes":             false,
+				"overwrite_stack":               false,
+			}
+			if v := stringArg(args, "source_action"); v != "" {
+				switch v {
+				case "copy", "move-stop", "move-full":
+					settings["source_action"] = v
+				default:
+					return "", "", nil, fmt.Errorf("migrate_stack: source_action must be copy, move-stop, or move-full")
+				}
+			}
+			if v := stringArg(args, "start_mode"); v != "" {
+				switch v {
+				case "preserve", "always", "never":
+					settings["start_mode"] = v
+				default:
+					return "", "", nil, fmt.Errorf("migrate_stack: start_mode must be preserve, always, or never")
+				}
+			}
+			for _, key := range []string{"include_volumes", "overwrite_stack", "overwrite_volumes"} {
+				if v, present := args[key]; present {
+					b, isBool := v.(bool)
+					if !isBool {
+						return "", "", nil, fmt.Errorf("migrate_stack: %q must be a boolean", key)
+					}
+					settings[key] = b
+				}
+			}
+			item := map[string]any{"stack": stack}
+			if src := stringArg(args, "source_peer"); src != "" {
+				item["peer"] = src
+			}
+			body := map[string]any{
+				"items":    []any{item},
+				"target":   target,
+				"settings": settings,
+			}
+			return "POST", "/peer/mesh/migrate", jsonBody(body), nil
+		},
+	},
+	{
+		Name:        "get_migration",
+		Description: "Poll a migration job started by migrate_stack: id, status (queued|running|done|failed|skipped|interrupted), per-stack results, and error. Poll until a terminal status.",
+		ReadOnly:    true,
+		Properties: map[string]any{
+			"id": map[string]any{"type": "string", "description": "Migration job id (from migrate_stack's 202 response)"},
+		},
+		Required: []string{"id"},
+		build: func(args map[string]any) (string, string, []byte, error) {
+			id := stringArg(args, "id")
+			if id == "" {
+				return "", "", nil, fmt.Errorf("get_migration requires argument \"id\"")
+			}
+			return "GET", "/peer/mesh/migrations/" + url.PathEscape(id), nil, nil
+		},
+	},
+	{
+		Name:        "start_stack",
+		Description: "Start a stack's services (compose up); clears the stopped-by marker on a healthy start.",
+		ReadOnly:    false,
+		Destructive: true,
+		Properties: map[string]any{
+			"stack": map[string]any{"type": "string", "description": "Stack name"},
+		},
+		Required: []string{"stack"},
+		build: func(args map[string]any) (string, string, []byte, error) {
+			stack := stringArg(args, "stack")
+			if stack == "" {
+				return "", "", nil, fmt.Errorf("start_stack requires argument \"stack\"")
+			}
+			return "POST", "/stacks/" + url.PathEscape(stack) + "/start", nil, nil
+		},
+	},
+	{
+		Name:        "stop_stack",
+		Description: "Stop a stack's services (compose down without removing volumes); persists the stopped-by marker.",
+		ReadOnly:    false,
+		Destructive: true,
+		Properties: map[string]any{
+			"stack": map[string]any{"type": "string", "description": "Stack name"},
+		},
+		Required: []string{"stack"},
+		build: func(args map[string]any) (string, string, []byte, error) {
+			stack := stringArg(args, "stack")
+			if stack == "" {
+				return "", "", nil, fmt.Errorf("stop_stack requires argument \"stack\"")
+			}
+			return "POST", "/stacks/" + url.PathEscape(stack) + "/stop", nil, nil
+		},
+	},
+	{
+		Name:        "restart_stack",
+		Description: "Restart a stack's services (compose restart).",
+		ReadOnly:    false,
+		Destructive: true,
+		Properties: map[string]any{
+			"stack": map[string]any{"type": "string", "description": "Stack name"},
+		},
+		Required: []string{"stack"},
+		build: func(args map[string]any) (string, string, []byte, error) {
+			stack := stringArg(args, "stack")
+			if stack == "" {
+				return "", "", nil, fmt.Errorf("restart_stack requires argument \"stack\"")
+			}
+			return "POST", "/stacks/" + url.PathEscape(stack) + "/restart", nil, nil
+		},
+	},
+	{
+		Name:        "start_service",
+		Description: "Start one service's container (daemon-direct, works on adopted stacks).",
+		ReadOnly:    false,
+		Destructive: true,
+		Properties: map[string]any{
+			"stack":   map[string]any{"type": "string", "description": "Stack name"},
+			"service": map[string]any{"type": "string", "description": "Compose service name"},
+		},
+		Required: []string{"stack", "service"},
+		build: func(args map[string]any) (string, string, []byte, error) {
+			stack, svc := stringArg(args, "stack"), stringArg(args, "service")
+			if stack == "" || svc == "" {
+				return "", "", nil, fmt.Errorf("start_service requires arguments \"stack\" and \"service\"")
+			}
+			return "POST", "/stacks/" + url.PathEscape(stack) + "/services/" + url.PathEscape(svc) + "/start", nil, nil
+		},
+	},
+	{
+		Name:        "stop_service",
+		Description: "Stop one service's container (daemon-direct, works on adopted stacks).",
+		ReadOnly:    false,
+		Destructive: true,
+		Properties: map[string]any{
+			"stack":   map[string]any{"type": "string", "description": "Stack name"},
+			"service": map[string]any{"type": "string", "description": "Compose service name"},
+		},
+		Required: []string{"stack", "service"},
+		build: func(args map[string]any) (string, string, []byte, error) {
+			stack, svc := stringArg(args, "stack"), stringArg(args, "service")
+			if stack == "" || svc == "" {
+				return "", "", nil, fmt.Errorf("stop_service requires arguments \"stack\" and \"service\"")
+			}
+			return "POST", "/stacks/" + url.PathEscape(stack) + "/services/" + url.PathEscape(svc) + "/stop", nil, nil
+		},
+	},
+	{
+		Name:        "restart_service",
+		Description: "Restart one service's container (daemon-direct, works on adopted stacks).",
+		ReadOnly:    false,
+		Destructive: true,
+		Properties: map[string]any{
+			"stack":   map[string]any{"type": "string", "description": "Stack name"},
+			"service": map[string]any{"type": "string", "description": "Compose service name"},
+		},
+		Required: []string{"stack", "service"},
+		build: func(args map[string]any) (string, string, []byte, error) {
+			stack, svc := stringArg(args, "stack"), stringArg(args, "service")
+			if stack == "" || svc == "" {
+				return "", "", nil, fmt.Errorf("restart_service requires arguments \"stack\" and \"service\"")
+			}
+			return "POST", "/stacks/" + url.PathEscape(stack) + "/services/" + url.PathEscape(svc) + "/restart", nil, nil
+		},
+	},
 }
 
 // findTool looks up a tool by name (nil when unknown).

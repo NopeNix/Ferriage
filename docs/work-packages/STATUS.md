@@ -4,7 +4,7 @@
 > **strictly sequentially, one per session**: planner → coder →
 > tester → scribe. Each slice closes only with tester PASS
 > (+ operator approval where gated) and scribe records in the
-> same commit. Session numbers are monotonic; **next free = 223**. Push executed 2026-12-09 (session 175): `origin/orchestrator-work` @ `7054c93`, no tag/release, `main` untouched.
+> same commit. Session numbers are monotonic; **next free = 227**. Push executed 2026-12-09 (session 175): `origin/orchestrator-work` @ `7054c93`, no tag/release, `main` untouched.
 
 ## Slices
 
@@ -55,6 +55,8 @@ writes the slice spec; coder does not guess them.
 | 218 | F4 close (scribe) | **F4 done**; OPEN routed live + volume marker partial + UI follow-up (MigrateDialog overwrite_stack checkbox + destructive confirm) + fleet quirks (nc PUT bug, stale-binary trap, namespace fork); next coder F10 219 |
 | 219-221 | F10 coder/tester chain (tester 221 FRESH retry PASS DG-35 import arm) | **F10 done** — MCP export gzip base64 PASS (b64 516->386B sha 184d3f76 manifest eefad4c0 U+FFFD 0), MCP import p2+p3 sha eefad4c0 PASS, JSON byte-identical, Gate1 19/19 Gate2 6/0, fleet peer 1468dfe744ea46116893e0a285de2f3f iroh d47a05341e8ee0d3f9ad00b53e186ee9 0 stale 9/9, evidence /tmp/wp7-evidence/F10/ + F10-retry/ |
 | 222 | F10 close (scribe) | **F10 done**; OPEN REST import 503 patchy residual (not F10 scope, MCP gate PASS) + fleet quirks; next planner F6 ADR 223 |
+| 223-225 | F6 planner/coder/tester chain (tester 225 VERDICT PASS-F6, ADR-0052 accepted operator 2026-12-12) | **F6 done** — MCP 35 tools exact in order, migrate_stack job 4bd0f79a done sha eefad4c0, stop/start stack+service docker ps, unknown -32602, audit actor mcp, Gate1 22/22 Gate2 6/0, fleet peer cb5e286d2b30655f622f74083e26a1f2 iroh d47a05341e8ee0d3f9ad00b53e186ee9 0 stale 9/9, evidence /tmp/wp7-evidence/F6/ |
+| 226 | F6 close (scribe) | **F6 done, WHOLE PACKAGE DONE** (F2 A+B+C push + F4 + F10 + F6, F3 visual approved); F14 async exec backlog recorded, planner-first scope; next planner F14 session 227 |
 
 ## Operator gates
 
