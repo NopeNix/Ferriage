@@ -816,6 +816,87 @@ var tools = []tool{
 			return "POST", "/stacks/" + url.PathEscape(stack) + "/services/" + url.PathEscape(svc) + "/restart", nil, nil
 		},
 	},
+
+	{
+		Name:        "start_exec",
+		Description: "Start an async one-shot command inside one running container (F14): answers 202 with the job id; poll get_exec_result or cancel via cancel_exec. Use for long commands that outlive a sync call. The job runs detached from this request; closing the client cancels nothing.",
+		ReadOnly:    false,
+		Destructive: true,
+		Properties: map[string]any{
+			"stack":   map[string]any{"type": "string", "description": "Stack name"},
+			"service": map[string]any{"type": "string", "description": "Compose service name"},
+			"cmd":     map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Command argv, e.g. [\"sleep\", \"20\"]"},
+		},
+		Required: []string{"stack", "service", "cmd"},
+		build: func(args map[string]any) (string, string, []byte, error) {
+			stack, svc := stringArg(args, "stack"), stringArg(args, "service")
+			if stack == "" || svc == "" {
+				return "", "", nil, fmt.Errorf("start_exec requires arguments \"stack\" and \"service\"")
+			}
+			raw, ok := args["cmd"]
+			if !ok {
+				return "", "", nil, fmt.Errorf("start_exec requires argument \"cmd\"")
+			}
+			var argv []string
+			decoded, err := json.Marshal(raw)
+			if err != nil {
+				return "", "", nil, fmt.Errorf("start_exec: cmd: %w", err)
+			}
+			if err := json.Unmarshal(decoded, &argv); err != nil || len(argv) == 0 {
+				return "", "", nil, fmt.Errorf("start_exec: cmd must be a non-empty array of strings")
+			}
+			body := jsonBody(map[string]any{"cmd": argv})
+			if tty, ok := args["tty"].(bool); ok && tty {
+				body = jsonBody(map[string]any{"cmd": argv, "tty": true})
+			}
+			return "POST", "/stacks/" + url.PathEscape(stack) + "/services/" + url.PathEscape(svc) + "/exec-jobs", body, nil
+		},
+	},
+	{
+		Name:        "get_exec_result",
+		Description: "Poll an async exec job started by start_exec: id, status (running|done|failed|cancelled), exec_id, exit_code, final-only output, truncated, and finished_at when settled. Poll until a terminal status.",
+		ReadOnly:    true,
+		Properties: map[string]any{
+			"stack":   map[string]any{"type": "string", "description": "Stack name"},
+			"service": map[string]any{"type": "string", "description": "Compose service name"},
+			"id":      map[string]any{"type": "string", "description": "Exec job id (from start_exec's 202 response)"},
+		},
+		Required: []string{"stack", "service", "id"},
+		build: func(args map[string]any) (string, string, []byte, error) {
+			stack, svc := stringArg(args, "stack"), stringArg(args, "service")
+			if stack == "" || svc == "" {
+				return "", "", nil, fmt.Errorf("get_exec_result requires arguments \"stack\" and \"service\"")
+			}
+			id := stringArg(args, "id")
+			if id == "" {
+				return "", "", nil, fmt.Errorf("get_exec_result requires argument \"id\"")
+			}
+			return "GET", "/stacks/" + url.PathEscape(stack) + "/services/" + url.PathEscape(svc) + "/exec-jobs/" + url.PathEscape(id), nil, nil
+		},
+	},
+	{
+		Name:        "cancel_exec",
+		Description: "Cancel a running async exec job started by start_exec (F14): stop-collecting semantics \u2014 the job record settles cancelled; the daemon-side exec may run to completion server-side. Settled jobs answer 200 with cancelled=false.",
+		ReadOnly:    false,
+		Destructive: true,
+		Properties: map[string]any{
+			"stack":   map[string]any{"type": "string", "description": "Stack name"},
+			"service": map[string]any{"type": "string", "description": "Compose service name"},
+			"id":      map[string]any{"type": "string", "description": "Exec job id (from start_exec's 202 response)"},
+		},
+		Required: []string{"stack", "service", "id"},
+		build: func(args map[string]any) (string, string, []byte, error) {
+			stack, svc := stringArg(args, "stack"), stringArg(args, "service")
+			if stack == "" || svc == "" {
+				return "", "", nil, fmt.Errorf("cancel_exec requires arguments \"stack\" and \"service\"")
+			}
+			id := stringArg(args, "id")
+			if id == "" {
+				return "", "", nil, fmt.Errorf("cancel_exec requires argument \"id\"")
+			}
+			return "POST", "/stacks/" + url.PathEscape(stack) + "/services/" + url.PathEscape(svc) + "/exec-jobs/" + url.PathEscape(id) + "/cancel", nil, nil
+		},
+	},
 }
 
 // findTool looks up a tool by name (nil when unknown).

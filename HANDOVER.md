@@ -4,36 +4,37 @@
 > Frozen detail in `handover/`; learnings in `.openhands/memory/`.
 > Read order: this file → memory index → `AGENTS.md`.
 
-**Updated:** 2026-12-12, session 226 (**F6 PASS**, tester 225
-PASS-F6; ADR-0052 accepted operator 2026-12-12). Scribe close.
-Detail: `.openhands/memory/log/2026-12-12-226-f6-close.md`.
+**Updated:** 2026-12-15, session 230 (**F14 PASS**, tester 229
+PASS; ADR-0053 accepted operator 2026-12-12). Scribe close.
+Detail: `.openhands/memory/log/2026-12-15-230-f14-close.md`.
 
-F6 (MCP 35 tools): tools/list exact 35 in order, migrate_stack
-job 4bd0f79a done sha eefad4c0, stop/start stack+service
-docker ps, unknown -32602, audit actor mcp, Gate1 22/22
-Gate2 6/0, fleet peer cb5e286d iroh d47a0534 0 stale 9/9.
-Evidence `/tmp/wp7-evidence/F6/`.
+F14 (async exec start/poll): L1 job-0cd21058 sleep8 start 202
+dt0.14s poll done exit0, L1b marker sha 27baa331, L2 cancel
+recorded (daemon-finish latency OPEN), L3 sync byte-identical,
+tools/list exact 38, audit ActionExec, Gate1 exec 12/12 MCP+audit,
+Gate2 6/0, fleet peer bb058a0bda3b175bd0bd553d54ff7626 iroh
+d47a05341e8ee0d3f9ad00b53e186ee9 0 stale 9/9.
+Evidence `/tmp/wp7-evidence/F14/`.
 
-**WHOLE PACKAGE DONE:** F2 A+B+C push + F4 + F10 + F6; F3
-visual approved. F14 async exec backlog in STATUS queue.
+**WP-7 tail:** F1/F5/F11/F12/F13 remain; planner order per
+STATUS. F14 closed.
 
 **Dev host:** home box. Live instance:
 `ferriage-nbg.sec.nopenix.de` (NetBird forward-auth → :8435,
 auth-off dev BFF; curl there = OAuth2 redirect = expected).
 
-**Resume (session 227):** planner F14 session 227 (new PM
-invocation, fresh context). DG-37 vault job still open:
-restic password file 0600 at ~/.config/ferriage/restic-password
-(outside repo) — move to vault; never print/store password.
+Gate0 closed by `docs/decisions/0053-async-exec.md`
+(accepted 2026-12-12, from slice spec D1-D5). Canonical spec
+`docs/work-packages/WP-7-f14-async-exec-slice-spec.md`;
+superseded draft `WP-7-f14-async-exec-spec.md` deleted.
 
-Frozen: tester 225 `/tmp/wp7-evidence/F6/`; rollback tag
-`pre-orchestrator-2026-12-05` @ `5587a80`; ADR
-`docs/decisions/0052-mcp-tool-expansion.md` (accepted).
+Frozen: tester 229 `/tmp/wp7-evidence/F14/`; rollback tag
+`pre-orchestrator-2026-12-05` @ `5587a80`.
 
-Fleet now: peer cb5e286d / iroh d47a0534, 0 stale, 9/9. No
+Fleet now: peer bb058a0b / iroh d47a0534, 0 stale, 9/9. No
 tag/release/push; `main` untouched.
 
-**Next free session: 227.**
+**Next free session: 231.**
 
-**Previous:** session 222 (**F10 close, tester 221 PASS**):
-`.openhands/memory/log/2026-12-11-222-f10-close.md`.
+**Previous:** session 226 (**F6 close, tester 225 PASS**):
+`.openhands/memory/log/2026-12-12-226-f6-close.md`.

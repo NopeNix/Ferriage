@@ -137,12 +137,16 @@ func resolveKnown(ctx context.Context, list func(context.Context) ([]adopt.Stack
 	return "", fmt.Errorf("service %q not found in stack %q", svc, stackName)
 }
 
-// Handler serves POST /stacks/{name}/services/{svc}/exec.
+// Handler serves POST /stacks/{name}/services/{svc}/exec
+// and the async exec-jobs family (F14).
 type Handler struct {
 	Lister    func(context.Context) ([]adopt.Stack, error)
 	NewClient func() (Client, error)
 	Timeout   time.Duration
 	StateDir  string
+	// Jobs is the async exec-job registry (F14): peer-local
+	// and in-memory only; a peer restart drops all jobs.
+	Jobs *JobStore
 }
 
 // Register wires the exec route onto the peer mux.
@@ -155,6 +159,7 @@ func Register(mux *http.ServeMux) {
 func RegisterWithStateDir(mux *http.ServeMux, stateDir string) {
 	h := &Handler{
 		Timeout: 120 * time.Second,
+		Jobs:    newJobStore(),
 		Lister: func(ctx context.Context) ([]adopt.Stack, error) {
 			c, err := adopt.NewClient()
 			if err != nil {
@@ -167,6 +172,9 @@ func RegisterWithStateDir(mux *http.ServeMux, stateDir string) {
 		StateDir:  stateDir,
 	}
 	mux.HandleFunc("POST /stacks/{name}/services/{svc}/exec", h.serve)
+	mux.HandleFunc("POST /stacks/{name}/services/{svc}/exec-jobs", h.startJob)
+	mux.HandleFunc("GET /stacks/{name}/services/{svc}/exec-jobs/{id}", h.getJob)
+	mux.HandleFunc("POST /stacks/{name}/services/{svc}/exec-jobs/{id}/cancel", h.cancelJob)
 }
 
 func (h *Handler) serve(w http.ResponseWriter, r *http.Request) {
@@ -222,6 +230,144 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request) {
 		Output:    res.Output,
 		Truncated: res.Truncated,
 	})
+}
+
+// jobStore returns the handler's job registry, creating
+// it on first use (tests may construct Handler directly).
+func (h *Handler) jobStore() *JobStore {
+	if h.Jobs == nil {
+		h.Jobs = newJobStore()
+	}
+	return h.Jobs
+}
+
+// startJob starts an async exec job (F14):
+// POST /stacks/{name}/services/{svc}/exec-jobs → 202 {id}.
+// Validation mirrors sync exec exactly (400 bad names /
+// empty cmd, 404 unknown or stopped stack/service via
+// resolveKnown). The worker runs on a detached context
+// (context.Background() + cancel + the job deadline from
+// Handler.Timeout), never on the request context: closing
+// the HTTP connection cancels nothing.
+func (h *Handler) startJob(w http.ResponseWriter, r *http.Request) {
+	name, svc := r.PathValue("name"), r.PathValue("svc")
+	if !validName(name) || !validName(svc) {
+		writeErr(w, http.StatusBadRequest, "bad stack or service name")
+		return
+	}
+	var req api.ExecRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "bad exec request")
+		return
+	}
+	if len(req.Cmd) == 0 {
+		writeErr(w, http.StatusBadRequest, "cmd must not be empty")
+		return
+	}
+	id, err := resolveKnown(r.Context(), h.Lister, h.StateDir, name, svc)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, err.Error())
+		return
+	}
+	c, err := h.NewClient()
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	defer func() {
+		if closer, ok := any(c).(interface{ Close() error }); ok {
+			_ = closer.Close()
+		}
+	}()
+	timeout := h.Timeout
+	if timeout <= 0 {
+		timeout = 120 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	j := &ExecJob{
+		ID:        newExecJobID(),
+		Stack:     name,
+		Service:   svc,
+		Status:    JobRunning,
+		StartedAt: time.Now().UTC().Format(time.RFC3339),
+		started:   time.Now().UTC(),
+		cancel:    cancel,
+	}
+	h.jobStore().add(j)
+	go h.runJob(ctx, c, j, id, req.Cmd, req.Tty)
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusAccepted)
+	_ = json.NewEncoder(w).Encode(api.ExecJobAccepted{ID: j.ID})
+}
+
+// getJob serves one exec job snapshot (F14). Unknown id,
+// or an id belonging to another stack/service → 404.
+func (h *Handler) getJob(w http.ResponseWriter, r *http.Request) {
+	name, svc := r.PathValue("name"), r.PathValue("svc")
+	if !validName(name) || !validName(svc) {
+		writeErr(w, http.StatusBadRequest, "bad stack or service name")
+		return
+	}
+	h.jobStore().prune()
+	j, found := h.jobStore().get(r.PathValue("id"))
+	if !found || j.Stack != name || j.Service != svc {
+		writeErr(w, http.StatusNotFound, "exec job not found")
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(j.snapshot())
+}
+
+// cancelJob cancels a running exec job (F14). Cancel is
+// stop-collecting: it cancels the job context so the
+// record settles cancelled; the daemon-side exec may run
+// to completion server-side (the Client interface has no
+// exec-kill call). Settled jobs are a no-op 200.
+func (h *Handler) cancelJob(w http.ResponseWriter, r *http.Request) {
+	name, svc := r.PathValue("name"), r.PathValue("svc")
+	if !validName(name) || !validName(svc) {
+		writeErr(w, http.StatusBadRequest, "bad stack or service name")
+		return
+	}
+	h.jobStore().prune()
+	id := r.PathValue("id")
+	j, found := h.jobStore().get(id)
+	if !found || j.Stack != name || j.Service != svc {
+		writeErr(w, http.StatusNotFound, "exec job not found")
+		return
+	}
+	snap := j.snapshot()
+	cancelled := false
+	if snap.Status == JobRunning && j.cancel != nil {
+		j.cancel()
+		cancelled = true
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(api.ExecJobCancel{ID: id, Status: snap.Status, Cancelled: cancelled})
+}
+
+// runJob executes one async exec job off the request
+// path (F14). It calls the existing Run(); the output
+// cap (maxOutput / limitedWriter) applies unchanged, and
+// a context error (deadline or cancel) settles the job
+// failed rather than hanging.
+func (h *Handler) runJob(ctx context.Context, c Client, j *ExecJob, containerID string, cmd []string, tty bool) {
+	res, err := Run(ctx, c, containerID, cmd, tty)
+	if err != nil {
+		if ctx.Err() == context.Canceled || j.status() == JobCancelled {
+			j.settle(JobCancelled, nil, "")
+			return
+		}
+		// A detached-context timeout settles failed
+		// (timeout), never a hang.
+		j.settle(JobFailed, nil, err.Error())
+		return
+	}
+	if j.status() == JobCancelled {
+		j.settle(JobCancelled, nil, "")
+		return
+	}
+	j.settle(JobDone, &res, "")
 }
 
 func validName(s string) bool {

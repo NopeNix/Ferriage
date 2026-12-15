@@ -92,9 +92,10 @@ func TestToolsList(t *testing.T) {
 			t.Errorf("tool %v missing annotations", m["name"])
 		}
 	}
-	// Exact catalog (ADR 0052, F6): the 27 pre-existing names
-	// in table order, then the 8 appended rows after
-	// remove_stack (migrate pair + 6 lifecycle rows).
+	// Exact catalog (ADR 0052, F6, then F14 async exec):
+	// the 27 pre-existing names in table order, then the 8
+	// appended rows after remove_stack (migrate pair + 6
+	// lifecycle rows), then the 3 F14 async exec rows.
 	want := []string{
 		"list_stacks", "list_mesh_stacks", "get_peer", "deploy_stack",
 		"export_stack", "import_stack", "adopt_plan", "adopt_stack",
@@ -106,6 +107,7 @@ func TestToolsList(t *testing.T) {
 		"migrate_stack", "get_migration",
 		"start_stack", "stop_stack", "restart_stack",
 		"start_service", "stop_service", "restart_service",
+		"start_exec", "get_exec_result", "cancel_exec",
 	}
 	if len(list) != len(want) {
 		t.Fatalf("tools/list count = %d, want %d", len(list), len(want))
@@ -133,6 +135,18 @@ func TestToolsList(t *testing.T) {
 	ann := byName["get_migration"]["annotations"].(map[string]any)
 	if ann["readOnlyHint"] != true || ann["destructiveHint"] != false {
 		t.Errorf("get_migration annotations = %v, want readOnly:true destructive:false", ann)
+	}
+	// F14 annotations: start_exec/cancel_exec are mutating,
+	// get_exec_result is the read-only poll companion.
+	for _, name := range []string{"start_exec", "cancel_exec"} {
+		ann := byName[name]["annotations"].(map[string]any)
+		if ann["readOnlyHint"] != false || ann["destructiveHint"] != true {
+			t.Errorf("%s annotations = %v, want readOnly:false destructive:true", name, ann)
+		}
+	}
+	ann = byName["get_exec_result"]["annotations"].(map[string]any)
+	if ann["readOnlyHint"] != true || ann["destructiveHint"] != false {
+		t.Errorf("get_exec_result annotations = %v, want readOnly:true destructive:false", ann)
 	}
 }
 
@@ -686,5 +700,43 @@ func TestProtocolVersionAcceptsClientHeader(t *testing.T) {
 	_, out := postMCP(t, h, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"old","version":"1"}}}`)
 	if out["result"].(map[string]any)["protocolVersion"] != ProtocolVersion {
 		t.Errorf("protocolVersion = %v", out["result"])
+	}
+}
+
+// F14: start_exec / get_exec_result / cancel_exec build
+// the exec-jobs paths via ADR-0052 dispatch.
+func TestExecJobToolBuilders(t *testing.T) {
+	tool := findTool("start_exec")
+	if tool == nil {
+		t.Fatal("start_exec not found")
+	}
+	method, path, body, err := tool.build(map[string]any{"stack": "s", "service": "app", "cmd": []any{"sleep", "20"}})
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	if method != "POST" || path != "/stacks/s/services/app/exec-jobs" || !strings.Contains(string(body), `"sleep"`) {
+		t.Errorf("got %s %s %q", method, path, body)
+	}
+	tool = findTool("get_exec_result")
+	if tool == nil {
+		t.Fatal("get_exec_result not found")
+	}
+	method, path, _, err = tool.build(map[string]any{"stack": "s", "service": "app", "id": "job-1"})
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	if method != "GET" || path != "/stacks/s/services/app/exec-jobs/job-1" {
+		t.Errorf("got %s %s", method, path)
+	}
+	tool = findTool("cancel_exec")
+	if tool == nil {
+		t.Fatal("cancel_exec not found")
+	}
+	method, path, _, err = tool.build(map[string]any{"stack": "s", "service": "app", "id": "job-1"})
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	if method != "POST" || path != "/stacks/s/services/app/exec-jobs/job-1/cancel" {
+		t.Errorf("got %s %s", method, path)
 	}
 }

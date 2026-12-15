@@ -239,6 +239,19 @@ func classify(r *http.Request) (Action, string, bool) {
 			}
 			return "", "", false
 		case "services":
+			// Async exec jobs (F14): starting and cancelling
+			// a job are audited as exec; polling a job (GET)
+			// is a read (handled by the GET exemption above).
+			// "/exec-jobs" does not end in "/exec", so these
+			// branches are distinct from the sync check below.
+			if len(parts) == 3 && strings.HasSuffix(parts[2], "/exec-jobs") {
+				svc := strings.TrimSuffix(parts[2], "/exec-jobs")
+				return ActionExec, name + "/" + svc, true
+			}
+			if len(parts) == 3 && strings.Contains(parts[2], "/exec-jobs/") && strings.HasSuffix(parts[2], "/cancel") {
+				svc := strings.SplitN(parts[2], "/", 2)[0]
+				return ActionExec, name + "/" + svc, true
+			}
 			if len(parts) == 3 && strings.HasSuffix(parts[2], "/exec") {
 				svc := strings.TrimSuffix(parts[2], "/exec")
 				return ActionExec, name + "/" + svc, true

@@ -832,6 +832,70 @@ const Document = `{
         }
       }
     },
+    "/stacks/{name}/services/{svc}/exec-jobs": {
+      "post": {
+        "operationId": "startExecJob",
+        "summary": "Start an async exec job (F14): answers 202 with the job id; poll GET /stacks/{name}/services/{svc}/exec-jobs/{id} or cancel via POST \u2026/cancel. Same {\"cmd\":[...],\"tty\":bool} body as POST /stacks/{name}/services/{svc}/exec; validation mirrors sync exec exactly.",
+        "parameters": [{ "$ref": "#/components/parameters/StackName" }, { "$ref": "#/components/parameters/ServiceName" }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/ExecRequest" }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Job accepted",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ExecJobAccepted" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "502": { "$ref": "#/components/responses/UpstreamError" }
+        }
+      }
+    },
+    "/stacks/{name}/services/{svc}/exec-jobs/{id}": {
+      "get": {
+        "operationId": "getExecJob",
+        "summary": "One async exec job snapshot (F14): status (running|done|failed|cancelled), exec_id, exit_code, final-only output, truncated, started_at/finished_at, error.",
+        "parameters": [{ "$ref": "#/components/parameters/StackName" }, { "$ref": "#/components/parameters/ServiceName" }, { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": {
+          "200": {
+            "description": "Job snapshot",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ExecJob" }
+              }
+            }
+          },
+          "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      }
+    },
+    "/stacks/{name}/services/{svc}/exec-jobs/{id}/cancel": {
+      "post": {
+        "operationId": "cancelExecJob",
+        "summary": "Cancel a running async exec job (F14): stop-collecting semantics \u2014 cancels the job context so the record settles cancelled; the daemon-side exec may run to completion server-side. Settled jobs answer 200 with cancelled=false.",
+        "parameters": [{ "$ref": "#/components/parameters/StackName" }, { "$ref": "#/components/parameters/ServiceName" }, { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": {
+          "200": {
+            "description": "Cancel outcome",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ExecJobCancel" }
+              }
+            }
+          },
+          "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      }
+    },
     "/stacks/{name}/services/{svc}/console": {
       "get": {
         "operationId": "consoleService",
@@ -1672,6 +1736,39 @@ const Document = `{
           "exit_code": { "type": "integer" },
           "output": { "type": "string" },
           "truncated": { "type": "boolean" }
+        }
+      },
+      "ExecJobAccepted": {
+        "type": "object",
+        "required": ["id"],
+        "properties": {
+          "id": { "type": "string" }
+        }
+      },
+      "ExecJob": {
+        "type": "object",
+        "required": ["id", "stack", "service", "status", "started_at"],
+        "properties": {
+          "id": { "type": "string" },
+          "stack": { "type": "string" },
+          "service": { "type": "string" },
+          "status": { "type": "string" },
+          "exec_id": { "type": "string" },
+          "exit_code": { "type": "integer" },
+          "output": { "type": "string" },
+          "truncated": { "type": "boolean" },
+          "error": { "type": "string" },
+          "started_at": { "type": "string" },
+          "finished_at": { "type": "string" }
+        }
+      },
+      "ExecJobCancel": {
+        "type": "object",
+        "required": ["id", "status", "cancelled"],
+        "properties": {
+          "id": { "type": "string" },
+          "status": { "type": "string" },
+          "cancelled": { "type": "boolean" }
         }
       },
       "ServicePort": {

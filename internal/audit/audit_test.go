@@ -428,3 +428,45 @@ func TestExportHandler(t *testing.T) {
 		t.Errorf("empty export = %d body %q, want 200 empty", rec2.Code, rec2.Body.String())
 	}
 }
+
+// F14 (Gate 1.7): exec-jobs start/cancel classify as
+// ActionExec with stack/svc target; poll GET records
+// nothing (blanket GET exemption).
+func TestClassifyExecJobs(t *testing.T) {
+	s := New(t.TempDir(), 0, false)
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /stacks/{name}/services/{svc}/exec-jobs", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusAccepted)
+		_, _ = w.Write([]byte(`{"id":"job-1"}`))
+	})
+	mux.HandleFunc("POST /stacks/{name}/services/{svc}/exec-jobs/{id}/cancel", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"id":"job-1","status":"running","cancelled":true}`))
+	})
+	mux.HandleFunc("GET /stacks/{name}/services/{svc}/exec-jobs/{id}", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"id":"job-1","status":"running"}`))
+	})
+	h := Middleware(s, mux)
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/stacks/demo/services/app/exec-jobs", strings.NewReader(`{"cmd":["ls"]}`))
+	req.Header.Set(ActorHeader, "mcp")
+	h.ServeHTTP(rec, req)
+
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/stacks/demo/services/app/exec-jobs/job-1/cancel", nil)
+	req.Header.Set(ActorHeader, "mcp")
+	h.ServeHTTP(rec, req)
+
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/stacks/demo/services/app/exec-jobs/job-1", nil))
+
+	got := s.Query(Filter{})
+	if len(got) != 2 {
+		t.Fatalf("recorded = %d, want 2 (start + cancel; poll exempt): %+v", len(got), got)
+	}
+	for _, e := range got {
+		if e.Action != "exec" || e.Target != "demo/app" || e.Actor != "mcp" {
+			t.Errorf("entry = %+v, want action=exec target=demo/app actor=mcp", e)
+		}
+	}
+}

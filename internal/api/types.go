@@ -291,6 +291,38 @@ type ExecResponse struct {
 	Truncated bool   `json:"truncated"`
 }
 
+// ExecJobAccepted is the 202 body of
+// POST /stacks/{name}/services/{svc}/exec-jobs (F14).
+type ExecJobAccepted struct {
+	ID string `json:"id"`
+}
+
+// ExecJob is one async exec job snapshot (F14), served
+// by GET /stacks/{name}/services/{svc}/exec-jobs/{id}.
+// Status is running → done/failed/cancelled. Output is
+// final-only: present exactly once, at settle.
+type ExecJob struct {
+	ID         string `json:"id"`
+	Stack      string `json:"stack"`
+	Service    string `json:"service"`
+	Status     string `json:"status"`
+	ExecID     string `json:"exec_id,omitempty"`
+	ExitCode   *int   `json:"exit_code,omitempty"`
+	Output     string `json:"output,omitempty"`
+	Truncated  bool   `json:"truncated,omitempty"`
+	Error      string `json:"error,omitempty"`
+	StartedAt  string `json:"started_at"`
+	FinishedAt string `json:"finished_at,omitempty"`
+}
+
+// ExecJobCancel is the body of
+// POST /stacks/{name}/services/{svc}/exec-jobs/{id}/cancel.
+type ExecJobCancel struct {
+	ID        string `json:"id"`
+	Status    string `json:"status"`
+	Cancelled bool   `json:"cancelled"`
+}
+
 // ComposeResponse is the body of GET /stacks/{name}/compose.
 type ComposeResponse struct {
 	Name            string `json:"name"`

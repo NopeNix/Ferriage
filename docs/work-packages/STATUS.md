@@ -4,7 +4,7 @@
 > **strictly sequentially, one per session**: planner → coder →
 > tester → scribe. Each slice closes only with tester PASS
 > (+ operator approval where gated) and scribe records in the
-> same commit. Session numbers are monotonic; **next free = 227**. Push executed 2026-12-09 (session 175): `origin/orchestrator-work` @ `7054c93`, no tag/release, `main` untouched.
+> same commit. Session numbers are monotonic; **next free = 231**. Push executed 2026-12-09 (session 175): `origin/orchestrator-work` @ `7054c93`, no tag/release, `main` untouched.
 
 ## Slices
 
@@ -57,6 +57,8 @@ writes the slice spec; coder does not guess them.
 | 222 | F10 close (scribe) | **F10 done**; OPEN REST import 503 patchy residual (not F10 scope, MCP gate PASS) + fleet quirks; next planner F6 ADR 223 |
 | 223-225 | F6 planner/coder/tester chain (tester 225 VERDICT PASS-F6, ADR-0052 accepted operator 2026-12-12) | **F6 done** — MCP 35 tools exact in order, migrate_stack job 4bd0f79a done sha eefad4c0, stop/start stack+service docker ps, unknown -32602, audit actor mcp, Gate1 22/22 Gate2 6/0, fleet peer cb5e286d2b30655f622f74083e26a1f2 iroh d47a05341e8ee0d3f9ad00b53e186ee9 0 stale 9/9, evidence /tmp/wp7-evidence/F6/ |
 | 226 | F6 close (scribe) | **F6 done, WHOLE PACKAGE DONE** (F2 A+B+C push + F4 + F10 + F6, F3 visual approved); F14 async exec backlog recorded, planner-first scope; next planner F14 session 227 |
+| 227-229 | F14 planner/coder/tester chain (tester 229 VERDICT PASS, ADR-0053 accepted operator 2026-12-12) | **F14 done** — async exec start/poll job-0cd21058 sleep8 start 202 dt0.14s poll done exit0, L1b marker sha 27baa331, L2 cancel recorded daemon-finish latency OPEN, L3 sync byte-identical, tools/list exact 38, audit ActionExec, Gate1 exec 12/12 MCP+audit, Gate2 6/0, fleet peer bb058a0bda3b175bd0bd553d54ff7626 iroh d47a05341e8ee0d3f9ad00b53e186ee9 0 stale 9/9, evidence /tmp/wp7-evidence/F14/ |
+| 230 | F14 close (scribe) | **F14 done**; OPEN cancel latency, F1/F5/F11/F12/F13 tail; next planner WP-7 tail session 231 |
 
 ## Operator gates
 
