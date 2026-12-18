@@ -2,8 +2,12 @@ package sync
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
+	"time"
 
 	"github.com/NopeNix/Ferriage/internal/carrier"
 )
@@ -31,9 +35,64 @@ type CarrierFetcher struct {
 	Ticket func(ctx context.Context) (string, error)
 }
 
+// fetchRemoteManifest dials base over the carrier
+// (RoundTripBudget, fetchDocTicket pattern) for
+// GET /peer/doc/entries — the named peer's doc-head
+// manifest. Any failure (dial, status, decode) is a
+// per-peer error the caller degrades from (retry-5).
+func (f *CarrierFetcher) fetchRemoteManifest(ctx context.Context, base string) (*Manifest, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://peer.invalid/peer/doc/entries", nil)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := carrier.WriteHTTPRequest(req, nil)
+	if err != nil {
+		return nil, err
+	}
+	rawResp, err := f.Carrier.RoundTripBudget(ctx, base, raw, 30*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := carrier.ParseHTTPResponse(rawResp)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("carrier: %s doc entries status %d", base, resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<22))
+	if err != nil {
+		return nil, err
+	}
+	var m Manifest
+	if err := json.Unmarshal(body, &m); err != nil {
+		return nil, err
+	}
+	if m.PeerID == "" {
+		m.PeerID = base
+	}
+	if m.Entries == nil {
+		m.Entries = []Entry{}
+	}
+	if m.Deleted == nil {
+		m.Deleted = []DeletedEntry{}
+	}
+	return &m, nil
+}
+
 func (f *CarrierFetcher) GetManifest(ctx context.Context, base string) (*Manifest, error) {
 	if !carrier.IsPeerID(base) {
 		return nil, fmt.Errorf("sync: %s is not a peer id", base)
+	}
+	// Retry-5: read the NAMED peer's head (GET
+	// /peer/doc/entries over the carrier dial), not the
+	// local sidecar head for every base. Dial/decode
+	// failure falls back to the local-head read below
+	// (today's behavior) — a failed remote read degrades
+	// to an offline-ish row, never aborts the round.
+	if m, err := f.fetchRemoteManifest(ctx, base); err == nil {
+		return m, nil
 	}
 	de, err := f.Carrier.DocEntries(ctx)
 	if err != nil {

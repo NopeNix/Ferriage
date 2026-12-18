@@ -167,14 +167,21 @@ func TestSchemasMatchGoStructs(t *testing.T) {
 		PeerID    string    `json:"peer_id"`
 		OriginID  string    `json:"origin_id,omitempty"`
 	}
+	type syncDeletedEntry struct {
+		Path      string    `json:"path"`
+		OriginID  string    `json:"origin_id"`
+		UpdatedAt time.Time `json:"updated_at"`
+	}
 	type syncManifest struct {
-		PeerID      string      `json:"peer_id"`
-		GeneratedAt time.Time   `json:"generated_at"`
-		Entries     []syncEntry `json:"entries"`
+		PeerID      string             `json:"peer_id"`
+		GeneratedAt time.Time          `json:"generated_at"`
+		Entries     []syncEntry        `json:"entries"`
+		Deleted     []syncDeletedEntry `json:"deleted,omitempty"`
 	}
 	for name, typ := range map[string]reflect.Type{
-		"SyncEntry":    reflect.TypeOf(syncEntry{}),
-		"SyncManifest": reflect.TypeOf(syncManifest{}),
+		"SyncEntry":        reflect.TypeOf(syncEntry{}),
+		"SyncDeletedEntry": reflect.TypeOf(syncDeletedEntry{}),
+		"SyncManifest":     reflect.TypeOf(syncManifest{}),
 	} {
 		s, ok := schemas[name]
 		if !ok {

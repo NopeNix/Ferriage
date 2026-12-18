@@ -2104,13 +2104,23 @@ const Document = `{
           "origin_id": { "type": "string" }
         }
       },
+      "SyncDeletedEntry": {
+        "type": "object",
+        "required": ["path", "origin_id", "updated_at"],
+        "properties": {
+          "path": { "type": "string" },
+          "origin_id": { "type": "string" },
+          "updated_at": { "type": "string", "format": "date-time" }
+        }
+      },
       "SyncManifest": {
         "type": "object",
         "required": ["peer_id", "generated_at", "entries"],
         "properties": {
           "peer_id": { "type": "string" },
           "generated_at": { "type": "string", "format": "date-time" },
-          "entries": { "type": "array", "items": { "$ref": "#/components/schemas/SyncEntry" } }
+          "entries": { "type": "array", "items": { "$ref": "#/components/schemas/SyncEntry" } },
+          "deleted": { "type": "array", "items": { "$ref": "#/components/schemas/SyncDeletedEntry" } }
         }
       },
       "EventEnvelope": {

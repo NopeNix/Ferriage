@@ -74,6 +74,21 @@ type Manifest struct {
 	// WP-2's dial candidates; WP-4 replaces it
 	// with gossip-discovered candidates).
 	Peers []string `json:"peers,omitempty"`
+	// Deleted carries origin-attributed deletion
+	// markers (ADR 0054): one row per path whose
+	// LWW doc-head winner is a deletion marker.
+	// Optional/additive: pre-0054 peers omit it and
+	// receivers fall back to the dial-label arm.
+	Deleted []DeletedEntry `json:"deleted,omitempty"`
+}
+
+// DeletedEntry is one origin-attributed deletion
+// in a Manifest (ADR 0054). OriginID is the
+// marker's doc author (the deleter).
+type DeletedEntry struct {
+	Path      string    `json:"path"`
+	OriginID  string    `json:"origin_id"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 // Error is returned by the store for HTTP-mapped failures.
@@ -215,7 +230,7 @@ func (s *Store) BuildManifest() (*Manifest, error) {
 	if entries == nil {
 		entries = []Entry{}
 	}
-	return &Manifest{PeerID: s.PeerID, GeneratedAt: time.Now().UTC(), Entries: entries}, nil
+	return &Manifest{PeerID: s.PeerID, GeneratedAt: time.Now().UTC(), Entries: entries, Deleted: []DeletedEntry{}}, nil
 }
 
 // originOf returns the recorded origin for a path, defaulting to

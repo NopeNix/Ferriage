@@ -4,7 +4,7 @@
 > **strictly sequentially, one per session**: planner → coder →
 > tester → scribe. Each slice closes only with tester PASS
 > (+ operator approval where gated) and scribe records in the
-> same commit. Session numbers are monotonic; **next free = 231**. Push executed 2026-12-09 (session 175): `origin/orchestrator-work` @ `7054c93`, no tag/release, `main` untouched.
+> same commit. Session numbers are monotonic; **next free = 257**. Push executed 2026-12-09 (session 175): `origin/orchestrator-work` @ `7054c93`, no tag/release, `main` untouched. F1 close 2026-12-18 (session 256): PASS-F1-RETRY5 tester 255, ADR-0054 accepted+D3, full retry chain 231-256 recorded below; no push/tag, `main` untouched.
 
 ## Slices
 
@@ -59,6 +59,32 @@ writes the slice spec; coder does not guess them.
 | 226 | F6 close (scribe) | **F6 done, WHOLE PACKAGE DONE** (F2 A+B+C push + F4 + F10 + F6, F3 visual approved); F14 async exec backlog recorded, planner-first scope; next planner F14 session 227 |
 | 227-229 | F14 planner/coder/tester chain (tester 229 VERDICT PASS, ADR-0053 accepted operator 2026-12-12) | **F14 done** — async exec start/poll job-0cd21058 sleep8 start 202 dt0.14s poll done exit0, L1b marker sha 27baa331, L2 cancel recorded daemon-finish latency OPEN, L3 sync byte-identical, tools/list exact 38, audit ActionExec, Gate1 exec 12/12 MCP+audit, Gate2 6/0, fleet peer bb058a0bda3b175bd0bd553d54ff7626 iroh d47a05341e8ee0d3f9ad00b53e186ee9 0 stale 9/9, evidence /tmp/wp7-evidence/F14/ |
 | 230 | F14 close (scribe) | **F14 done**; OPEN cancel latency, F1/F5/F11/F12/F13 tail; next planner WP-7 tail session 231 |
+| 231 | F1 planner reslice | spec WP-7-f1-tombstone-reslice-spec.md |
+| 232 | F1 coder arm-a (StartSync-on-marker) | coder — 2 chain tests FAIL -> ADR gate |
+| 233 | F1 ADR-0054 planner | spec WP-7-f1-adr-spec.md; ADR accepted (operator wire direction) |
+| 234 | F1 coder ADR0054 impl (Deleted projection + D1) | coder |
+| 235 | F1 tester | FAIL-F1 (snake-b never deletes) |
+| 236 | F1 (gap — no session recorded) | recorded gap |
+| 237 | F1 planner D3 lineage amendment (retry-1) | spec WP-7-f1-retry1-amendment-spec.md; ADR-0054 D3 amendment |
+| 238 | F1 coder D1+D2 | coder |
+| 239 | F1 tester | FAIL revive (publish.go lineage override) |
+| 240 | F1 planner retry2 (D2.2 lineage/blob gate) | spec WP-7-f1-retry2-revive-spec.md |
+| 241 | F1 coder predicate (retry2) | coder — holder test ordering FAIL |
+| 242 | F1 completion coder (ordering fix) | coder |
+| 243 | F1 tester | FAIL-F1-RETRY2 (revive snake >300s, direct delete >90s) |
+| 244 | F1 planner retry3 (D4 emission dedup + D5 join/publish budget split) | spec WP-7-f1-retry3-snake-revive-spec.md |
+| 245 | F1 coder D4+D5 | coder |
+| 246 | F1 tester | FAIL-F1-RETRY3 (mark re-emission race, 5 second-deletes) |
+| 247 | F1 planner retry4 (D6 pending-pull emission suppression) | spec WP-7-f1-retry4-emission-race-spec.md |
+| 248 | F1 coder D6 | coder |
+| 249 | F1 tester | FAIL-F1-RETRY4 strict (revive PASS, snake-a delete 127.5s >90) |
+| 250 | F1 planner D7 (sig convergence trigger) | spec WP-7-f1-d7-convergence-trigger-spec.md |
+| 251 | F1 coder D7 (sig trigger) | coder |
+| 252 | F1 tester | FAIL-F1-D7 (snake-a 126.9s unfixed + idle storm) |
+| 253 | F1 planner retry5 (sig revert + join repair + per-peer remote-head fetcher; CarrierFetcher local-head root cause) | spec WP-7-f1-retry5-ingress-spec.md |
+| 254 | F1 coder retry5 (D7-REVERTED + join-tick repair + CarrierFetcher remote-head GET /peer/doc/entries) | coder |
+| 255 | F1 tester (VERDICT PASS-F1-RETRY5) | **PASS-F1-RETRY5** — delete direct-class max snake-a 64.6s (<=90 ratified bound), fleet max 105.7s, exactly-1 round-deleted/peer no re-offer; revive 10/10 <=44.3s different-bytes ZERO post-PUT second-deletes totals deploy0/others1; storm head-change 0 fleet-wide join-repair <=2/peer/130s roster <=2/peer reported (p1:2 p3:2 p4:1) RSS/fd flat delta0; Layer1 6/0, fleet peer 680a00927722ef4f534ae4c5ec8b8674 iroh d47a05341e8ee0d3f9ad00b53e186ee9 0 stale 9/9, evidence /tmp/wp7-evidence/F1-retry5/ (+ F1-ADR0054/F1-retry1/F1-retry2/F1-d7) |
+| 256 | F1 close (scribe) | **F1 done**; mechanisms ADR0054 Deleted+D3 lineage, D2.2-retry2 gate, arm-a, D4 dedup, D5 budget, D6 suppression, D7-REVERTED+join-repair, CarrierFetcher per-peer remote-head; OPEN roster-flap p1-p4 hysteresis optional, same-bytes revive refusal pull.go:139-141 (ADR0050 pre-existing), scripts/dev check snake B/C/D staleness hole, meshread.go local-head same-shape out-of-fence; next planner F5 session 257 per tail order F5/F11/F12/F13 |
 
 ## Operator gates
 

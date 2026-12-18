@@ -80,10 +80,11 @@ func (b *CarrierDocBackend) Namespace(ctx context.Context) (string, error) {
 // live in a different package).
 // docEntriesToManifest projects a doc head onto
 // the sync Manifest: entries become Entry rows
-// (deletion markers excluded — the doc-side
-// tombstone transport; the Go ledger is the
-// policy), LWW fields come from the doc clock
-// (updated_at_us) and the envelope sha256.
+// (winning deletion markers become Deleted rows
+// with the marker author as origin — ADR 0054;
+// the Go ledger remains the policy), LWW fields
+// come from the doc clock (updated_at_us) and
+// the envelope sha256.
 // peerID is the serving peer (the manifest's
 // PeerID); entry PeerID/OriginID come from the
 // doc author (the true writer), so copies
@@ -161,8 +162,10 @@ func docEntriesToManifest(peerID string, ticket string, peers []string, de []car
 		}
 	}
 	var entries []Entry
+	var deleted []DeletedEntry
 	for path, row := range byPath {
 		if tombstoned[path] {
+			deleted = append(deleted, DeletedEntry{Path: path, OriginID: row.OriginID, UpdatedAt: row.UpdatedAt})
 			continue
 		}
 		entries = append(entries, row)
@@ -171,10 +174,14 @@ func docEntriesToManifest(peerID string, ticket string, peers []string, de []car
 	if entries == nil {
 		entries = []Entry{}
 	}
+	sort.Slice(deleted, func(i, j int) bool { return deleted[i].Path < deleted[j].Path })
+	if deleted == nil {
+		deleted = []DeletedEntry{}
+	}
 	if peers == nil {
 		peers = []string{}
 	}
-	return Manifest{PeerID: peerID, GeneratedAt: time.Now().UTC(), Entries: entries, Ticket: ticket, Peers: peers}
+	return Manifest{PeerID: peerID, GeneratedAt: time.Now().UTC(), Entries: entries, Deleted: deleted, Ticket: ticket, Peers: peers}
 }
 
 // ManifestEntriesForTest exposes a store's current manifest entries

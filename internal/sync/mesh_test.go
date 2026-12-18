@@ -53,28 +53,58 @@ func (f *docFetcher) GetManifest(ctx context.Context, base string) (*sync.Manife
 		return nil, fmt.Errorf("peer %s not found", base)
 	}
 	// Build from the fake doc head exactly like
-	// the production projection: skip deletion
-	// markers, LWW from head clock, origin =
-	// doc author.
-	var entries []sync.Entry
+	// the production projection: LWW winner per
+	// path from head clock, origin = doc author,
+	// winning deletion markers project into
+	// Deleted rows (ADR 0054).
+	byPath := map[string]sync.Entry{}
+	tombstoned := map[string]bool{}
 	for _, e := range p.head {
-		if e.IsEmpty {
-			continue
-		}
-		entries = append(entries, sync.Entry{
+		row := sync.Entry{
 			Path:      e.Path,
 			SHA256:    e.Hash,
 			Size:      e.Size,
 			UpdatedAt: time.UnixMicro(e.UpdatedAtUs).UTC(),
 			PeerID:    e.Author,
 			OriginID:  e.Author,
-		})
+		}
+		cur, ok := byPath[e.Path]
+		if ok && !rowNewer(row, cur) {
+			continue
+		}
+		byPath[e.Path] = row
+		tombstoned[e.Path] = e.IsEmpty
+	}
+	var entries []sync.Entry
+	var deleted []sync.DeletedEntry
+	for path, row := range byPath {
+		if tombstoned[path] {
+			deleted = append(deleted, sync.DeletedEntry{Path: path, OriginID: row.OriginID, UpdatedAt: row.UpdatedAt})
+			continue
+		}
+		entries = append(entries, row)
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Path < entries[j].Path })
 	if entries == nil {
 		entries = []sync.Entry{}
 	}
-	return &sync.Manifest{PeerID: base, GeneratedAt: time.Now().UTC(), Entries: entries}, nil
+	sort.Slice(deleted, func(i, j int) bool { return deleted[i].Path < deleted[j].Path })
+	if deleted == nil {
+		deleted = []sync.DeletedEntry{}
+	}
+	return &sync.Manifest{PeerID: base, GeneratedAt: time.Now().UTC(), Entries: entries, Deleted: deleted}, nil
+}
+
+// rowNewer mirrors production newer(): (updated_at,
+// peer_id, sha) LWW, used by the test projection above.
+func rowNewer(r, l sync.Entry) bool {
+	if !r.UpdatedAt.Equal(l.UpdatedAt) {
+		return r.UpdatedAt.After(l.UpdatedAt)
+	}
+	if r.PeerID != l.PeerID {
+		return r.PeerID > l.PeerID
+	}
+	return r.SHA256 > l.SHA256
 }
 
 func (f *docFetcher) GetBlob(ctx context.Context, base, path string) ([]byte, error) {

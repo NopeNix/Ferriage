@@ -57,11 +57,16 @@ func newer(r, l Entry) bool {
 // RoundStats counts what one Apply call did (ADR 0018
 // sync-health reporting): files pulled (blobs fetched and
 // written), files deleted (origin-gated delete propagation),
-// and bytes pulled (sum of pulled entry sizes).
+// and bytes pulled (sum of pulled entry sizes). DeletedPaths
+// carries the per-file detail of FilesDeleted (WP-7 F1
+// Step 1: without it the delete arm is invisible — only
+// a silent counter). It is observability only, never
+// serialized on the wire or in the tracker.
 type RoundStats struct {
 	FilesPulled  int64
 	FilesDeleted int64
 	BytesPulled  int64
+	DeletedPaths []string
 }
 
 // Apply reconciles one fetched manifest into the local store under the
@@ -211,13 +216,42 @@ func Apply(ctx context.Context, store *Store, ledger *Ledger, fetch Fetcher, bas
 		if origin == "" {
 			origin = le.PeerID // pre-origin ledger: server == origin
 		}
-		if m.PeerID != origin {
+		// ADR 0054 amendment (2026-12-17, retry-1 D1): lineage
+		// predicate. Deleted.OriginID is the marker AUTHOR (the
+		// emitter/applier, doc.del(self.author)) — provenance only,
+		// never the gate key: a chained applier re-emits under
+		// itself, so it can never equal the downstream content
+		// origin. Delete when the dial label is the origin
+		// (pre-0054 fallback, unchanged) OR a Deleted row for the
+		// path post-dates the local ledger lineage. The
+		// equivalence arm (same SHA/BlobHash as the tombstoned
+		// lineage, marker not older) keeps harness clocks where
+		// the marker stamp equals the content lineage from
+		// deleting; a stale marker for different lineage still
+		// requires d.UpdatedAt.After(le.UpdatedAt). Ledger-known
+		// and mtime guards above stay ahead, in order.
+		deletedByLineage := false
+		for _, d := range m.Deleted {
+			if d.Path != l.Path {
+				continue
+			}
+			if d.UpdatedAt.After(le.UpdatedAt) {
+				deletedByLineage = true
+				break
+			}
+			if !d.UpdatedAt.Before(le.UpdatedAt) && le.BlobHash != "" && (l.BlobHash == le.BlobHash || l.SHA256 == le.SHA256) {
+				deletedByLineage = true
+				break
+			}
+		}
+		if m.PeerID != origin && !deletedByLineage {
 			continue // not the origin peer: absence is not a delete
 		}
 		if err := store.Remove(l.Path); err != nil {
 			return stats, err
 		}
 		stats.FilesDeleted++
+		stats.DeletedPaths = append(stats.DeletedPaths, l.Path)
 		// Tombstone keeps the deleted entry's own lineage
 		// (prev UpdatedAt/OriginID/SHA), not the manifest's
 		// generation time: a stale re-offer of the same bytes
@@ -367,6 +401,7 @@ func addInto(dst *RoundStats, src RoundStats) {
 	dst.FilesPulled += src.FilesPulled
 	dst.FilesDeleted += src.FilesDeleted
 	dst.BytesPulled += src.BytesPulled
+	dst.DeletedPaths = append(dst.DeletedPaths, src.DeletedPaths...)
 }
 
 // ErrorKind classifies a sync/mesh transport error for

@@ -64,6 +64,10 @@ func (p *Publisher) PublishOnce(ctx context.Context) error {
 	if p == nil || p.Backend == nil || p.Store == nil || p.Ledger == nil {
 		return nil
 	}
+	// D2 (retry-1): refresh origins every round so pulled copies
+	// manifest with their true origin (startup-only install let
+	// them default to self and re-import under the local author).
+	p.Store.SetOrigins(p.Ledger.Origins())
 	m, err := p.Store.BuildManifest()
 	if err != nil {
 		return err
@@ -78,12 +82,72 @@ func (p *Publisher) PublishOnce(ctx context.Context) error {
 	for _, e := range m.Entries {
 		localByPath[e.Path] = e
 	}
+	// Head read hoisted above the deletes-first loop (WP-7
+	// retry-3, D4): emission dedup needs the current head winner.
+	// Winner = per-path LWW over ALL rows including markers
+	// (mirror doc.go newer()): a newer deletion marker must block
+	// re-import of the surviving holder copy, or the holder
+	// re-stamps content past the marker every tick and the marker
+	// can never win LWW in its own head (B-never, tester 235).
+	head, err := p.Backend.Entries(ctx)
+	if err != nil {
+		return err
+	}
+	headWinner := map[string]Entry{}
+	winnerIsMarker := map[string]bool{}
+	for _, h := range head {
+		// Per (author,key) heads can hold N
+		// entries per path. Choose the exact LWW
+		// winner seen by other peers, not whichever
+		// map iteration happens last: otherwise
+		// other peers' stale copies can select our
+		// content as already published and suppress
+		// the author's re-import.
+		row := Entry{
+			Path:      h.Path,
+			SHA256:    h.Hash,
+			Size:      h.Size,
+			UpdatedAt: time.UnixMicro(h.UpdatedAtUs).UTC(),
+			PeerID:    h.Author,
+			OriginID:  h.Author,
+			BlobHash:  h.Hash,
+		}
+		if cur, ok := headWinner[h.Path]; !ok || newer(row, cur) {
+			headWinner[h.Path] = row
+			winnerIsMarker[h.Path] = h.IsEmpty
+		}
+	}
 	// Deletes first: ledger-known synced paths
 	// gone from disk become doc tombstones.
 	// (Apply mirrors this in the ledger before
 	// pulling; publish is the doc-side shadow.)
-	for path := range p.Ledger.Entries {
+	for path, le := range p.Ledger.Entries {
 		if _, ok := localByPath[path]; ok {
+			continue
+		}
+		// D4 (retry-3): emission dedup — never re-emit a marker
+		// that already wins the local head. Each Backend.Delete
+		// inserts a fresh now-stamped self-author marker row
+		// (doc.del(self.author)); re-emitting every tick
+		// perpetually re-stamps the marker past any fixed
+		// genuine revive row, so snake revive lost LWW forever
+		// (tester 243). Emit only when the head winner is
+		// content or absent: first chained emission and
+		// re-delete after a revive (winner = revive content) both
+		// still emit with a fresh stamp.
+		if winnerIsMarker[path] {
+			continue
+		}
+		// D6 (retry-4): revive pending pull — head winner is
+		// content NEWER than the tombstone lineage: the file is
+		// absent only because Apply (later this round) has not
+		// pulled it yet. Emitting now stamps a fresh marker
+		// past the revive row and poisons the mesh (tester 246
+		// five post-PUT second-deletes). Genuine first emission
+		// (winner == deleted content @ lineage) and re-delete
+		// after a revive (lineage == winner stamp) both keep
+		// After == false and still emit.
+		if w, ok := headWinner[path]; ok && le.Deleted && w.UpdatedAt.After(le.UpdatedAt) {
 			continue
 		}
 		// Ledger-deleted missing paths emit the doc
@@ -128,35 +192,9 @@ func (p *Publisher) PublishOnce(ctx context.Context) error {
 	//     first durable row, leaving later
 	//     peers with no origin-authentic entry
 	//     to converge to.
-	head, err := p.Backend.Entries(ctx)
-	if err != nil {
-		return err
-	}
-	headWinner := map[string]Entry{}
-	for _, h := range head {
-		if h.IsEmpty {
-			continue
-		}
-		// Per (author,key) heads can hold N
-		// entries per path. Choose the exact LWW
-		// winner seen by other peers, not whichever
-		// map iteration happens last: otherwise
-		// other peers' stale copies can select our
-		// content as already published and suppress
-		// the author's re-import.
-		row := Entry{
-			Path:      h.Path,
-			SHA256:    h.Hash,
-			Size:      h.Size,
-			UpdatedAt: time.UnixMicro(h.UpdatedAtUs).UTC(),
-			PeerID:    h.Author,
-			OriginID:  h.Author,
-			BlobHash:  h.Hash,
-		}
-		if cur, ok := headWinner[h.Path]; !ok || newer(row, cur) {
-			headWinner[h.Path] = row
-		}
-	}
+	// (Head winner computed above, before the deletes-first loop:
+	// one read serves both D4 emission dedup and the content
+	// skip below — D2 marker-aware skip semantics unchanged.)
 	// New/changed files.
 	for _, e := range m.Entries {
 		// The ledger records pulled lineage. A
@@ -170,6 +208,26 @@ func (p *Publisher) PublishOnce(ctx context.Context) error {
 			}
 			if origin != "" && origin != p.Store.PeerID {
 				continue
+			}
+		}
+		// D2.2-retry2: lineage = max(local file time, ledger time)
+		// (ledger only RAISES it, never overrides below the local
+		// write — the retry-1 unconditional override ate genuine
+		// origin revives, tester 239). Marker at-or-after lineage
+		// skips ONLY unchanged bytes; absent ledger or empty
+		// BlobHash (pre-0050) falls back to time-only.
+		if winner, ok := headWinner[e.Path]; ok && winnerIsMarker[e.Path] {
+			lineage := e.MTime
+			if !e.UpdatedAt.IsZero() && e.UpdatedAt.After(lineage) {
+				lineage = e.UpdatedAt
+			}
+			if le, has := p.Ledger.Entries[e.Path]; has && le.UpdatedAt.After(lineage) {
+				lineage = le.UpdatedAt
+			}
+			if !winner.UpdatedAt.Before(lineage) {
+				if le, has := p.Ledger.Entries[e.Path]; !has || le.BlobHash == "" || le.BlobHash == e.BlobHash {
+					continue
+				}
 			}
 		}
 		abs, err := p.Store.Resolve(e.Path)
@@ -301,12 +359,22 @@ func PublishWithTracker(ctx context.Context, pub *Publisher, fetch Fetcher, peer
 	// initial join; every 3rd tick re-checks (cadence
 	// independent of interval — cheap ticket fetches).
 	tick := 0
-	// start_sync budget: only re-run when the roster changes
-	// (session 139 carrier storm: calling it every tick put a
-	// QUIC dial inside the doc mutex on the sync loop).
-	// Keyed on the sorted peer-id roster so reorder-only changes
-	// do not re-run; empty roster never clears the sync set.
+	// start_sync budget (session 139: calling it every tick
+	// put a QUIC dial inside the doc mutex on the sync loop).
+	// Retry-5 (WP-7 F1): the gate fires on roster change,
+	// deletion-marker count change, OR join tick (tick 1 /
+	// every 3rd — the bounded repair: crate start_sync unions
+	// the set and gates on Idle, so a join-tick fire re-arms
+	// a stalled session at most once per 90s and is a no-op
+	// against a Running one). The D7 head-winner signature
+	// term is REMOVED: live heads re-stamp winners every
+	// tick (PublishOnce re-Sets non-skipped paths, each Set
+	// mints a fresh µs stamp), so the sig churned per tick
+	// at rest (tester 252 storm) and firing more often never
+	// moved ingress — the sig was an effect of head changes,
+	// not a cause. Empty roster never fires.
 	lastRoster := ""
+	lastMarkers := -1
 	round := func() {
 		tick++
 		roundPeers := peersOf(peers)
@@ -334,10 +402,22 @@ func PublishWithTracker(ctx context.Context, pub *Publisher, fetch Fetcher, peer
 		// a busy forwarder, starving publish right
 		// after it (observed: C i/o-timeout 11s into
 		// a 30s tick, 19s of join before it).
-		tickCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
-		if pub != nil && pub.Carrier != nil && pub.Backend != nil && (tick == 1 || tick%3 == 0) {
-			joinMeshDoc(tickCtx, pub, roundPeers)
+		// D5 (WP-7 retry-3): split the budget — join gets its own
+		// 60s sub-budget ctx and PublishOnce a FRESH full 90s ctx
+		// started after join returns, so a slow ticket fetch on a
+		// join tick (tick 1 / every 3rd, order unchanged) can no
+		// longer starve publish of its whole budget (tester 243
+		// direct-class delete 97-129s breaches). Join-before-
+		// publish order (ADR 087) and the 120s ticket clamp are
+		// unchanged; the round grows by <=60s only on join ticks
+		// where join actually eats its budget.
+		isJoinTick := tick == 1 || tick%3 == 0
+		if pub != nil && pub.Carrier != nil && pub.Backend != nil && isJoinTick {
+			joinCtx, joinCancel := context.WithTimeout(ctx, 60*time.Second)
+			joinMeshDoc(joinCtx, pub, roundPeers)
+			joinCancel()
 		}
+		tickCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
 		if pub != nil {
 			// A publish failure must be visible:
 			// silently dropping it made WP-3
@@ -361,9 +441,11 @@ func PublishWithTracker(ctx context.Context, pub *Publisher, fetch Fetcher, peer
 		// bare peer ids are dial candidates —
 		// URL entries are HTTP peers and
 		// must not reach the doc sync set.
-		// Roster-gated: StartSync REPLACES the sync set and its
-		// QUIC dials can stall the doc mutex; calling it every
-		// tick re-dials every peer every tick (session 139).
+		// Gated (session 139): crate start_sync unions the
+		// set and is a no-op against a Running session, but
+		// its dials can still stall the doc mutex; calling it
+		// every tick re-dials every peer every tick. Fire on
+		// roster/marker change or join tick only (retry-5).
 		if pub != nil && pub.Backend != nil {
 			var peerIDs []string
 			for _, p := range roundPeers {
@@ -379,18 +461,39 @@ func PublishWithTracker(ctx context.Context, pub *Publisher, fetch Fetcher, peer
 					}
 				}
 				key := strings.Join(sorted, ",")
-				if key != lastRoster {
+				// WP-7 F1 arm (a) + retry-5: re-StartSync on
+				// roster change, deletion-marker count
+				// change, or join tick (bounded repair).
+				// Reason precedence roster > marker > join.
+				markers := countDocMarkers(ctx, pub.Backend)
+				if key != lastRoster || markers != lastMarkers || isJoinTick {
+					reason := "join repair"
+					if markers != lastMarkers && key == lastRoster {
+						reason = "deletion marker"
+					}
+					if key != lastRoster {
+						reason = "roster change"
+					}
 					if _, err := pub.Backend.StartSync(ctx, peerIDs); err != nil {
 						log.Printf("sync: start_sync: %v", err)
 					} else {
 						lastRoster = key
-						log.Printf("sync: start_sync peers=%d (roster change)", len(peerIDs))
+						lastMarkers = markers
+						log.Printf("sync: start_sync peers=%d (%s)", len(peerIDs), reason)
 					}
 				}
 			}
 		}
 		start := time.Now()
 		stats, perPeer, roundErr := SyncOnceDetailed(ctx, pub.Store, pub.Ledger, fetch, roundPeers)
+		// WP-7 F1 Step 1: the delete arm's only observable
+		// was a silent counter. Log every round that deleted
+		// (peer list + deleted paths + duration) on the same
+		// log.Printf path as "sync: round peers=" — no new
+		// endpoint, no wire change, no tracker growth.
+		if stats.FilesDeleted > 0 {
+			log.Printf("sync: round deleted peers=%v filesDeleted=%d paths=%v dur=%s", roundPeers, stats.FilesDeleted, stats.DeletedPaths, time.Since(start))
+		}
 		if tracker != nil {
 			durs := map[string]time.Duration{}
 			for u, o := range perPeer {
@@ -416,6 +519,26 @@ func PublishWithTracker(ctx context.Context, pub *Publisher, fetch Fetcher, peer
 			round()
 		}
 	}
+}
+
+// countDocMarkers returns the IsEmpty row count over
+// one Entries read (WP-7 F1 arm (a); retry-5 deleted the
+// D7 head-winner signature — live winners re-stamp every
+// tick, so a sig term storms at rest and never moved
+// ingress, tester 252). Best-effort: an entry-read
+// failure reports -1 so roster/join terms still fire.
+func countDocMarkers(ctx context.Context, b DocBackend) int {
+	head, err := b.Entries(ctx)
+	if err != nil {
+		return -1
+	}
+	markers := 0
+	for _, e := range head {
+		if e.IsEmpty {
+			markers++
+		}
+	}
+	return markers
 }
 
 // fetchDocTicket dials one peer over the QUIC

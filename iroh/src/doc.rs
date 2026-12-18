@@ -528,15 +528,13 @@ impl Substrate {
             addrs.push(addr);
             kept.push(id.to_string());
         }
-        // Doc::start_sync REPLACES the sync set (it is not
-        // additive): calling it every tick with the live
-        // peer list is correct, but calling it with an
-        // EMPTY list (a tick before the peer list is
-        // configured) would clear the set. The Go loop
-        // only calls this with its live roundPeers; the
-        // sidecar additionally skips the call when the
-        // set is empty so a transient empty list cannot
-        // drop established peers.
+        // Doc::start_sync UNIONS with the stored sync set
+        // (pinned iroh-docs 0.101: it never removes peers;
+        // the connection is gated on Idle, so re-calling
+        // against a Running session is a no-op — retry-5
+        // adjudication, WP-7 F1). The sidecar still skips
+        // the call on an empty list so a transient empty
+        // roster cannot churn established sessions.
         //
         // The Go loop also gates on roster changes (it
         // only calls start_sync when the roster actually

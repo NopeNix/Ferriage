@@ -40,8 +40,10 @@ func TestDocEntriesToManifestOrigin(t *testing.T) {
 }
 
 // TestDocEntriesEmptyExcluded: a deletion marker
-// is not a manifest row — the Go ledger holds
-// the policy, the marker is only the transport.
+// is not a content row — instead it projects to
+// a Deleted row carrying the marker author as
+// the origin (ADR 0054). The Go ledger still
+// holds the policy; the marker is the transport.
 func TestDocEntriesEmptyExcluded(t *testing.T) {
 	de := []carrier.DocEntry{{
 		Path:        "web/compose.yaml",
@@ -54,6 +56,12 @@ func TestDocEntriesEmptyExcluded(t *testing.T) {
 	m := sync.DocEntriesToManifestForTest("peer-b", "", nil, de, nil)
 	if len(m.Entries) != 0 {
 		t.Fatalf("entries = %d, want 0 (marker is not a row)", len(m.Entries))
+	}
+	if len(m.Deleted) != 1 || m.Deleted[0].Path != "web/compose.yaml" || m.Deleted[0].OriginID != "peer-a" {
+		t.Fatalf("deleted = %+v, want one row web/compose.yaml by peer-a (ADR 0054)", m.Deleted)
+	}
+	if !m.Deleted[0].UpdatedAt.Equal(time.UnixMicro(1700000000000000).UTC()) {
+		t.Fatalf("deleted[0].UpdatedAt = %v, want doc clock", m.Deleted[0].UpdatedAt)
 	}
 }
 
@@ -72,6 +80,9 @@ func TestDocEntriesNewerMarkerWins(t *testing.T) {
 	if len(m.Entries) != 0 {
 		t.Fatalf("entries = %d, want 0 after newer marker", len(m.Entries))
 	}
+	if len(m.Deleted) != 1 || m.Deleted[0].OriginID != "peer-a" {
+		t.Fatalf("deleted = %+v, want one peer-a row after newer marker (ADR 0054)", m.Deleted)
+	}
 }
 
 // TestDocEntriesNewerRewriteRevives: a marker
@@ -86,6 +97,9 @@ func TestDocEntriesNewerRewriteRevives(t *testing.T) {
 	m := sync.DocEntriesToManifestForTest("peer-b", "", nil, de, nil)
 	if len(m.Entries) != 1 || m.Entries[0].BlobHash != "blake3-v2" {
 		t.Fatalf("entries = %+v, want revived blake3-v2", m.Entries)
+	}
+	if len(m.Deleted) != 0 {
+		t.Fatalf("deleted = %+v, want 0 after revival (content winner, ADR 0054)", m.Deleted)
 	}
 }
 
