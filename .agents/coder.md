@@ -71,6 +71,11 @@ End every run with exactly this block (the orchestrator routes it
 to tester and scribe; free-form prose is not acceptable):
 
 ```
+OUTCOME_SEEN:
+- <plain deliverable the operator can observe (screenshot/timing/
+  verbatim message/file present) — or "none yet, internal slice:
+  <why>". No jargon. This is the spec's Operator Packet outcome.>
+
 CHANGED_FILES:
 - <path> (what changed, one line each)
 

@@ -26,6 +26,9 @@ push no buttons. Do this first:
 3. **Read this file (`AGENTS.md`)** end-to-end. Do not skim.
 4. **Read `CONCEPT.md`** — the product spec. Requirements, architecture
    essence, non-goals, and component choices all live there.
+   **`PRODUCT.md`** (root) is its plain-language companion: journeys,
+   anti-goals, and tradeoff defaults. PM/planner read it too; specs
+   start from its journeys, translated for workers in the spec body.
 5. **Read the relevant `docs/` file** for the surface you will touch:
    architecture → mesh & state; security → two-zone model; deployment →
    SSH onboarding & hosts. Read `docs/decisions/` for past decisions
@@ -199,6 +202,16 @@ This is non-negotiable:
   - Anything that changes mesh/state-sync/snapshot wire formats
   - Anything that touches Zone 1 (pre-login) security
   - Whether a change ships as a new image tag or modifies an existing one
+- **PM v2 (2026-12-19, operator-approved masterplan):** the three
+  bullets above still reserve the decision — but never as a raw
+  technical question to the operator (he cannot judge protocol/
+  language/format choices and won't be asked). Reserved items reach
+  him ONLY as a plain-English consequence packet (what he'll see /
+  if it breaks / tradeoff / reversible?) and proceed on the
+  sustainable default (`PRODUCT.md`: quality > speed, future-proof,
+  reversible) unless he vetoes. All other tech choices are
+  PM/planner decisions, logged in the spec/ADR — unasked but never
+  silent. Operator gates are demo/pain/irreversible/push only.
 
 ## 8. Memory & handover — index + single files
 

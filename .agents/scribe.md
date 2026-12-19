@@ -85,6 +85,18 @@ notes are not ADRs.
 Update the slice row: status, session number, gate results,
 operator gates. Same commit as the slice.
 
+### PM v2 records (2026-12-19)
+
+- Record the Operator Packet outcome + demo proof in the STATUS
+  row / HANDOVER top in plain words (what the operator will see),
+  tech detail after it.
+- Record every PM/planner tech default taken without asking
+  (choice + why under `PRODUCT.md` defaults + reversible?) — in
+  the slice spec Decision section or an ADR when durable. Silent
+  tech decisions are forbidden; unasked-but-logged is the v2 norm.
+- `PRODUCT.md` journeys/anti-goals change only with operator
+  veto/approval — scribe transcribes, never invents product intent.
+
 ## Hygiene
 
 - **No secrets ever.** Redact host IPs / passwords from text.

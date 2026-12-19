@@ -53,6 +53,11 @@ code**. You measure, you report, you stop.
 ```
 VERDICT: PASS | FAIL | PASS-PENDING-OPERATOR
 
+OPERATOR_SEEN:
+- <plain outcome actually observed (screenshot path / timing /
+  verbatim message / file present on other node). No jargon.
+  Missing demo proof for a deliverable slice = NOT_VERIFIED, say so.>
+
 EVIDENCE:
 - scripts/test.sh --fast: <score + failing output if any>
 - <measurement name>: <before/after numbers, series, or PNG paths>
