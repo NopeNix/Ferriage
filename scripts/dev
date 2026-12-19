@@ -63,6 +63,14 @@ hash_of() { # $1=path
   [ -f "$1" ] && md5sum "$1" 2>/dev/null | cut -d' ' -f1 || echo "-"
 }
 
+# md5 of the *running* process's exe, found by /proc comm, inside $1.
+# Mount-path hashing lies for frozen peers (bind-mount adopted the new
+# file while the process runs the old inode, WP-7 C3 spec 2.3) — never
+# fall back to it; empty result is the honest "unknown".
+proc_exe_hash() { # $1=container $2=comm
+  docker exec "$1" sh -c 'for p in /proc/[0-9]*; do [ "$(cat "$p/comm" 2>/dev/null)" = "$1" ] && { md5sum "$p/exe" 2>/dev/null | cut -d" " -f1; exit 0; }; done' _ "$2" 2>/dev/null || true
+}
+
 check() {
   echo "== dev freshness =="
   local peer_hash iroh_hash
@@ -70,24 +78,47 @@ check() {
   iroh_hash="$(hash_of "$BINDIR/ferriage-iroh")"
   echo "  bindir:      peer=$peer_hash iroh=$iroh_hash"
   if command -v docker >/dev/null 2>&1; then
-    local dev_hash=""
-    dev_hash="$(docker exec deploy-peer-1 md5sum /usr/local/bin/ferriage-iroh 2>/dev/null | cut -d' ' -f1 || echo "-")"
-    if [ "$dev_hash" = "$iroh_hash" ]; then
-      echo "  dev peer:    sidecar hash matches bindir"
-    else
-      echo "  dev peer:    sidecar STALE (dev=$dev_hash bindir=$iroh_hash) — run: scripts/dev refresh"
-    fi
-    local running=0 stale=0
-    for p in $(docker ps --format '{{.Names}}' 2>/dev/null | grep '^ferriage-test-p' | sort); do
-      running=$((running+1))
-      local h
-      h="$(docker exec "$p" md5sum /opt/ferriage/ferriage-iroh 2>/dev/null | cut -d' ' -f1 || echo "-")"
-      if [ "$h" != "$iroh_hash" ]; then
-        stale=$((stale+1))
-        echo "  $p: sidecar STALE ($h != $iroh_hash)"
+    # Per-peer freshness over the fixed expected fleet (10 names).
+    # Bucket rule: either binary stale counts stale; else either
+    # unknown counts unknown; else fresh. Exit code stays 0 (spec 3.4).
+    local expected="deploy-peer-1 ferriage-test-p1 ferriage-test-p2 ferriage-test-p3 ferriage-test-p4 ferriage-test-p5 ferriage-snake-a ferriage-snake-b ferriage-snake-c ferriage-snake-d"
+    local n_fresh=0 n_stale=0 n_unknown=0 name status
+    for name in $expected; do
+      status="$(docker inspect -f '{{.State.Status}}' "$name" 2>/dev/null || echo absent)"
+      if [ "$status" != "running" ]; then
+        echo "  $name: unknown — container not running"
+        n_unknown=$((n_unknown+1))
+        continue
+      fi
+      local ph ih pv iv frozen=""
+      ph="$(proc_exe_hash "$name" ferriage-peer)"
+      ih="$(proc_exe_hash "$name" ferriage-iroh)"
+      case "$name" in ferriage-snake-*) frozen=" (frozen snake — reported, not refreshed)" ;; esac
+      if [ -z "$ph" ] || [ "$peer_hash" = "-" ]; then
+        pv="unknown"
+      elif [ "$ph" = "$peer_hash" ]; then
+        pv="fresh ($ph)"
+      else
+        pv="STALE ($ph != bindir $peer_hash)$frozen"
+      fi
+      if [ -z "$ih" ] || [ "$iroh_hash" = "-" ]; then
+        iv="unknown"
+      elif [ "$ih" = "$iroh_hash" ]; then
+        iv="fresh ($ih)"
+      else
+        iv="STALE ($ih != bindir $iroh_hash)$frozen"
+      fi
+      # Unknown prints no guessed hash: bare "unknown" token only (pv/iv above).
+      echo "  $name: peer $pv iroh $iv"
+      if [ "${pv#STALE}" != "$pv" ] || [ "${iv#STALE}" != "$iv" ]; then
+        n_stale=$((n_stale+1))
+      elif [ "$pv" = "unknown" ] || [ "$iv" = "unknown" ]; then
+        n_unknown=$((n_unknown+1))
+      else
+        n_fresh=$((n_fresh+1))
       fi
     done
-    echo "  test peers:  $running running, $stale stale"
+    echo "  peers: 10 checked, $n_fresh fresh, $n_stale stale, $n_unknown unknown"
     if curl -fsS "$DEV_PEER_URL/healthz" >/dev/null 2>&1; then
       echo "  dev healthz: OK"
       curl -s "$DEV_PEER_URL/peer/mesh" 2>/dev/null | python3 -c "
