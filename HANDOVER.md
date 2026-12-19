@@ -4,54 +4,20 @@
 > Frozen detail in `handover/`; learnings in `.openhands/memory/`.
 > Read order: this file → memory index → `AGENTS.md`.
 
-**Updated:** 2026-12-19, session 258 (**PM v2 masterplan landed** —
-process change, no product code). Detail:
-`.openhands/memory/log/2026-12-19-258-pm-v2.md` (prev 257:
-`.openhands/memory/log/2026-12-18-257-split-drag-fix.md`).
+**Updated:** 2026-12-19, session 259 (**D1 done** — source-copy errata PASS-F5, docs-only). Detail: `.openhands/memory/log/2026-12-19-259-d1-source-copy-errata.md` (prev 258: `.openhands/memory/log/2026-12-19-258-pm-v2.md`).
 
-**What you'll see from now on:** no more tech questions to the
-operator. You decide only plain outcomes / pain / irreversible /
-push, as one packet (what you'll see / if it breaks / tradeoff /
-my call / reversible?) → veto-or-proceed. All tech choices are
-PM/planner calls under your defaults — quality > speed,
-sustainable/future-proof, reversible preferred — logged in specs,
-never asked. Slices are deliverables: done = you can observe the
-outcome (screenshot / timing / verbatim message / file present).
+**What you'll see:** the written record now honestly says what a move does. Do nothing special and your original copy stays where it was — stopped, files + data kept, so nothing is lost by accident. Only the deliberate stronger "remove the original too" option removes it. Before D1, the big test record wrongly said the original always disappears.
 
-Landed 258: `.agents/orchestrator.md` decision rights + v2 gates,
-planner packet-first spec, coder OUTCOME_SEEN, tester OPERATOR_SEEN,
-scribe logs defaults taken; `AGENTS.md` §1/§7 amended; new root
-`PRODUCT.md` (journeys/anti-goals/defaults, from CONCEPT.md,
-veto any line in plain words). STATUS queue re-cut (historical
-tables frozen). PM-authored process docs, operator-approved in
-chat 2026-12-19 — explicit deviation from scribe-commits norm.
-Docs-only diff; hook Layer 1 5/6 (unrelated sync timing flake,
-3/3 isolated PASS) → committed SKIP_TESTS=1, local only, no push.
+Landed 259: new `docs/work-packages/WP-7-errata.md` (2026-12-19, session 259) correcting DG-07 — names `source_action` both arms (`move-stop` default keeps source, `move-full` removes), ADR 0025, `RunningCount=0`, tester 168 provenance (product right, spec sentence wrong). Closed campaign spec untouched/frozen. Tester 9aa9e020 PASS-F5; PM independent verification agreed. Docs-only, no live proof by design, no product behaviour change. PM default (logged, reversible): separate errata over in-place rewrite.
 
-Prev (257, done): split first-drag jump fixed (StackDetail
-host-width state + ResizableHandle live re-measure); regression
-pre-fix FAIL 0.3, post-fix PASS, vitest 34/34; stale Dec-1 UI
-image rebuilt + deploy-ui-1 recreated; operator visual confirmed
-"yup that works wrap it up!".
+Prev (258, done): PM v2 masterplan — operator decides only plain outcomes/pain/irreversible/push; tech defaults logged, unasked.
 
-**Next (259):** D1 = ex-F5 — record honestly says move-stop keeps
-source copy (safe default), move-full removes it. PM default
-(logged, reversible): separate errata, closed spec stays frozen.
-Then D2 ex-F12 plain move-failure message, D3 ex-F13 deploy
-failure reason (never empty), D4 ex-F11 partition-cut honesty
-(planner plain packet first). Full queue: STATUS "PM v2
-deliverable queue".
+**Next (260):** D2 (ex-F12) — a move that fails because no target was picked tells you, in plain words, what to pick and why it failed. Then D3 ex-F13 deploy failure reason (never empty), D4 ex-F11 partition-cut honesty (planner plain packet first). Full queue: STATUS "PM v2 deliverable queue".
 
-OPEN carryovers (STATUS C1–C6): roster-flap flicker; same-bytes
-revive refusal; `scripts/dev check` snake B/C/D blind spot;
-meshread local-head stale view; adopted "api" 409 pane (observe
-only in 257, investigate-first); test UIs :8436/:8444 old image.
+OPEN carryovers (STATUS C1–C6): roster-flap flicker; same-bytes revive refusal; `scripts/dev check` snake B/C/D blind spot; meshread local-head stale view; adopted "api" 409 pane (observe only in 257, investigate-first); test UIs :8436/:8444 old image.
 
-**Dev host:** home box. Live: `ferriage-nbg.sec.nopenix.de` (NetBird forward-auth
-→ :8435, auth-off dev BFF; curl there = OAuth2 redirect = expected).
+**Dev host:** home box. Live: `ferriage-nbg.sec.nopenix.de` (NetBird forward-auth → :8435, auth-off dev BFF; curl there = OAuth2 redirect = expected).
 
-Frozen: rollback tag `pre-orchestrator-2026-12-05` @ `5587a80` unchanged. Fleet
-(session-256 frozen, not re-measured 257/258): peer 680a00927722ef4f534ae4c5ec8b8674 /
-iroh d47a05341e8ee0d3f9ad00b53e186ee9, 0 stale, 9/9. No push/tag/release; `main` untouched.
+Frozen: rollback tag `pre-orchestrator-2026-12-05` @ `5587a80` unchanged. Fleet not measured this session; session-256 frozen fleet stands: peer 680a00927722ef4f534ae4c5ec8b8674 / iroh d47a05341e8ee0d3f9ad00b53e186ee9, 0 stale, 9/9. No push/tag/release; `main` untouched.
 
-**Next free session: 259** (D1 planner/coder per STATUS v2 queue).
+**Next free session: 260** (D2 planner/coder per STATUS v2 queue).
