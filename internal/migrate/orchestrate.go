@@ -314,8 +314,14 @@ func (o *Orchestrator) runStack(ctx context.Context, job Job, item Item, save fu
 		return fail(err.Error())
 	}
 	if !found {
-		step("resolve-source", false, "not found on source")
-		return fail("stack not found on source")
+		msg := "not found on source"
+		failMsg := "stack not found on source"
+		if item.Peer == "" || item.Peer == "self" {
+			msg = fmt.Sprintf("not found on %s — source peer omitted, so %s was searched by default; specify \"peer\" to migrate from another peer", displayPeer(item.Peer), displayPeer(item.Peer))
+			failMsg = msg
+		}
+		step("resolve-source", false, msg)
+		return fail(failMsg)
 	}
 	origin := srcStack.Origin
 	if origin == "" {

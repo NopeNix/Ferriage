@@ -1103,3 +1103,158 @@ func TestPreflightAdoptedUnreadableFailsBeforeMutation(t *testing.T) {
 		t.Errorf("target must receive nothing after source preflight failure")
 	}
 }
+
+// D2 (WP-7, ex-F12): an omitted/"self" source peer miss must
+// name the defaulted peer, state the omission, and give the
+// specify-peer remedy; explicit peers keep the old wording
+// byte-identical. Cases 1-5 of the D2 slice spec §5.
+func TestResolveSourceOmittedPeerMissNamesDefault(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		stackName string
+	}{
+		{"omitted", "missing-stack"},
+		{"self literal", "self\x00missing-stack"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src := newFakePeer()
+			tgt := newFakePeer()
+			o, store := testOrchestrator(t, src, tgt)
+			jobID := "d2-" + strings.ReplaceAll(tc.name, " ", "-")
+			job := Job{
+				ID:         jobID,
+				Actor:      "dev",
+				Target:     sourceBase(t, o),
+				Settings:   DefaultSettings(),
+				StackNames: []string{tc.stackName},
+				Status:     StatusQueued,
+			}
+			if err := o.Run(context.Background(), job); err != nil {
+				t.Fatalf("run: %v", err)
+			}
+			got, ok := store.Get(jobID)
+			if !ok {
+				t.Fatal("job missing")
+			}
+			if got.Status != StatusFailed || len(got.Results) != 1 || got.Results[0].Status != StatusFailed {
+				t.Fatalf("job/stack = %s/%+v, want failed/failed", got.Status, got.Results)
+			}
+			var step *Step
+			for i := range got.Results[0].Steps {
+				if got.Results[0].Steps[i].Name == "resolve-source" {
+					step = &got.Results[0].Steps[i]
+				}
+			}
+			if step == nil {
+				t.Fatalf("no resolve-source step: %+v", got.Results[0].Steps)
+			}
+			if step.OK {
+				t.Errorf("resolve-source ok=true, want false")
+			}
+			for _, want := range []string{"this peer", "omitted", "specify", "peer"} {
+				if !strings.Contains(step.Detail, want) {
+					t.Errorf("detail %q missing %q", step.Detail, want)
+				}
+			}
+			if step.Detail == "not found on source" || strings.Contains(step.Detail, "not found on source") {
+				t.Errorf("detail %q must not be/contain old wording", step.Detail)
+			}
+		})
+	}
+}
+
+func TestResolveSourceExplicitPeerMissUnchanged(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		peer func(t *testing.T, o *Orchestrator) string
+	}{
+		{"explicit remote URL", func(t *testing.T, o *Orchestrator) string { return sourceBase(t, o) }},
+		{"explicit own peer-id", func(t *testing.T, o *Orchestrator) string { return o.PeerID }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src := newFakePeer()
+			tgt := newFakePeer()
+			o, store := testOrchestrator(t, src, tgt)
+			peer := tc.peer(t, o)
+			jobID := "d2-explicit-" + strings.ReplaceAll(tc.name, " ", "-")
+			job := Job{
+				ID:         jobID,
+				Actor:      "dev",
+				Target:     sourceBase(t, o),
+				Settings:   DefaultSettings(),
+				StackNames: []string{peer + "\x00missing-stack"},
+				Status:     StatusQueued,
+			}
+			if err := o.Run(context.Background(), job); err != nil {
+				t.Fatalf("run: %v", err)
+			}
+			got, ok := store.Get(jobID)
+			if !ok {
+				t.Fatal("job missing")
+			}
+			if got.Status != StatusFailed || len(got.Results) != 1 || got.Results[0].Status != StatusFailed {
+				t.Fatalf("job/stack = %s/%+v, want failed/failed", got.Status, got.Results)
+			}
+			var step *Step
+			for i := range got.Results[0].Steps {
+				if got.Results[0].Steps[i].Name == "resolve-source" {
+					step = &got.Results[0].Steps[i]
+				}
+			}
+			if step == nil {
+				t.Fatalf("no resolve-source step: %+v", got.Results[0].Steps)
+			}
+			if step.OK {
+				t.Errorf("resolve-source ok=true, want false")
+			}
+			if step.Detail != "not found on source" {
+				t.Errorf("detail = %q, want byte-identical %q", step.Detail, "not found on source")
+			}
+		})
+	}
+}
+
+func TestResolveSourceFoundOnSelfResolves(t *testing.T) {
+	src := newFakePeer()
+	tgt := newFakePeer()
+	tgt.stacks["web"] = &api.Stack{Name: "web", Origin: "state", RunningCount: 0, ContainerCount: 1}
+	o, store := testOrchestrator(t, src, tgt)
+	s := DefaultSettings()
+	s.SourceAction = SourceCopy
+	s.StartMode = StartNever
+	s.VerifyRender = false
+	s.PullImages = false
+	job := Job{
+		ID:         "d2-found-self",
+		Actor:      "dev",
+		Target:     sourceBase(t, o),
+		Settings:   s,
+		StackNames: []string{"web"},
+		Status:     StatusQueued,
+	}
+	if err := o.Run(context.Background(), job); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	got, ok := store.Get("d2-found-self")
+	if !ok {
+		t.Fatal("job missing")
+	}
+	if len(got.Results) != 1 {
+		t.Fatalf("results = %+v, want 1", got.Results)
+	}
+	var step *Step
+	for i := range got.Results[0].Steps {
+		if got.Results[0].Steps[i].Name == "resolve-source" {
+			step = &got.Results[0].Steps[i]
+		}
+	}
+	if step == nil {
+		t.Fatalf("no resolve-source step: %+v", got.Results[0].Steps)
+	}
+	if !step.OK {
+		t.Fatalf("resolve-source ok=false detail=%q, want true", step.Detail)
+	}
+	if step.Detail != "origin=state running=0/1" {
+		t.Errorf("detail = %q, want %q", step.Detail, "origin=state running=0/1")
+	}
+}
