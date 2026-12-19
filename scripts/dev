@@ -94,8 +94,19 @@ check() {
 import json,sys
 d=json.load(sys.stdin)
 print('  mesh self:', d.get('self',{}).get('peer_id','')[:8], d.get('self',{}).get('name'))
-for p in d.get('peers',[]):
-    print(' ', p.get('name') or p.get('peer_id','')[:8], 'reachable' if p.get('reachable') else 'OFFLINE')
+peers=d.get('peers',[])
+n=sum(1 for p in peers if p.get('reachable'))
+print(f'  mesh: {n}/{len(peers)} reachable')
+for p in peers:
+    url=p.get('url','') or ''
+    short=(url.rstrip('/').rsplit('/',1)[-1] if url else '')[:8]
+    label=p.get('name') or p.get('peer_id','')[:8] or short
+    if p.get('reachable'):
+        print(' ', label, 'reachable')
+    else:
+        ek=p.get('error_kind') or ''
+        err=(p.get('error') or '')[:120]
+        print(' ', label, 'OFFLINE', f'error_kind={ek!r}' if ek else '', err)
 " 2>/dev/null || echo "  mesh: unavailable"
     else
       echo "  dev healthz: NOT UP ($DEV_PEER_URL)"

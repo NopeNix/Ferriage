@@ -46,6 +46,20 @@ import (
 // in live probes), so the floor is 10s.
 const Timeout = 10 * time.Second
 
+// meshFlapGrace is the host-list flicker grace (WP-7 C1
+// spec decision 3): a direct peer that answered
+// successfully within this window keeps serving its
+// verbatim last-good row on a failed probe, instead of
+// flipping offline on a single missed check. 60s = one
+// UI safety-net poll interval (SAFETY_NET_MS=60_000) and
+// 2x meshCacheTTL (30s): a single missed poll never
+// flips the list; two consecutive missed polls (>=60s
+// of failure) declare offline. Peers that have never
+// succeeded in this process are NOT damped (decision 4):
+// wiring faults stay visible immediately. Tuning is a
+// one-line reversible change to this constant.
+const meshFlapGrace = 60 * time.Second
+
 // walkLog reports one mesh-walk / BFS-level / expand
 // outcome. Logs (not wire fields) carry walk timing —
 // the PeerMeshResponse shape stays byte-identical
@@ -634,6 +648,117 @@ type Aggregator struct {
 	// share the map with the registered handler's
 	// Aggregator, which is the long-lived one.
 	cache map[cacheKey]*cachedResult
+	// lastGood is the WP-7 C1 flap-damping store (spec
+	// decision 7), keyed by the probed URL/peer-id string
+	// exactly as direct probes are keyed in aggregate().
+	// Unlike cache it SURVIVES cloneForRequest: the source
+	// store is ensured before the copy, so clone and
+	// long-lived aggregator share the one backing map
+	// guarded by the one shared mutex pointer. Lazy-init
+	// (ensureLastGood, serialized by lastGoodInitMu)
+	// keeps zero-value Aggregators safe. Values are
+	// verbatim successful PeerMeshPeer rows with their
+	// observed-at time for the grace check. Entries older
+	// than grace are evicted on access/write, bounding
+	// the map to O(configured peers).
+	lastGood   map[string]lastGoodEntry
+	lastGoodMu *sync.Mutex
+}
+
+// lastGoodEntry is one remembered successful direct-probe
+// row and when it was observed (nowFn time at probe land).
+type lastGoodEntry struct {
+	row api.PeerMeshPeer
+	at  time.Time
+}
+
+// lastGoodInitMu serializes lazy initialization of an
+// Aggregator's last-good store (map + mutex) so concurrent
+// clones of a zero-value Aggregator converge on one shared
+// store instead of each minting its own.
+var lastGoodInitMu sync.Mutex
+
+// ensureLastGood lazy-initializes the store under
+// lastGoodInitMu and returns the shared mutex. Zero-value
+// Aggregators (tests) have no lock/map; New() wires both,
+// cloneForRequest propagates the source's store to the
+// clone before copying.
+func (a *Aggregator) ensureLastGood() *sync.Mutex {
+	lastGoodInitMu.Lock()
+	defer lastGoodInitMu.Unlock()
+	if a.lastGoodMu == nil {
+		a.lastGoodMu = &sync.Mutex{}
+	}
+	if a.lastGood == nil {
+		a.lastGood = map[string]lastGoodEntry{}
+	}
+	return a.lastGoodMu
+}
+
+// lastGoodLock returns the aggregator's last-good lock.
+func (a *Aggregator) lastGoodLock() *sync.Mutex {
+	return a.ensureLastGood()
+}
+
+// rememberLastGood records a successful direct-probe row
+// for later damping, evicting entries older than grace
+// (decision 7: bounded to O(configured peers)).
+func (a *Aggregator) rememberLastGood(key string, row api.PeerMeshPeer, at time.Time) {
+	mu := a.lastGoodLock()
+	mu.Lock()
+	defer mu.Unlock()
+	if a.lastGood == nil {
+		a.lastGood = map[string]lastGoodEntry{}
+	}
+	for k, e := range a.lastGood {
+		if at.Sub(e.at) > meshFlapGrace {
+			delete(a.lastGood, k)
+		}
+	}
+	// Deep-copy slice fields so later mutation of the
+	// served row cannot corrupt the remembered row.
+	cp := row
+	if row.SyncPeers != nil {
+		cp.SyncPeers = append([]string{}, row.SyncPeers...)
+	}
+	if row.StatsHistory != nil {
+		cp.StatsHistory = append([]api.PeerStatsSample{}, row.StatsHistory...)
+	}
+	if row.LoadStatus != nil {
+		ls := *row.LoadStatus
+		cp.LoadStatus = &ls
+	}
+	if row.UptimeSec != nil {
+		up := *row.UptimeSec
+		cp.UptimeSec = &up
+	}
+	if row.Stats != nil {
+		st := *row.Stats
+		cp.Stats = &st
+	}
+	a.lastGood[key] = lastGoodEntry{row: cp, at: at}
+}
+
+// dampedLastGood returns the verbatim last-good row for
+// key when a success was observed within meshFlapGrace
+// of now; evicts and reports miss otherwise. Never-
+// succeeded peers miss here and stay offline (decision 4).
+func (a *Aggregator) dampedLastGood(key string, now time.Time) (api.PeerMeshPeer, bool) {
+	mu := a.lastGoodLock()
+	mu.Lock()
+	defer mu.Unlock()
+	if a.lastGood == nil {
+		return api.PeerMeshPeer{}, false
+	}
+	e, ok := a.lastGood[key]
+	if !ok {
+		return api.PeerMeshPeer{}, false
+	}
+	if now.Sub(e.at) > meshFlapGrace {
+		delete(a.lastGood, key)
+		return api.PeerMeshPeer{}, false
+	}
+	return e.row, true
 }
 
 // meshCacheMu guards every Aggregator's cache map. One
@@ -665,7 +790,20 @@ func (a *Aggregator) routesLock() *sync.RWMutex {
 // The long-lived table is repopulated by the gate's
 // walk-refresh when a request arrives whose producer
 // never walked (F3 session 183).
+//
+// WP-7 C1 flap damping: the clone SURVIVES sharing the
+// last-good store (unlike cache below, which is reset).
+// The source's store is initialized BEFORE the copy so
+// the clone header-copies the one shared backing map +
+// mutex pointer — every clone and the long-lived
+// aggregator then guard the same map with the same lock.
+// (A fresh per-clone mutex would not guard a shared map
+// at all, and a clone-minted map would swallow writes
+// the long-lived aggregator never sees.) A damping
+// decision on one clone therefore counts for the next
+// request on any clone.
 func cloneForRequest(src *Aggregator) *Aggregator {
+	src.ensureLastGood()
 	cp := *src
 	cp.Routes = nil
 	cp.RoutesMu = &sync.RWMutex{}
@@ -1008,7 +1146,21 @@ func (a *Aggregator) aggregate(ctx context.Context) api.PeerMeshResponse {
 				out.Peers[i] = api.PeerMeshPeer{URL: url, SyncPeers: []string{}, Error: ctx.Err().Error(), ErrorKind: errorKind(ctx.Err())}
 				return
 			}
-			out.Peers[i] = probe(ctx, a.fetcherFor(url, fetch), url, timeout, nowFn)
+			row := probe(ctx, a.fetcherFor(url, fetch), url, timeout, nowFn)
+			// WP-7 C1 flap damping (spec decisions 2-4,6):
+			// direct-probe rows only, at this landing.
+			// Success refreshes the last-good store;
+			// failure serves the verbatim last-good row
+			// when a success exists within grace, else
+			// the offline row stands (never-succeeded
+			// peers are never damped). Transitive merged
+			// rows below keep verbatim-merge semantics.
+			if row.Reachable {
+				a.rememberLastGood(url, row, nowFn())
+			} else if good, ok := a.dampedLastGood(url, nowFn()); ok {
+				row = good
+			}
+			out.Peers[i] = row
 		}(i, url)
 	}
 	wg.Wait()
@@ -2930,10 +3082,12 @@ func (a *Aggregator) PeerListURLs() []string {
 // "" when unknown.
 func New(peerID string, peers any, selfURL ...string) *Aggregator {
 	agg := &Aggregator{
-		Self:    Self{PeerID: peerID, Version: version.Version, Commit: version.Commit},
-		Peers:   peers,
-		Timeout: Timeout,
-		cache:   map[cacheKey]*cachedResult{},
+		Self:       Self{PeerID: peerID, Version: version.Version, Commit: version.Commit},
+		Peers:      peers,
+		Timeout:    Timeout,
+		cache:      map[cacheKey]*cachedResult{},
+		lastGood:   map[string]lastGoodEntry{},
+		lastGoodMu: &sync.Mutex{},
 	}
 	if len(selfURL) > 0 {
 		agg.SelfURL = selfURL[0]

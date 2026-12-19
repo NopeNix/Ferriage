@@ -3104,3 +3104,156 @@ func TestF2CBlobRelayColdRoutesRideNextHop(t *testing.T) {
 	}
 	_ = peerFar
 }
+
+// --- WP-7 C1: host-list flicker damping (spec section 5.1) ---
+
+// flapHarnessAgg builds a direct-only Aggregator with a
+// controllable fake clock. Each poll goes through
+// cloneForRequest (fresh Aggregate cache, shared last-good
+// store), mirroring the HTTP serve path.
+func flapHarnessAgg(f *fakeFetcher, cur *time.Time) *Aggregator {
+	agg := &Aggregator{
+		Self:     Self{PeerID: "peer-a"},
+		Peers:    []string{"http://b:8080"},
+		Fetch:    f,
+		MaxDepth: -1, // direct-only: damping applies to direct rows
+		MaxPeers: 64,
+		Now:      func() time.Time { return *cur },
+	}
+	return agg
+}
+
+func flapPoll(t *testing.T, agg *Aggregator) api.PeerMeshPeer {
+	t.Helper()
+	resp := cloneForRequest(agg).Aggregate(context.Background())
+	if len(resp.Peers) != 1 {
+		t.Fatalf("peers = %v, want 1 direct row", resp.Peers)
+	}
+	return resp.Peers[0]
+}
+
+func TestMeshreadDampingSuccessThenOneFailureAt10s(t *testing.T) {
+	base := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	cur := base
+	live := &fakePeer{peerID: "peer-b", version: "v1", commit: "abc", sizes: []int64{7}}
+	f := &fakeFetcher{peers: map[string]*fakePeer{"http://b:8080": live}}
+	agg := flapHarnessAgg(f, &cur)
+
+	row := flapPoll(t, agg)
+	if !row.Reachable || row.PeerID != "peer-b" || row.LastSeen != base.Format(time.RFC3339) {
+		t.Fatalf("first success row = %+v", row)
+	}
+	// One failure at +10s: within the 60s grace, the
+	// verbatim last-good row must be served (no flip).
+	live.peerErr = fmt.Errorf("dial http://b:8080: connection refused")
+	cur = base.Add(10 * time.Second)
+	row = flapPoll(t, agg)
+	if !row.Reachable {
+		t.Fatalf("failure at +10s flipped offline (want damped reachable): %+v", row)
+	}
+	if row.PeerID != "peer-b" || row.Version != "v1" || row.LastSeen != base.Format(time.RFC3339) {
+		t.Fatalf("damped row must be verbatim last-good: %+v", row)
+	}
+	if row.Error != "" {
+		t.Fatalf("damped row must carry no error, got %q", row.Error)
+	}
+}
+
+func TestMeshreadDampingFailureBeyondGraceGoesOffline(t *testing.T) {
+	base := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	cur := base
+	live := &fakePeer{peerID: "peer-b", version: "v1", commit: "abc", sizes: []int64{7}}
+	f := &fakeFetcher{peers: map[string]*fakePeer{"http://b:8080": live}}
+	agg := flapHarnessAgg(f, &cur)
+
+	if row := flapPoll(t, agg); !row.Reachable {
+		t.Fatalf("setup success failed: %+v", row)
+	}
+	live.peerErr = fmt.Errorf("dial http://b:8080: connection refused")
+	cur = base.Add(61 * time.Second)
+	row := flapPoll(t, agg)
+	if row.Reachable {
+		t.Fatalf("failure spanning >60s must go offline: %+v", row)
+	}
+	if row.Error == "" {
+		t.Fatal("offline-after-grace row must carry the failure's Error, not stale success")
+	}
+}
+
+func TestMeshreadDampingNeverSucceededOfflineImmediately(t *testing.T) {
+	base := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	cur := base
+	f := &fakeFetcher{peers: map[string]*fakePeer{"http://b:8080": nil}}
+	agg := flapHarnessAgg(f, &cur)
+	row := flapPoll(t, agg)
+	if row.Reachable {
+		t.Fatalf("never-succeeded peer must show offline immediately: %+v", row)
+	}
+	if row.Error == "" {
+		t.Fatal("never-succeeded offline row must carry an error")
+	}
+	// Still offline a few seconds later (no phantom damping).
+	cur = base.Add(5 * time.Second)
+	if row := flapPoll(t, agg); row.Reachable {
+		t.Fatalf("never-succeeded peer damped at +5s: %+v", row)
+	}
+}
+
+func TestMeshreadDampingSuccessAfterDampedPeriodRefreshesCache(t *testing.T) {
+	base := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	cur := base
+	live := &fakePeer{peerID: "peer-b", version: "v1", commit: "abc", sizes: []int64{7}}
+	f := &fakeFetcher{peers: map[string]*fakePeer{"http://b:8080": live}}
+	agg := flapHarnessAgg(f, &cur)
+
+	if row := flapPoll(t, agg); !row.Reachable {
+		t.Fatalf("setup success failed: %+v", row)
+	}
+	// Failure at +50s: damped (age 50s < grace).
+	live.peerErr = fmt.Errorf("dial http://b:8080: connection refused")
+	cur = base.Add(50 * time.Second)
+	if row := flapPoll(t, agg); !row.Reachable {
+		t.Fatalf("failure at +50s must damp: %+v", row)
+	}
+	// Success again at +55s with new version: cache refreshes.
+	live.peerErr = nil
+	live.version = "v2"
+	cur = base.Add(55 * time.Second)
+	row := flapPoll(t, agg)
+	if !row.Reachable || row.Version != "v2" || row.LastSeen != cur.Format(time.RFC3339) {
+		t.Fatalf("refresh success row = %+v", row)
+	}
+	// Failure at +80s: 80s after ORIGINAL success (would be
+	// offline if not refreshed) but 25s after refresh -> damped.
+	live.peerErr = fmt.Errorf("dial http://b:8080: connection refused")
+	cur = base.Add(80 * time.Second)
+	row = flapPoll(t, agg)
+	if !row.Reachable {
+		t.Fatalf("failure at +80s (25s after refresh) must damp again: %+v", row)
+	}
+	if row.Version != "v2" {
+		t.Fatalf("damped-after-refresh row must be the refreshed row, got %+v", row)
+	}
+}
+
+func TestMeshreadDampingConcurrentClonesRace(t *testing.T) {
+	base := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	cur := base
+	live := &fakePeer{peerID: "peer-b", version: "v1", commit: "abc", sizes: []int64{7}}
+	f := &fakeFetcher{peers: map[string]*fakePeer{"http://b:8080": live}}
+	agg := flapHarnessAgg(f, &cur)
+	if row := flapPoll(t, agg); !row.Reachable {
+		t.Fatalf("setup success failed: %+v", row)
+	}
+	live.peerErr = fmt.Errorf("dial http://b:8080: connection refused")
+	cur = base.Add(10 * time.Second)
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_ = cloneForRequest(agg).Aggregate(context.Background())
+		}()
+	}
+	wg.Wait()
+}
