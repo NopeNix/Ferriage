@@ -21,6 +21,10 @@
 #         invoke the guard with a snake name and show it exits
 #         non-zero with no config written (Acceptance #7).
 #
+# PARTIAL PARTITION (measured, DG-40): cut re-pins sync_peers on the test peers ONLY. It does NOT isolate the mesh doc carrier, gossip, or mesh-expand.
+# In the full fleet, deploy and snake are common neighbours of both sides, so fork stacks may appear on the far side within one sync round (DG-40: fork-a reached p4 within 20s).
+# A fully isolated two-sided split needs the 5b conditions: a test-only mesh, or the bridge peers stopped.
+#
 # NEVER run this against the snake. NEVER run `cut`/`heal`
 # without the operator-confirmed 5b window (STATUS.md gates).
 # The 5b live cut is executed by the tester inside that window;
@@ -98,7 +102,7 @@ peer_id() { # $1=container
 
 usage() {
   echo "usage: $0 <cut|heal|demo> [--state <file>] [--subset <p1,p2>]" >&2
-  echo "  cut   record pre-cut sync_peers, re-pin {subset} vs rest (TEST FLEET ONLY)" >&2
+  echo "  cut   record pre-cut sync_peers, re-pin {subset} vs rest (TEST FLEET ONLY; partial partition — see header)" >&2
   echo "  heal  restore the recorded pre-cut pins (exact inverse)" >&2
   echo "  demo  demonstrate the snake/deploy refusal (no fleet touched)" >&2
   exit 2
@@ -144,6 +148,7 @@ case "$mode" in
     echo "  ferriage-snake-b refused (exit 1, no config written)"
     refuse_unsafe "deploy-peer-1" && echo "  ! deploy-peer-1 NOT refused (bug)" || refused=$((refused+1))
     echo "  deploy-peer-1 refused (exit 1, no config written)"
+    echo "  semantics: PARTIAL PARTITION (measured, DG-40): cut re-pins sync_peers on the test peers ONLY. It does NOT isolate the mesh doc carrier, gossip, or mesh-expand."
     if [ "$refused" -eq 2 ]; then
       echo "demo PASS: snake + deploy refusals proven (2/2, non-zero exits)"
       exit 0
@@ -203,6 +208,7 @@ case "$mode" in
       fi
     done
     echo "cut done. Inverse: $0 heal (restores $state_file)"
+    echo "cut done — PARTIAL partition: sync_peers pins only; bridge peers (deploy/snake) still carry doc/gossip between sides, so far-side fork stacks before heal are the documented DG-40 behaviour, not a heal failure."
     ;;
   heal)
     [ -f "$state_file" ] || { echo "  ! no recorded pre-cut state at $state_file — run cut first" >&2; exit 1; }
@@ -217,7 +223,7 @@ case "$mode" in
         exit 1
       fi
     done
-    echo "heal done (exact inverse of cut)"
+    echo "heal done (exact inverse of cut) — pre-cut sync_peers pins restored."
     ;;
   *)
     usage
