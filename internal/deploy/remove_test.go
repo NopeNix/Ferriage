@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/NopeNix/Ferriage/internal/adopt"
 	"github.com/NopeNix/Ferriage/internal/sync"
@@ -264,5 +265,63 @@ func TestRemoveAdoptedWithServicesIs409(t *testing.T) {
 	body, _ := readBody(resp)
 	if resp.StatusCode != http.StatusConflict {
 		t.Errorf("adopted remove w/ services: got %d (%s), want 409", resp.StatusCode, body)
+	}
+}
+
+// TestDeleteStatePreservesAdvancedLineage is WP-7 C2 retry-1
+// (WP-7-c2-retry1-origin-ledger-spec.md §5.1 R4 + decision 4):
+// deleteState must keep the newest stamp it kills — max of the
+// manifest entry stamp (file mtime @T1) and the existing ledger
+// row stamp (@T2, advanced by origin-clear). Pre-fix it wrote
+// e.UpdatedAt (T1) and destroyed the lineage. Coverage lives in
+// remove_test.go (owns TestRemoveDeletesDirAndTombstones).
+func TestDeleteStatePreservesAdvancedLineage(t *testing.T) {
+	stateDir := t.TempDir()
+	const stack = "web"
+	dir := filepath.Join(stateDir, stack)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	full := filepath.Join(dir, "compose.yaml")
+	if err := os.WriteFile(full, []byte("services:\n  app:\n    image: alpine\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// File mtime @T1 (the manifest-entry stamp deleteState uses).
+	t1 := time.Unix(1700003600, 0).UTC()
+	if err := os.Chtimes(full, t1, t1); err != nil {
+		t.Fatal(err)
+	}
+	// Existing ledger row advanced to @T2 > T1 (decision 2's
+	// origin-clear stamp = max(local, remote row stamp)).
+	const peerID = "peer-test"
+	t2 := t1.Add(time.Hour)
+	ledger, err := sync.LoadLedger(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ledger.Entries[stack+"/compose.yaml"] = sync.LedgerEntry{
+		UpdatedAt: t2, PeerID: peerID, OriginID: peerID,
+	}
+	if err := ledger.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	h := &Handler{StateDir: stateDir, PeerID: peerID}
+	if err := h.deleteState(stack, dir); err != nil {
+		t.Fatal(err)
+	}
+	got, err := sync.LoadLedger(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	le, ok := got.Entries[stack+"/compose.yaml"]
+	if !ok {
+		t.Fatal("ledger lost the tombstone row")
+	}
+	if !le.Deleted {
+		t.Errorf("tombstone not deleted: %+v", le)
+	}
+	if !le.UpdatedAt.Equal(t2) {
+		t.Errorf("tombstone UpdatedAt = %v, want T2=%v (max of manifest stamp %v and existing row stamp)", le.UpdatedAt, t2, t1)
 	}
 }

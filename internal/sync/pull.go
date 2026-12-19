@@ -6,6 +6,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log"
+
 	"github.com/NopeNix/Ferriage/internal/events"
 	"lukechampine.com/blake3"
 	"net"
@@ -86,6 +88,7 @@ func Apply(ctx context.Context, store *Store, ledger *Ledger, fetch Fetcher, bas
 	for _, e := range m.Entries {
 		remoteByPath[e.Path] = e
 	}
+	honoredLogged := map[string]bool{}
 
 	// Local deletes become tombstones FIRST. When the operator
 	// removes a stack dir out-of-band (rm — there is no delete
@@ -104,9 +107,20 @@ func Apply(ctx context.Context, store *Store, ledger *Ledger, fetch Fetcher, bas
 		if _, ok := localByPath[path]; ok {
 			continue // still on disk: possibly edited, not deleted
 		}
+		// Lineage advance (WP-7 C2 retry-1, decision 4): stamp
+		// the tombstone with the newest stamp it kills — the
+		// remote row for this path in this Apply's manifest
+		// when present. Only rows this scan tombstones advance;
+		// already-deleted rows keep their lineage (the !le.Deleted
+		// guard above), so a revive-pending-pull peer never
+		// stamps its tombstone up to the revive row.
+		ts := le.UpdatedAt
+		if r, ok := remoteByPath[path]; ok && r.UpdatedAt.After(ts) {
+			ts = r.UpdatedAt
+		}
 		ledger.Entries[path] = LedgerEntry{
 			Deleted:   true,
-			UpdatedAt: le.UpdatedAt,
+			UpdatedAt: ts,
 			PeerID:    le.PeerID,
 			OriginID:  le.OriginID,
 			SHA256:    le.SHA256,
@@ -123,26 +137,57 @@ func Apply(ctx context.Context, store *Store, ledger *Ledger, fetch Fetcher, bas
 		if !ok {
 			if le, has := ledger.Entries[r.Path]; has && le.Deleted {
 				// The tombstone honors the exact content it
-				// deleted. ADR 0050: when both sides carry
+				// deleted. ADR 0050 Decision 2 (carried
+				// forward by ADR 0054, "0012/0050 semantics
+				// preserved"): when both sides carry
 				// BlobHash, compare blake3 — the doc head is
 				// the manifest (WP-3), so the re-offered row
 				// carries blake3 in SHA256 while this tombstone
 				// carries the real sha256, and the SHA test
 				// alone would always mismatch cross-domain.
-				// Same bytes = honored-dead. A different,
+				// Newness gate (WP-7 C2, spec §3): same bytes
+				// are honored-dead only when the re-offer is
+				// NOT strictly newer than the tombstone
+				// lineage — the existing newer() test runs
+				// BEFORE the same-bytes continue, mirroring
+				// publish's marker-skip distinction. A
+				// deliberate identical re-create (newer
+				// stamp) revives below; a stale replay
+				// (stamp at or below the preserved lineage)
+				// stays honored-dead. A different-bytes,
 				// genuinely newer write still revives below.
 				// Pre-existing tombstones written before
 				// ADR 0050 carry no BlobHash: the old SHA
-				// path below still applies to them (documented
-				// residual — behavior unchanged).
+				// path below still applies to them, with the
+				// same newness gate (spec §3 decision 5).
+				lineage := Entry{UpdatedAt: le.UpdatedAt, PeerID: r.PeerID, SHA256: le.SHA256}
+				sameBytes := false
 				if le.BlobHash != "" && r.BlobHash != "" {
-					if r.BlobHash == le.BlobHash {
-						continue // honored tombstone: same content, not healed back
-					}
-				} else if r.SHA256 == le.SHA256 {
-					continue // honored tombstone: not healed back
+					sameBytes = r.BlobHash == le.BlobHash
+				} else {
+					sameBytes = r.SHA256 == le.SHA256
 				}
-				if !newer(r, Entry{UpdatedAt: le.UpdatedAt, PeerID: r.PeerID, SHA256: le.SHA256}) {
+				// Retry-1 decision 3 (WP-7-c2-retry1-origin-
+				// ledger-spec.md): the same-bytes arm is
+				// time-strict — honor when the re-offer is
+				// NOT strictly after the lineage in time.
+				// newer()'s PeerID/SHA tie-breaks compare
+				// across hash domains at equal stamps
+				// (carrier blake3 vs ledger sha256) and are
+				// not a newness signal; the different-bytes
+				// arm below keeps full newer().
+				if sameBytes && !r.UpdatedAt.After(le.UpdatedAt) {
+					if !honoredLogged[r.Path] {
+						honoredLogged[r.Path] = true
+						log.Printf("sync: tombstone honored-dead %s (same-bytes honored tombstone)", r.Path)
+					}
+					continue
+				}
+				if !newer(r, lineage) {
+					if !honoredLogged[r.Path] {
+						honoredLogged[r.Path] = true
+						log.Printf("sync: tombstone honored-dead %s (stale)", r.Path)
+					}
 					continue // stale: not newer than the delete
 				}
 			}
@@ -231,17 +276,32 @@ func Apply(ctx context.Context, store *Store, ledger *Ledger, fetch Fetcher, bas
 		// requires d.UpdatedAt.After(le.UpdatedAt). Ledger-known
 		// and mtime guards above stay ahead, in order.
 		deletedByLineage := false
+		markerAt := le.UpdatedAt
 		for _, d := range m.Deleted {
 			if d.Path != l.Path {
 				continue
 			}
 			if d.UpdatedAt.After(le.UpdatedAt) {
 				deletedByLineage = true
-				break
+				if d.UpdatedAt.After(markerAt) {
+					markerAt = d.UpdatedAt
+				}
+				continue
 			}
-			if !d.UpdatedAt.Before(le.UpdatedAt) && le.BlobHash != "" && (l.BlobHash == le.BlobHash || l.SHA256 == le.SHA256) {
+			// Retry-1 decision 4 exposed two forms in this
+			// equivalence arm: with lineage advanced to the
+			// marker stamp, marker == lineage and the content
+			// match must recognize the same bytes across hash
+			// domains (carrier blake3 vs ledger sha256, and
+			// vice versa), and the pre-0050 form where the
+			// ledger row carries no BlobHash at all (SHA
+			// equality only). Both matched pre-retry via the
+			// strictly-newer-marker arm.
+			if !d.UpdatedAt.Before(le.UpdatedAt) && ((l.BlobHash == le.BlobHash && le.BlobHash != "") || (l.SHA256 == le.SHA256 && le.SHA256 != "") || l.BlobHash == le.SHA256 || l.SHA256 == le.BlobHash) {
 				deletedByLineage = true
-				break
+				if d.UpdatedAt.After(markerAt) {
+					markerAt = d.UpdatedAt
+				}
 			}
 		}
 		if m.PeerID != origin && !deletedByLineage {
@@ -252,14 +312,16 @@ func Apply(ctx context.Context, store *Store, ledger *Ledger, fetch Fetcher, bas
 		}
 		stats.FilesDeleted++
 		stats.DeletedPaths = append(stats.DeletedPaths, l.Path)
-		// Tombstone keeps the deleted entry's own lineage
-		// (prev UpdatedAt/OriginID/SHA), not the manifest's
-		// generation time: a stale re-offer of the same bytes
-		// (same SHA) is honored-dead, while a genuinely newer
-		// write revives the path.
+		// Lineage advance (retry-1 decision 4): the tombstone
+		// carries max(le, newest firing marker stamp) — the
+		// newest stamp it kills — not the manifest's generation
+		// time. A stale re-offer of the same bytes stays
+		// honored-dead, and publish's D6 guard stops suppressing
+		// re-delete markers once a revive has settled (winner
+		// stamp == lineage ⇒ not After).
 		ledger.Entries[l.Path] = LedgerEntry{
 			Deleted:   true,
-			UpdatedAt: le.UpdatedAt,
+			UpdatedAt: markerAt,
 			PeerID:    le.PeerID,
 			OriginID:  le.OriginID,
 			SHA256:    le.SHA256,
@@ -278,8 +340,27 @@ func Apply(ctx context.Context, store *Store, ledger *Ledger, fetch Fetcher, bas
 	// is this peer for local writes, so the entry correctly
 	// claims self-origin.
 	for _, l := range local.Entries {
-		if _, ok := ledger.Entries[l.Path]; !ok {
+		le, ok := ledger.Entries[l.Path]
+		if !ok {
 			ledger.Entries[l.Path] = LedgerEntry{UpdatedAt: l.MTime, PeerID: l.PeerID, OriginID: l.OriginID, SHA256: l.SHA256, BlobHash: l.BlobHash}
+			continue
+		}
+		// Origin-clear (WP-7 C2 retry-1, decision 2): a path
+		// present locally whose tombstone lineage is older
+		// than the local stamp is a deliberate re-create on
+		// this host — clear the tombstone in the ledger,
+		// stamped max(local stamp, newest remote row stamp
+		// for the path in this Apply's manifest), so the
+		// origin row never stays deleted forever (the §1.1
+		// dead zone). Identity (local stamp <= lineage)
+		// keeps the fail-safe refusal.
+		if le.Deleted && l.UpdatedAt.After(le.UpdatedAt) {
+			ts := l.UpdatedAt
+			if r, ok := remoteByPath[l.Path]; ok && r.UpdatedAt.After(ts) {
+				ts = r.UpdatedAt
+			}
+			ledger.Entries[l.Path] = LedgerEntry{UpdatedAt: ts, PeerID: l.PeerID, OriginID: l.OriginID, SHA256: l.SHA256, BlobHash: l.BlobHash}
+			log.Printf("sync: tombstone cleared %s (origin present locally newer than lineage)", l.Path)
 		}
 	}
 	return stats, ledger.Save()

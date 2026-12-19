@@ -732,9 +732,20 @@ func (h *Handler) deleteState(name, stackDir string) error {
 		if m, err := store.BuildManifest(); err == nil {
 			for _, e := range m.Entries {
 				if strings.HasPrefix(e.Path, name+"/") {
+					// Lineage advance (WP-7 C2 retry-1,
+					// WP-7-c2-retry1-origin-ledger-spec.md
+					// decision 4): keep the newest stamp
+					// this tombstone kills — the existing
+					// ledger row may carry an advanced
+					// lineage (origin-clear's remote-row
+					// max) newer than the file mtime.
+					ts := e.UpdatedAt
+					if cur, ok := ledger.Entries[e.Path]; ok && cur.UpdatedAt.After(ts) {
+						ts = cur.UpdatedAt
+					}
 					ledger.Entries[e.Path] = sync.LedgerEntry{
 						Deleted:   true,
-						UpdatedAt: e.UpdatedAt,
+						UpdatedAt: ts,
 						PeerID:    e.PeerID,
 						OriginID:  e.OriginID,
 						SHA256:    e.SHA256,

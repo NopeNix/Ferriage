@@ -82,7 +82,14 @@ func TestOriginDeleteSticksThroughOrderedRound(t *testing.T) {
 	shaHex := hex.EncodeToString(sum[:])
 	b3 := blake3.Sum256([]byte(data))
 	blakeHex := hex.EncodeToString(b3[:])
-	docTime := mtime.Add(5 * time.Second)
+	// WP-7 C2 (WP-7-c2-identical-restore-spec.md §3/§4 + §5.1):
+	// the pre-delete head row must carry the ORIGINAL write
+	// stamp (= tombstone lineage mtime), not a doc-clock
+	// stamp after it. The old mtime+5s made this a case-(b)
+	// deliberate newer identical re-offer, which now revives
+	// by design; the stale-replay intent of this test is
+	// case (a)/(c) — stamp at or below lineage.
+	docTime := mtime
 
 	// One loop round learns the file and stamps the ledger
 	// (refresh pass, pull.go:231-235): lineage is the file
@@ -179,6 +186,435 @@ func TestOriginDeleteSticksThroughOrderedRound(t *testing.T) {
 		t.Fatalf("path %s revived on the second ordered round (stat err=%v), want it absent", path, err)
 	}
 	_ = shaHex
+}
+
+// tombBlobFetcher serves fixed blobs for the C2 truth table.
+type tombBlobFetcher struct{ blobs map[string][]byte }
+
+func (f tombBlobFetcher) GetManifest(ctx context.Context, base string) (*sync.Manifest, error) {
+	return nil, nil
+}
+func (f tombBlobFetcher) GetBlob(ctx context.Context, base, path string) ([]byte, error) {
+	data, ok := f.blobs[path]
+	if !ok {
+		return nil, &sync.Error{Code: "not_found", Msg: "blob not found"}
+	}
+	return data, nil
+}
+
+// TestApplyTombstoneIdenticalRestoreTruthTable is the WP-7 C2
+// (WP-7-c2-identical-restore-spec.md §5.1) truth table for the
+// Apply tombstone pull branch: identical bytes revive only when
+// strictly newer than the tombstone lineage (spec §3 decisions
+// 1+2+5, mirroring publish's marker-skip distinction); identical
+// bytes at or below the lineage stay honored-dead, and
+// different-bytes behavior is unchanged.
+// Retry-1 (WP-7-c2-retry1-origin-ledger-spec.md decision 3): the
+// same-bytes arm is time-strict — outcomes a–g are unchanged
+// (equal stamps have no newer() tie-break to flip here); the
+// tie-break variants are pinned by TestRetry1EqualStampTieBreakHonoredDead.
+func TestApplyTombstoneIdenticalRestoreTruthTable(t *testing.T) {
+	const path = "web/compose.yaml"
+	t0 := time.Unix(1700000000, 0).UTC()
+	tNewer := t0.Add(time.Hour)
+	tOlder := t0.Add(-time.Hour)
+	oldBytes := []byte("identical-content\n")
+	newBytes := []byte("different-content\n")
+	shaOf := func(b []byte) string { s := sha256.Sum256(b); return hex.EncodeToString(s[:]) }
+	b3Of := func(b []byte) string { s := blake3.Sum256(b); return hex.EncodeToString(s[:]) }
+
+	cases := []struct {
+		name        string
+		remoteBytes []byte // nil means same as tombstone bytes (oldBytes)
+		remoteAt    time.Time
+		pre0050     bool // both BlobHash empty; SHA arm only
+		wantRevive  bool
+	}{
+		{name: "a_identical_equal_stale", remoteAt: t0, wantRevive: false},
+		{name: "b_identical_newer_revives", remoteAt: tNewer, wantRevive: true},
+		{name: "c_identical_older", remoteAt: tOlder, wantRevive: false},
+		{name: "d_different_newer_revives", remoteBytes: newBytes, remoteAt: tNewer, wantRevive: true},
+		{name: "e_different_older", remoteBytes: newBytes, remoteAt: tOlder, wantRevive: false},
+		{name: "f_identical_pre0050_newer_revives", remoteAt: tNewer, pre0050: true, wantRevive: true},
+		{name: "g_identical_pre0050_equal", remoteAt: t0, pre0050: true, wantRevive: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			ledger, err := sync.LoadLedger(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tomb := sync.LedgerEntry{Deleted: true, UpdatedAt: t0, PeerID: "peer-b", OriginID: "peer-b", SHA256: shaOf(oldBytes)}
+			if !tc.pre0050 {
+				tomb.BlobHash = b3Of(oldBytes)
+			}
+			ledger.Entries[path] = tomb
+
+			remote := oldBytes
+			if tc.remoteBytes != nil {
+				remote = tc.remoteBytes
+			}
+			entry := sync.Entry{
+				Path:      path,
+				SHA256:    shaOf(remote),
+				Size:      int64(len(remote)),
+				UpdatedAt: tc.remoteAt,
+				PeerID:    "peer-b",
+				OriginID:  "peer-b",
+			}
+			if !tc.pre0050 {
+				entry.BlobHash = b3Of(remote)
+			}
+			st, err := sync.Apply(context.Background(), sync.New(root, "peer-a"), ledger, tombBlobFetcher{blobs: map[string][]byte{path: remote}}, "peer-b", &sync.Manifest{PeerID: "peer-b", GeneratedAt: tc.remoteAt, Entries: []sync.Entry{entry}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			le := ledger.Entries[path]
+			if tc.wantRevive {
+				if le.Deleted {
+					t.Fatalf("ledger still deleted (%+v), want revived", le)
+				}
+				if !le.UpdatedAt.Equal(tc.remoteAt) {
+					t.Fatalf("ledger UpdatedAt = %v, want %v", le.UpdatedAt, tc.remoteAt)
+				}
+				if st.FilesPulled != 1 {
+					t.Fatalf("FilesPulled=%d, want 1", st.FilesPulled)
+				}
+				got, err := os.ReadFile(filepath.Join(root, "web", "compose.yaml"))
+				if err != nil || string(got) != string(remote) {
+					t.Fatalf("content = %q, %v; want %q", got, err, remote)
+				}
+			} else {
+				if !le.Deleted {
+					t.Fatalf("ledger = %+v, want still deleted", le)
+				}
+				if st.FilesPulled != 0 {
+					t.Fatalf("FilesPulled=%d, want 0", st.FilesPulled)
+				}
+				if _, err := os.Stat(filepath.Join(root, "web", "compose.yaml")); !os.IsNotExist(err) {
+					t.Fatalf("file present (stat err=%v), want absent honored-dead", err)
+				}
+			}
+		})
+	}
+}
+
+// ---- WP-7 C2 retry-1 (WP-7-c2-retry1-origin-ledger-spec.md §5.1) ----
+// Retry-1 red-first cases on coder269 code: origin-clear in Apply's
+// refresh, lineage advance at the tombstone writers, and the
+// time-strict same-bytes gate (decision 3). Stamps: T0 original
+// create lineage < T1 restore-PUT mtime < T2 doc-row Set stamp < T3
+// delete marker. T2 > T1 > T0 throughout.
+
+func retry1WriteAt(t *testing.T, root, path string, data []byte, at time.Time) {
+	t.Helper()
+	full := filepath.Join(root, filepath.FromSlash(path))
+	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(full, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(full, at, at); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func retry1Hashes(b []byte) (string, string) {
+	s := sha256.Sum256(b)
+	b3 := blake3.Sum256(b)
+	return hex.EncodeToString(s[:]), hex.EncodeToString(b3[:])
+}
+
+// carrierEntry builds a doc-head-shaped remote row: blake3 in both
+// SHA256 and BlobHash (publish.go carrier shape, doc.go:154).
+func retry1CarrierEntry(path string, data []byte, at time.Time, peer string) sync.Entry {
+	_, b3 := retry1Hashes(data)
+	return sync.Entry{
+		Path: path, SHA256: b3, BlobHash: b3, Size: int64(len(data)),
+		UpdatedAt: at, PeerID: peer, OriginID: peer,
+	}
+}
+
+func TestRetry1OriginClear(t *testing.T) {
+	const path = "web/compose.yaml"
+	const self = "peer-a"
+	t0 := time.Unix(1700000000, 0).UTC()
+	t1 := t0.Add(time.Hour)
+	t2 := t0.Add(2 * time.Hour)
+	bytesA := []byte("identical-content\n")
+	bytesB := []byte("different-content\n")
+
+	cases := []struct {
+		name      string
+		localData []byte
+		localAt   time.Time
+		wantClear bool
+	}{
+		{name: "R1_identical", localData: bytesA, localAt: t1, wantClear: true},
+		{name: "R1b_different_bytes", localData: bytesB, localAt: t1, wantClear: true},
+		{name: "R1c_guard_stale_mtime", localData: bytesA, localAt: t0.Add(-time.Hour), wantClear: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			ledger, err := sync.LoadLedger(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			shaA, b3A := retry1Hashes(bytesA)
+			ledger.Entries[path] = sync.LedgerEntry{
+				Deleted: true, UpdatedAt: t0, PeerID: self, OriginID: self,
+				SHA256: shaA, BlobHash: b3A,
+			}
+			retry1WriteAt(t, root, path, tc.localData, tc.localAt)
+			remote := retry1CarrierEntry(path, tc.localData, t2, self)
+			m := &sync.Manifest{PeerID: self, GeneratedAt: t2, Entries: []sync.Entry{remote}}
+			if _, err := sync.Apply(context.Background(), sync.New(root, self), ledger, tombBlobFetcher{blobs: map[string][]byte{path: tc.localData}}, self, m); err != nil {
+				t.Fatal(err)
+			}
+			le := ledger.Entries[path]
+			shaLocal, b3Local := retry1Hashes(tc.localData)
+			if tc.wantClear {
+				if le.Deleted {
+					t.Errorf("R-originclear: ledger still deleted @%v (%+v), want non-deleted @T2=%v (dead zone: present+deleted+newer matches no writer)", le.UpdatedAt, le, t2)
+				}
+				if !le.UpdatedAt.Equal(t2) {
+					t.Errorf("ledger UpdatedAt = %v, want T2=%v (max of local stamp and remote row stamp in m)", le.UpdatedAt, t2)
+				}
+				if le.SHA256 != shaLocal || le.BlobHash != b3Local {
+					t.Errorf("ledger hashes = (%s,%s), want local file hashes (%s,%s)", le.SHA256, le.BlobHash, shaLocal, b3Local)
+				}
+				if le.OriginID != self {
+					t.Errorf("ledger OriginID = %q, want self %q", le.OriginID, self)
+				}
+			} else {
+				if !le.Deleted || !le.UpdatedAt.Equal(t0) {
+					t.Errorf("guard: ledger = %+v, want still deleted @T0=%v (identity fail-safe)", le, t0)
+				}
+			}
+			// File untouched either way.
+			got, err := os.ReadFile(filepath.Join(root, "web", "compose.yaml"))
+			if err != nil || string(got) != string(tc.localData) {
+				t.Errorf("local file = %q, %v; want untouched %q", got, err, tc.localData)
+			}
+		})
+	}
+}
+
+func TestRetry1SecondDeleteSticks(t *testing.T) {
+	const path = "web/compose.yaml"
+	const self = "peer-a"
+	t0 := time.Unix(1700000000, 0).UTC()
+	t1 := t0.Add(time.Hour)
+	t2 := t0.Add(2 * time.Hour)
+	t3 := t0.Add(3 * time.Hour)
+	bytesA := []byte("identical-content\n")
+	bytesB := []byte("different-content\n")
+	shaA, b3A := retry1Hashes(bytesA)
+
+	root := t.TempDir()
+	ledger, err := sync.LoadLedger(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ledger.Entries[path] = sync.LedgerEntry{
+		Deleted: true, UpdatedAt: t0, PeerID: self, OriginID: self,
+		SHA256: shaA, BlobHash: b3A,
+	}
+	retry1WriteAt(t, root, path, bytesA, t1)
+
+	// Phase 1 (R1 state): identical revive settled on origin.
+	m1 := &sync.Manifest{PeerID: self, GeneratedAt: t2, Entries: []sync.Entry{retry1CarrierEntry(path, bytesA, t2, self)}}
+	if _, err := sync.Apply(context.Background(), sync.New(root, self), ledger, tombBlobFetcher{blobs: map[string][]byte{path: bytesA}}, self, m1); err != nil {
+		t.Fatal(err)
+	}
+	if le := ledger.Entries[path]; le.Deleted || !le.UpdatedAt.Equal(t2) {
+		t.Errorf("phase1 origin-clear: ledger = %+v, want non-deleted @T2=%v", le, t2)
+	}
+
+	// Phase 2: second delete via delete-propagation, marker @T3 > T2.
+	m2 := &sync.Manifest{PeerID: self, GeneratedAt: t3, Deleted: []sync.DeletedEntry{{Path: path, OriginID: self, UpdatedAt: t3}}}
+	if _, err := sync.Apply(context.Background(), sync.New(root, self), ledger, tombBlobFetcher{blobs: map[string][]byte{path: bytesA}}, self, m2); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "web", "compose.yaml")); !os.IsNotExist(err) {
+		t.Errorf("phase2 second delete: file present (stat err=%v), want absent", err)
+	}
+	if le := ledger.Entries[path]; !le.Deleted || !le.UpdatedAt.Equal(t3) {
+		t.Errorf("phase2 lineage: tombstone = %+v, want Deleted:true @T3=%v (newest stamp killed)", le, t3)
+	}
+
+	// Phase 3: stale re-offers of revived A @T2 and @T0 stay honored-dead.
+	for _, at := range []time.Time{t2, t0} {
+		m3 := &sync.Manifest{PeerID: self, GeneratedAt: at, Entries: []sync.Entry{retry1CarrierEntry(path, bytesA, at, self)}}
+		st, err := sync.Apply(context.Background(), sync.New(root, self), ledger, tombBlobFetcher{blobs: map[string][]byte{path: bytesA}}, self, m3)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.FilesPulled != 0 {
+			t.Errorf("phase3 re-offer @%v: FilesPulled=%d, want 0 (honored-dead)", at, st.FilesPulled)
+		}
+		if _, err := os.Stat(filepath.Join(root, "web", "compose.yaml")); !os.IsNotExist(err) {
+			t.Errorf("phase3 re-offer @%v: file resurrected, want absent", at)
+		}
+	}
+
+	// Guard: different bytes genuinely newer than the tombstone still revives.
+	m4 := &sync.Manifest{PeerID: self, GeneratedAt: t3.Add(time.Hour), Entries: []sync.Entry{retry1CarrierEntry(path, bytesB, t3.Add(time.Hour), self)}}
+	if _, err := sync.Apply(context.Background(), sync.New(root, self), ledger, tombBlobFetcher{blobs: map[string][]byte{path: bytesB}}, self, m4); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(filepath.Join(root, "web", "compose.yaml")); err != nil || string(got) != string(bytesB) {
+		t.Errorf("phase3 different-bytes guard: file = %q, %v; want revived %q", got, err, bytesB)
+	}
+}
+
+// R2b: equal stamps are NOT newer under the time-strict same-bytes
+// gate, even when the PeerID/SHA tie-breaks would say otherwise
+// (cross-domain SHA: carrier blake3 vs ledger sha256, decision 3).
+func TestRetry1EqualStampTieBreakHonoredDead(t *testing.T) {
+	const path = "web/compose.yaml"
+	t0 := time.Unix(1700000000, 0).UTC()
+	bytesA := []byte("identical-content\n")
+	_, b3A := retry1Hashes(bytesA)
+
+	root := t.TempDir()
+	ledger, err := sync.LoadLedger(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	le := sync.LedgerEntry{
+		Deleted: true, UpdatedAt: t0, PeerID: "peer-a", OriginID: "peer-a",
+		BlobHash: b3A,
+	}
+	// Cross-domain low SHA on the tombstone; remote carries a
+	// lexically greater SHA and a greater PeerID at the same stamp.
+	le.SHA256 = "0000000000000000000000000000000000000000000000000000000000000000"
+	ledger.Entries[path] = le
+
+	r := retry1CarrierEntry(path, bytesA, t0, "peer-z")
+	r.SHA256 = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+	m := &sync.Manifest{PeerID: "peer-z", GeneratedAt: t0, Entries: []sync.Entry{r}}
+	st, err := sync.Apply(context.Background(), sync.New(root, "peer-a"), ledger, tombBlobFetcher{blobs: map[string][]byte{path: bytesA}}, "peer-z", m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.FilesPulled != 0 {
+		t.Errorf("R2b: FilesPulled=%d, want 0 (equal stamp honored-dead under time-strict gate)", st.FilesPulled)
+	}
+	if _, err := os.Stat(filepath.Join(root, "web", "compose.yaml")); !os.IsNotExist(err) {
+		t.Errorf("R2b: file resurrected at equal stamp via tie-break, want absent")
+	}
+	if got := ledger.Entries[path]; !got.Deleted {
+		t.Errorf("R2b: ledger = %+v, want still deleted", got)
+	}
+}
+
+func TestRetry1LineageAdvanceDeletePropagation(t *testing.T) {
+	const path = "web/compose.yaml"
+	const self = "peer-a"
+	t0 := time.Unix(1700000000, 0).UTC()
+	t2 := t0.Add(2 * time.Hour)
+	t3 := t0.Add(3 * time.Hour)
+	bytesA := []byte("identical-content\n")
+	shaA, b3A := retry1Hashes(bytesA)
+
+	for _, tc := range []struct {
+		name    string
+		markers []time.Time
+		want    time.Time
+	}{
+		{name: "R3_single_marker", markers: []time.Time{t3}, want: t3},
+		{name: "R3_newest_firing_marker", markers: []time.Time{t2, t3}, want: t3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			ledger, err := sync.LoadLedger(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ledger.Entries[path] = sync.LedgerEntry{
+				UpdatedAt: t0, PeerID: self, OriginID: self,
+				SHA256: shaA, BlobHash: b3A,
+			}
+			retry1WriteAt(t, root, path, bytesA, t0)
+			var deleted []sync.DeletedEntry
+			for _, at := range tc.markers {
+				deleted = append(deleted, sync.DeletedEntry{Path: path, OriginID: self, UpdatedAt: at})
+			}
+			m := &sync.Manifest{PeerID: self, GeneratedAt: tc.want, Deleted: deleted}
+			if _, err := sync.Apply(context.Background(), sync.New(root, self), ledger, tombBlobFetcher{blobs: map[string][]byte{path: bytesA}}, self, m); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(filepath.Join(root, "web", "compose.yaml")); !os.IsNotExist(err) {
+				t.Errorf("file present, want deleted by marker @%v", tc.want)
+			}
+			if le := ledger.Entries[path]; !le.Deleted || !le.UpdatedAt.Equal(tc.want) {
+				t.Errorf("tombstone = %+v, want lineage advanced to newest firing marker @%v", le, tc.want)
+			}
+		})
+	}
+}
+
+func TestRetry1LineageAdvanceLocalDeleteScan(t *testing.T) {
+	const path = "web/compose.yaml"
+	const self = "peer-a"
+	t0 := time.Unix(1700000000, 0).UTC()
+	t2 := t0.Add(2 * time.Hour)
+	bytesA := []byte("identical-content\n")
+	shaA, b3A := retry1Hashes(bytesA)
+
+	t.Run("R3b_scan_advances_tombstone_it_writes", func(t *testing.T) {
+		root := t.TempDir()
+		ledger, err := sync.LoadLedger(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Ledger-known live row; file removed out-of-band (absent).
+		ledger.Entries[path] = sync.LedgerEntry{
+			UpdatedAt: t0, PeerID: self, OriginID: self,
+			SHA256: shaA, BlobHash: b3A,
+		}
+		m := &sync.Manifest{PeerID: self, GeneratedAt: t2, Entries: []sync.Entry{retry1CarrierEntry(path, bytesA, t2, self)}}
+		if _, err := sync.Apply(context.Background(), sync.New(root, self), ledger, tombBlobFetcher{blobs: map[string][]byte{path: bytesA}}, self, m); err != nil {
+			t.Fatal(err)
+		}
+		if le := ledger.Entries[path]; !le.Deleted || !le.UpdatedAt.Equal(t2) {
+			t.Errorf("tombstone = %+v, want Deleted:true @T2=%v (max of lineage and remote row stamp in m)", le, t2)
+		}
+		if _, err := os.Stat(filepath.Join(root, "web", "compose.yaml")); !os.IsNotExist(err) {
+			t.Errorf("file present, want absent (local delete honored, equal re-offer not newer)")
+		}
+	})
+
+	// Trap pin (decision 4): the scan must never advance an
+	// already-deleted row from m — a revive-pending-pull peer
+	// stamps its tombstone up to the revive row and then honors
+	// it dead forever. Deleted @T0 + row @T2 in m, file absent:
+	// lineage stays T0 and the pull revives.
+	t.Run("R3b_scan_never_advances_already_deleted", func(t *testing.T) {
+		root := t.TempDir()
+		ledger, err := sync.LoadLedger(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ledger.Entries[path] = sync.LedgerEntry{
+			Deleted: true, UpdatedAt: t0, PeerID: self, OriginID: self,
+			SHA256: shaA, BlobHash: b3A,
+		}
+		m := &sync.Manifest{PeerID: self, GeneratedAt: t2, Entries: []sync.Entry{retry1CarrierEntry(path, bytesA, t2, self)}}
+		if _, err := sync.Apply(context.Background(), sync.New(root, self), ledger, tombBlobFetcher{blobs: map[string][]byte{path: bytesA}}, self, m); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := os.ReadFile(filepath.Join(root, "web", "compose.yaml")); err != nil || string(got) != string(bytesA) {
+			t.Errorf("revive-pending-pull: file = %q, %v; want pulled %q (scan must not advance the deleted lineage)", got, err, bytesA)
+		}
+		if le := ledger.Entries[path]; le.Deleted || !le.UpdatedAt.Equal(t2) {
+			t.Errorf("ledger = %+v, want revived non-deleted @T2=%v", le, t2)
+		}
+	})
 }
 
 func mustDocManifest(t *testing.T, remote *failDocManifest, peer string) *sync.Manifest {
@@ -444,10 +880,20 @@ func TestChainDeleteReOfferStaysDead(t *testing.T) {
 	// tombstone (simulating the stale holder re-offering) and
 	// re-run ordered rounds. Every peer's honored tombstone
 	// (same BlobHash/SHA) must reject the re-offer.
+	// Retry-1 (WP-7-c2-retry1-origin-ledger-spec.md decision 2):
+	// the restore must carry the ORIGINAL stamp (a stale copy's
+	// mtime is the origin stamp — pullOne Chtimes preserves it),
+	// not a fresh now: under origin-clear, a present file with
+	// mtime strictly after the tombstone lineage is a deliberate
+	// re-create BY DESIGN (R1c pin). Stamp it at the lineage.
+	staleAt := c.ledger.Entries[path].UpdatedAt
 	if err := os.MkdirAll(filepath.Dir(filepath.Join(c.root, filepath.FromSlash(path))), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(c.root, filepath.FromSlash(path)), []byte(data), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(filepath.Join(c.root, filepath.FromSlash(path)), staleAt, staleAt); err != nil {
 		t.Fatal(err)
 	}
 	for round := 0; round < 8; round++ {
@@ -1574,7 +2020,12 @@ func TestRevivePendingPullDoesNotEmit(t *testing.T) {
 	// Step 2: A deletes (handler-shaped tombstone preserving the
 	// v1 lineage @T0), marker @T1. Converge into H between rounds;
 	// H round: PublishOnce (file still present, no emission) then
-	// Apply deletes the copy (D1 arm), tombstone lineage stays @T0.
+	// Apply deletes the copy (D1 arm).
+	// Retry-1 (WP-7-c2-retry1-origin-ledger-spec.md decision 4):
+	// the tombstone lineage advances to the newest firing marker
+	// stamp — the @T1 delete marker H applied (the test's
+	// emitDocMarker re-stamps per emitter, so accept >= T1:
+	// each applier's re-emission is a genuine newer marker).
 	leA := a.ledger.Entries[path]
 	a.ledger.Entries[path] = sync.LedgerEntry{Deleted: true, UpdatedAt: leA.UpdatedAt, PeerID: leA.PeerID, OriginID: leA.OriginID, SHA256: leA.SHA256, BlobHash: leA.BlobHash}
 	if err := a.ledger.Save(); err != nil {
@@ -1590,8 +2041,8 @@ func TestRevivePendingPullDoesNotEmit(t *testing.T) {
 	tickOnly(h)
 	applyFrom(h, a)
 	h.mustNotHave(t, path)
-	if le := h.ledger.Entries[path]; !le.Deleted || !le.UpdatedAt.Equal(t0) {
-		t.Fatalf("step2: H ledger[%s] = %+v, want Deleted:true lineage @T0=%v", path, le, t0)
+	if le := h.ledger.Entries[path]; !le.Deleted || le.UpdatedAt.Before(t1) {
+		t.Fatalf("step2: H ledger[%s] = %+v, want Deleted:true lineage >= marker @T1=%v (decision 4 advance)", path, le, t1)
 	}
 
 	// Step 3: A revives v2 (different bytes) @TRevive via production
@@ -1606,8 +2057,9 @@ func TestRevivePendingPullDoesNotEmit(t *testing.T) {
 
 	// Step 4 (D6 core): converge the revive row into H's head
 	// BETWEEN rounds — before H's next PublishOnce — while H still
-	// holds the @T0 tombstone and the file is absent. Advance the
-	// clock strictly past the revive stamp, then PublishOnce ONLY:
+	// holds the tombstone (lineage >= @T1 per step 2, decision 4)
+	// and the file is absent. Advance the clock strictly past the
+	// revive stamp, then PublishOnce ONLY:
 	// D6 must emit ZERO new markers. Pre-fix signature: exactly one
 	// new (author=H, stamp=tEmit) marker row, stamped > TRevive.
 	convergeHeads(h, a)
