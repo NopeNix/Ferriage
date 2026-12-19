@@ -21,10 +21,10 @@ import (
 const carrierPeerID = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
 // fakeCarrier implements the CarrierFetcher carrier
-// interface (RoundTrip + RoundTripStream +
-// DocEntries) against an in-memory "far peer"
-// handler. RoundTrip parses the raw HTTP request
-// the way the far mux would.
+// interface (RoundTrip + RoundTripStream; DocEntries
+// dropped in WP-7 C4 — the manifest is dialed per-peer)
+// against an in-memory "far peer" handler. RoundTrip
+// parses the raw HTTP request the way the far mux would.
 type fakeCarrier struct {
 	mu       sync.Mutex
 	calls    []string
@@ -35,7 +35,11 @@ type fakeCarrier struct {
 	// its write side (client -> far side).
 	wsEcho   io.Reader
 	wsWrites *bytes.Buffer
-	// Doc head served by DocEntries (WP-3).
+	// Doc head served by DocEntries (WP-3, pre-C4 local
+	// source). Retained ONLY as the C4 red-proof sentinel:
+	// post-C4 CarrierFetcher never calls it (the method is
+	// gone from the interface), so any row still showing
+	// these sizes proves a regression to local-head reads.
 	docHead []carrier.DocEntry
 }
 
@@ -46,6 +50,106 @@ func (f *fakeCarrier) DocEntries(_ context.Context) ([]carrier.DocEntry, error) 
 		return []carrier.DocEntry{}, nil
 	}
 	return append([]carrier.DocEntry(nil), f.docHead...), nil
+}
+
+// c4PeerKey carries the dialled peer id into the far
+// handler (RoundTrip receives it; the HTTP request does
+// not) so concurrent probes stay distinct.
+type c4PeerKey struct{}
+
+const (
+	c4PeerA   = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	c4PeerB   = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	c4PeerC   = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+	c4PeerBad = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+	c4PeerGen = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+)
+
+// c4FarPeerHandler answers the far peer's /peer, /peer/stats
+// and GET /peer/doc/entries with distinct per-peer heads
+// (WP-7 C4, session 280; spec §5.2). A is 3 entries/300B,
+// B is 5 entries/750B, distinct generated_at; C fails the
+// manifest endpoint (502); c4PeerBad serves invalid JSON;
+// c4PeerGen serves a manifest with no generated_at.
+func c4FarPeerHandler() func(w http.ResponseWriter, r *http.Request) {
+	heads := map[string]struct {
+		sizes       []int64
+		generatedAt string
+	}{
+		c4PeerA:   {sizes: []int64{100, 100, 100}, generatedAt: "2026-12-19T10:00:00Z"},
+		c4PeerB:   {sizes: []int64{150, 150, 150, 150, 150}, generatedAt: "2026-12-19T11:00:00Z"},
+		c4PeerGen: {sizes: []int64{42}, generatedAt: ""},
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		peer, _ := r.Context().Value(c4PeerKey{}).(string)
+		switch r.URL.Path {
+		case "/peer":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"peer_id": peer, "version": "v1", "commit": "c4", "sync_peers": []string{},
+			})
+		case "/peer/stats":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"latest": map[string]any{}, "history": []any{},
+			})
+		case "/peer/doc/entries":
+			if peer == c4PeerC {
+				w.WriteHeader(http.StatusBadGateway)
+				_, _ = w.Write([]byte(`manifest boom`))
+				return
+			}
+			if peer == c4PeerBad {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`not json{`))
+				return
+			}
+			h, ok := heads[peer]
+			if !ok {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			type entry struct {
+				Path string `json:"path"`
+				Size int64  `json:"size"`
+			}
+			entries := make([]entry, 0, len(h.sizes))
+			for i, s := range h.sizes {
+				entries = append(entries, entry{Path: fmt.Sprintf("f%d", i), Size: s})
+			}
+			body := map[string]any{"peer_id": peer, "entries": entries}
+			if h.generatedAt != "" {
+				body["generated_at"] = h.generatedAt
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(body)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}
+}
+
+// c4LocalSentinel is the reporter's LOCAL doc head served
+// by DocEntries (pre-C4 the only source). Its 2 entries /
+// 16665 bytes must never appear on any peer row post-fix.
+func c4LocalSentinel() []carrier.DocEntry {
+	return []carrier.DocEntry{
+		{Path: "local0", Author: "localauthor", Hash: "h0", Size: 7777, UpdatedAtUs: 100},
+		{Path: "local1", Author: "localauthor", Hash: "h1", Size: 8888, UpdatedAtUs: 200},
+	}
+}
+
+func c4CarrierFetcher() (*CarrierFetcher, *fakeCarrier) {
+	fc := &fakeCarrier{handler: c4FarPeerHandler(), docHead: c4LocalSentinel()}
+	return &CarrierFetcher{Carrier: fc}, fc
+}
+
+func c4ManifestTotals(m *manifest) (int, int64) {
+	var total int64
+	for _, e := range m.Entries {
+		total += e.Size
+	}
+	return len(m.Entries), total
 }
 
 func (f *fakeCarrier) RoundTripBudget(_ context.Context, peerID string, req []byte, _ time.Duration) ([]byte, error) {
@@ -61,7 +165,7 @@ func (f *fakeCarrier) RoundTrip(_ context.Context, peerID string, req []byte) ([
 		return nil, err
 	}
 	rec := httptest.NewRecorder()
-	f.handler(rec, r)
+	f.handler(rec, r.WithContext(context.WithValue(r.Context(), c4PeerKey{}, peerID)))
 	// Render recorder output as raw HTTP/1.1 — what
 	// the far peer's server would have emitted.
 	var b strings.Builder
@@ -301,5 +405,145 @@ func TestStackProxyCarrierPeerNotConfigured(t *testing.T) {
 	}
 	if len(fc.calls) != 0 {
 		t.Fatalf("carrier was dialed for unconfigured peer: %v", fc.calls)
+	}
+}
+
+// --- WP-7 C4 (session 280, spec §5.2): constructed
+// divergence. The fake answers per-peer GET
+// /peer/doc/entries with DISTINCT heads while its local
+// DocEntries docHead is a 2-entry/16665-byte sentinel.
+// Pre-fix GetManifest reads only the local head, so A and
+// B collide on the sentinel and C/Bad never error — these
+// tests FAIL pre-fix (decision 9) and PASS post-fix.
+
+func TestC4ManifestDistinctPerPeerHeads(t *testing.T) {
+	f, _ := c4CarrierFetcher()
+	ctx := context.Background()
+
+	mA, err := f.GetManifest(ctx, c4PeerA)
+	if err != nil {
+		t.Fatalf("GetManifest(A): %v", err)
+	}
+	if n, tot := c4ManifestTotals(mA); n != 3 || tot != 300 {
+		t.Fatalf("A manifest = %d entries/%d bytes, want 3/300 (named peer's own head)", n, tot)
+	}
+	if got := mA.GeneratedAt.UTC().Format(time.RFC3339); got != "2026-12-19T10:00:00Z" {
+		t.Fatalf("A generated_at = %q, want remote 2026-12-19T10:00:00Z", got)
+	}
+	if mA.PeerID != c4PeerA {
+		t.Fatalf("A peer_id = %q, want %q", mA.PeerID, c4PeerA)
+	}
+
+	mB, err := f.GetManifest(ctx, c4PeerB)
+	if err != nil {
+		t.Fatalf("GetManifest(B): %v", err)
+	}
+	if n, tot := c4ManifestTotals(mB); n != 5 || tot != 750 {
+		t.Fatalf("B manifest = %d entries/%d bytes, want 5/750 (named peer's own head)", n, tot)
+	}
+	if got := mB.GeneratedAt.UTC().Format(time.RFC3339); got != "2026-12-19T11:00:00Z" {
+		t.Fatalf("B generated_at = %q, want remote 2026-12-19T11:00:00Z", got)
+	}
+	if mB.PeerID != c4PeerB {
+		t.Fatalf("B peer_id = %q, want %q", mB.PeerID, c4PeerB)
+	}
+	if nA, _ := c4ManifestTotals(mA); nA == 2 {
+		t.Fatal("A still carries the local sentinel head (2 entries)")
+	}
+	if nB, _ := c4ManifestTotals(mB); nB == 2 {
+		t.Fatal("B still carries the local sentinel head (2 entries)")
+	}
+}
+
+func TestC4GetManifestDialFailureNoLocalFallback(t *testing.T) {
+	f, _ := c4CarrierFetcher()
+	// C fails with HTTP 502; Bad serves invalid JSON.
+	// Both must return an error — never the local head.
+	for _, tc := range []struct{ peer, name string }{
+		{c4PeerC, "non200"},
+		{c4PeerBad, "decode"},
+	} {
+		m, err := f.GetManifest(context.Background(), tc.peer)
+		if err == nil {
+			t.Fatalf("%s: GetManifest = %+v entries %d/%d, want error (no local fallback)",
+				tc.name, m, func() int { n, _ := c4ManifestTotals(m); return n }(),
+				func() int64 { _, tot := c4ManifestTotals(m); return tot }())
+		}
+		if m != nil {
+			t.Fatalf("%s: GetManifest returned data on error: %+v", tc.name, m)
+		}
+	}
+}
+
+func TestC4GetManifestNoGeneratedAtUsesNow(t *testing.T) {
+	f, _ := c4CarrierFetcher()
+	before := time.Now().Add(-time.Second)
+	m, err := f.GetManifest(context.Background(), c4PeerGen)
+	if err != nil {
+		t.Fatalf("GetManifest(Gen): %v", err)
+	}
+	if n, tot := c4ManifestTotals(m); n != 1 || tot != 42 {
+		t.Fatalf("Gen manifest = %d/%d, want 1/42", n, tot)
+	}
+	if m.GeneratedAt.IsZero() || m.GeneratedAt.Before(before) {
+		t.Fatalf("Gen generated_at = %v, want completion now >= %v", m.GeneratedAt, before)
+	}
+}
+
+func TestC4ProbeRowsDistinctAndDialFailureHonest(t *testing.T) {
+	f, _ := c4CarrierFetcher()
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	nowFn := func() time.Time { return now }
+
+	rowA := probe(context.Background(), f, c4PeerA, 5*time.Second, nowFn)
+	if !rowA.Reachable || rowA.ManifestErr != "" || rowA.Entries != 3 || rowA.EntriesTotalBytes != 300 {
+		t.Fatalf("row A = reachable=%v manifest_err=%q entries=%d bytes=%d, want true/\"\"/3/300",
+			rowA.Reachable, rowA.ManifestErr, rowA.Entries, rowA.EntriesTotalBytes)
+	}
+	if rowA.GeneratedAt != "2026-12-19T10:00:00Z" {
+		t.Fatalf("row A generated_at = %q, want 2026-12-19T10:00:00Z", rowA.GeneratedAt)
+	}
+
+	rowB := probe(context.Background(), f, c4PeerB, 5*time.Second, nowFn)
+	if !rowB.Reachable || rowB.ManifestErr != "" || rowB.Entries != 5 || rowB.EntriesTotalBytes != 750 {
+		t.Fatalf("row B = reachable=%v manifest_err=%q entries=%d bytes=%d, want true/\"\"/5/750",
+			rowB.Reachable, rowB.ManifestErr, rowB.Entries, rowB.EntriesTotalBytes)
+	}
+	if rowB.GeneratedAt != "2026-12-19T11:00:00Z" {
+		t.Fatalf("row B generated_at = %q, want 2026-12-19T11:00:00Z", rowB.GeneratedAt)
+	}
+
+	rowC := probe(context.Background(), f, c4PeerC, 5*time.Second, nowFn)
+	if !rowC.Reachable {
+		t.Fatalf("row C reachable=false, want true (manifest failure degrades entries only): %+v", rowC)
+	}
+	if rowC.ManifestErr == "" {
+		t.Fatalf("row C manifest_err empty, want dial failure recorded: %+v", rowC)
+	}
+	if rowC.Entries != 0 || rowC.EntriesTotalBytes != 0 {
+		t.Fatalf("row C entries = %d/%d, want 0/0 (no local substitution)", rowC.Entries, rowC.EntriesTotalBytes)
+	}
+	// A's/B's numbers unchanged after C's failure.
+	rowA2 := probe(context.Background(), f, c4PeerA, 5*time.Second, nowFn)
+	if rowA2.Entries != 3 || rowA2.EntriesTotalBytes != 300 || rowA2.ManifestErr != "" {
+		t.Fatalf("row A after C = entries=%d bytes=%d manifest_err=%q, want 3/300/\"\"",
+			rowA2.Entries, rowA2.EntriesTotalBytes, rowA2.ManifestErr)
+	}
+}
+
+// TestC4URLPeerManifestUnchanged pins spec decision 5:
+// HTTPFetcher.GetManifest keeps erroring (no URL-peer
+// manifest invention) and probe() degrades its row to
+// manifest_err exactly as today.
+func TestC4URLPeerManifestUnchanged(t *testing.T) {
+	hf := &HTTPFetcher{Client: NewHTTPClient(2 * time.Second)}
+	if _, err := hf.GetManifest(context.Background(), "http://b:8080"); err == nil {
+		t.Fatal("HTTPFetcher.GetManifest(URL) = nil error, want retired-/sync/manifest error")
+	}
+	// CarrierFetcher carrierCheck still rejects non-peer-id
+	// bases (URL peers never ride the carrier).
+	f, _ := c4CarrierFetcher()
+	if _, err := f.GetManifest(context.Background(), "http://b:8080"); err == nil {
+		t.Fatal("CarrierFetcher.GetManifest(URL) = nil error, want carrierCheck error")
 	}
 }

@@ -186,9 +186,10 @@ type CarrierFetcher struct {
 		// budget — session 102).
 		RoundTripBudget(ctx context.Context, peerID string, req []byte, budget time.Duration) ([]byte, error)
 		RoundTripStream(ctx context.Context, req *carrier.StreamRequest) (*carrier.StreamResponse, error)
-		// DocEntries returns the sidecar's doc head
-		// (WP-3): the manifest for peer-id entries.
-		DocEntries(ctx context.Context) ([]carrier.DocEntry, error)
+		// DocEntries deliberately absent (WP-7 C4): the
+		// manifest is dialed per-peer (GET
+		// /peer/doc/entries), never read from the local
+		// sidecar head.
 	}
 }
 
@@ -496,40 +497,42 @@ func (f *CarrierFetcher) GetStacks(ctx context.Context, base string) (*api.Stack
 	return &s, nil
 }
 
-// GetManifest returns the doc head as the
-// minimal manifest shape (WP-3, ADR 0035): the
-// doc head is the manifest, Entry count + total
-// bytes are the same fields the UI renders.
+// GetManifest returns the NAMED peer's doc head as
+// the minimal manifest shape (WP-7 C4): dial base
+// over the carrier for GET /peer/doc/entries — the
+// retry-5 per-peer head endpoint — and project its
+// already-LWW-projected Entries sizes. Pre-C4 this
+// read the LOCAL sidecar head (Carrier.DocEntries)
+// and stamped PeerID=base over the reporter's own
+// entries for every peer row.
+// Deliberate deviation from internal/sync's retry-5
+// fallback-to-local: sync Apply needs a manifest to
+// make progress, mesh display must never fake one.
+// On dial/decode/non-200 failure the error propagates
+// (probe sets manifest_err, entries omitted) — NO
+// local fallback. GeneratedAt is the remote
+// generated_at when present, else read-completion now.
 func (f *CarrierFetcher) GetManifest(ctx context.Context, base string) (*manifest, error) {
 	if err := f.carrierCheck(base); err != nil {
 		return nil, err
 	}
-	de, err := f.Carrier.DocEntries(ctx)
+	resp, err := f.carrierRoundTrip(ctx, base, http.MethodGet, "/peer/doc/entries", nil)
 	if err != nil {
 		return nil, fmt.Errorf("manifest %s: %w", base, err)
 	}
-	m := &manifest{PeerID: base, GeneratedAt: time.Now()}
-	// The head is keyed by (author,path), so the
-	// same path can appear once per holder. The
-	// mesh read contract wants one row per path,
-	// with a deletion marker winning by the same
-	// LWW order as the sync projection.
-	byPath := map[string]carrier.DocEntry{}
-	for _, e := range de {
-		if cur, ok := byPath[e.Path]; !ok || e.UpdatedAtUs > cur.UpdatedAtUs ||
-			(e.UpdatedAtUs == cur.UpdatedAtUs && e.Author > cur.Author) ||
-			(e.UpdatedAtUs == cur.UpdatedAtUs && e.Author == cur.Author && e.Hash > cur.Hash) {
-			byPath[e.Path] = e
-		}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("manifest %s: %s", base, resp.Status)
 	}
-	for _, e := range byPath {
-		if e.IsEmpty {
-			continue
-		}
-		m.Entries = append(m.Entries, struct {
-			Size int64 `json:"size"`
-		}{Size: e.Size})
+	var remote manifest
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<22)).Decode(&remote); err != nil {
+		return nil, fmt.Errorf("manifest %s: decode: %w", base, err)
 	}
+	m := &manifest{PeerID: base, GeneratedAt: remote.GeneratedAt}
+	if m.GeneratedAt.IsZero() {
+		m.GeneratedAt = time.Now()
+	}
+	m.Entries = remote.Entries
 	if m.Entries == nil {
 		m.Entries = []struct {
 			Size int64 `json:"size"`
@@ -2322,8 +2325,8 @@ func probe(ctx context.Context, fetch Fetcher, base string, timeout time.Duratio
 	start := time.Now()
 
 	// ADR 0046: the doc head (manifest) is the last
-	// probe — a slow DocEntries must not kill a row
-	// whose identity + stats already arrived. Manifest
+	// probe — a slow per-peer manifest dial must not
+	// kill a row whose identity + stats already arrived. Manifest
 	// failure degrades entries only (best-effort, like
 	// stats below), never the row itself.
 	peerStart := time.Now()
