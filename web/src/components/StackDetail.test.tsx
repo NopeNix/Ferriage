@@ -1,8 +1,9 @@
-import { render, screen, waitFor, fireEvent } from "@testing-library/react";
+import { act, render, screen, waitFor, fireEvent } from "@testing-library/react";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { resetSession } from "../api/client";
 import { StackDetail } from "./StackDetail";
 import type { Stack } from "../api/types";
+import { SPLIT_FR_KEY } from "../lib/sizes";
 
 
 function activateTab(name: string) {
@@ -86,6 +87,67 @@ describe("StackDetail", () => {
     expect(screen.getByTestId("split-compose").style.flex).toContain("0.4");
     expect(screen.getByTestId("split-resize")).toBeInTheDocument();
     unmount();
+  });
+
+  it("split drag: first gesture after mount starts from the live width, not 0 (regression)", async () => {
+    Object.defineProperty(window, "matchMedia", {
+      value: (query: string) => ({
+        matches: true, media: query, onchange: null,
+        addEventListener: () => {}, removeEventListener: () => {},
+        addListener: () => {}, removeListener: () => {}, dispatchEvent: () => false,
+      }),
+      writable: true, configurable: true,
+    });
+    window.localStorage.removeItem(SPLIT_FR_KEY);
+    const HOST_W = 1600;
+    // Known split-host width for every element: the split
+    // value must come from this live measurement, never
+    // from a render-time ref read (null on first mount).
+    const rectSpy = vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue({
+      top: 0, bottom: 900, height: 900, x: 0, y: 0,
+      width: HOST_W, left: 0, right: HOST_W, toJSON: () => {},
+    } as DOMRect);
+    mockFetch((url) => {
+      if (url.includes("/compose")) return { ok: true, status: 200, statusText: "OK", json: async () => ({ name: "demo", file: "compose.yaml", content: "services: {}\n", source: "state" }) };
+      if (url.includes("/services") && !url.includes("/services/")) return { ok: true, status: 200, statusText: "OK", json: async () => ({ services: [] }) };
+      return { ok: true, status: 200, statusText: "OK", json: async () => ({}) };
+    });
+    try {
+      const { unmount } = render(<StackDetail stack={STACK} onBack={() => {}} onChanged={() => {}} fill />);
+      // First gesture right after mount — no intermediate
+      // parent re-render that would recompute a render-time
+      // ref-derived value and mask the bug.
+      await waitFor(() => expect(screen.getByTestId("split-resize")).toBeInTheDocument());
+      const handle = screen.getByTestId("split-resize");
+      const flexOf = () =>
+        parseFloat(screen.getByTestId("split-services").style.flex.split(" ")[0]);
+      expect(flexOf()).toBeCloseTo(0.6, 5);
+      // Native dispatch (ResizableHandle.test.tsx pattern):
+      // pointerdown freezes the drag-start value, pointermove
+      // listeners live on the handle element itself.
+      // act(): raw dispatchEvent setState updates must
+      // flush before the DOM assertions below read flex.
+      act(() => {
+        handle.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, clientX: 500 }));
+        handle.dispatchEvent(new MouseEvent("pointermove", { bubbles: true, clientX: 501 }));
+      });
+      // +1px from 0.6*1600=960 -> 961/1600 ~= 0.6006, NOT the
+      // SPLIT_MIN_FR clamp (0.3) a stale startValue=0 gives.
+      expect(flexOf()).toBeGreaterThan(0.59);
+      expect(flexOf()).toBeLessThan(0.61);
+      expect(flexOf()).not.toBeCloseTo(0.3, 2);
+      act(() => {
+        handle.dispatchEvent(new MouseEvent("pointermove", { bubbles: true, clientX: 600 }));
+      });
+      expect(flexOf()).toBeCloseTo(0.6 + 100 / HOST_W, 2);
+      act(() => {
+        handle.dispatchEvent(new MouseEvent("pointerup", { bubbles: true, clientX: 600 }));
+      });
+      unmount();
+    } finally {
+      rectSpy.mockRestore();
+      window.localStorage.removeItem(SPLIT_FR_KEY);
+    }
   });
 
   it("service actions behind the selection bar (119: no stack bar)", async () => {

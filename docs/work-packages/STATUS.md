@@ -4,7 +4,7 @@
 > **strictly sequentially, one per session**: planner → coder →
 > tester → scribe. Each slice closes only with tester PASS
 > (+ operator approval where gated) and scribe records in the
-> same commit. Session numbers are monotonic; **next free = 257**. Push executed 2026-12-09 (session 175): `origin/orchestrator-work` @ `7054c93`, no tag/release, `main` untouched. F1 close 2026-12-18 (session 256): PASS-F1-RETRY5 tester 255, ADR-0054 accepted+D3, full retry chain 231-256 recorded below; no push/tag, `main` untouched.
+> same commit. Session numbers are monotonic; **next free = 258**. Push executed 2026-12-09 (session 175): `origin/orchestrator-work` @ `7054c93`, no tag/release, `main` untouched. F1 close 2026-12-18 (session 256): PASS-F1-RETRY5 tester 255, ADR-0054 accepted+D3, full retry chain 231-256 recorded below; no push/tag, `main` untouched.
 
 ## Slices
 
@@ -85,6 +85,7 @@ writes the slice spec; coder does not guess them.
 | 254 | F1 coder retry5 (D7-REVERTED + join-tick repair + CarrierFetcher remote-head GET /peer/doc/entries) | coder |
 | 255 | F1 tester (VERDICT PASS-F1-RETRY5) | **PASS-F1-RETRY5** — delete direct-class max snake-a 64.6s (<=90 ratified bound), fleet max 105.7s, exactly-1 round-deleted/peer no re-offer; revive 10/10 <=44.3s different-bytes ZERO post-PUT second-deletes totals deploy0/others1; storm head-change 0 fleet-wide join-repair <=2/peer/130s roster <=2/peer reported (p1:2 p3:2 p4:1) RSS/fd flat delta0; Layer1 6/0, fleet peer 680a00927722ef4f534ae4c5ec8b8674 iroh d47a05341e8ee0d3f9ad00b53e186ee9 0 stale 9/9, evidence /tmp/wp7-evidence/F1-retry5/ (+ F1-ADR0054/F1-retry1/F1-retry2/F1-d7) |
 | 256 | F1 close (scribe) | **F1 done**; mechanisms ADR0054 Deleted+D3 lineage, D2.2-retry2 gate, arm-a, D4 dedup, D5 budget, D6 suppression, D7-REVERTED+join-repair, CarrierFetcher per-peer remote-head; OPEN roster-flap p1-p4 hysteresis optional, same-bytes revive refusal pull.go:139-141 (ADR0050 pre-existing), scripts/dev check snake B/C/D staleness hole, meshread.go local-head same-shape out-of-fence; next planner F5 session 257 per tail order F5/F11/F12/F13 |
+| 257 | split first-drag fix + stale UI rebuild (scribe) | **done** — StackDetail host-width state (useLayoutEffect+ResizeObserver [wide]) + ResizableHandle getStartValue live re-measure at pointerdown/keydown (sidebar/drawer untouched, fallback value); regression StackDetail.test.tsx first-gesture +1px ~0.6006 not 0.3 / +100px ~0.6625 @ mocked 1600 host, pre-fix FAIL "expected 0.3 to be greater than 0.59" post-fix PASS, PM vitest 34/34 (9+7+18) tsc+oxlint clean; stale UI nopenix/ferriage-ui:skeleton sha256:13cbc56e 2026-12-01 predating split 115-128, PM rebuilds 9268e6a2 then 3802c5933a57 (bundle index-Bk1epiWt.js), deploy-ui-1 recreated grep 1/1 /healthz ok; CDP 1920px fresh +1px handle x=1249 ~60/40 /tmp/split-drag-1px.png; operator visual confirmed 2026-12-18 "yup that works wrap it up!"; OPEN adopted "api" 409 compose observed not investigated, test UIs :8436/:8444 old image until recreate, 256 OPENs carry; next planner F5 session 258 per tail order F5/F11/F12/F13 |
 
 ## Operator gates
 

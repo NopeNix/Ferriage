@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ArrowLeft, Download, Import as ImportIcon, X } from "lucide-react";
 import { api } from "../api/client";
 import type { Stack } from "../api/types";
@@ -87,6 +87,31 @@ export function StackDetail({ stack, onBack, onChanged, host, peerUrl, fill }: S
   // editor state survive a plain window resize.
   const [tab, setTab] = useState<"services" | "compose">("services");
   const splitHostRef = useRef<HTMLDivElement | null>(null);
+  // Regression (first-drag jump to max-left): the handle
+  // value must never be derived from splitHostRef during
+  // render — the ref is null on first mount, so value was
+  // 0 and ResizableHandle froze startValue=0, clamping a
+  // 1px drag to SPLIT_MIN_FR. Host width now lives in
+  // state (layout-effect measure + ResizeObserver, so a
+  // window resize in wide mode stays fresh too) AND the
+  // handle re-measures live via getStartValue at gesture
+  // start, so the drag-start value can never be stale/0.
+  const [splitHostWidth, setSplitHostWidth] = useState(0);
+  useLayoutEffect(() => {
+    const host = splitHostRef.current;
+    if (!host) return;
+    const measure = () =>
+      setSplitHostWidth(host.getBoundingClientRect().width);
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(host);
+    return () => ro.disconnect();
+  }, [wide]);
+  const getSplitPxValue = useCallback(() => {
+    const w = splitHostRef.current?.getBoundingClientRect().width ?? 0;
+    return Math.round(w * splitFr);
+  }, [splitFr]);
   const setSplitFrClamped = (fr: number) => {
     const c = Math.min(SPLIT_MAX_FR, Math.max(SPLIT_MIN_FR, fr));
     setSplitFr(c);
@@ -221,7 +246,8 @@ export function StackDetail({ stack, onBack, onChanged, host, peerUrl, fill }: S
                 testId="split-resize"
                 orientation="vertical"
                 ariaLabel="Resize split panes"
-                value={Math.round((splitHostRef.current?.getBoundingClientRect().width ?? 0) * splitFr)}
+                value={Math.round(splitHostWidth * splitFr)}
+                getStartValue={getSplitPxValue}
                 onChange={(px) => {
                   const host = splitHostRef.current;
                   const w = host?.getBoundingClientRect().width ?? 0;

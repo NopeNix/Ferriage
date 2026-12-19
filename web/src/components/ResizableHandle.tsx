@@ -21,6 +21,7 @@ export function ResizableHandle({
   onChange,
   min,
   max,
+  getStartValue,
 }: {
   testId: string;
   // "vertical" = the handle is a vertical strip, you
@@ -32,6 +33,12 @@ export function ResizableHandle({
   onChange: (px: number) => void;
   min: number;
   max: number;
+  // Optional live resolver for the gesture-start value.
+  // When provided it is called at pointerdown/keydown
+  // instead of trusting `value`, which may be stale or
+  // render-derived (e.g. 0 before a first-mount measure).
+  // Omit (sidebar/drawer) to use `value` state as before.
+  getStartValue?: () => number;
 }): ReactElement {
   const dragRef = useRef<{ start: number; startValue: number; parentWidth: number } | null>(null);
 
@@ -39,6 +46,11 @@ export function ResizableHandle({
     (px: number) => Math.min(max, Math.max(min, Math.round(px))),
     [min, max],
   );
+
+  const resolveStartValue = useCallback(() => {
+    const live = getStartValue?.();
+    return typeof live === "number" && Number.isFinite(live) ? live : value;
+  }, [getStartValue, value]);
 
   const onPointerDown = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
@@ -54,7 +66,7 @@ export function ResizableHandle({
       const parentRect = handle.parentElement?.getBoundingClientRect();
       dragRef.current = {
         start: orientation === "horizontal" ? e.clientY : e.clientX,
-        startValue: value,
+        startValue: resolveStartValue(),
         parentWidth: parentRect?.width ?? 0,
       };
       try {
@@ -85,25 +97,28 @@ export function ResizableHandle({
       handle.addEventListener("pointerup", onUp);
       handle.addEventListener("pointercancel", onUp);
     },
-    [clamp, onChange, orientation, value],
+    [clamp, onChange, orientation, resolveStartValue],
   );
 
   const onKeyDown = useCallback(
     (e: React.KeyboardEvent<HTMLDivElement>) => {
       // Height grows up (ArrowUp), width grows right.
+      // Base is resolved live (same stale-value guard as
+      // pointerdown); Home/End below ignore it as before.
+      const base = resolveStartValue();
       let next: number | null = null;
       switch (e.key) {
         case orientation === "horizontal" ? "ArrowUp" : "ArrowRight":
-          next = value + 10;
+          next = base + 10;
           break;
         case orientation === "horizontal" ? "ArrowDown" : "ArrowLeft":
-          next = value - 10;
+          next = base - 10;
           break;
         case "PageUp":
-          next = value + 200;
+          next = base + 200;
           break;
         case "PageDown":
-          next = value - 200;
+          next = base - 200;
           break;
         case "Home":
           next = min;
@@ -117,7 +132,7 @@ export function ResizableHandle({
       e.preventDefault();
       if (next !== null) onChange(clamp(next));
     },
-    [clamp, max, min, onChange, orientation, value],
+    [clamp, max, min, onChange, orientation, resolveStartValue],
   );
 
   return (
