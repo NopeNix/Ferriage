@@ -103,11 +103,11 @@ agent on the wrong host with the wrong workspace).
   Verify the first real spawn carries tools (check the conversation's
   `agent.tools`) before trusting it.
 
-Then run the loop via the zero-token watcher (NEVER in-turn sleep+poll — every poll is a full LLM turn):
-1. `start_conversation` → get id
-2. `setsid nohup scripts/pm-watch.sh <id> 30 60 >/tmp/pm-watch-<id>.log 2>&1 &` (bash+curl, no LLM, polls every 30s)
-3. End turn / set a timer SCALED to expected worker duration (2–3 min for capture/tester tasks; re-arm on each wake). The watcher writes `.pm-watch/<id>.done` on finished/error/stuck/timeout — but the flag file does NOT wake you: nothing injects into the PM chat on completion. The only wake paths are the timer and a user message. State the expected wake latency in every PM report; never imply event-driven wake.
-4. On timer wake: check flag file → `get_final_response` → verify gates yourself (`execute_bash` tests, `git status/diff`) → tester (fresh, same watcher pattern) → scribe. Same hard rules, same gates. Full playbook: owui-tooling `runbooks/pm-orchestration.md`.
+Then run the callback+safety loop (NEVER in-turn sleep+poll — every poll is a full LLM turn):
+1. Before dispatch, create the PM-CB automation via the tool (`manage_automation`, name `PM-CB-*`, bound to this PM chat; enable its webhook once with `scripts/pm-callback.py setup <id>`), and set a one-shot safety automation via the tool, deadline scaled to expected worker duration (2–3 min for capture/tester tasks).
+2. `start_conversation` → get id; `setsid nohup scripts/pm-watch.sh <id> 30 60 >/tmp/pm-watch-<id>.log 2>&1 &` (bash+curl, no LLM, polls every 30s) — pm-watch stays as backup witness only; its flag file does not wake you.
+3. The worker's LAST action before its summary block is `scripts/pm-callback.py fire <conversation_id> <status>` curling the hook file, which wakes this PM chat in seconds. Worker dead/silent → the safety automation fires instead, same wake as the old timer loop. Rollback: `rm scripts/pm-callback.py` + hook files, delete PM-CB automations → back to timer loop.
+4. On wake (callback OR safety): FIRST delete the safety automation, then `get_final_response` → verify gates yourself (`execute_bash` tests, `git status/diff`) → tester (fresh, same loop) → scribe. Same hard rules, same gates — callback wake changes latency, never verification. Full playbook: owui-tooling `runbooks/pm-orchestration.md`.
 
 Making the edit work: Ferriage/.agents is root-owned — apply with
 `sudo install -m 644 <file> .agents/orchestrator.md` then commit on
