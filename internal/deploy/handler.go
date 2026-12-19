@@ -413,7 +413,7 @@ func nameOf(r *http.Request) (string, bool) {
 func (h *Handler) finishDirect(w http.ResponseWriter, r *http.Request, name, action string, err error, marker func()) {
 	if err != nil {
 		h.Notifier.Notify(r.Context(), notify.EventDeployFailed, name, err.Error())
-		writeErr(w, http.StatusBadGateway, err.Error())
+		writeErr(w, http.StatusOK, err.Error())
 		return
 	}
 	if marker != nil {
@@ -482,13 +482,14 @@ func (h *Handler) start(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		h.Notifier.Notify(r.Context(), notify.EventDeployFailed, name, err.Error())
 		if res != nil {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusBadGateway)
+			res.Healthy = false
 			res.Detail = err.Error()
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
 			_ = json.NewEncoder(w).Encode(res)
 			return
 		}
-		writeErr(w, statusFor(err), err.Error())
+		writeErr(w, http.StatusOK, err.Error())
 		return
 	}
 	// Cleared on a healthy start: the stack is running
@@ -613,7 +614,7 @@ func (h *Handler) pull(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := PullProject(r.Context(), project, file, dir, h.Cfg); err != nil {
-		writeErr(w, http.StatusBadGateway, err.Error())
+		writeErr(w, http.StatusOK, err.Error())
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -1069,13 +1070,14 @@ func (h *Handler) deploy(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		if res != nil {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusBadGateway)
+			res.Healthy = false
 			res.Detail = err.Error()
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
 			_ = json.NewEncoder(w).Encode(res)
 			return
 		}
-		writeErr(w, statusFor(err), err.Error())
+		writeErr(w, http.StatusOK, err.Error())
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -1410,13 +1412,6 @@ func toResponse(r *Result) api.DeployResponse {
 		Healthy:  r.Healthy,
 		Detail:   r.Detail,
 	}
-}
-
-func statusFor(err error) int {
-	if e, ok := err.(*Error); ok && e.Code == "bad_request" {
-		return http.StatusBadGateway
-	}
-	return http.StatusInternalServerError
 }
 
 func writeErr(w http.ResponseWriter, status int, msg string) {

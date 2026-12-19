@@ -295,6 +295,15 @@ func (h *Handler) callTool(ctx context.Context, r *http.Request, name string, ar
 // from the agent.
 func toolResult(code int, contentType string, body []byte) map[string]any {
 	isErr := code < 200 || code >= 300
+	if !isErr && !isBinaryContentType(contentType) {
+		var probe struct {
+			Error   string `json:"error"`
+			Healthy *bool  `json:"healthy"`
+		}
+		if json.Unmarshal(body, &probe) == nil && (probe.Error != "" || (probe.Healthy != nil && !*probe.Healthy)) {
+			isErr = true
+		}
+	}
 	var text string
 	if !isErr && isBinaryContentType(contentType) {
 		text = base64.StdEncoding.EncodeToString(body)

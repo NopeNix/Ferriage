@@ -218,11 +218,29 @@ func run(args []string, stdout, stderr io.Writer) error {
 			return usageErr("deploy needs a stack name")
 		}
 		var resp api.DeployResponse
-		if err := c.postJSON("/stacks/"+url.PathEscape(argv[0])+"/deploy", nil, &resp); err != nil {
+		_, raw, err := c.doRaw(http.MethodPost, "/stacks/"+url.PathEscape(argv[0])+"/deploy", nil, strPtr("application/json"))
+		if err != nil {
 			return err
 		}
+		var ebody api.ErrorResponse
+		if json.Unmarshal(raw, &ebody) == nil && ebody.Error != "" {
+			if opts.json {
+				_, _ = stdout.Write(raw)
+				_, _ = fmt.Fprintln(stdout)
+			}
+			return fmt.Errorf("%s", ebody.Error)
+		}
+		if err := json.Unmarshal(raw, &resp); err != nil {
+			return fmt.Errorf("parse response: %w", err)
+		}
 		if opts.json {
-			return writeJSON(stdout, &resp)
+			if err := writeJSON(stdout, &resp); err != nil {
+				return err
+			}
+			if !resp.Healthy {
+				return fmt.Errorf("%s: unhealthy: %s", resp.Stack, resp.Detail)
+			}
+			return nil
 		}
 		health := "UNHEALTHY"
 		if resp.Healthy {
@@ -238,6 +256,9 @@ func run(args []string, stdout, stderr io.Writer) error {
 		}
 		if resp.Detail != "" {
 			_, _ = fmt.Fprintf(stdout, "  detail: %s\n", resp.Detail)
+		}
+		if !resp.Healthy {
+			return fmt.Errorf("%s: unhealthy: %s", resp.Stack, resp.Detail)
 		}
 		return nil
 	case "remove":

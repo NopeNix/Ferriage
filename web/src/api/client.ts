@@ -78,6 +78,21 @@ async function request<T>(method: string, path: string): Promise<T> {
   return (await res.json()) as T;
 }
 
+// D3 (WP-7): sync deploy/start/pull execution failures now
+// answer 200 with the reason in the body (wget-class clients
+// discard >=400 bodies). Only the three sync methods below
+// call this — never generic request(), so the async deploy-job
+// snapshots (which legitimately carry `error` on failed jobs)
+// are unaffected.
+function throwIfExecutionFailed(body: unknown): void {
+  if (!body || typeof body !== "object") return;
+  const b = body as { error?: unknown; detail?: unknown; healthy?: unknown; ok?: unknown };
+  if (typeof b.error === "string" && b.error) throw new Error(b.error);
+  const detail = typeof b.detail === "string" && b.detail ? b.detail : null;
+  if (b.healthy === false) throw new Error(detail ?? "stack is unhealthy");
+  if (b.ok === false) throw new Error(detail ?? "stack action failed");
+}
+
 const enc = (name: string) => encodeURIComponent(name);
 
 // stackPath builds the peer-relative path for one stack
@@ -235,8 +250,21 @@ export const api = {
   // /peer/mesh/stacks/{name}/... proxy (peer is the owning
   // peer's configured URL). The browser never talks to a
   // remote peer directly.
-  deploy: (name: string, peer?: string) =>
-    request<DeployResult>("POST", stackPath(name, peer, "/deploy")),
+  deploy: async (name: string, peer?: string): Promise<DeployResult> => {
+    const session = await getSession();
+    if (!session) throw new Error("401 Unauthorized");
+    const res = await fetch(`/api${stackPath(name, peer, "/deploy")}`, {
+      method: "POST",
+      headers: { "x-csrf-token": session.csrf },
+    });
+    if (!res.ok) {
+      const body = (await res.json().catch(() => null)) as ApiError | null;
+      throw new Error(`${res.status} ${body?.error ?? res.statusText}`);
+    }
+    const body = (await res.json().catch(() => null)) as DeployResult | null;
+    throwIfExecutionFailed(body);
+    return body as DeployResult;
+  },
   // Scoped update (ADR 0043): deploy limited to the named
   // services only (pull + up --no-deps). Session 126: the
   // per-container Update buttons call this — never a full
@@ -253,7 +281,9 @@ export const api = {
       const body = (await res.json().catch(() => null)) as ApiError | null;
       throw new Error(`${res.status} ${body?.error ?? res.statusText}`);
     }
-    return (await res.json()) as DeployResult;
+    const body = (await res.json().catch(() => null)) as DeployResult | null;
+    throwIfExecutionFailed(body);
+    return body as DeployResult;
   },
   // Async deploy jobs (ADR 0044): POST answers 202 {id};
   // the job snapshot carries phase + per-layer pull
@@ -302,7 +332,9 @@ export const api = {
       const body = (await res.json().catch(() => null)) as ApiError | null;
       throw new Error(`${res.status} ${body?.error ?? res.statusText}`);
     }
-    return (await res.json()) as DeployResult | ServiceAction;
+    const body = (await res.json().catch(() => null)) as DeployResult | ServiceAction | null;
+    throwIfExecutionFailed(body);
+    return body as DeployResult | ServiceAction;
   },
   // Stack remove (ADR 0029): DELETE /stacks/{name}?volumes=
   // — compose down [-v], state dir + ledger tombstone.

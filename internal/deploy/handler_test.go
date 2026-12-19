@@ -326,8 +326,9 @@ func TestRenderPullRouting(t *testing.T) {
 
 // TestRenderPullSurfaceComposeErrors: a failing compose
 // CLI (bad YAML → `config` exits non-zero; missing image
-// → `pull` exits non-zero) surfaces as 502 with the
-// stderr text, never 200/500.
+// → `pull` exits non-zero) surfaces with the stderr text.
+// Render keeps 502; pull execution failure is 200 with the
+// reason in the body (D3).
 func TestRenderPullSurfaceComposeErrors(t *testing.T) {
 	dir := t.TempDir()
 	stackDir := filepath.Join(dir, "web")
@@ -350,19 +351,68 @@ func TestRenderPullSurfaceComposeErrors(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 
-	for _, action := range []string{"render", "pull"} {
-		resp, err := http.Post(srv.URL+"/stacks/web/"+action, "application/octet-stream", nil)
+	for _, tc := range []struct {
+		action string
+		want   int
+	}{
+		{"render", http.StatusBadGateway},
+		{"pull", http.StatusOK},
+	} {
+		resp, err := http.Post(srv.URL+"/stacks/web/"+tc.action, "application/octet-stream", nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 		body := make([]byte, 4096)
 		n, _ := resp.Body.Read(body)
 		_ = resp.Body.Close()
-		if resp.StatusCode != http.StatusBadGateway {
-			t.Errorf("%s bad compose: got %d, want 502", action, resp.StatusCode)
+		if resp.StatusCode != tc.want {
+			t.Errorf("%s bad compose: got %d, want %d", tc.action, resp.StatusCode, tc.want)
 		}
 		if !strings.Contains(string(body[:n]), "did not find expected key") {
-			t.Errorf("%s body = %q, want compose stderr", action, body[:n])
+			t.Errorf("%s body = %q, want compose stderr", tc.action, body[:n])
+		}
+	}
+}
+
+// TestDeployStartExecutionFailure200 proves D3 arm 1/2 res==nil:
+// fake docker fails `up` with pull-denied stderr; deploy and
+// start must answer 200 carrying {"error":...substring}.
+func TestDeployStartExecutionFailure200(t *testing.T) {
+	dir := t.TempDir()
+	stackDir := filepath.Join(dir, "web")
+	if err := os.MkdirAll(stackDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stackDir, "compose.yaml"), []byte("services:\n  app:\n    image: wp7-nonexistent-image:doesnotexist12345\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fake := filepath.Join(dir, "docker-failup.sh")
+	script := "#!/bin/sh\nfor a in \"$@\"; do if [ \"$a\" = up ]; then echo 'pull access denied for wp7-nonexistent-image' >&2; exit 18; fi; done\nexit 0\n"
+	if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	h := &Handler{StateDir: dir, Cfg: Config{Compose: fake, Timeout: 5 * time.Second, Poll: 100 * time.Millisecond}}
+	mux.HandleFunc("POST /stacks/{name}/deploy", h.deploy)
+	mux.HandleFunc("POST /stacks/{name}/start", h.start)
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	for _, action := range []string{"deploy", "start"} {
+		resp, err := http.Post(srv.URL+"/stacks/web/"+action, "application/octet-stream", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := make([]byte, 8192)
+		n, _ := resp.Body.Read(body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Errorf("%s exec failure: got %d, want 200 body=%q", action, resp.StatusCode, body[:n])
+		}
+		if !strings.Contains(string(body[:n]), "pull access denied for wp7-nonexistent-image") {
+			t.Errorf("%s body = %q, want pull-denied substring", action, body[:n])
+		}
+		if !strings.Contains(string(body[:n]), `"error"`) {
+			t.Errorf("%s body = %q, want top-level error", action, body[:n])
 		}
 	}
 }

@@ -3,8 +3,10 @@ package migrate
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -51,6 +53,68 @@ func TestDeployUnhealthySurfacesGateDetail(t *testing.T) {
 	}
 	if detail != "health gate timed out: worker(exited)" {
 		t.Fatalf("detail = %q, want the gate detail", detail)
+	}
+}
+
+// TestD3ExecutionBody200: D3 execution failures answer 200 with
+// the reason in the body. Both clients must judge by body:
+// Deploy 200+{"error"} -> (false,msg,nil); Pull 200+{"error"} ->
+// error carrying msg; 200 healthy:false -> (false,detail,nil);
+// 200 healthy -> unchanged.
+func TestD3ExecutionBody200(t *testing.T) {
+	cases := []struct {
+		name        string
+		body        string
+		wantHealthy bool
+		wantDetail  string
+		wantPullErr string
+	}{
+		{"error-body", `{"error":"pull denied for wp7-nonexistent-image"}`, false, "pull denied for wp7-nonexistent-image", "pull denied for wp7-nonexistent-image"},
+		{"unhealthy", `{"stack":"web","services":[],"healthy":false,"detail":"gate"}`, false, "gate", ""},
+		{"healthy", `{"stack":"web","services":[],"healthy":true}`, true, "", ""},
+	}
+	for _, tc := range cases {
+		body := tc.body
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(body))
+		}))
+		peer := &PeerClient{Base: srv.URL}
+		healthy, detail, err := peer.Deploy(context.Background(), "web")
+		if err != nil || healthy != tc.wantHealthy || detail != tc.wantDetail {
+			t.Errorf("%s PeerClient.Deploy = (%v,%q,%v) want (%v,%q,nil)", tc.name, healthy, detail, err, tc.wantHealthy, tc.wantDetail)
+		}
+		perr := peer.Pull(context.Background(), "web")
+		if tc.wantPullErr == "" {
+			if perr != nil {
+				t.Errorf("%s PeerClient.Pull err = %v, want nil", tc.name, perr)
+			}
+		} else if perr == nil || !strings.Contains(perr.Error(), tc.wantPullErr) {
+			t.Errorf("%s PeerClient.Pull err = %v, want containing %q", tc.name, perr, tc.wantPullErr)
+		}
+		// Carrier twin via its Relay seam against the same fake peer.
+		relay := func(ctx context.Context, peerID, method, path string, reqBody io.Reader, headers http.Header, timeout time.Duration) (*http.Response, error) {
+			req, rerr := http.NewRequestWithContext(ctx, method, srv.URL+path, reqBody)
+			if rerr != nil {
+				return nil, rerr
+			}
+			req.Header = headers.Clone()
+			return http.DefaultClient.Do(req)
+		}
+		carrier := &CarrierPeerClient{Base: "p1", Relay: relay}
+		healthy, detail, err = carrier.Deploy(context.Background(), "web")
+		if err != nil || healthy != tc.wantHealthy || detail != tc.wantDetail {
+			t.Errorf("%s Carrier.Deploy = (%v,%q,%v) want (%v,%q,nil)", tc.name, healthy, detail, err, tc.wantHealthy, tc.wantDetail)
+		}
+		perr = carrier.Pull(context.Background(), "web")
+		if tc.wantPullErr == "" {
+			if perr != nil {
+				t.Errorf("%s Carrier.Pull err = %v, want nil", tc.name, perr)
+			}
+		} else if perr == nil || !strings.Contains(perr.Error(), tc.wantPullErr) {
+			t.Errorf("%s Carrier.Pull err = %v, want containing %q", tc.name, perr, tc.wantPullErr)
+		}
+		srv.Close()
 	}
 }
 

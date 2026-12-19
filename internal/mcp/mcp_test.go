@@ -551,6 +551,30 @@ func TestToolResultJSONByteIdentical(t *testing.T) {
 	}
 }
 
+// TestToolResultD3ExecutionBody: 200+{"error"} and 200+healthy:false
+// are isError:true with verbatim text; healthy 200 is not.
+func TestToolResultD3ExecutionBody(t *testing.T) {
+	cases := []struct {
+		body    string
+		wantErr bool
+	}{
+		{`{"error":"pull denied"}`, true},
+		{`{"stack":"web","services":[],"healthy":false,"detail":"gate"}`, true},
+		{`{"stack":"web","services":[],"healthy":true}`, false},
+		{`{"ok":true}`, false},
+	}
+	for _, c := range cases {
+		res := toolResult(200, "application/json", []byte(c.body))
+		if res["isError"] != c.wantErr {
+			t.Errorf("toolResult(200,%s) isError=%v want %v", c.body, res["isError"], c.wantErr)
+		}
+		got := res["content"].([]any)[0].(map[string]any)["text"].(string)
+		if got != c.body {
+			t.Errorf("toolResult text=%q want verbatim %q", got, c.body)
+		}
+	}
+}
+
 func TestToolResultBase64sGzipOnlyOnSuccess(t *testing.T) {
 	body := []byte{0x1f, 0x8b, 0x08, 0x00, 0xff, 0xfe}
 	res := toolResult(200, "application/gzip", body)

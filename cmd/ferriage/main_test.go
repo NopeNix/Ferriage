@@ -129,6 +129,41 @@ func TestDeploy(t *testing.T) {
 	}
 }
 
+// TestD3DeployExecutionBody: 200+{"error"} returns that message;
+// 200 healthy:false returns non-zero mentioning unhealthy+detail;
+// 200 healthy returns nil.
+func TestD3DeployExecutionBody(t *testing.T) {
+	mk := func(body string) *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(body))
+		}))
+	}
+	srv := mk(`{"error":"pull access denied for wp7-nonexistent-image"}`)
+	defer srv.Close()
+	var out bytes.Buffer
+	err := run([]string{"--peer", srv.URL, "deploy", "web"}, &out, &bytes.Buffer{})
+	if err == nil || !strings.Contains(err.Error(), "pull access denied") {
+		t.Fatalf("error-body err = %v, want pull denied", err)
+	}
+	srv2 := mk(`{"stack":"web","services":[],"healthy":false,"detail":"gate timed out"}`)
+	defer srv2.Close()
+	out.Reset()
+	err = run([]string{"--peer", srv2.URL, "deploy", "web"}, &out, &bytes.Buffer{})
+	if err == nil || !strings.Contains(err.Error(), "unhealthy") || !strings.Contains(err.Error(), "gate timed out") {
+		t.Fatalf("unhealthy err = %v, want unhealthy+detail; out=%q", err, out.String())
+	}
+	if !strings.Contains(out.String(), "gate timed out") {
+		t.Errorf("unhealthy output = %q, want detail printed", out.String())
+	}
+	srv3 := mk(`{"stack":"web","services":[],"healthy":true}`)
+	defer srv3.Close()
+	out.Reset()
+	if err := run([]string{"--peer", srv3.URL, "deploy", "web"}, &out, &bytes.Buffer{}); err != nil {
+		t.Fatalf("healthy err = %v, want nil", err)
+	}
+}
+
 func TestRemove(t *testing.T) {
 	srv := fakePeer(t)
 	defer srv.Close()

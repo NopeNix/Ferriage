@@ -1016,6 +1016,10 @@ func (c *PeerClient) Deploy(ctx context.Context, name string) (healthy bool, det
 	var resp api.DeployResponse
 	_ = json.Unmarshal(data, &resp)
 	if status == http.StatusOK {
+		var e api.ErrorResponse
+		if json.Unmarshal(data, &e) == nil && e.Error != "" {
+			return false, e.Error, nil
+		}
 		return resp.Healthy, resp.Detail, nil
 	}
 	// 502: gate failed (or compose up failed) — the stack may
@@ -1052,6 +1056,10 @@ func (c *PeerClient) Pull(ctx context.Context, name string) error {
 	}
 	if status != http.StatusOK {
 		return &peerError{Status: status, Msg: errBody(data)}
+	}
+	var e api.ErrorResponse
+	if json.Unmarshal(data, &e) == nil && e.Error != "" {
+		return &peerError{Status: status, Msg: e.Error}
 	}
 	return nil
 }

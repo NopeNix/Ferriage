@@ -408,7 +408,7 @@ const Document = `{
         },
         "responses": {
           "200": {
-            "description": "Deploy outcome (200 even when the health gate failed; see healthy)",
+            "description": "Deploy outcome: 200 also covers execution failure with the reason in the body (healthy:false + detail, or {\"error\":...}); judge by body, never status alone. 400/404/409 remain pre-flight errors",
             "content": {
               "application/json": {
                 "schema": { "$ref": "#/components/schemas/DeployResult" }
@@ -417,8 +417,7 @@ const Document = `{
           },
           "400": { "$ref": "#/components/responses/BadRequest" },
           "404": { "$ref": "#/components/responses/NotFound" },
-          "409": { "$ref": "#/components/responses/Conflict" },
-          "502": { "$ref": "#/components/responses/UpstreamError" }
+          "409": { "$ref": "#/components/responses/Conflict" }
         }
       }
     },
@@ -491,13 +490,13 @@ const Document = `{
     "/stacks/{name}/start": {
       "post": {
         "operationId": "startStack",
-        "summary": "Bring a stack up with compose (ADR 0024)",
+        "summary": "Bring a stack up with compose (ADR 0024). 200 also covers execution failure with the reason in the body (healthy:false + detail, or {\"error\":...}); judge by body, never status alone.",
         "parameters": [{ "$ref": "#/components/parameters/StackName" }],
         "responses": {
-          "200": { "description": "Started", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/DeployResult" } } } },
+          "200": { "description": "Started, or execution failure with reason in body (healthy:false + detail, or {\"error\":...})", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/DeployResult" } } } },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "404": { "$ref": "#/components/responses/NotFound" },
-          "409": { "$ref": "#/components/responses/Conflict" },
-          "502": { "$ref": "#/components/responses/UpstreamError" }
+          "409": { "$ref": "#/components/responses/Conflict" }
         }
       }
     },
@@ -543,13 +542,13 @@ const Document = `{
     "/stacks/{name}/pull": {
       "post": {
         "operationId": "pullStack",
-        "summary": "Pull a stack's images on this host (ADR 0031 verify preflight — download only, starts nothing)",
+        "summary": "Pull a stack's images on this host (ADR 0031 verify preflight — download only, starts nothing). 200 also covers execution failure with the reason in the body ({\"error\":...}); judge by body, never status alone.",
         "parameters": [{ "$ref": "#/components/parameters/StackName" }],
         "responses": {
-          "200": { "description": "Pulled", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ServiceAction" } } } },
+          "200": { "description": "Pulled, or execution failure with reason in body ({\"error\":...})", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ServiceAction" } } } },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "404": { "$ref": "#/components/responses/NotFound" },
-          "409": { "$ref": "#/components/responses/Conflict" },
-          "502": { "$ref": "#/components/responses/UpstreamError" }
+          "409": { "$ref": "#/components/responses/Conflict" }
         }
       }
     },
