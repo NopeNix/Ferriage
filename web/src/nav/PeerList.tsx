@@ -146,6 +146,9 @@ function PeerRow({ row, selected, onSelect }: { row: RowModel; selected: boolean
           <span className="text-sm text-muted-foreground">
             {latest?.hostname ? `${latest.hostname} · ` : ""}
             {latest ? `${latest.containers} containers · up ${fmtUptime(latest.uptime_sec)}` : "no stats yet"}
+            {row.raw.commit !== undefined && row.raw.commit !== "" && row.raw.commit !== "unknown" && (
+              <span data-testid="peer-row-commit" className="font-mono"> · {row.raw.commit}</span>
+            )}
           </span>
         ) : (
           <span className="text-sm text-destructive">offline — {row.error ?? "unreachable"}</span>

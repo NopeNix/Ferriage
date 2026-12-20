@@ -4,6 +4,7 @@ import { api, getSession } from "../api/client";
 import type { Peer } from "../api/types";
 import { Button } from "../components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "../components/ui/card";
+import { bundleStamp } from "../lib/bundleStamp";
 
 interface UiIdentity {
   version: string;
@@ -139,6 +140,12 @@ export function AboutPage() {
                   <dt className="w-24 shrink-0 text-muted-foreground">commit</dt>
                   <dd data-testid="about-ui-commit" className="break-all font-mono">
                     {ui?.commit ?? "—"}
+                  </dd>
+                </div>
+                <div className="flex gap-2">
+                  <dt className="w-24 shrink-0 text-muted-foreground">bundle</dt>
+                  <dd data-testid="about-ui-bundle" className="break-all font-mono">
+                    {bundleStamp(document.querySelector('script[src*="/assets/index-"]')?.getAttribute("src") ?? null) ?? "\u2014"}
                   </dd>
                 </div>
                 <div className="flex gap-2">

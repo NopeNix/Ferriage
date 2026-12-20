@@ -111,4 +111,13 @@ describe("PeerList peer names (ADR 0038)", () => {
     expect(screen.getByTestId("known-hosts")).toHaveTextContent("SHA256:abc123");
     expect(screen.getByTestId("known-hosts")).toHaveTextContent("FERRIAGE_SSH_KNOWN_HOSTS");
   });
+
+  it("closed named rows also show known commits (session 343)", async () => {
+    peerMeshMock.mockResolvedValue(NAMED);
+    render(<PeerList />);
+    await waitFor(() => expect(screen.getByTestId("peer-list")).toBeInTheDocument());
+    const rows = screen.getAllByTestId("peer-row");
+    expect(rows[0]).toHaveTextContent("abc123");
+    expect(rows[1]).toHaveTextContent("def456");
+  });
 });

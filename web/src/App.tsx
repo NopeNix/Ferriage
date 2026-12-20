@@ -17,6 +17,7 @@ import { NAV, findLeaf } from "./nav/model";
 import { AppSidebar } from "./nav/AppSidebar";
 import { useLiveTopic } from "./hooks/useLiveTopic";
 import { getStoredLeaf, persistLeaf, readHashLeafId } from "./nav/persistence";
+import { bundleStamp } from "./lib/bundleStamp";
 
 type State =
   | { status: "loading" }
@@ -195,16 +196,28 @@ export default function App() {
     </>
   );
 
+  const knownCommit = (v?: string) => v !== undefined && v !== "" && v !== "unknown";
+  const uiBundle = bundleStamp(
+    document.querySelector('script[src*="/assets/index-"]')?.getAttribute("src") ?? null,
+  );
   const peerBadge = (
-    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-2" data-testid="sidebar-peer-meta">
-      {state.status === "ok" && state.peer && (
-        <span className="text-xs text-muted-foreground" data-testid="peer-badge">
-          peer {state.peer.peer_id.slice(0, 12)}… · {state.peer.version}
-        </span>
-      )}
-      {state.status === "ok" && state.sub && (
-        <span className="text-xs text-muted-foreground" data-testid="sidebar-user">
-          {state.sub}
+    <div className="flex flex-col gap-y-1 px-2" data-testid="sidebar-peer-meta">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+        {state.status === "ok" && state.peer && (
+          <span className="text-xs text-muted-foreground" data-testid="peer-badge">
+            peer {state.peer.peer_id.slice(0, 12)}… · {state.peer.version}
+            {knownCommit(state.peer.commit) ? ` · ${state.peer.commit}` : ""}
+          </span>
+        )}
+        {state.status === "ok" && state.sub && (
+          <span className="text-xs text-muted-foreground" data-testid="sidebar-user">
+            {state.sub}
+          </span>
+        )}
+      </div>
+      {uiBundle && (
+        <span className="text-xs text-muted-foreground" data-testid="ui-badge">
+          ui · {uiBundle}
         </span>
       )}
     </div>

@@ -265,4 +265,45 @@ describe("App", () => {
     expect(screen.getByRole("button", { name: /log in/i })).toBeInTheDocument();
     unmount();
   });
+
+  // Session 343 (WP-7 UI version-skew): sidebar stamp.
+  const withBundleScript = (hash = "CSYucU5P") => {
+    const s = document.createElement("script");
+    s.src = `/assets/index-${hash}.js`;
+    s.type = "module";
+    document.head.appendChild(s);
+    return () => s.remove();
+  };
+
+  it("peer-badge shows known commit and ui-badge shows bundle fingerprint", async () => {
+    const cleanup = withBundleScript();
+    try {
+      mockFetch((url) => (url.includes("/peer/mesh/stacks") ? MESH_STACKS : url.includes("/stacks") ? STACKS : { peer_id: "abcdef1234567890", version: "v1.2.3", commit: "d3afdfe" }));
+      const { unmount } = render(<App />);
+      await waitFor(() => expect(screen.getByTestId("peer-badge")).toBeInTheDocument(), { timeout: 10000 });
+      expect(screen.getByTestId("peer-badge")).toHaveTextContent("d3afdfe");
+      expect(screen.getByTestId("sidebar-peer-meta")).toBeInTheDocument();
+      expect(screen.getByTestId("ui-badge")).toHaveTextContent("ui \u00b7 CSYucU5P");
+      unmount();
+    } finally { cleanup(); }
+  });
+
+  it("peer-badge omits commit segment when commit is unknown and ui line absent without bundle", async () => {
+    mockFetch((url) => (url.includes("/peer/mesh/stacks") ? MESH_STACKS : url.includes("/stacks") ? STACKS : { peer_id: "abcdef1234567890", version: "v1.2.3", commit: "unknown" }));
+    const { unmount } = render(<App />);
+    await waitFor(() => expect(screen.getByTestId("peer-badge")).toBeInTheDocument(), { timeout: 10000 });
+    expect(screen.getByTestId("peer-badge").textContent).not.toContain("unknown");
+    expect(screen.getByTestId("peer-badge").textContent).not.toMatch(/[\u00b7]\s*$/);
+    expect(screen.queryByTestId("ui-badge")).toBeNull();
+    unmount();
+  });
+
+  it("peer-badge omits commit segment when commit is empty", async () => {
+    mockFetch((url) => (url.includes("/peer/mesh/stacks") ? MESH_STACKS : url.includes("/stacks") ? STACKS : { peer_id: "abcdef1234567890", version: "v1.2.3", commit: "" }));
+    const { unmount } = render(<App />);
+    await waitFor(() => expect(screen.getByTestId("peer-badge")).toBeInTheDocument(), { timeout: 10000 });
+    expect(screen.getByTestId("peer-badge").textContent).not.toMatch(/[\u00b7]\s*$/);
+    expect(screen.queryByTestId("ui-badge")).toBeNull();
+    unmount();
+  });
 });

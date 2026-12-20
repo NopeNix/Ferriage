@@ -120,4 +120,20 @@ describe("AboutPage", () => {
     await waitFor(() => expect(screen.getByTestId("about-peer-name")).toHaveTextContent("—"));
     expect(screen.getByTestId("about-mesh")).toHaveTextContent("1 peer");
   });
+
+  it("shows bundle fingerprint when derivable, em-dash when not (session 343)", async () => {
+    const s = document.createElement("script");
+    s.src = "/assets/index-CSYucU5P.js";
+    document.head.appendChild(s);
+    try {
+      stubFetch(PEER);
+      const { unmount } = render(<AboutPage />);
+      await waitFor(() => expect(screen.getByTestId("about-ui-bundle")).toHaveTextContent("CSYucU5P"));
+      unmount();
+    } finally { s.remove(); }
+    stubFetch(PEER);
+    render(<AboutPage />);
+    await waitFor(() => expect(screen.getByTestId("about-peer-id")).toBeInTheDocument());
+    expect(screen.getByTestId("about-ui-bundle")).toHaveTextContent("\u2014");
+  });
 });

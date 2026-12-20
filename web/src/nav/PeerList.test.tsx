@@ -279,4 +279,30 @@ describe("PeerList", () => {
     expect(removeHostMock.mock.calls[0][0]).toMatchObject({ address: "10.0.0.9", backup: true });
     expect(screen.getByTestId("remove-steps")).toHaveTextContent("compose-down");
   });
+
+  // Session 343 (WP-7 UI version-skew): closed-row commit stamps.
+  it("closed rows show known commits for self + reachable peer, none for offline", async () => {
+    peerMeshMock.mockResolvedValue(SELF);
+    render(<PeerList />);
+    await waitFor(() => expect(screen.getByTestId("peer-list")).toBeInTheDocument());
+    const rows = screen.getAllByTestId("peer-row");
+    expect(rows[0]).toHaveTextContent("abc123");
+    expect(rows[1]).toHaveTextContent("def456");
+    expect(rows[2].textContent).not.toContain("abc123");
+    expect(rows[2].textContent).not.toContain("def456");
+    const commits = screen.getAllByTestId("peer-row-commit");
+    expect(commits.map((c) => c.textContent)).toEqual(expect.arrayContaining([expect.stringContaining("abc123"), expect.stringContaining("def456")]));
+  });
+
+  it("closed rows show no commit segment when commit is unknown/empty", async () => {
+    peerMeshMock.mockResolvedValue({
+      self: { peer_id: "selfpeer1234567890abcdef", version: "v0.1.0", commit: "unknown", sync_peers: ["http://peer-b:8080"] },
+      peers: [{ url: "http://peer-b:8080", reachable: true, peer_id: "peerb1234567890abcdef", version: "v0.1.0", commit: "", stats: HIST[HIST.length - 1], stats_history: HIST }],
+    });
+    render(<PeerList />);
+    await waitFor(() => expect(screen.getByTestId("peer-list")).toBeInTheDocument());
+    const rows = screen.getAllByTestId("peer-row");
+    expect(rows[0].textContent).not.toContain("unknown");
+    expect(screen.queryAllByTestId("peer-row-commit")).toHaveLength(0);
+  });
 });
