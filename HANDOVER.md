@@ -4,7 +4,9 @@
 > Frozen detail in `handover/`; learnings in `.openhands/memory/`.
 > Read order: this file → memory index → `AGENTS.md`.
 
-**Updated:** 2026-12-20, session 290 (**C6 done — PASS; carryover queue COMPLETE**). Next free: **291** (no queued slice; PM presents backlog + push packet).
+**Updated:** 2026-12-20, session 291 wrap-up (**push done — `origin/orchestrator-work` == `236754c`, ahead 0 before this records commit; queue COMPLETE, backlog deferred to next session**). Next free: **292** (no queued slice).
+
+**Next session starts WS race planner per PM recommended backlog order in STATUS 291 row (not started now); queue remains complete, no auto-queued slice.**
 
 **Current state — C6 test UIs current closed:** `scripts/dev refresh_ui` now reaches all three UIs (--no-deps on every arm, env-or-cat-file bootstrap guard on main arm), frozen snake reported not touched. D1-D4 complete (259-262); C1 (264-267); C2 (268-274); C3 (275-278); C4 (279-282); C5 (283-286); C6 (287-290) — D1-D4 + C1-C6 COMPLETE (259-290 with gaps as recorded).
 
@@ -18,6 +20,6 @@
 
 **Dev host:** home box. Live: `ferriage-nbg.sec.nopenix.de` (NetBird forward-auth → :8435, auth-off dev BFF; curl there = OAuth2 redirect = expected).
 
-Frozen: rollback tag `pre-orchestrator-2026-12-05` @ `5587a80` unchanged. No push/tag/release; `main` untouched; local only.
+Frozen: rollback tag `pre-orchestrator-2026-12-05` @ `5587a80` unchanged. Push done 2026-12-20 (`fcfc1a1..236754c`, ahead 0 at push); no tag/release; `main` untouched.
 
-**Next free session: 291** (no queued slice; PM presents backlog + push packet at close).
+**Next free session: 292** (no queued slice).
