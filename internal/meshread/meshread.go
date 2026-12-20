@@ -47,10 +47,11 @@ import (
 const Timeout = 10 * time.Second
 
 // meshFlapGrace is the host-list flicker grace (WP-7 C1
-// spec decision 3): a direct peer that answered
-// successfully within this window keeps serving its
-// verbatim last-good row on a failed probe, instead of
-// flipping offline on a single missed check. 60s = one
+// spec decision 3, merged rows session 337): a peer that
+// answered successfully within this window keeps serving
+// its verbatim last-good row on a failed probe (direct)
+// or a failed/omitted merge (merged), instead of
+// flipping offline/absent on a single missed check. 60s = one
 // UI safety-net poll interval (SAFETY_NET_MS=60_000) and
 // 2x meshCacheTTL (30s): a single missed poll never
 // flips the list; two consecutive missed polls (>=60s
@@ -742,6 +743,116 @@ func (a *Aggregator) rememberLastGood(key string, row api.PeerMeshPeer, at time.
 	a.lastGood[key] = lastGoodEntry{row: cp, at: at}
 }
 
+// dampingKey is the ONE canonical last-good key (spec 3.3):
+// target PeerID when present, else URL. Applied at both the
+// direct and merged landings so one host gets one damping;
+// source+target would double-key it.
+func dampingKey(row api.PeerMeshPeer) string {
+	if row.PeerID != "" {
+		return row.PeerID
+	}
+	return row.URL
+}
+
+// mergedEntryTime keys a merged store entry by the row's own
+// LastSeen when parseable, else merge time (spec 5.2 Arm B):
+// reporter damping then merger damping compose to <=~75s
+// total linger, not ~120s.
+func mergedEntryTime(row api.PeerMeshPeer, now time.Time) time.Time {
+	if row.LastSeen != "" {
+		if t, err := time.Parse(time.RFC3339, row.LastSeen); err == nil {
+			return t
+		}
+	}
+	return now
+}
+
+// copyLastGoodRow deep-copies the pointer/slice fields of a
+// stored row so served damping cannot corrupt the store.
+func copyLastGoodRow(row api.PeerMeshPeer) api.PeerMeshPeer {
+	cp := row
+	if row.SyncPeers != nil {
+		cp.SyncPeers = append([]string{}, row.SyncPeers...)
+	}
+	if row.StatsHistory != nil {
+		cp.StatsHistory = append([]api.PeerStatsSample{}, row.StatsHistory...)
+	}
+	if row.LoadStatus != nil {
+		ls := *row.LoadStatus
+		cp.LoadStatus = &ls
+	}
+	if row.UptimeSec != nil {
+		up := *row.UptimeSec
+		cp.UptimeSec = &up
+	}
+	if row.Stats != nil {
+		st := *row.Stats
+		cp.Stats = &st
+	}
+	return cp
+}
+
+// lastGoodKeys returns a sorted snapshot of store keys, so the
+// absence sweep is deterministic and taken under one lock.
+func (a *Aggregator) lastGoodKeysForSweep() []string {
+	mu := a.lastGoodLock()
+	mu.Lock()
+	defer mu.Unlock()
+	keys := make([]string, 0, len(a.lastGood))
+	for k := range a.lastGood {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+// dampedRawPeek returns the stored row for key without serving
+// or evicting it (used by the sweep's identity filter).
+func (a *Aggregator) dampedRawPeek(key string) (api.PeerMeshPeer, bool) {
+	mu := a.lastGoodLock()
+	mu.Lock()
+	defer mu.Unlock()
+	e, ok := a.lastGood[key]
+	if !ok {
+		return api.PeerMeshPeer{}, false
+	}
+	return e.row, true
+}
+
+// findDampedByURL returns the stored entry whose row URL matches
+// when the canonical key found nothing (a now-offline merged row
+// may carry no PeerID while its last-good was keyed by PeerID).
+func (a *Aggregator) findDampedByURL(url string, now time.Time) (api.PeerMeshPeer, bool) {
+	if url == "" {
+		return api.PeerMeshPeer{}, false
+	}
+	mu := a.lastGoodLock()
+	mu.Lock()
+	defer mu.Unlock()
+	for k, e := range a.lastGood {
+		if e.row.URL != url {
+			continue
+		}
+		if now.Sub(e.at) > meshFlapGrace {
+			delete(a.lastGood, k)
+			continue
+		}
+		return e.row, true
+	}
+	return api.PeerMeshPeer{}, false
+}
+
+// dampedForRow looks up last-good for an incoming row by its
+// canonical key, falling back to a URL identity match.
+func (a *Aggregator) dampedForRow(row api.PeerMeshPeer, now time.Time) (api.PeerMeshPeer, bool) {
+	if k := dampingKey(row); k != "" {
+		if good, ok := a.dampedLastGood(k, now); ok {
+			return good, true
+		}
+	}
+	return a.findDampedByURL(row.URL, now)
+}
+
 // dampedLastGood returns the verbatim last-good row for
 // key when a success was observed within meshFlapGrace
 // of now; evicts and reports miss otherwise. Never-
@@ -1150,17 +1261,15 @@ func (a *Aggregator) aggregate(ctx context.Context) api.PeerMeshResponse {
 				return
 			}
 			row := probe(ctx, a.fetcherFor(url, fetch), url, timeout, nowFn)
-			// WP-7 C1 flap damping (spec decisions 2-4,6):
-			// direct-probe rows only, at this landing.
-			// Success refreshes the last-good store;
-			// failure serves the verbatim last-good row
-			// when a success exists within grace, else
-			// the offline row stands (never-succeeded
-			// peers are never damped). Transitive merged
-			// rows below keep verbatim-merge semantics.
+			// WP-7 C1/session-337 flap damping: canonical key
+			// (PeerID else URL) at both landings. Success
+			// refreshes; failure serves verbatim last-good
+			// within grace (direct failure rows carry no
+			// PeerID, so URL identity fallback applies), else
+			// the offline row stands (never-succeeded honest).
 			if row.Reachable {
-				a.rememberLastGood(url, row, nowFn())
-			} else if good, ok := a.dampedLastGood(url, nowFn()); ok {
+				a.rememberLastGood(dampingKey(row), row, nowFn())
+			} else if good, ok := a.dampedForRow(row, nowFn()); ok {
 				row = good
 			}
 			out.Peers[i] = row
@@ -1238,6 +1347,10 @@ func (a *Aggregator) aggregate(ctx context.Context) api.PeerMeshResponse {
 	// self-monitoring burning CPU; session 134).
 	knownOut := knownSet(out.Peers)
 	_ = knownOut
+	// Merged-row damping (session 337): keys served reachable
+	// THIS walk, for the post-loop absence sweep. Bounded by
+	// the existing store eviction (same map, same sweep).
+	servedMerged := map[string]bool{}
 	for depth := 0; depth < maxDepth && len(frontier) > 0; depth++ {
 		levelBudget := fetchTimeout(timeout)
 		levelStart := time.Now()
@@ -1469,6 +1582,33 @@ func (a *Aggregator) aggregate(ctx context.Context) api.PeerMeshResponse {
 					PendingCount: len(frontier) - 1,
 				}
 				depthByURL[cand] = depth + 1
+				// Merged-row damping at the merge landing: a
+				// reachable merged row is remembered AS SERVED
+				// (post Via/history/LoadStatus stamping), keyed
+				// by its entry time from the row's own LastSeen
+				// when parseable else merge time (Arm B <=~75s).
+				// An offline merged row serves the verbatim
+				// last-good within grace, else honest verbatim.
+				// Damped rows never write Routes (above, only
+				// for rows merged this poll) and never need a
+				// separate frontier push when absent (sweep).
+				if row.Reachable {
+					a.rememberLastGood(dampingKey(row), row, mergedEntryTime(row, nowFn()))
+					servedMerged[dampingKey(row)] = true
+				} else if good, ok := a.dampedForRow(row, nowFn()); ok {
+					// Serve the last-good verbatim except fresh
+					// delivery stamping, as the sweep does.
+					good.LoadStatus = &api.PeerLoadStatus{
+						Depth:        depth + 1,
+						DeliveredAt:  nowFn().UTC().Format(time.RFC3339),
+						TotalKnown:   totalPeers,
+						PendingCount: len(frontier) - 1,
+					}
+					row = good
+					if k := dampingKey(row); k != "" {
+						servedMerged[k] = true
+					}
+				}
 				out.Peers = append(out.Peers, row)
 				newInLevel = true
 				// Merged rows ARE expandable next level:
@@ -1492,6 +1632,62 @@ func (a *Aggregator) aggregate(ctx context.Context) api.PeerMeshResponse {
 		if !newInLevel {
 			break // nothing genuinely new this level —
 			// deeper levels can only rediscover it
+		}
+	}
+	// Absence sweep (session 337, the measured 18:18:41Z mode;
+	// BFS walks only — a direct-only walk served no merged rows
+	// and must not resurrect peers it never queried):
+	// a previously reachable MERGED key not served this walk
+	// (reporter omitted it, or the whole expand came back
+	// empty/nil) is re-served verbatim from the store within
+	// grace, with fresh DeliveredAt/depth stamping and
+	// everything else frozen. Past grace: nothing (no
+	// synthesised offline row for a never-reached peer).
+	// Keys are the store's own canonical keys; the sweep is
+	// bounded by the same map + eviction (remember/damped
+	// evict past grace) — no second store. Damped rows here
+	// write no Routes and join no frontier.
+	if maxDepth > 0 {
+		servedNow := map[string]bool{}
+		for _, pr := range out.Peers {
+			if pr.PeerID != "" {
+				servedNow[pr.PeerID] = true
+			}
+			if pr.URL != "" {
+				servedNow[pr.URL] = true
+			}
+		}
+		for k := range servedMerged {
+			servedNow[k] = true
+		}
+		for _, key := range a.lastGoodKeysForSweep() {
+			if servedNow[key] || servedMerged[key] {
+				continue
+			}
+			stored, ok := a.dampedRawPeek(key)
+			if !ok || stored.Via == "" || !stored.Reachable {
+				continue
+			}
+			good, ok := a.dampedLastGood(key, nowFn())
+			if !ok {
+				continue
+			}
+			row := copyLastGoodRow(good)
+			d := 1
+			if row.LoadStatus != nil && row.LoadStatus.Depth > 0 {
+				d = row.LoadStatus.Depth
+			}
+			total := 1 + len(out.Peers)
+			row.LoadStatus = &api.PeerLoadStatus{
+				Depth:        d,
+				DeliveredAt:  nowFn().UTC().Format(time.RFC3339),
+				TotalKnown:   total,
+				PendingCount: 0,
+			}
+			if row.URL != "" {
+				depthByURL[row.URL] = d
+			}
+			out.Peers = append(out.Peers, row)
 		}
 	}
 	// Stamp direct rows too (depth 0).

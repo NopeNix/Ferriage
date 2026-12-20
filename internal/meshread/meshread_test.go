@@ -3237,6 +3237,306 @@ func TestMeshreadDampingSuccessAfterDampedPeriodRefreshesCache(t *testing.T) {
 	}
 }
 
+// --- WP-7 merged-row damping (session 337, spec 5.1 tests 1-7) ---
+
+// mergedRowFetcher reports one fixed direct peer B and one
+// swappable row for far peer C via B's expand. mode: "live"
+// reachable C, "offline" errored C, "omit" no C row.
+// expandErr makes B's whole expand fail (nil result at merger).
+type mergedRowFetcher struct {
+	mu        sync.Mutex
+	probed    []string
+	cVersion  string
+	cLastSeen string
+	mode      string
+	expandErr error
+}
+
+func (f *mergedRowFetcher) record(s string) {
+	f.mu.Lock()
+	f.probed = append(f.probed, s)
+	f.mu.Unlock()
+}
+func (f *mergedRowFetcher) GetPeer(_ context.Context, base string) (*api.PeerResponse, error) {
+	f.record(base + "/peer")
+	if base == "http://b:8080" {
+		return &api.PeerResponse{PeerID: "peer-b", Version: "v1", Commit: "abc", SyncPeers: []string{"http://c:8080"}}, nil
+	}
+	return nil, fmt.Errorf("peer %s: connection refused", base)
+}
+func (f *mergedRowFetcher) GetManifest(_ context.Context, base string) (*manifest, error) {
+	f.record(base + "/manifest")
+	return nil, fmt.Errorf("manifest %s: retired", base)
+}
+func (f *mergedRowFetcher) GetStats(_ context.Context, _ string) (*api.PeerStatsResponse, error) {
+	return &api.PeerStatsResponse{Latest: api.PeerStatsSample{Hostname: "host-b"}}, nil
+}
+func (f *mergedRowFetcher) GetStacks(_ context.Context, _ string) (*api.StacksResponse, error) {
+	return &api.StacksResponse{Stacks: []api.Stack{}}, nil
+}
+func (f *mergedRowFetcher) GetMesh(_ context.Context, base string, _ int, _ []string) (*api.PeerMeshResponse, error) {
+	f.record(fmt.Sprintf("%s/mesh", base))
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.expandErr != nil {
+		return nil, f.expandErr
+	}
+	resp := &api.PeerMeshResponse{
+		Self:  api.PeerMeshSelf{PeerID: "peer-b", Version: "v1"},
+		Peers: []api.PeerMeshPeer{},
+	}
+	switch f.mode {
+	case "live":
+		resp.Peers = []api.PeerMeshPeer{{URL: "http://c:8080", PeerID: "peer-c", Version: f.cVersion, Reachable: true, LastSeen: f.cLastSeen, Hostname: "host-c", SyncPeers: []string{}, ProbeMs: 41}}
+	case "offline":
+		resp.Peers = []api.PeerMeshPeer{{URL: "http://c:8080", PeerID: "peer-c", Version: f.cVersion, Reachable: false, LastSeen: f.cLastSeen, Error: "dial peer-c: connection refused", ErrorKind: "refused", SyncPeers: []string{}}}
+	case "omit":
+		// no C row this walk
+	}
+	return resp, nil
+}
+
+func mergedAgg(f *mergedRowFetcher, cur *time.Time) *Aggregator {
+	return &Aggregator{
+		Self:     Self{PeerID: "peer-a"},
+		Peers:    []string{"http://b:8080"},
+		Fetch:    f,
+		MaxDepth: 2,
+		MaxPeers: 64,
+		Now:      func() time.Time { return *cur },
+	}
+}
+
+func mergedPoll(t *testing.T, agg *Aggregator) (api.PeerMeshResponse, *api.PeerMeshPeer) {
+	t.Helper()
+	clone := cloneForRequest(agg)
+	resp := clone.Aggregate(context.Background())
+	var c *api.PeerMeshPeer
+	for i := range resp.Peers {
+		if resp.Peers[i].URL == "http://c:8080" || resp.Peers[i].PeerID == "peer-c" {
+			cc := resp.Peers[i]
+			c = &cc
+		}
+	}
+	_ = clone
+	return resp, c
+}
+
+func TestMeshreadDampingMergedWithinGrace(t *testing.T) {
+	base := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	cur := base
+	f := &mergedRowFetcher{cVersion: "v1", cLastSeen: base.Format(time.RFC3339), mode: "live"}
+	agg := mergedAgg(f, &cur)
+	_, c := mergedPoll(t, agg)
+	if c == nil || !c.Reachable || c.LastSeen != base.Format(time.RFC3339) {
+		t.Fatalf("setup merged live = %+v", c)
+	}
+	f.mu.Lock()
+	f.mode = "offline"
+	f.mu.Unlock()
+	cur = base.Add(10 * time.Second)
+	_, c = mergedPoll(t, agg)
+	if c == nil {
+		t.Fatal("merged C absent at T+10s offline (want damped)")
+	}
+	if !c.Reachable || c.Error != "" || c.Version != "v1" || c.LastSeen != base.Format(time.RFC3339) || c.Via == "" {
+		t.Fatalf("merged at T+10s not verbatim damped: %+v", *c)
+	}
+}
+
+func TestMeshreadDampingMergedExpiresAfterGrace(t *testing.T) {
+	base := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	cur := base
+	f := &mergedRowFetcher{cVersion: "v1", cLastSeen: base.Format(time.RFC3339), mode: "live"}
+	agg := mergedAgg(f, &cur)
+	if _, c := mergedPoll(t, agg); c == nil || !c.Reachable {
+		t.Fatalf("setup = %+v", c)
+	}
+	f.mu.Lock()
+	f.mode = "offline"
+	f.mu.Unlock()
+	cur = base.Add(61 * time.Second)
+	_, c := mergedPoll(t, agg)
+	if c == nil {
+		t.Fatal("offline variant absent at T+61s (want honest offline row)")
+	}
+	if c.Reachable || c.Error == "" {
+		t.Fatalf("offline variant at T+61s must be honest offline: %+v", *c)
+	}
+	// Absence variant on a fresh setup.
+	cur = base
+	f2 := &mergedRowFetcher{cVersion: "v1", cLastSeen: base.Format(time.RFC3339), mode: "live"}
+	agg2 := mergedAgg(f2, &cur)
+	if _, c := mergedPoll(t, agg2); c == nil || !c.Reachable {
+		t.Fatalf("setup2 = %+v", c)
+	}
+	f2.mu.Lock()
+	f2.mode = "omit"
+	f2.mu.Unlock()
+	cur = base.Add(61 * time.Second)
+	_, c = mergedPoll(t, agg2)
+	if c != nil {
+		t.Fatalf("absence variant at T+61s must be absent: %+v", *c)
+	}
+}
+
+func TestMeshreadDampingMergedAbsenceWithinGrace(t *testing.T) {
+	base := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	cur := base
+	f := &mergedRowFetcher{cVersion: "v1", cLastSeen: base.Format(time.RFC3339), mode: "live"}
+	agg := mergedAgg(f, &cur)
+	if _, c := mergedPoll(t, agg); c == nil || !c.Reachable {
+		t.Fatalf("setup = %+v", c)
+	}
+	f.mu.Lock()
+	f.mode = "omit"
+	f.mu.Unlock()
+	cur = base.Add(10 * time.Second)
+	_, c := mergedPoll(t, agg)
+	if c == nil {
+		t.Fatal("absence at T+10s: C absent (want damped verbatim)")
+	}
+	if !c.Reachable || c.LastSeen != base.Format(time.RFC3339) || c.Error != "" || c.Via == "" {
+		t.Fatalf("absence-damped row not verbatim: %+v", *c)
+	}
+	if c.LoadStatus == nil || c.LoadStatus.DeliveredAt != (base.Add(10*time.Second)).Format(time.RFC3339) {
+		t.Fatalf("absence-damped row must carry fresh DeliveredAt: %+v", c.LoadStatus)
+	}
+	cur = base.Add(61 * time.Second)
+	if _, c := mergedPoll(t, agg); c != nil {
+		t.Fatalf("absence at T+61s must be absent: %+v", *c)
+	}
+}
+
+func TestMeshreadDampingMergedAbsenceWholeExpandEmpty(t *testing.T) {
+	base := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	cur := base
+	f := &mergedRowFetcher{cVersion: "v1", cLastSeen: base.Format(time.RFC3339), mode: "live"}
+	agg := mergedAgg(f, &cur)
+	if _, c := mergedPoll(t, agg); c == nil || !c.Reachable {
+		t.Fatalf("setup = %+v", c)
+	}
+	f.mu.Lock()
+	f.expandErr = fmt.Errorf("expand drained")
+	f.mu.Unlock()
+	cur = base.Add(10 * time.Second)
+	_, c := mergedPoll(t, agg)
+	if c == nil || !c.Reachable || c.LastSeen != base.Format(time.RFC3339) {
+		t.Fatalf("whole-expand-empty at T+10s must damp: %+v", c)
+	}
+}
+
+func TestMeshreadDampingMergedNeverSucceeded(t *testing.T) {
+	base := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	cur := base
+	f := &mergedRowFetcher{cVersion: "v1", cLastSeen: base.Format(time.RFC3339), mode: "offline"}
+	agg := mergedAgg(f, &cur)
+	for _, off := range []time.Duration{0, 5 * time.Second, 30 * time.Second} {
+		cur = base.Add(off)
+		_, c := mergedPoll(t, agg)
+		if c == nil {
+			t.Fatalf("never-succeeded offline absent at +%s (want verbatim offline)", off)
+		}
+		if c.Reachable {
+			t.Fatalf("never-succeeded merged damped at +%s: %+v", off, *c)
+		}
+	}
+	// First report absent -> absent immediately and later.
+	cur = base
+	f2 := &mergedRowFetcher{cVersion: "v1", cLastSeen: base.Format(time.RFC3339), mode: "omit"}
+	agg2 := mergedAgg(f2, &cur)
+	if _, c := mergedPoll(t, agg2); c != nil {
+		t.Fatalf("never-succeeded absent must stay absent: %+v", *c)
+	}
+	cur = base.Add(30 * time.Second)
+	if _, c := mergedPoll(t, agg2); c != nil {
+		t.Fatalf("never-succeeded absent at +30s must stay absent: %+v", *c)
+	}
+}
+
+func TestMeshreadDampingMergedRefresh(t *testing.T) {
+	base := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	cur := base
+	f := &mergedRowFetcher{cVersion: "v1", cLastSeen: base.Format(time.RFC3339), mode: "live"}
+	agg := mergedAgg(f, &cur)
+	if _, c := mergedPoll(t, agg); c == nil || !c.Reachable {
+		t.Fatalf("setup = %+v", c)
+	}
+	f.mu.Lock()
+	f.mode = "offline"
+	f.mu.Unlock()
+	cur = base.Add(50 * time.Second)
+	if _, c := mergedPoll(t, agg); c == nil || !c.Reachable {
+		t.Fatalf("failure at +50s must damp: %+v", c)
+	}
+	// Refresh at +55s with new version/lastseen.
+	f.mu.Lock()
+	f.mode = "live"
+	f.cVersion = "v2"
+	f.cLastSeen = base.Add(55 * time.Second).Format(time.RFC3339)
+	f.mu.Unlock()
+	cur = base.Add(55 * time.Second)
+	if _, c := mergedPoll(t, agg); c == nil || !c.Reachable || c.Version != "v2" {
+		t.Fatalf("refresh row = %+v", c)
+	}
+	f.mu.Lock()
+	f.mode = "offline"
+	f.mu.Unlock()
+	cur = base.Add(80 * time.Second)
+	_, c := mergedPoll(t, agg)
+	if c == nil || !c.Reachable || c.Version != "v2" || c.LastSeen != base.Add(55*time.Second).Format(time.RFC3339) {
+		t.Fatalf("failure at T+80s (25s after refresh) must damp v2: %+v", c)
+	}
+}
+
+func TestMeshreadDampingMergedNoRouteOrFrontierSideEffects(t *testing.T) {
+	base := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	cur := base
+	f := &mergedRowFetcher{cVersion: "v1", cLastSeen: base.Format(time.RFC3339), mode: "live"}
+	agg := mergedAgg(f, &cur)
+	if _, c := mergedPoll(t, agg); c == nil || !c.Reachable {
+		t.Fatalf("setup = %+v", c)
+	}
+	f.mu.Lock()
+	f.mode = "omit"
+	f.mu.Unlock()
+	cur = base.Add(10 * time.Second)
+	clone := cloneForRequest(agg)
+	resp := clone.Aggregate(context.Background())
+	found := false
+	for _, p := range resp.Peers {
+		if p.PeerID == "peer-c" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("absence-damped C missing: %v", resp.Peers)
+	}
+	// Damped-absent row must not create a route (pose as fresh
+	// aggregator view via this clone's Routes table).
+	if _, _, ok := clone.ResolveTarget("peer-c"); ok {
+		t.Fatalf("damped-absent row must not create Routes entry for peer-c")
+	}
+	// Frontier side effect: no expand call against C during
+	// the ABSENT walk (the setup walk legitimately expanded C
+	// as a reachable merged row; count only calls appended
+	// after it).
+	f.mu.Lock()
+	probed := append([]string{}, f.probed...)
+	f.mu.Unlock()
+	setupCalls := 0
+	for _, pr := range probed {
+		if strings.HasPrefix(pr, "http://c:8080/mesh") {
+			setupCalls++
+		}
+	}
+	// Absent walk is the tail after the last setup /peer for B;
+	// simpler: total C-mesh calls must equal the setup count (1).
+	if setupCalls != 1 {
+		t.Fatalf("damped-absent row entered nextFrontier (C-mesh calls=%d, want setup-only 1): %v", setupCalls, probed)
+	}
+}
+
 func TestMeshreadDampingConcurrentClonesRace(t *testing.T) {
 	base := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
 	cur := base
