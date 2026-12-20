@@ -364,6 +364,7 @@ func TestPublishWithTracker_RejoinsPeriodically(t *testing.T) {
 // alternative to a >60s blocking sidecar).
 type joinBudgetBackend struct {
 	joinFakeBackend
+	mu                sync.Mutex
 	publishDeadline   time.Time
 	publishDeadlineOK bool
 	publishSeen       bool
@@ -371,11 +372,19 @@ type joinBudgetBackend struct {
 }
 
 func (f *joinBudgetBackend) record(ctx context.Context) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if !f.publishSeen {
 		f.publishSeen = true
 		f.publishAt = time.Now()
 		f.publishDeadline, f.publishDeadlineOK = ctx.Deadline()
 	}
+}
+
+func (f *joinBudgetBackend) snapshot() (deadline time.Time, ok bool, seen bool, at time.Time) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.publishDeadline, f.publishDeadlineOK, f.publishSeen, f.publishAt
 }
 func (f *joinBudgetBackend) Entries(ctx context.Context) ([]carrier.DocEntry, error) {
 	f.record(ctx)
@@ -462,23 +471,28 @@ func TestPublishWithTracker_JoinDoesNotStarvePublish(t *testing.T) {
 		PublishWithTracker(ctx, pub, joinNoopFetcher{}, []string{joinOtherID}, time.Hour, nil, nil)
 	}()
 	deadline := time.Now().Add(15 * time.Second)
-	for !fb.publishSeen && time.Now().Before(deadline) {
+	for {
+		_, _, seen, _ := fb.snapshot()
+		if seen || !time.Now().Before(deadline) {
+			break
+		}
 		time.Sleep(20 * time.Millisecond)
 	}
 	cancel()
 	<-done
-	if !fb.publishSeen {
+	publishDeadline, publishDeadlineOK, publishSeen, publishAt := fb.snapshot()
+	if !publishSeen {
 		t.Fatal("D5: PublishOnce never reached the backend on the join tick (publish starved/no call)")
 	}
-	if !fb.publishDeadlineOK {
-		t.Fatalf("D5: publish ctx has no deadline (deadline=%v), want a fresh ~90s budget", fb.publishDeadline)
+	if !publishDeadlineOK {
+		t.Fatalf("D5: publish ctx has no deadline (deadline=%v), want a fresh ~90s budget", publishDeadline)
 	}
-	remaining := fb.publishDeadline.Sub(fb.publishAt)
+	remaining := publishDeadline.Sub(publishAt)
 	if remaining < 89*time.Second {
-		t.Fatalf("D5: publish ctx remaining at PublishOnce entry = %v, want >=89s of a fresh 90s budget (join ate the shared tickCtx; deadline=%v publishAt=%v roundStart=%v)", remaining, fb.publishDeadline, fb.publishAt, roundStart)
+		t.Fatalf("D5: publish ctx remaining at PublishOnce entry = %v, want >=89s of a fresh 90s budget (join ate the shared tickCtx; deadline=%v publishAt=%v roundStart=%v)", remaining, publishDeadline, publishAt, roundStart)
 	}
-	if !fb.publishDeadline.After(roundStart.Add(91 * time.Second)) {
-		t.Fatalf("D5: publish deadline %v is not ~90s after join returned (roundStart=%v, want deadline > roundStart+91s); ctx appears shared with join", fb.publishDeadline, roundStart)
+	if !publishDeadline.After(roundStart.Add(91 * time.Second)) {
+		t.Fatalf("D5: publish deadline %v is not ~90s after join returned (roundStart=%v, want deadline > roundStart+91s); ctx appears shared with join", publishDeadline, roundStart)
 	}
 }
 
@@ -583,6 +597,26 @@ const d7OtherID = "ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
 // (3) marker-becomes-winner fires; (4) roster flip fires;
 // (5) non-winner arrival inert; (6) ChurnSimulationNoFire
 // NEW (fail-first pre-fix: per-tick sig fires).
+// rosterSource is a mutex-guarded roster holder shared between
+// the test goroutine and the PublishWithTracker loop goroutine
+// (which reads it via the getter every tick).
+type rosterSource struct {
+	mu    sync.Mutex
+	peers []string
+}
+
+func (r *rosterSource) get() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]string(nil), r.peers...)
+}
+
+func (r *rosterSource) set(peers []string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.peers = append([]string(nil), peers...)
+}
+
 func TestPublishWithTracker_HeadChangeRetriggersStartSync(t *testing.T) {
 	row := func(hash string, updatedAtUs int64, isEmpty bool) carrier.DocEntry {
 		return carrier.DocEntry{Path: "stack/compose.yaml", Author: joinOtherID, Hash: hash, Size: 3, UpdatedAtUs: updatedAtUs, IsEmpty: isEmpty}
@@ -594,7 +628,7 @@ func TestPublishWithTracker_HeadChangeRetriggersStartSync(t *testing.T) {
 	// waitEntries blocks until the Entries counter reaches
 	// atLeast (rounds advanced), then cancels and drains
 	// the loop so the returned count is stable.
-	start := func(t *testing.T, fb *d7HeadBackend, roster *[]string, store *Store) (waitEntries func(atLeast int32) int32, stop func()) {
+	start := func(t *testing.T, fb *d7HeadBackend, roster *rosterSource, store *Store) (waitEntries func(atLeast int32) int32, stop func()) {
 		t.Helper()
 		ctx, cancel := context.WithCancel(context.Background())
 		pub := &Publisher{
@@ -606,8 +640,7 @@ func TestPublishWithTracker_HeadChangeRetriggersStartSync(t *testing.T) {
 		go func() {
 			defer close(done)
 			PublishWithTracker(ctx, pub, joinNoopFetcher{}, func() []string {
-				out := append([]string(nil), *roster...)
-				return out
+				return roster.get()
 			}, 5*time.Millisecond, nil, nil)
 		}()
 		return func(atLeast int32) int32 {
@@ -660,8 +693,8 @@ func TestPublishWithTracker_HeadChangeRetriggersStartSync(t *testing.T) {
 	// any tick.
 	t.Run("JoinTickRepairFires", func(t *testing.T) {
 		fb := &d7HeadBackend{head: []carrier.DocEntry{row("hash-v1", 1000, false)}}
-		roster := []string{joinOtherID}
-		waitEntries, stop := start(t, fb, &roster, New(t.TempDir(), joinSelfID))
+		roster := &rosterSource{peers: []string{joinOtherID}}
+		waitEntries, stop := start(t, fb, roster, New(t.TempDir(), joinSelfID))
 		defer stop()
 		joinTick, c0 := waitJoinFire(fb)
 		if joinTick < 0 {
@@ -702,8 +735,8 @@ func TestPublishWithTracker_HeadChangeRetriggersStartSync(t *testing.T) {
 		}{{"SameAuthorAdvancingStamps", false}, {"AuthorRotation", true}} {
 			t.Run(tc.name, func(t *testing.T) {
 				fb := &d7HeadBackend{churn: true, churnRotate: tc.rotate}
-				roster := []string{joinOtherID}
-				waitEntries, stop := start(t, fb, &roster, New(t.TempDir(), joinSelfID))
+				roster := &rosterSource{peers: []string{joinOtherID}}
+				waitEntries, stop := start(t, fb, roster, New(t.TempDir(), joinSelfID))
 				seen := waitEntries(48) // >=24 rounds at 2 reads/round
 				stop()
 				if seen < 48 {
@@ -737,8 +770,8 @@ func TestPublishWithTracker_HeadChangeRetriggersStartSync(t *testing.T) {
 	// tick — the anti-storm invariant (no per-tick dial).
 	t.Run("AtRestStormGuard", func(t *testing.T) {
 		fb := &d7HeadBackend{head: []carrier.DocEntry{row("hash-v1", 1000, false)}}
-		roster := []string{joinOtherID}
-		waitEntries, stop := start(t, fb, &roster, New(t.TempDir(), joinSelfID))
+		roster := &rosterSource{peers: []string{joinOtherID}}
+		waitEntries, stop := start(t, fb, roster, New(t.TempDir(), joinSelfID))
 		seen := waitEntries(24) // >=12 rounds at 2 reads/round
 		stop()
 		if seen < 24 {
@@ -762,8 +795,8 @@ func TestPublishWithTracker_HeadChangeRetriggersStartSync(t *testing.T) {
 	// winner (marker count 0->1) still fires.
 	t.Run("MarkerBecomesWinnerFires", func(t *testing.T) {
 		fb := &d7HeadBackend{head: []carrier.DocEntry{row("hash-v1", 1000, false)}}
-		roster := []string{joinOtherID}
-		waitEntries, stop := start(t, fb, &roster, New(t.TempDir(), joinSelfID))
+		roster := &rosterSource{peers: []string{joinOtherID}}
+		waitEntries, stop := start(t, fb, roster, New(t.TempDir(), joinSelfID))
 		defer stop()
 		if !waitStarts(fb, 1) {
 			t.Fatalf("arm3: StartSync never fired on tick 1 (count=%d)", fb.startSync.Load())
@@ -783,8 +816,8 @@ func TestPublishWithTracker_HeadChangeRetriggersStartSync(t *testing.T) {
 	// (add a peer ID) still fires.
 	t.Run("RosterFlipFires", func(t *testing.T) {
 		fb := &d7HeadBackend{head: []carrier.DocEntry{row("hash-v1", 1000, false)}}
-		roster := []string{joinOtherID}
-		waitEntries, stop := start(t, fb, &roster, New(t.TempDir(), joinSelfID))
+		roster := &rosterSource{peers: []string{joinOtherID}}
+		waitEntries, stop := start(t, fb, roster, New(t.TempDir(), joinSelfID))
 		defer stop()
 		if !waitStarts(fb, 1) {
 			t.Fatalf("arm4: StartSync never fired on tick 1 (count=%d)", fb.startSync.Load())
@@ -794,21 +827,16 @@ func TestPublishWithTracker_HeadChangeRetriggersStartSync(t *testing.T) {
 		if c := fb.startSync.Load(); c != c0 {
 			t.Fatalf("arm4: StartSync count drifted during settle (%d -> %d)", c0, c)
 		}
-		// The roster var is read by the loop goroutine via
-		// the getter; mutate only after settle, single peer
-		// added (stable key change, no removals while
+		// The roster is read by the loop goroutine via the
+		// getter; mutate through the guarded holder — single
+		// peer added (stable key change, no removals while
 		// reading — append to a fresh slice).
-		roster = append(append([]string(nil), roster...), d7OtherID)
-		_ = roster
-		// NOTE: start() captured *roster by pointer to the
-		// local variable via the getter closure over the
-		// outer variable, so reassigning roster above is
-		// observed. Wait for the flip to fire.
+		roster.set(append(append([]string(nil), roster.get()...), d7OtherID))
 		if !waitStarts(fb, c0+1) {
 			t.Fatalf("arm4 roster flip: StartSync count = %d, want > %d", fb.startSync.Load(), c0)
 		}
-		if !strings.Contains(strings.Join(roster, ","), d7OtherID) {
-			t.Fatalf("arm4: roster mutation not applied: %v", roster)
+		if !strings.Contains(strings.Join(roster.get(), ","), d7OtherID) {
+			t.Fatalf("arm4: roster mutation not applied: %v", roster.get())
 		}
 	})
 
@@ -821,8 +849,8 @@ func TestPublishWithTracker_HeadChangeRetriggersStartSync(t *testing.T) {
 	// count, which the join-repair cadence would break).
 	t.Run("NonWinnerArrivalDoesNotFire", func(t *testing.T) {
 		fb := &d7HeadBackend{head: []carrier.DocEntry{row("hash-v2", 2000, false)}}
-		roster := []string{joinOtherID}
-		waitEntries, stop := start(t, fb, &roster, New(t.TempDir(), joinSelfID))
+		roster := &rosterSource{peers: []string{joinOtherID}}
+		waitEntries, stop := start(t, fb, roster, New(t.TempDir(), joinSelfID))
 		defer stop()
 		joinTick, c0 := waitJoinFire(fb)
 		if joinTick < 0 {
