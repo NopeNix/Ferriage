@@ -98,18 +98,25 @@ describe("PeerList", () => {
   });
 
   it("renders live stat cells + sparklines from stored history", async () => {
+    // Session 345 retry: closed view is now the deluxe table
+    // (Host/Containers/Uptime/Commit columns per operator
+    // sign-off); the CPU/MEM/DISK/NET/LOAD sparkline grid moved
+    // wholly into the detail Sheet, which this test now opens
+    // to assert those cells (they remain reachable, unchanged).
     peerMeshMock.mockResolvedValue(SELF);
     render(<PeerList />);
     await waitFor(() => expect(screen.getByTestId("peer-list")).toBeInTheDocument());
-    // Reachable peer row: 6 stat cells, each with a value + sparkline.
-    const stats = screen.getAllByTestId("peer-stats");
-    expect(stats.length).toBeGreaterThanOrEqual(1);
-    expect(screen.getAllByTestId("stat-cpu").length).toBeGreaterThanOrEqual(1);
-    expect(screen.getAllByTestId("sparkline").length).toBeGreaterThanOrEqual(6);
+    expect(screen.queryAllByTestId("peer-stats")).toHaveLength(0);
+    const openButtons = screen.getAllByTestId("peer-row-open");
+    fireEvent.click(openButtons[1]);
+    await waitFor(() => expect(document.body.querySelector('[data-testid="peer-stats"]')).toBeTruthy());
+    const detail = document.body.querySelector('[data-testid="peer-detail"]')!;
+    expect(detail.querySelectorAll('[data-testid="peer-stats"]').length).toBeGreaterThanOrEqual(1);
+    expect(detail.querySelectorAll('[data-testid="stat-cpu"]').length).toBeGreaterThanOrEqual(1);
+    expect(detail.querySelectorAll('[data-testid="sparkline"]').length).toBeGreaterThanOrEqual(6);
     // CPU at last sample = 20 + 9*4 = 56% (green, under 70).
-    const cpuValues = screen.getAllByTestId("stat-cpu-value");
-    expect(cpuValues[0]).toHaveTextContent("56%");
-    // Offline row has no stat cells.
+    expect(detail.querySelector('[data-testid="stat-cpu-value"]')).toHaveTextContent("56%");
+    // Offline row has no stat cells (closed row or otherwise).
     const offlineRow = screen.getAllByTestId("peer-row")[2];
     expect(offlineRow.querySelector('[data-testid="peer-stats"]')).toBeNull();
   });
@@ -148,9 +155,11 @@ describe("PeerList", () => {
     peerStatsRangeMock.mockResolvedValue({ latest: null, history: [] });
     render(<PeerList />);
     await waitFor(() => expect(screen.getByTestId("peer-list")).toBeInTheDocument());
-    expect(screen.getByTestId("stat-cpu-value")).toHaveTextContent("—");
-    fireEvent.click(screen.getByTestId("peer-row-open"));
+    // Session 345 retry: sparkline grid lives in the detail
+    // Sheet now; open it before asserting the honest empty CPU.
+    fireEvent.click(screen.getAllByTestId("peer-row-open")[0]);
     await waitFor(() => expect(document.body.querySelector('[data-testid="peer-detail"]')).toBeTruthy());
+    await waitFor(() => expect(screen.getByTestId("stat-cpu-value")).toHaveTextContent("\u2014"));
     expect(document.body.querySelector('[data-testid="chart-cpu"]')).toHaveTextContent("collecting");
   });
 
@@ -305,4 +314,58 @@ describe("PeerList", () => {
     expect(rows[0].textContent).not.toContain("unknown");
     expect(screen.queryAllByTestId("peer-row-commit")).toHaveLength(0);
   });
+
+  // Session 345 retry (operator sign-off): closed view is a
+  // proper deluxe table (Stacks page pattern), not card rows.
+  it("renders a deluxe table: headers, host/containers/uptime/commit columns", async () => {
+    peerMeshMock.mockResolvedValue(SELF);
+    render(<PeerList />);
+    await waitFor(() => expect(screen.getByTestId("peer-list")).toBeInTheDocument());
+    const table = screen.getByTestId("peers-table");
+    expect(table.tagName).toBe("TABLE");
+    expect(screen.getByTestId("peers-table-head")).toBeInTheDocument();
+    for (const h of ["Host", "Containers", "Uptime", "Commit"]) {
+      expect(table).toHaveTextContent(h);
+    }
+    const rows = screen.getAllByTestId("peer-row");
+    expect(rows[0].tagName).toBe("TR");
+    // self + reachable peer commit cells (mono testid kept from 343)
+    const commits = screen.getAllByTestId("peer-row-commit");
+    expect(commits).toHaveLength(2);
+    expect(commits[0]).toHaveTextContent("abc123");
+    expect(commits[1]).toHaveTextContent("def456");
+    expect(commits[0].textContent).toBe("abc123");
+    // containers/uptime cells from latest stats (HIST: 4 containers, 3600s = 1h 0m)
+    expect(screen.getAllByTestId("peer-row-containers")[0]).toHaveTextContent("4");
+    expect(screen.getAllByTestId("peer-row-uptime")[0]).toHaveTextContent("1h 0m");
+    // offline row: offline shown, containers/uptime dashed, no commit cell
+    const offline = rows[2];
+    expect(offline).toHaveTextContent("offline");
+    expect(screen.getAllByTestId("peer-row-containers")[2]).toHaveTextContent("\u2014");
+    expect(screen.getAllByTestId("peer-row-uptime")[2]).toHaveTextContent("\u2014");
+    expect(offline.querySelector('[data-testid="peer-row-commit"]')).toBeNull();
+    // no pager (10 peers; Stacks DataTable pager deliberately not reused)
+    expect(screen.queryByTestId("peers-table-pager")).toBeNull();
+  });
+
+  it("sorts by Host/Uptime headers (Stacks-style clickable heads) keeping first-opened detail intact", async () => {
+    peerMeshMock.mockResolvedValue(SELF);
+    render(<PeerList />);
+    await waitFor(() => expect(screen.getByTestId("peer-list")).toBeInTheDocument());
+    expect(screen.getAllByTestId("peer-row")).toHaveLength(3);
+    fireEvent.click(screen.getByTestId("peers-sort-host"));
+    const titlesAsc = screen.getAllByTestId("peer-row").map((r) => r.getAttribute("data-kind"));
+    expect(titlesAsc).not.toEqual(["self", "peer", "offline"]);
+    fireEvent.click(screen.getByTestId("peers-sort-host"));
+    // expand still opens the existing detail (peer-b detail facts)
+    fireEvent.click(screen.getAllByTestId("peer-row-open")[1]);
+    await waitFor(() => expect(document.body.querySelector('[data-testid="peer-detail"]')).toBeTruthy());
+    const detail = document.body.querySelector('[data-testid="peer-detail"]')!;
+    const tabs = detail.querySelectorAll('[role="tab"]');
+    fireEvent.keyDown(tabs[0], { key: "ArrowRight", code: "ArrowRight" });
+    fireEvent.click(tabs[1]);
+    await waitFor(() => expect(document.body.querySelector('[data-testid="detail-facts"]')).toBeTruthy());
+    expect(document.body.querySelector('[data-testid="detail-facts"]')).toHaveTextContent("def456");
+  });
+
 });

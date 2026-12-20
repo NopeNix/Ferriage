@@ -204,9 +204,8 @@ export default function App() {
     <div className="flex flex-col gap-y-1 px-2" data-testid="sidebar-peer-meta">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
         {state.status === "ok" && state.peer && (
-          <span className="text-xs text-muted-foreground" data-testid="peer-badge">
-            peer {state.peer.peer_id.slice(0, 12)}… · {state.peer.version}
-            {knownCommit(state.peer.commit) ? ` · ${state.peer.commit}` : ""}
+          <span className="whitespace-nowrap text-xs text-muted-foreground" data-testid="peer-badge">
+            peer {state.peer.peer_id.slice(0, 12)}…{knownCommit(state.peer.commit) ? ` · ${state.peer.commit}` : ""}
           </span>
         )}
         {state.status === "ok" && state.sub && (

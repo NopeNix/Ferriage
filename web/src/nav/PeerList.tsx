@@ -9,6 +9,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../co
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "../components/ui/dialog";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "../components/ui/sheet";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../components/ui/tabs";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../components/ui/table";
 import { OnboardHost } from "../components/OnboardHost";
 import { Sparkline } from "./Sparkline";
 import { CpuChart, DiskChart, LoadChart, MemChart, NetChart, RANGE_PRESETS, presetArgs } from "./statsCharts";
@@ -120,46 +121,52 @@ function StatCells({ row }: { row: RowModel }) {
 function PeerRow({ row, selected, onSelect }: { row: RowModel; selected: boolean; onSelect: () => void }) {
   const latest = row.latest;
   const h = healthOf(latest?.cpu_percent);
+  const knownCommit = row.reachable && row.raw.commit !== undefined && row.raw.commit !== "" && row.raw.commit !== "unknown";
   return (
-    <li
+    <TableRow
       data-testid="peer-row"
       data-kind={row.kind}
-      className={`rounded-md border p-3 ${row.kind === "self" ? "border-primary/30 bg-primary/5" : "border-border"} ${!row.reachable ? "opacity-70" : ""}`}
+      aria-expanded={selected}
+      className={`cursor-pointer ${row.kind === "self" ? "bg-primary/5" : ""} ${!row.reachable ? "opacity-70" : ""}`}
+      onClick={onSelect}
     >
-      <button
-        type="button"
-        onClick={onSelect}
-        aria-expanded={selected}
-        data-testid="peer-row-open"
-        className="flex w-full flex-wrap items-center gap-x-3 gap-y-1 text-left"
-      >
-        <ChevronRight className={`size-4 shrink-0 text-muted-foreground transition-transform ${selected ? "rotate-90" : ""}`} />
-        <span
-          className="size-2 shrink-0 rounded-full"
-          style={{ background: row.reachable ? (h === "bad" ? "var(--destructive)" : h === "warn" ? "#f59e0b" : "#10b981") : "var(--muted-foreground)" }}
-          aria-hidden="true"
-        />
-        <span className="font-mono text-sm">{row.title}</span>
-        {row.badge && <Badge>this peer</Badge>}
-        <span className="text-sm text-muted-foreground">{row.subtitle}</span>
-        {row.reachable ? (
-          <span className="text-sm text-muted-foreground">
-            {latest?.hostname ? `${latest.hostname} · ` : ""}
-            {latest ? `${latest.containers} containers · up ${fmtUptime(latest.uptime_sec)}` : "no stats yet"}
-            {row.raw.commit !== undefined && row.raw.commit !== "" && row.raw.commit !== "unknown" && (
-              <span data-testid="peer-row-commit" className="font-mono"> · {row.raw.commit}</span>
-            )}
-          </span>
+      <TableCell className="font-medium">
+        <button
+          type="button"
+          onClick={(e) => { e.stopPropagation(); onSelect(); }}
+          aria-expanded={selected}
+          aria-label={`Open ${row.title}`}
+          data-testid="peer-row-open"
+          className="flex items-center gap-2 text-left"
+        >
+          <ChevronRight className={`size-4 shrink-0 text-muted-foreground transition-transform ${selected ? "rotate-90" : ""}`} />
+          <span
+            className="size-2 shrink-0 rounded-full"
+            style={{ background: row.reachable ? (h === "bad" ? "var(--destructive)" : h === "warn" ? "#f59e0b" : "#10b981") : "var(--muted-foreground)" }}
+            aria-hidden="true"
+          />
+          <span className="font-mono">{row.title}</span>
+          {row.badge && <Badge>this peer</Badge>}
+          <span className="text-xs font-normal text-muted-foreground">{row.subtitle}</span>
+          {latest?.hostname && <span className="text-xs font-normal text-muted-foreground">{latest.hostname}</span>}
+        </button>
+      </TableCell>
+      <TableCell data-testid="peer-row-containers" className="tabular-nums">
+        {row.reachable && latest ? String(latest.containers) : "—"}
+      </TableCell>
+      <TableCell data-testid="peer-row-uptime" className="tabular-nums">
+        {row.reachable ? fmtUptime(latest?.uptime_sec) : "—"}
+      </TableCell>
+      <TableCell>
+        {knownCommit ? (
+          <span data-testid="peer-row-commit" className="font-mono">{row.raw.commit}</span>
+        ) : row.reachable ? (
+          "—"
         ) : (
-          <span className="text-sm text-destructive">offline — {row.error ?? "unreachable"}</span>
+          <span className="text-destructive">offline{row.error ? ` — ${row.error}` : ""}</span>
         )}
-      </button>
-      {row.reachable && (
-        <div className="mt-2 pl-7">
-          <StatCells row={row} />
-        </div>
-      )}
-    </li>
+      </TableCell>
+    </TableRow>
   );
 }
 
@@ -659,6 +666,9 @@ function PeerDetail({ row, syncStatus, meshPeers }: { row: RowModel; syncStatus?
               </span>
             )}
           </div>
+          <div className="mb-3">
+            <StatCells row={row} />
+          </div>
           <div className="grid gap-3">
             <CpuChart history={h} />
             <MemChart history={h} />
@@ -725,6 +735,11 @@ export function PeerList() {
     history: [],
   });
   const [selected, setSelected] = useState<string | null>(null);
+  // Session 345 retry: Stacks-style sortable heads (DataTable
+  // semantics without its pager/filters — ~10 peers need none).
+  const [sort, setSort] = useState<{ id: "host" | "containers" | "uptime"; dir: 1 | -1 } | null>(null);
+  const toggleSort = (id: "host" | "containers" | "uptime") =>
+    setSort((cur) => (cur?.id === id ? { id, dir: cur.dir === 1 ? -1 : 1 } : { id, dir: 1 }));
 
   const load = useCallback(async () => {
     try {
@@ -754,6 +769,12 @@ export function PeerList() {
     () => (mesh ? buildRows(mesh, selfStats.latest, selfStats.history) : []),
     [mesh, selfStats],
   );
+  const sortedRows = useMemo(() => {
+    if (!sort) return rows;
+    const key = (r: RowModel) =>
+      sort.id === "host" ? r.title : sort.id === "containers" ? String(r.latest?.containers ?? -1) : String(r.latest?.uptime_sec ?? -1);
+    return [...rows].sort((a, b) => key(a).localeCompare(key(b), undefined, { numeric: true }) * sort.dir);
+  }, [rows, sort]);
 
   if (mesh === null && error === null) {
     return (
@@ -823,11 +844,35 @@ export function PeerList() {
           </CardDescription>
         </CardHeader>
         <CardContent>
-          <ul className="grid gap-2">
-            {rows.map((row) => (
-              <PeerRow key={row.key} row={row} selected={selected === row.key} onSelect={() => setSelected(row.key)} />
-            ))}
-          </ul>
+          <div className="relative w-full overflow-auto rounded-md border">
+            <Table data-testid="peers-table">
+              <TableHeader data-testid="peers-table-head">
+                <TableRow>
+                  <TableHead>
+                    <button type="button" className="flex items-center gap-1" onClick={() => toggleSort("host")} data-testid="peers-sort-host" aria-label="Sort by host">
+                      Host {sort?.id === "host" ? (sort.dir === 1 ? "↑" : "↓") : ""}
+                    </button>
+                  </TableHead>
+                  <TableHead>
+                    <button type="button" className="flex items-center gap-1" onClick={() => toggleSort("containers")} data-testid="peers-sort-containers" aria-label="Sort by containers">
+                      Containers {sort?.id === "containers" ? (sort.dir === 1 ? "↑" : "↓") : ""}
+                    </button>
+                  </TableHead>
+                  <TableHead>
+                    <button type="button" className="flex items-center gap-1" onClick={() => toggleSort("uptime")} data-testid="peers-sort-uptime" aria-label="Sort by uptime">
+                      Uptime {sort?.id === "uptime" ? (sort.dir === 1 ? "↑" : "↓") : ""}
+                    </button>
+                  </TableHead>
+                  <TableHead>Commit</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {sortedRows.map((row) => (
+                  <PeerRow key={row.key} row={row} selected={selected === row.key} onSelect={() => setSelected(row.key)} />
+                ))}
+              </TableBody>
+            </Table>
+          </div>
           {singlePeer && (
             <p data-testid="peer-single" className="mt-3 text-sm text-muted-foreground">
               Only this peer — add a peer to form a mesh. Peers join via SSH onboarding below or by setting{" "}

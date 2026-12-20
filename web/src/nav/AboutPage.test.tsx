@@ -8,6 +8,7 @@ const PEER = {
   version: "v0.1.0",
   commit: "c0ffee123456",
   sync_peers: ["p2", "p3"],
+  sync_status: { peers: [{ url: "p2" }, { url: "p3" }], rounds_total: 10, ok_rounds_total: 9, files_pulled_total: 42, bytes_pulled_total: 2048, last_round_at: "2026-12-20T18:00:00Z" },
 };
 
 function okJson(body: unknown, status = 200): Response {
@@ -56,6 +57,13 @@ describe("AboutPage", () => {
     expect(screen.getByTestId("about-ui-commit")).toHaveTextContent("ui-commit");
     expect(screen.getByTestId("about-user")).toHaveTextContent("dev@example.com");
     expect(screen.getByTestId("about-auth")).toHaveTextContent("OIDC");
+    // Session 345 retry: richer identity rows from data ALREADY on this page.
+    expect(screen.getByTestId("about-peer-short-id")).toHaveTextContent("abcdef123456");
+    expect(screen.getByTestId("about-sync-peers")).toHaveTextContent("p2, p3");
+    expect(screen.getByTestId("about-sync-rounds")).toHaveTextContent("9/10 ok");
+    expect(screen.getByTestId("about-sync-files")).toHaveTextContent("42");
+    expect(screen.getByTestId("about-sync-bytes")).toHaveTextContent("2 KiB");
+    expect(screen.getByTestId("about-last-round")).toHaveTextContent("2026");
     // No dev badge when auth is on.
     expect(screen.queryByTestId("about-dev-badge")).toBeNull();
   });
@@ -128,7 +136,8 @@ describe("AboutPage", () => {
     try {
       stubFetch(PEER);
       const { unmount } = render(<AboutPage />);
-      await waitFor(() => expect(screen.getByTestId("about-ui-bundle")).toHaveTextContent("CSYucU5P"));
+      await waitFor(() => expect(screen.getByTestId("about-ui-bundle")).toHaveTextContent("index-CSYucU5P.js"));
+      expect(screen.getByTestId("about-ui-bundle").textContent).toBe("index-CSYucU5P.js");
       unmount();
     } finally { s.remove(); }
     stubFetch(PEER);
@@ -136,4 +145,17 @@ describe("AboutPage", () => {
     await waitFor(() => expect(screen.getByTestId("about-peer-id")).toBeInTheDocument());
     expect(screen.getByTestId("about-ui-bundle")).toHaveTextContent("\u2014");
   });
+
+  it("shows em-dash for absent sync identity rows (session 345)", async () => {
+    stubFetch({ peer_id: "abc", name: "h", version: "dev", commit: "x", sync_peers: [] });
+    render(<AboutPage />);
+    await waitFor(() => expect(screen.getByTestId("about-peer-id")).toBeInTheDocument());
+    expect(screen.getByTestId("about-peer-short-id")).toHaveTextContent("abc");
+    expect(screen.getByTestId("about-sync-peers")).toHaveTextContent("\u2014");
+    expect(screen.getByTestId("about-sync-rounds")).toHaveTextContent("\u2014");
+    expect(screen.getByTestId("about-sync-files")).toHaveTextContent("\u2014");
+    expect(screen.getByTestId("about-sync-bytes")).toHaveTextContent("\u2014");
+    expect(screen.getByTestId("about-last-round")).toHaveTextContent("\u2014");
+  });
+
 });

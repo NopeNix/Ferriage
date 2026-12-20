@@ -5,6 +5,7 @@ import type { Peer } from "../api/types";
 import { Button } from "../components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "../components/ui/card";
 import { bundleStamp } from "../lib/bundleStamp";
+import { fmtBytes } from "./statsfmt";
 
 interface UiIdentity {
   version: string;
@@ -104,6 +105,12 @@ export function AboutPage() {
                   </dd>
                 </div>
                 <div className="flex gap-2">
+                  <dt className="w-24 shrink-0 text-muted-foreground">short id</dt>
+                  <dd data-testid="about-peer-short-id" className="font-mono">
+                    {peer?.peer_id ? peer.peer_id.slice(0, 12) : "\u2014"}
+                  </dd>
+                </div>
+                <div className="flex gap-2">
                   <dt className="w-24 shrink-0 text-muted-foreground">name</dt>
                   <dd data-testid="about-peer-name">{peer?.name || "—"}</dd>
                 </div>
@@ -122,6 +129,34 @@ export function AboutPage() {
                   <dd data-testid="about-mesh">
                     {meshSize == null ? "—" : `${meshSize} peer${meshSize === 1 ? "" : "s"}`}
                   </dd>
+                </div>
+                <div className="flex gap-2">
+                  <dt className="w-24 shrink-0 text-muted-foreground">sync peers</dt>
+                  <dd data-testid="about-sync-peers" className="break-all font-mono text-xs">
+                    {peer?.sync_peers?.length ? peer.sync_peers.join(", ") : "—"}
+                  </dd>
+                </div>
+                <div className="flex gap-2">
+                  <dt className="w-24 shrink-0 text-muted-foreground">sync rounds</dt>
+                  <dd data-testid="about-sync-rounds">
+                    {peer?.sync_status ? `${peer.sync_status.ok_rounds_total}/${peer.sync_status.rounds_total} ok` : "—"}
+                  </dd>
+                </div>
+                <div className="flex gap-2">
+                  <dt className="w-24 shrink-0 text-muted-foreground">files pulled</dt>
+                  <dd data-testid="about-sync-files">{peer?.sync_status ? String(peer.sync_status.files_pulled_total ?? 0) : "—"}</dd>
+                </div>
+                <div className="flex gap-2">
+                  <dt className="w-24 shrink-0 text-muted-foreground">bytes pulled</dt>
+                  <dd data-testid="about-sync-bytes">{peer?.sync_status ? fmtBytes(peer.sync_status.bytes_pulled_total ?? 0) : "—"}</dd>
+                </div>
+                <div className="flex gap-2">
+                  <dt className="w-24 shrink-0 text-muted-foreground">last round</dt>
+                  <dd data-testid="about-last-round">{peer?.sync_status?.last_round_at ? new Date(peer.sync_status.last_round_at).toLocaleString() : "—"}</dd>
+                </div>
+                <div className="flex gap-2">
+                  <dt className="w-24 shrink-0 text-muted-foreground">last round dur</dt>
+                  <dd data-testid="about-last-round-dur">{peer?.sync_status?.last_round_duration_ms !== undefined ? `${peer.sync_status.last_round_duration_ms} ms` : "—"}</dd>
                 </div>
               </dl>
             </CardContent>
@@ -145,7 +180,7 @@ export function AboutPage() {
                 <div className="flex gap-2">
                   <dt className="w-24 shrink-0 text-muted-foreground">bundle</dt>
                   <dd data-testid="about-ui-bundle" className="break-all font-mono">
-                    {bundleStamp(document.querySelector('script[src*="/assets/index-"]')?.getAttribute("src") ?? null) ?? "\u2014"}
+                    {(() => { const src = document.querySelector('script[src*="/assets/index-"]')?.getAttribute("src") ?? null; const hash = bundleStamp(src); return hash && src ? `index-${hash}.js` : "—"; })()}
                   </dd>
                 </div>
                 <div className="flex gap-2">

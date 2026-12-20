@@ -281,7 +281,10 @@ describe("App", () => {
       mockFetch((url) => (url.includes("/peer/mesh/stacks") ? MESH_STACKS : url.includes("/stacks") ? STACKS : { peer_id: "abcdef1234567890", version: "v1.2.3", commit: "d3afdfe" }));
       const { unmount } = render(<App />);
       await waitFor(() => expect(screen.getByTestId("peer-badge")).toBeInTheDocument(), { timeout: 10000 });
-      expect(screen.getByTestId("peer-badge")).toHaveTextContent("d3afdfe");
+      // Session 345 retry: sidebar line1 is peer short-id + commit
+      // ONLY (version timestamp dropped; it lives in About/PeerList detail).
+      expect(screen.getByTestId("peer-badge").textContent).toBe("peer abcdef123456\u2026 \u00b7 d3afdfe");
+      expect(screen.getByTestId("peer-badge").textContent).not.toContain("v1.2.3");
       expect(screen.getByTestId("sidebar-peer-meta")).toBeInTheDocument();
       expect(screen.getByTestId("ui-badge")).toHaveTextContent("ui \u00b7 CSYucU5P");
       unmount();
@@ -293,6 +296,8 @@ describe("App", () => {
     const { unmount } = render(<App />);
     await waitFor(() => expect(screen.getByTestId("peer-badge")).toBeInTheDocument(), { timeout: 10000 });
     expect(screen.getByTestId("peer-badge").textContent).not.toContain("unknown");
+    expect(screen.getByTestId("peer-badge").textContent).toBe("peer abcdef123456\u2026");
+    expect(screen.getByTestId("peer-badge").textContent).not.toContain("v1.2.3");
     expect(screen.getByTestId("peer-badge").textContent).not.toMatch(/[\u00b7]\s*$/);
     expect(screen.queryByTestId("ui-badge")).toBeNull();
     unmount();
@@ -303,6 +308,7 @@ describe("App", () => {
     const { unmount } = render(<App />);
     await waitFor(() => expect(screen.getByTestId("peer-badge")).toBeInTheDocument(), { timeout: 10000 });
     expect(screen.getByTestId("peer-badge").textContent).not.toMatch(/[\u00b7]\s*$/);
+    expect(screen.getByTestId("peer-badge").textContent).not.toContain("v1.2.3");
     expect(screen.queryByTestId("ui-badge")).toBeNull();
     unmount();
   });
