@@ -7,11 +7,11 @@ import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "../components/ui/dialog";
-import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "../components/ui/sheet";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../components/ui/tabs";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../components/ui/table";
 import { OnboardHost } from "../components/OnboardHost";
 import { Sparkline } from "./Sparkline";
+import { CombinedHostsGraph } from "./CombinedHostsGraph";
 import { CpuChart, DiskChart, LoadChart, MemChart, NetChart, RANGE_PRESETS, presetArgs } from "./statsCharts";
 import { fmtBytes, fmtPct, fmtUptime, healthOf, pctClass, rates } from "./statsfmt";
 import type { KnownHostEntry, SyncStatus } from "../api/types";
@@ -542,9 +542,8 @@ export function KnownHosts() {
 }
 
 /** Tabbed detail for one peer: connectivity + performance
- *  in one place. Rendered inside a Sheet side panel (see
- *  PeerList) — charts get real width, the list stays live
- *  behind. */
+ *  in one place. Rendered inline in the expanded table row
+ *  (session 347 operator round-3, replacing the Sheet). */
 function PeerDetail({ row, syncStatus, meshPeers }: { row: RowModel; syncStatus?: SyncStatus; meshPeers: PeerMeshPeer[] }) {
   const latest = row.latest;
   const raw = row.raw as PeerMeshPeer & Partial<PeerMeshSelf>;
@@ -723,7 +722,7 @@ function PeerDetail({ row, syncStatus, meshPeers }: { row: RowModel; syncStatus?
  *  self + one row per configured sync peer from
  *  `GET /peer/mesh` (ADR 0015), each with live traffic-light
  *  stat cells + sparklines from stored history (ADR 0019).
- *  Click a row → Sheet side panel with the tabbed detail;
+ *  Click a row → inline expanded row with the tabbed detail (347);
  *  "Add / remove a peer" → Dialog modal. A dead peer is an
  *  offline row, never a page error (mesh independence).
  *  Live topics: `stacks` (mesh freshness) + `peerstats`. */
@@ -776,6 +775,14 @@ export function PeerList() {
     return [...rows].sort((a, b) => key(a).localeCompare(key(b), undefined, { numeric: true }) * sort.dir);
   }, [rows, sort]);
 
+  // Session 347: combined graph series from data already fetched —
+  // self history (existing peerstats poll) + each peer's stats_history
+  // carried on the mesh rows. Memoized on rows identity; no new fetches.
+  const combinedPeers = useMemo(
+    () => rows.map((r) => ({ key: r.key, history: r.history })),
+    [rows],
+  );
+
   if (mesh === null && error === null) {
     return (
       <div data-testid="peer-list" className="flex items-center gap-2 text-sm text-muted-foreground">
@@ -799,7 +806,6 @@ export function PeerList() {
   }
 
   const singlePeer = mesh.peers.length === 0;
-  const selectedRow = selected ? rows.find((r) => r.key === selected) ?? null : null;
 
   return (
     <div data-testid="peer-list" className="space-y-4">
@@ -835,6 +841,8 @@ export function PeerList() {
         never the page.
       </CardDescription>
 
+      <CombinedHostsGraph peers={combinedPeers} />
+
       <Card>
         <CardHeader>
           <CardTitle>Peers</CardTitle>
@@ -867,9 +875,21 @@ export function PeerList() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {sortedRows.map((row) => (
-                  <PeerRow key={row.key} row={row} selected={selected === row.key} onSelect={() => setSelected(row.key)} />
-                ))}
+                {sortedRows.flatMap((row) => {
+                  const main = <PeerRow key={row.key} row={row} selected={selected === row.key} onSelect={() => setSelected((cur) => (cur === row.key ? null : row.key))} />;
+                  if (selected !== row.key) return [main];
+                  return [main, (
+                    <TableRow key={`${row.key}-expanded`} data-testid="peer-detail-expanded-row">
+                      <TableCell colSpan={4} className="bg-muted/30 p-3">
+                        <div data-testid="peer-detail-expanded">
+                          <h3 data-testid="peer-detail-title" className="mb-1 font-medium">{row.title}</h3>
+                          <p className="mb-3 text-sm text-muted-foreground">{row.subtitle}{row.latest?.hostname ? ` \u00b7 ${row.latest.hostname}` : ""} \u2014 live from stored peer history.</p>
+                          <PeerDetail row={row} syncStatus={mesh.self.sync_status} meshPeers={mesh.peers} />
+                        </div>
+                      </TableCell>
+                    </TableRow>
+                  )];
+                })}
               </TableBody>
             </Table>
           </div>
@@ -882,18 +902,6 @@ export function PeerList() {
         </CardContent>
       </Card>
 
-      <Sheet open={selectedRow !== null} onOpenChange={(open) => !open && setSelected(null)}>
-        <SheetContent side="right" className="w-full sm:max-w-xl" data-testid="peer-detail-sheet">
-          <SheetHeader>
-            <SheetTitle data-testid="peer-detail-title">{selectedRow?.title ?? ""}</SheetTitle>
-            <SheetDescription>
-              {selectedRow?.subtitle}
-              {selectedRow?.latest?.hostname ? ` · ${selectedRow.latest.hostname}` : ""} — live from stored peer history.
-            </SheetDescription>
-          </SheetHeader>
-          {selectedRow && <PeerDetail row={selectedRow} syncStatus={mesh.self.sync_status} meshPeers={mesh.peers} />}
-        </SheetContent>
-      </Sheet>
     </div>
   );
 }

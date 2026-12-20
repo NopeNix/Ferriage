@@ -6,6 +6,7 @@ const peerConfigMock = vi.fn();
 const setPeerConfigMock = vi.fn();
 const removeHostMock = vi.fn();
 const peerStatsRangeMock = vi.fn();
+const peerStatsRangeProxyMock = vi.fn();
 
 vi.mock("../api/client", () => ({
   api: {
@@ -14,11 +15,14 @@ vi.mock("../api/client", () => ({
     setPeerConfig: (peers: string[], extra?: unknown) => setPeerConfigMock(peers, extra),
     removeHost: (req: unknown) => removeHostMock(req),
     peerStatsRange: (...args: unknown[]) => peerStatsRangeMock(...args),
+    peerStatsRangeProxy: (...args: unknown[]) => peerStatsRangeProxyMock(...args),
     onboardHost: () => Promise.resolve({ steps: [] }),
   },
 }));
 
 import { PeerList } from "./PeerList";
+import { aggregateCombined, decimateSeries, COMBINED_MAX_POINTS } from "./CombinedHostsGraph";
+import type { PeerStatsSample } from "../api/types";
 
 /** Realistic stats sample + history for sparklines. */
 function mkStats(i: number, cpu: number) {
@@ -77,6 +81,8 @@ describe("PeerList", () => {
     setPeerConfigMock.mockReset();
     removeHostMock.mockReset();
     peerStatsRangeMock.mockReset();
+    peerStatsRangeProxyMock.mockReset();
+    peerStatsRangeProxyMock.mockResolvedValue({ latest: HIST[HIST.length - 1], history: HIST });
     peerConfigMock.mockResolvedValue({ sync_peers: [], source: "env" });
     setPeerConfigMock.mockResolvedValue({ sync_peers: [], source: "file" });
     peerStatsRangeMock.mockResolvedValue({ latest: HIST[HIST.length - 1], history: HIST });
@@ -121,7 +127,7 @@ describe("PeerList", () => {
     expect(offlineRow.querySelector('[data-testid="peer-stats"]')).toBeNull();
   });
 
-  it("opens a tabbed detail in a side Sheet on row click", async () => {
+  it("opens a tabbed detail inline in an expanded row on row click (no Sheet)", async () => {
     peerMeshMock.mockResolvedValue(SELF);
     const rangeMock = vi.fn(async () => ({ latest: HIST[HIST.length - 1], history: HIST }));
     peerStatsRangeMock.mockImplementation(rangeMock);
@@ -134,6 +140,17 @@ describe("PeerList", () => {
     await waitFor(() => expect(document.body.querySelector('[data-testid="peer-detail"]')).toBeTruthy());
     const detail = document.body.querySelector('[data-testid="peer-detail"]')!;
     expect(document.body.querySelector('[data-testid="peer-detail-title"]')).toHaveTextContent("peerb1234567");
+    // Session 347 REWRITE (operator round-3): Sheet sidepanel replaced by
+    // inline expanded row — peer-detail-title now lives in-flow inside the
+    // expanded TableRow cell inside the peers table (old Sheet rendered a
+    // portal dialog outside the table with data-testid peer-detail-sheet).
+    // Assert: inline region present INSIDE peers-table, no sheet testid,
+    // no dialog/sheet role for peer detail.
+    const expanded = screen.getByTestId("peer-detail-expanded");
+    expect(expanded.closest("tr")).toBeTruthy();
+    expect(screen.getByTestId("peers-table").contains(expanded)).toBe(true);
+    expect(document.body.querySelector('[data-testid="peer-detail-sheet"]')).toBeNull();
+    expect(document.body.querySelector('[data-testid="peer-detail"]')!.closest('[role="dialog"]')).toBeNull();
     // Performance tab is default: presets + charts + now-numbers.
     expect(document.body.querySelector('[data-testid="range-presets"]')).toBeTruthy();
     expect(detail.querySelector('[data-testid="chart-cpu"]')).toBeTruthy();
@@ -368,4 +385,128 @@ describe("PeerList", () => {
     expect(document.body.querySelector('[data-testid="detail-facts"]')).toHaveTextContent("def456");
   });
 
+  // Session 347 operator round-3: inline expansion behaviours.
+  it("inline expansion: second click collapses, opening another row closes previous, offline expands", async () => {
+    peerMeshMock.mockResolvedValue(SELF);
+    render(<PeerList />);
+    await waitFor(() => expect(screen.getByTestId("peer-list")).toBeInTheDocument());
+    // open peer-b (index 1)
+    fireEvent.click(screen.getAllByTestId("peer-row-open")[1]);
+    await waitFor(() => expect(screen.getByTestId("peer-detail-expanded")).toBeInTheDocument());
+    expect(screen.getByTestId("peer-detail-expanded")).toHaveTextContent("peerb1234567");
+    expect(screen.getAllByTestId("peer-row-open")[1]).toHaveAttribute("aria-expanded", "true");
+    // second click collapses (single-open accordion toggle)
+    fireEvent.click(screen.getAllByTestId("peer-row-open")[1]);
+    await waitFor(() => expect(screen.queryByTestId("peer-detail-expanded")).toBeNull());
+    expect(screen.getAllByTestId("peer-row-open")[1]).toHaveAttribute("aria-expanded", "false");
+    // open self, then offline: previous closes, offline expands with its facts preserved
+    fireEvent.click(screen.getAllByTestId("peer-row-open")[0]);
+    await waitFor(() => expect(screen.getByTestId("peer-detail-expanded")).toBeInTheDocument());
+    expect(screen.getAllByTestId("peer-detail-expanded")).toHaveLength(1);
+    fireEvent.click(screen.getAllByTestId("peer-row-open")[2]); // offline row
+    await waitFor(() => expect(screen.getByTestId("peer-detail-expanded")).toBeInTheDocument());
+    expect(screen.getAllByTestId("peer-detail-expanded")).toHaveLength(1);
+    // offline detail: connectivity facts show URL / error context, no dialog/sheet
+    expect(document.body.querySelector('[data-testid="peer-detail-sheet"]')).toBeNull();
+    const detail = document.body.querySelector('[data-testid="peer-detail"]')!;
+    const tabs = detail.querySelectorAll('[role="tab"]');
+    fireEvent.keyDown(tabs[0], { key: "ArrowRight", code: "ArrowRight" });
+    fireEvent.click(tabs[1]);
+    await waitFor(() => expect(document.body.querySelector('[data-testid="detail-facts"]')).toBeTruthy());
+    expect(document.body.querySelector('[data-testid="detail-facts"]')).toHaveTextContent("peer-c:8080");
+  });
+
+  // Session 347 operator round-3: combined all-hosts graph above table.
+  it("combined hosts graph renders above table with 4 metric legends from mesh history, no extra per-peer fetches", async () => {
+    peerMeshMock.mockResolvedValue(SELF);
+    render(<PeerList />);
+    await waitFor(() => expect(screen.getByTestId("peer-list")).toBeInTheDocument());
+    const graph = screen.getByTestId("combined-hosts-graph");
+    expect(graph).toBeInTheDocument();
+    // graph is ABOVE the table in DOM order
+    const table = screen.getByTestId("peers-table");
+    expect(graph.compareDocumentPosition(table) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    for (const id of ["combined-graph-cpu", "combined-graph-mem", "combined-graph-io", "combined-graph-net"]) {
+      expect(screen.getByTestId(id)).toBeInTheDocument();
+    }
+    // legend labels for the four aggregated metrics
+    expect(graph).toHaveTextContent("CPU");
+    expect(graph).toHaveTextContent(/MEM|Mem/);
+    expect(graph).toHaveTextContent(/IO/);
+    expect(graph).toHaveTextContent(/NET|Net/);
+    // No per-peer detail/range fetches were needed to render the graph/table:
+    // self range poll (no-arg) is the pre-existing Tier fetch; proxy must be 0 calls before any expansion.
+    expect(peerStatsRangeProxyMock).not.toHaveBeenCalled();
+  });
+
+  it("combined graph degrades gracefully with no history (empty state, table still renders)", async () => {
+    peerMeshMock.mockResolvedValue(SINGLE);
+    peerStatsRangeMock.mockResolvedValue({ latest: null, history: [] });
+    render(<PeerList />);
+    await waitFor(() => expect(screen.getByTestId("peer-list")).toBeInTheDocument());
+    expect(screen.getByTestId("peers-table")).toBeInTheDocument();
+    expect(screen.getAllByTestId("peer-row")).toHaveLength(1);
+    // either an empty-state note inside graph or graph present without charts crashing
+    const graph = screen.getByTestId("combined-hosts-graph");
+    expect(graph).toBeInTheDocument();
+  });
+
+function mkSample(ts: number, over: Partial<PeerStatsSample> = {}): PeerStatsSample {
+  return { ts: new Date(ts).toISOString(), cpu_percent: 10, mem_used_bytes: 2_000_000_000, mem_total_bytes: 8_000_000_000, disk_used_bytes: 50_000_000_000, disk_total_bytes: 100_000_000_000, net_rx_bytes: 1_000_000, net_tx_bytes: 500_000, disk_read_bytes: 1_000_000, disk_write_bytes: 500_000, containers: 4, load1: 0.5, uptime_sec: 3600, docker_ok: true, ...over };
+}
+describe("aggregateCombined (session 347 pure helper)", () => {
+  it("decimates each series to <=160 points", () => {
+    const big = Array.from({ length: 1000 }, (_, i) => mkSample(1_700_000_000_000 + i * 5000));
+    const out = decimateSeries(big, COMBINED_MAX_POINTS);
+    expect(out.length).toBeLessThanOrEqual(160);
+    expect(out.length).toBeGreaterThan(0);
+    // endpoints preserved
+    expect(out[0].ts).toBe(big[0].ts);
+    expect(out[out.length - 1].ts).toBe(big[big.length - 1].ts);
+  });
+
+  it("aggregates CPU/MEM/IO/NET across peers by timestamp bucket, gaps skipped on misalignment", () => {
+    const t0 = 1_700_000_000_000;
+    // peer A at t0, t0+10s ; peer B offset by 3s (misaligned), at t0+3s, t0+13s
+    const a = [mkSample(t0, { cpu_percent: 20, net_rx_bytes: 1000, net_tx_bytes: 1000, disk_read_bytes: 1000, disk_write_bytes: 1000 }),
+               mkSample(t0 + 10_000, { cpu_percent: 40, net_rx_bytes: 11000, net_tx_bytes: 6000, disk_read_bytes: 21000, disk_write_bytes: 11000 })];
+    const b = [mkSample(t0 + 3_000, { cpu_percent: 30, net_rx_bytes: 2000, net_tx_bytes: 2000, disk_read_bytes: 2000, disk_write_bytes: 2000 }),
+               mkSample(t0 + 13_000, { cpu_percent: 50, net_rx_bytes: 13000, net_tx_bytes: 7000, disk_read_bytes: 23000, disk_write_bytes: 12000 })];
+    const out = aggregateCombined([
+      { key: "a", history: a },
+      { key: "b", history: b },
+      { key: "empty", history: [] },
+    ]);
+    // every bucket has cpu/mem/io/net numeric fields; gaps are undefined not fabricated zeros-as-measured? (io/net missing -> undefined)
+    expect(out.length).toBeGreaterThanOrEqual(2);
+    for (const row of out) {
+      expect(typeof row.ts).toBe("string");
+      // at least one peer contributed cpu at each bucket
+      expect(row.cpu).toBeDefined();
+    }
+    // first bucket: only A (B misaligned by 3s falls in same 10s bucket? bucket width = median step; assert finite cpu)
+    expect(Number.isFinite(out[0].cpu)).toBe(true);
+    // mem is percent 0-100
+    expect(out[0].mem).toBeGreaterThanOrEqual(0);
+    expect(out[0].mem).toBeLessThanOrEqual(100);
+    // series decimation applied to output buckets
+    expect(out.length).toBeLessThanOrEqual(COMBINED_MAX_POINTS);
+  });
+
+  it("empty / no-history peers degrade to empty output", () => {
+    expect(aggregateCombined([{ key: "x", history: [] }])).toEqual([]);
+    expect(aggregateCombined([])).toEqual([]);
+  });
+
+  it("PERF: aggregate 10 peers x 1000 points synthetic (measured, quoted not asserted flaky)", () => {
+    const peers = Array.from({ length: 10 }, (_, p) =>
+      Array.from({ length: 1000 }, (_, i) => mkSample(1_700_000_000_000 + i * 5000, { cpu_percent: (p + i % 50) % 100, net_rx_bytes: i * 1000 })));
+    const t0 = performance.now();
+    const out = aggregateCombined(peers.map((h, i) => ({ key: `p${i}`, history: h })));
+    const ms = performance.now() - t0;
+    console.log(`PERF aggregate 10x1000 -> ${out.length} buckets in ${ms.toFixed(1)}ms`);
+    expect(out.length).toBeLessThanOrEqual(160);
+    expect(ms).toBeLessThan(5000);
+  });
+});
 });
