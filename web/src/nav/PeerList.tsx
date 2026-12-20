@@ -147,7 +147,7 @@ function PeerRow({ row, selected, onSelect }: { row: RowModel; selected: boolean
           aria-expanded={selected}
           aria-label={`Open ${row.title}`}
           data-testid="peer-row-open"
-          className="flex items-center gap-2 text-left"
+          className="flex min-w-0 items-center gap-2 text-left"
         >
           <ChevronRight className={`size-4 shrink-0 text-muted-foreground transition-transform ${selected ? "rotate-90" : ""}`} />
           <span
@@ -159,10 +159,10 @@ function PeerRow({ row, selected, onSelect }: { row: RowModel; selected: boolean
               short-id in the muted subtitle secondary. The trailing
               hostname span is kept only when it differs from the
               primary title, so no fact is duplicated or dropped. */}
-          <span className="font-semibold" data-testid="peer-row-name">{row.title}</span>
+          <span className="min-w-0 truncate font-semibold" data-testid="peer-row-name" title={row.title}>{row.title}</span>
           {row.badge && <Badge>this peer</Badge>}
-          <span className="text-xs font-normal text-muted-foreground" data-testid="peer-row-id">{row.subtitle}</span>
-          {latest?.hostname && latest.hostname !== row.title && <span className="text-xs font-normal text-muted-foreground">{latest.hostname}</span>}
+          <span className="min-w-0 truncate text-xs font-normal text-muted-foreground" data-testid="peer-row-id" title={row.subtitle}>{row.subtitle}</span>
+          {latest?.hostname && latest.hostname !== row.title && <span className="min-w-0 truncate text-xs font-normal text-muted-foreground" title={latest.hostname}>{latest.hostname}</span>}
         </button>
       </TableCell>
       <TableCell data-testid="peer-row-containers" className="tabular-nums">
@@ -718,9 +718,9 @@ function PeerDetail({ row, syncStatus, meshPeers }: { row: RowModel; syncStatus?
     <>
           <dl className="grid gap-x-6 gap-y-1 text-sm sm:grid-cols-2" data-testid="detail-facts">
             {facts.map(([k, v]) => (
-              <div key={k} className="flex justify-between gap-4 border-b border-border/50 py-1">
+              <div key={k} className="flex min-w-0 justify-between gap-4 border-b border-border/50 py-1">
                 <dt className="text-muted-foreground">{k}</dt>
-                <dd className="font-mono text-xs">{v}</dd>
+                <dd className="min-w-0 break-words font-mono text-xs">{v}</dd>
               </div>
             ))}
           </dl>
@@ -734,9 +734,9 @@ function PeerDetail({ row, syncStatus, meshPeers }: { row: RowModel; syncStatus?
   );
 
   return (
-    <div data-testid="peer-detail" className="flex min-h-0 flex-1 flex-col">
+    <div data-testid="peer-detail" className="flex min-h-0 min-w-0 flex-1 flex-col">
       {wide ? (
-        <div data-testid="peer-detail-split" className="flex min-h-0 flex-1 gap-3">
+        <div data-testid="peer-detail-split" className="flex min-h-0 min-w-0 w-full flex-1 gap-3">
           <section data-testid="peer-detail-performance" aria-label="Performance" className="flex min-h-0 min-w-0 flex-col overflow-y-auto" style={{ flex: `${DEFAULT_SPLIT_FR} 1 0` }}>
             <h4 className="mb-2 text-sm font-medium">Performance</h4>
             {performancePanel}
@@ -901,7 +901,19 @@ export function PeerList() {
         </CardHeader>
         <CardContent>
           <div className="relative w-full overflow-auto rounded-md border">
-            <Table data-testid="peers-table">
+            {/* Session 353: table-fixed + colgroup widths pin the
+                table to the wrapper width (Host flexes; the other
+                three columns are fixed-ish). Without this the
+                auto layout sized the table to its min-content —
+                the expanded nowrap cell forced the wide split past
+                the container (tester-352 ancestors). */}
+            <Table data-testid="peers-table" className="table-fixed">
+              <colgroup>
+                <col className="w-auto" />
+                <col className="w-28" />
+                <col className="w-28" />
+                <col className="w-32" />
+              </colgroup>
               <TableHeader data-testid="peers-table-head">
                 <TableRow>
                   <TableHead>
@@ -928,7 +940,7 @@ export function PeerList() {
                   if (selected !== row.key) return [main];
                   return [main, (
                     <TableRow key={`${row.key}-expanded`} data-testid="peer-detail-expanded-row">
-                      <TableCell colSpan={4} className="bg-muted/30 p-3">
+                      <TableCell colSpan={4} className="whitespace-normal break-words bg-muted/30 p-3">
                         <div data-testid="peer-detail-expanded">
                           <h3 data-testid="peer-detail-title" className="mb-1 font-medium">{row.title}</h3>
                           <p className="mb-3 text-sm text-muted-foreground">{row.subtitle}{row.latest?.hostname ? ` \u00b7 ${row.latest.hostname}` : ""} \u2014 live from stored peer history.</p>

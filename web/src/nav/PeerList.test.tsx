@@ -595,6 +595,81 @@ describe("PeerList", () => {
     expect(rangeMock).toHaveBeenCalledTimes(1);
   });
 
+  // Session 353 (tester-352 FAIL wide): at 1920 the wide split
+  // overflowed its container (split right=2289 > viewport 1920) and
+  // Connectivity values were clipped off-screen. Ancestors proved
+  // the cause: the expanded TD inherited shadcn TableCell's
+  // whitespace-nowrap, so the table's min-content (nowrap cell +
+  // long unbroken ids) forced the split wider than its container.
+  // jsdom has no layout, so these assert the exact mechanisms that
+  // shrink min-content (same structural-proof method as the wide
+  // layout tests above; tester-354 measures the real pixels).
+  it("wide-overflow (353): peers table is table-fixed and the expanded cell wraps instead of inheriting nowrap", async () => {
+    mockViewportWide(true);
+    peerMeshMock.mockResolvedValue(SELF);
+    render(<PeerList />);
+    await waitForPeerRows(3);
+    fireEvent.click(screen.getAllByTestId("peer-row-open")[1]); // peer-b
+    await waitFor(() =>
+      expect(screen.getByTestId("peer-detail-connectivity")).toBeTruthy(),
+    );
+    // Table layout constrained to the wrapper width: Host column
+    // flexes, the other three get defined fixed-ish widths.
+    const table = screen.getByTestId("peers-table");
+    expect(table.className).toMatch(/table-fixed/);
+    expect(table.querySelector("colgroup")).toBeTruthy();
+    // The 349 scroll fix survives: wrapper still scrolls (overflow-
+    // auto) and the page column still overflow-y-auto.
+    expect(table.parentElement!.className).toMatch(/overflow-auto/);
+    expect(screen.getByTestId("peer-list").className).toMatch(/overflow-y-auto/);
+    // Expanded TD overrides the inherited whitespace-nowrap from
+    // shadcn TableCell (tailwind-merge drops the conflicting base
+    // class) and can break long unbroken values (peer ids, URLs).
+    const td = screen.getByTestId("peer-detail-expanded").closest("td")!;
+    expect(td.className).toMatch(/whitespace-normal/);
+    expect(td.className).toMatch(/break-words/);
+    expect(td.className).not.toMatch(/whitespace-nowrap/);
+    // Split fills the (now definite-width) expanded cell instead of
+    // sizing to its content's min-content.
+    const split = screen.getByTestId("peer-detail-split");
+    expect(split.className).toMatch(/w-full/);
+    expect(split.className).toMatch(/min-w-0/);
+    expect(screen.getByTestId("peer-detail").className).toMatch(/min-w-0/);
+    // Connectivity values can shrink below min-content and wrap
+    // rather than clip at the panel edge.
+    const dds = screen
+      .getByTestId("peer-detail-connectivity")
+      .querySelectorAll('[data-testid="detail-facts"] dd');
+    expect(dds.length).toBeGreaterThan(0);
+    for (const dd of Array.from(dds)) {
+      expect(dd.className).toMatch(/min-w-0/);
+      expect(dd.className).toMatch(/break-words/);
+    }
+  });
+
+  it("wide-overflow (353): Host name-first primary stays, secondary id truncates with full text in title", async () => {
+    mockViewportWide(true);
+    peerMeshMock.mockResolvedValue(SELF);
+    render(<PeerList />);
+    await waitForPeerRows(3);
+    const row = screen.getAllByTestId("peer-row")[1]; // peer-b
+    const name = row.querySelector('[data-testid="peer-row-name"]')!;
+    // Name/hostname-first primary is preserved (session 351).
+    expect(name.className).toMatch(/font-semibold/);
+    expect(name.getAttribute("title")).toBe(name.textContent);
+    expect(name.className).toMatch(/truncate/);
+    const secondary = row.querySelector('[data-testid="peer-row-id"]')!;
+    expect(secondary.className).toMatch(/truncate/);
+    expect(secondary.className).toMatch(/text-muted-foreground/);
+    // Full secondary text stays available (title), DOM text unchanged.
+    expect(secondary.getAttribute("title")).toBe(secondary.textContent);
+    expect(secondary.textContent).toContain("http://peer-b:8080");
+    // The flex button can shrink inside the fixed Host column.
+    expect(
+      row.querySelector('[data-testid="peer-row-open"]')!.className,
+    ).toMatch(/min-w-0/);
+  });
+
   it("narrow layout (round-5): Tabs preserved exactly — Performance default, click switches to Connectivity, back works, no split container", async () => {
     mockViewportWide(false);
     peerMeshMock.mockResolvedValue(SELF);
