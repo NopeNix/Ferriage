@@ -1,6 +1,8 @@
 package meshread
 
 import (
+	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -118,5 +120,59 @@ func TestRewritePath(t *testing.T) {
 		if got := rewritePath(in); got != want {
 			t.Fatalf("rewritePath(%q) = %q want %q", in, got, want)
 		}
+	}
+}
+
+// TestStackProxyRoutedGETSlowHopSurvives (WP-7 snake-d
+// §5.2): a routed GET ?peer= whose hop delays past the
+// direct Timeout but within routedCallBudget succeeds;
+// the peerCall timeout argument observed by the hop is
+// the routed budget. Mutation floor unchanged: a routed
+// POST keeps the 180s floor (dominates routed budget).
+func TestStackProxyRoutedGETSlowHopSurvives(t *testing.T) {
+	timeout := 100 * time.Millisecond
+	delay := 150 * time.Millisecond
+	if timeout >= delay || delay >= routedCallBudget(timeout) {
+		t.Fatalf("arithmetic: timeout=%v delay=%v routed=%v", timeout, delay, routedCallBudget(timeout))
+	}
+	var gotTimeout time.Duration
+	mk := func(method string) (*Aggregator, *http.ServeMux) {
+		agg := &Aggregator{
+			Self: Self{PeerID: "peer-a"}, Peers: []string{},
+			Routes:  map[string]string{routedPeerID: nextHopID},
+			SelfURL: "http://a:8080", Timeout: timeout,
+		}
+		agg.NextHop = func(ctx context.Context, via, peer, m, path string, body []byte, headers http.Header, to time.Duration) (*http.Response, error) {
+			gotTimeout = to
+			select {
+			case <-time.After(delay):
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+			b := []byte(`{"ok":true}`)
+			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(string(b)))}, nil
+		}
+		mux2 := http.NewServeMux()
+		RegisterStackProxy(mux2, agg)
+		return agg, mux2
+	}
+	_, mux := mk(http.MethodGet)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/peer/mesh/stacks/web/compose?peer="+routedPeerID, nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("routed GET slow hop: got %d want 200 (%s)", rec.Code, rec.Body.String())
+	}
+	if gotTimeout != routedCallBudget(timeout) {
+		t.Fatalf("routed GET peerCall timeout=%v want routedCallBudget=%v", gotTimeout, routedCallBudget(timeout))
+	}
+	// Mutation floor unchanged: POST observes 180s.
+	_, mux2 := mk(http.MethodPost)
+	rec2 := httptest.NewRecorder()
+	mux2.ServeHTTP(rec2, httptest.NewRequest("POST", "/peer/mesh/stacks/web/start?peer="+routedPeerID, strings.NewReader("{}")))
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("routed POST: got %d want 200 (%s)", rec2.Code, rec2.Body.String())
+	}
+	if gotTimeout != 180*time.Second {
+		t.Fatalf("mutation floor changed: peerCall timeout=%v want 180s", gotTimeout)
 	}
 }

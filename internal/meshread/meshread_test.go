@@ -3289,3 +3289,84 @@ func TestErrorKindMeshreadArms(t *testing.T) {
 		}
 	}
 }
+
+// TestRoutedCallBudgetMatchesFetchFloor pins the spec
+// §5.2 budget shape: routed budget == fetchTimeoutFloor at
+// default and at a small test scale (scales as floor does).
+func TestRoutedCallBudgetMatchesFetchFloor(t *testing.T) {
+	if got, want := routedCallBudget(Timeout), fetchTimeoutFloor(Timeout); got != want {
+		t.Fatalf("routedCallBudget(Timeout)=%v want fetchTimeoutFloor=%v", got, want)
+	}
+	if got := routedCallBudget(Timeout); got != 45*time.Second {
+		t.Fatalf("routedCallBudget(Timeout)=%v want 45s", got)
+	}
+	for _, to := range []time.Duration{0, 100 * time.Millisecond, time.Second} {
+		if got, want := routedCallBudget(to), fetchTimeoutFloor(to); got != want {
+			t.Fatalf("routedCallBudget(%v)=%v want %v", to, got, want)
+		}
+	}
+	if routedCallBudget(100*time.Millisecond) <= 100*time.Millisecond {
+		t.Fatalf("test-scale routed budget must exceed Timeout")
+	}
+}
+
+// slowStacksFetcher delays GetStacks by delay respecting ctx.
+type slowStacksFetcher struct {
+	*fakeFetcher
+	delay time.Duration
+}
+
+func (s *slowStacksFetcher) GetStacks(ctx context.Context, base string) (*api.StacksResponse, error) {
+	select {
+	case <-time.After(s.delay):
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	return s.fakeFetcher.GetStacks(ctx, base)
+}
+
+// TestStacksHandlerRoutedSlowHopSurvivesDirectDoesNot is
+// the discriminating §5.2 arm: same delay, routed row
+// survives, direct row times out.
+func TestStacksHandlerRoutedSlowHopSurvivesDirectDoesNot(t *testing.T) {
+	timeout := 100 * time.Millisecond
+	delay := 150 * time.Millisecond
+	if timeout >= delay || delay >= routedCallBudget(timeout) {
+		t.Fatalf("arithmetic: timeout=%v delay=%v routed=%v", timeout, delay, routedCallBudget(timeout))
+	}
+	// Routed arm: delaying NextHop. peerCall passes ctx
+	// (routed budget from StacksHandler) to NextHop.
+	hop := &scriptedNextHop{farID: routedPeerID, farStacks: farStacksFixture(), farHost: "host-far"}
+	agg := &Aggregator{
+		Self: Self{PeerID: "peer-a"}, Peers: []string{},
+		Fetch:   &fakeFetcher{peers: map[string]*fakePeer{}},
+		Routes:  map[string]string{routedPeerID: nextHopID},
+		SelfURL: "http://a:8080", Timeout: timeout,
+	}
+	agg.NextHop = func(ctx context.Context, via, peer, method, path string, body []byte, headers http.Header, timeout time.Duration) (*http.Response, error) {
+		select {
+		case <-time.After(delay):
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		return hop.fn()(ctx, via, peer, method, path, body, headers, timeout)
+	}
+	out := serveMeshStacks(t, agg, nil)
+	row := findMeshStacksRow(t, out, routedPeerID)
+	if !row.Reachable || len(row.Stacks) != 1 {
+		t.Fatalf("routed slow row must be reachable with stacks: %+v", row)
+	}
+	// Direct arm: same delay via fakeFetcher.GetStacks.
+	f2 := &slowStacksFetcher{fakeFetcher: &fakeFetcher{peers: map[string]*fakePeer{
+		"http://slow:8080": {peerID: "peer-slow", stacks: []api.Stack{{Name: "web"}}},
+	}}, delay: delay}
+	agg2 := &Aggregator{Self: Self{PeerID: "peer-a"}, Peers: []string{"http://slow:8080"}, Fetch: f2, SelfURL: "http://a:8080", Timeout: timeout}
+	out2 := serveMeshStacks(t, agg2, nil)
+	row2 := findMeshStacksRow(t, out2, "http://slow:8080")
+	if row2.Reachable {
+		t.Fatalf("direct slow row must be unreachable (proves branch, not global raise): %+v", row2)
+	}
+	if row2.ErrorKind != "timeout" {
+		t.Fatalf("direct slow row error_kind=%q want timeout (err %q)", row2.ErrorKind, row2.Error)
+	}
+}

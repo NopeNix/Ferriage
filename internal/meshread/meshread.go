@@ -1804,7 +1804,7 @@ func (a *Aggregator) stacksFetcher(def Fetcher, timeout time.Duration) Fetcher {
 // fetchRouted performs one routed probe via peerCall
 // and decodes the JSON body like the direct fetchers.
 func (f *nextHopFetcher) fetchRouted(ctx context.Context, base, path string, out any) error {
-	resp, err := f.agg.peerCall(ctx, base, http.MethodGet, path, nil, nil, f.timeout)
+	resp, err := f.agg.peerCall(ctx, base, http.MethodGet, path, nil, nil, routedCallBudget(f.timeout))
 	if err != nil {
 		return err
 	}
@@ -1963,6 +1963,9 @@ func RouteViaGate(agg *Aggregator, next http.Handler) http.Handler {
 		timeout := agg.Timeout
 		if timeout <= 0 {
 			timeout = Timeout
+		}
+		if _, via, ok := agg.ResolveTarget(target); ok && via != "" {
+			timeout = routedCallBudget(timeout)
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), timeout)
 		defer cancel()
@@ -2522,14 +2525,20 @@ func (h *StacksHandler) serve(w http.ResponseWriter, r *http.Request) {
 		go func(i int, url string) {
 			defer wg.Done()
 			row := api.MeshStacksPeer{URL: url}
-			pctx, cancel := context.WithTimeout(ctx, timeout)
+			rowBudget := timeout
+			if _, via, _ := agg.ResolveTarget(url); via != "" {
+				rowBudget = routedCallBudget(timeout)
+			}
+			pctx, cancel := context.WithTimeout(ctx, rowBudget)
 			defer cancel()
 			start := time.Now()
 			s, err := probe.GetStacks(pctx, url)
 			if err != nil {
 				row.Error = err.Error()
 				row.ErrorKind = errorKind(err)
-				row.ProbeMs = time.Since(start).Milliseconds()
+				elapsed := time.Since(start)
+				row.ProbeMs = elapsed.Milliseconds()
+				walkLog("stacks peer=%s budget=%s elapsed=%s err_kind=%s err=%v", url, rowBudget, elapsed, row.ErrorKind, err)
 				out.Peers[i] = row
 				return
 			}
@@ -2717,6 +2726,17 @@ func fetchTimeoutFloor(timeout time.Duration) time.Duration {
 
 func fetchTimeout(timeout time.Duration) time.Duration {
 	return fetchTimeoutFloor(timeout)
+}
+
+// routedCallBudget is the budget for a call whose target
+// resolves via a next hop (ADR 0046): the origin wait must
+// cover the nested relay legs, the same arithmetic that
+// sized fetchTimeoutFloor for expand (probe + level +
+// acquire slack). Direct targets keep Timeout (B1)
+// byte-identically — ADR 0015 dead-peer cost is unchanged
+// for every nearby host.
+func routedCallBudget(timeout time.Duration) time.Duration {
+	return fetchTimeoutFloor(timeout) // Timeout + 30s + 5s at default
 }
 
 // knownSet builds the caller-known peer set for the
@@ -3234,6 +3254,8 @@ func (h *StackProxyHandler) serve(w http.ResponseWriter, r *http.Request) {
 		if timeout < 180*time.Second {
 			timeout = 180 * time.Second
 		}
+	} else if _, via, ok := h.Aggregator.ResolveTarget(peer); ok && via != "" {
+		timeout = routedCallBudget(timeout)
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
