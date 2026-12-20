@@ -74,8 +74,36 @@ const SINGLE = {
   peers: [],
 };
 
+// Session 351 (operator round-5): PeerDetail wide/narrow layout.
+// Method (honest): jsdom has no layout/media, so tests drive the
+// SAME mechanism StackDetail.test.tsx uses — stub
+// window.matchMedia. Wide = matches:true for every query (the
+// production code asks useMedia(WIDE_QUERY) = "(min-width: 1600px)",
+// mirroring StackDetail's side-by-side breakpoint). Narrow =
+// matches:false (the setup.ts default, re-installed per test here
+// so a wide stub can never leak into a tabs test).
+function mockViewportWide(wide: boolean) {
+  Object.defineProperty(window, "matchMedia", {
+    value: (query: string) => ({
+      matches: wide, media: query, onchange: null,
+      addEventListener: () => {}, removeEventListener: () => {},
+      addListener: () => {}, removeListener: () => {}, dispatchEvent: () => false,
+    }),
+    writable: true, configurable: true,
+  });
+}
+
+async function waitForPeerRows(n: number) {
+  // Stabilized (session 351): "peer-list" testid also exists in the
+  // Loading state, so waiting for it then getAllByTestId("peer-row")
+  // races the mesh fetch (tester-350 Layer1 flake at old line 95).
+  // Wait for the rows themselves instead.
+  await waitFor(() => expect(screen.getAllByTestId("peer-row")).toHaveLength(n));
+}
+
 describe("PeerList", () => {
   beforeEach(() => {
+    mockViewportWide(false);
     peerMeshMock.mockReset();
     peerConfigMock.mockReset();
     setPeerConfigMock.mockReset();
@@ -139,7 +167,12 @@ describe("PeerList", () => {
     // Radix Sheet renders in a portal on body; assert there.
     await waitFor(() => expect(document.body.querySelector('[data-testid="peer-detail"]')).toBeTruthy());
     const detail = document.body.querySelector('[data-testid="peer-detail"]')!;
-    expect(document.body.querySelector('[data-testid="peer-detail-title"]')).toHaveTextContent("peerb1234567");
+    // Session 351 round-5 REWRITE (name-first): expanded title is
+    // row.title = hostname when name absent (SELF stats hostname
+    // "nbg-edge-01"); short-id now lives in the subtitle line below
+    // it inside peer-detail-expanded — asserted right after.
+    expect(document.body.querySelector('[data-testid="peer-detail-title"]')).toHaveTextContent("nbg-edge-01");
+    expect(document.body.querySelector('[data-testid="peer-detail-expanded"]')).toHaveTextContent("peerb1234567");
     // Session 347 REWRITE (operator round-3): Sheet sidepanel replaced by
     // inline expanded row — peer-detail-title now lives in-flow inside the
     // expanded TableRow cell inside the peers table (old Sheet rendered a
@@ -437,9 +470,14 @@ describe("PeerList", () => {
     expect(graph.contains(legend)).toBe(true);
     const entries = screen.getAllByTestId("combined-legend-host");
     expect(entries).toHaveLength(2);
-    expect(entries[0]).toHaveTextContent("selfpeer1234");
+    // Session 351 round-5 REWRITE (name-first legend): labels are
+    // row titles — hostname when name absent. SELF fixture stats
+    // hostname is "nbg-edge-01" (self + peer-b share that fixture
+    // hostname), so both entries lead with it; ids no longer lead.
+    expect(entries[0]).toHaveTextContent("nbg-edge-01");
     expect(entries[0]).toHaveTextContent(/this peer/);
-    expect(entries[1]).toHaveTextContent("peerb1234567");
+    expect(entries[1]).toHaveTextContent("nbg-edge-01");
+    expect(entries[1]).not.toHaveTextContent("peerb1234567");
     expect(legend).not.toHaveTextContent("peer-c");
     expect(peerStatsRangeProxyMock).not.toHaveBeenCalled();
   });
@@ -462,6 +500,202 @@ describe("PeerList", () => {
     await waitFor(() => expect(screen.getByTestId("peer-detail-expanded")).toBeInTheDocument());
     expect(root.contains(screen.getByTestId("peer-detail-expanded"))).toBe(true);
     expect(root.className).not.toMatch(/overflow-hidden/);
+  });
+
+  // ── Session 351 (operator round-5): Performance + Connectivity
+  // side by side when wide. RED-first on 3455a50: today both live
+  // behind Radix Tabs, so Connectivity is hidden (not visible)
+  // until its tab is activated — the wide-both-visible assertions
+  // below fail there by construction.
+
+  it("wide layout (round-5): Performance LEFT and Connectivity RIGHT visible together without any tab click, no orphan tablist", async () => {
+    mockViewportWide(true);
+    peerMeshMock.mockResolvedValue(SELF);
+    render(<PeerList />);
+    await waitForPeerRows(3);
+    fireEvent.click(screen.getAllByTestId("peer-row-open")[1]); // peer-b
+    // Both panel contents present WITHOUT any tab interaction.
+    await waitFor(() =>
+      expect(screen.getByTestId("peer-detail-performance")).toBeTruthy(),
+    );
+    expect(screen.getByTestId("peer-detail-connectivity")).toBeTruthy();
+    const perf = screen.getByTestId("peer-detail-performance");
+    const conn = screen.getByTestId("peer-detail-connectivity");
+    // Information-identical contents: today's Performance tab facts…
+    expect(perf.querySelector('[data-testid="chart-cpu"]')).toBeTruthy();
+    expect(
+      perf.querySelector('[data-testid="detail-numbers"]'),
+    ).toHaveTextContent("56.0%");
+    expect(perf.querySelector('[data-testid="range-presets"]')).toBeTruthy();
+    // …and today's Connectivity tab facts.
+    expect(
+      conn.querySelector('[data-testid="detail-facts"]'),
+    ).toHaveTextContent("12 ms");
+    expect(
+      conn.querySelector('[data-testid="detail-facts"]'),
+    ).toHaveTextContent("peerb1234567");
+    // Side-by-side split container (StackDetail mirror): Performance
+    // first/left, Connectivity second/right, both in one flex row.
+    const split = screen.getByTestId("peer-detail-split");
+    expect(split.contains(perf)).toBe(true);
+    expect(split.contains(conn)).toBe(true);
+    expect(split.className).toMatch(/flex/);
+    expect(split.className).toMatch(/gap-/);
+    expect(
+      perf.compareDocumentPosition(conn) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    // Fixed split mirroring StackDetail's DEFAULT_SPLIT_FR 0.6/0.4
+    // (lib/sizes.ts) — NO draggable handle this round.
+    expect(perf.style.flex).toContain("0.6");
+    expect(conn.style.flex).toContain("0.4");
+    expect(screen.queryByTestId("peer-detail-split-resize")).toBeNull();
+    // Honest a11y shape (mirrors StackDetail wide mode, session 123):
+    // NO tablist/tab semantics survive in wide mode — plain sections
+    // with headings are the panels; nothing misrepresents visibility.
+    const detail = screen.getByTestId("peer-detail");
+    expect(detail.querySelectorAll('[role="tab"]')).toHaveLength(0);
+    expect(detail.querySelectorAll('[role="tablist"]')).toHaveLength(0);
+    expect(perf.querySelector("h4")?.textContent).toBe("Performance");
+    expect(conn.querySelector("h4")?.textContent).toBe("Connectivity");
+    // Charts must not force fixed width at half-pane (ResponsiveContainer
+    // already width=100%; the pane itself is min-w-0 flex child).
+    expect(perf.className).toMatch(/min-w-0/);
+    expect(conn.className).toMatch(/min-w-0/);
+    // Expanded-region semantics preserved (still inside the table row).
+    expect(
+      screen.getByTestId("peer-detail-expanded").closest("tr"),
+    ).toBeTruthy();
+  });
+
+  it("wide layout (round-5): expanding fetches the detail range exactly once (no duplicate stats/range fetch for two panels)", async () => {
+    mockViewportWide(true);
+    peerMeshMock.mockResolvedValue(SELF);
+    const rangeMock = vi.fn(async () => ({
+      latest: HIST[HIST.length - 1],
+      history: HIST,
+    }));
+    peerStatsRangeProxyMock.mockImplementation(rangeMock);
+    render(<PeerList />);
+    await waitForPeerRows(3);
+    // peer-b detail goes through the mesh proxy; count ONLY those
+    // calls (self-range calls are the list poll, unrelated).
+    peerStatsRangeProxyMock.mockClear();
+    fireEvent.click(screen.getAllByTestId("peer-row-open")[1]);
+    await waitFor(() =>
+      expect(screen.getByTestId("peer-detail-connectivity")).toBeTruthy(),
+    );
+    await waitFor(() =>
+      expect(
+        screen
+          .getByTestId("peer-detail-performance")
+          .querySelector('[data-testid="chart-cpu"]'),
+      ).toBeTruthy(),
+    );
+    // One expanded mount = one range fetch feeding BOTH panels.
+    expect(rangeMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("narrow layout (round-5): Tabs preserved exactly — Performance default, click switches to Connectivity, back works, no split container", async () => {
+    mockViewportWide(false);
+    peerMeshMock.mockResolvedValue(SELF);
+    render(<PeerList />);
+    await waitForPeerRows(3);
+    fireEvent.click(screen.getAllByTestId("peer-row-open")[1]);
+    await waitFor(() => expect(screen.getByTestId("peer-detail")).toBeTruthy());
+    const detail = screen.getByTestId("peer-detail");
+    // Narrow = tabs only: no split panels, no duplicate sections.
+    expect(screen.queryByTestId("peer-detail-split")).toBeNull();
+    expect(screen.queryByTestId("peer-detail-performance")).toBeNull();
+    expect(screen.queryByTestId("peer-detail-connectivity")).toBeNull();
+    expect(detail.querySelectorAll('[role="tab"]')).toHaveLength(2);
+    // Performance default (Radix: active panel visible, other hidden).
+    expect(detail.querySelector('[data-testid="chart-cpu"]')).toBeTruthy();
+    const tabs = detail.querySelectorAll('[role="tab"]');
+    fireEvent.keyDown(tabs[0], { key: "ArrowRight", code: "ArrowRight" });
+    fireEvent.click(tabs[1]);
+    await waitFor(() =>
+      expect(detail.querySelector('[data-testid="detail-facts"]')).toBeTruthy(),
+    );
+    expect(
+      detail.querySelector('[data-testid="detail-facts"]'),
+    ).toHaveTextContent("12 ms");
+    // Back to Performance works and its charts are back.
+    fireEvent.keyDown(tabs[1], { key: "ArrowLeft", code: "ArrowLeft" });
+    fireEvent.click(tabs[0]);
+    await waitFor(() =>
+      expect(
+        detail.querySelector('[data-testid="detail-numbers"]'),
+      ).toBeTruthy(),
+    );
+    expect(
+      detail.querySelector('[data-testid="detail-numbers"]'),
+    ).toHaveTextContent("56.0%");
+  });
+
+  it("wide expand makes the same number of detail range calls as narrow expand for the same peer (single-fetch parity)", async () => {
+    // Narrow baseline first (fresh render, unmount between).
+    mockViewportWide(false);
+    peerMeshMock.mockResolvedValue(SELF);
+    const narrowRange = vi.fn(async () => ({
+      latest: HIST[HIST.length - 1],
+      history: HIST,
+    }));
+    peerStatsRangeProxyMock.mockImplementation(narrowRange);
+    const first = render(<PeerList />);
+    await waitForPeerRows(3);
+    peerStatsRangeProxyMock.mockClear();
+    fireEvent.click(screen.getAllByTestId("peer-row-open")[1]);
+    await waitFor(() => expect(screen.getByTestId("peer-detail")).toBeTruthy());
+    await waitFor(() =>
+      expect(narrowRange.mock.calls.length).toBeGreaterThanOrEqual(1),
+    );
+    const narrowCalls = peerStatsRangeProxyMock.mock.calls.length;
+    first.unmount();
+    // Wide: same peer, same assertions — the count must match.
+    mockViewportWide(true);
+    peerMeshMock.mockResolvedValue(SELF);
+    const wideRange = vi.fn(async () => ({
+      latest: HIST[HIST.length - 1],
+      history: HIST,
+    }));
+    peerStatsRangeProxyMock.mockImplementation(wideRange);
+    render(<PeerList />);
+    await waitForPeerRows(3);
+    peerStatsRangeProxyMock.mockClear();
+    fireEvent.click(screen.getAllByTestId("peer-row-open")[1]);
+    await waitFor(() =>
+      expect(screen.getByTestId("peer-detail-connectivity")).toBeTruthy(),
+    );
+    await waitFor(() =>
+      expect(wideRange.mock.calls.length).toBeGreaterThanOrEqual(1),
+    );
+    expect(peerStatsRangeProxyMock.mock.calls.length).toBe(narrowCalls);
+    expect(narrowCalls).toBe(1);
+  });
+
+  // Session 351 round-5 addendum (name-first legend): legend labels
+  // come from the SAME row title source as the table Host cell —
+  // name, else hostname (live fleet: name absent, hostname present
+  // on PeerMeshPeer + stats samples), else short-id. RED-first:
+  // pre-addendum title ignores hostname, so legend showed ids.
+  it("graph legend is name-first: hostname labels when name absent, not bare ids (round-5)", async () => {
+    const namedHist = HIST.map((s) => ({ ...s, hostname: "nbg-edge-01" }));
+    peerMeshMock.mockResolvedValue({
+      self: { peer_id: "selfpeer1234567890abcdef", version: "v0.1.0", commit: "abc123", sync_peers: ["http://peer-b:8080"] },
+      peers: [{
+        url: "http://peer-b:8080", reachable: true, peer_id: "peerb1234567890abcdef",
+        hostname: "nbg-edge-01", version: "v0.1.0", commit: "def456", is_ui: false,
+        stats: namedHist[namedHist.length - 1], stats_history: namedHist,
+      }],
+    });
+    render(<PeerList />);
+    await waitForPeerRows(2);
+    const entries = screen.getAllByTestId("combined-legend-host");
+    expect(entries).toHaveLength(2);
+    // peer-b entry NAME-first (hostname), colour chip + this-peer marks intact elsewhere.
+    expect(entries[1]).toHaveTextContent("nbg-edge-01");
+    expect(entries[1]).not.toHaveTextContent("peerb1234567");
+    expect(entries[0]).toHaveTextContent(/this peer/);
   });
 
   it("combined graph degrades gracefully with no history (empty state, table still renders)", async () => {

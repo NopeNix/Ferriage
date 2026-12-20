@@ -303,6 +303,28 @@ describe("App", () => {
     unmount();
   });
 
+  // Session 351 round-5 addendum (name-first sidebar): App already
+  // fetches api.peer() (Peer.name, types.ts:39) for the badge — when
+  // present, line1 is name-first (name, then short-id, then commit);
+  // when absent, the exact pre-addendum text is preserved (existing
+  // tests above). RED-first: pre-addendum badge ignores name.
+  it("peer-badge is name-first when the already-fetched peer carries a name (round-5)", async () => {
+    mockFetch((url) => (url.includes("/peer/mesh/stacks") ? MESH_STACKS : url.includes("/stacks") ? STACKS : { peer_id: "abcdef1234567890", name: "home-vps", version: "v1.2.3", commit: "d3afdfe" }));
+    const { unmount } = render(<App />);
+    await waitFor(() => expect(screen.getByTestId("peer-badge")).toBeInTheDocument(), { timeout: 10000 });
+    expect(screen.getByTestId("peer-badge").textContent).toBe("home-vps \u00b7 abcdef123456\u2026 \u00b7 d3afdfe");
+    expect(screen.getByTestId("peer-badge").className).toMatch(/whitespace-nowrap/);
+    unmount();
+  });
+
+  it("peer-badge name-first without commit keeps short-id, no dangling separator (round-5)", async () => {
+    mockFetch((url) => (url.includes("/peer/mesh/stacks") ? MESH_STACKS : url.includes("/stacks") ? STACKS : { peer_id: "abcdef1234567890", name: "home-vps", version: "v1.2.3", commit: "unknown" }));
+    const { unmount } = render(<App />);
+    await waitFor(() => expect(screen.getByTestId("peer-badge")).toBeInTheDocument(), { timeout: 10000 });
+    expect(screen.getByTestId("peer-badge").textContent).toBe("home-vps \u00b7 abcdef123456\u2026");
+    unmount();
+  });
+
   it("peer-badge omits commit segment when commit is empty", async () => {
     mockFetch((url) => (url.includes("/peer/mesh/stacks") ? MESH_STACKS : url.includes("/stacks") ? STACKS : { peer_id: "abcdef1234567890", version: "v1.2.3", commit: "" }));
     const { unmount } = render(<App />);

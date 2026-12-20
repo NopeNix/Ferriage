@@ -14,6 +14,8 @@ import { Sparkline } from "./Sparkline";
 import { CombinedHostsGraph } from "./CombinedHostsGraph";
 import { CpuChart, DiskChart, LoadChart, MemChart, NetChart, RANGE_PRESETS, presetArgs } from "./statsCharts";
 import { fmtBytes, fmtPct, fmtUptime, healthOf, pctClass, rates } from "./statsfmt";
+import { useMedia, WIDE_QUERY } from "../hooks/useMedia";
+import { DEFAULT_SPLIT_FR } from "../lib/sizes";
 import type { KnownHostEntry, SyncStatus } from "../api/types";
 
 function fmtTs(ts?: string): string {
@@ -67,12 +69,20 @@ type RowModel = {
 };
 
 function buildRows(mesh: PeerMesh, selfStats: PeerStatsSample | null, selfHist: PeerStatsSample[]): RowModel[] {
+  // Session 351 round-5 addendum (name-first overviews): display
+  // name = operator name, else hostname (PeerMeshPeer.hostname /
+  // stats hostname — live dev fleet carries hostname, no name),
+  // else short peer_id. `title` is the PRIMARY label (table Host
+  // cell + graph legend via combinedPeers label=r.title); the
+  // short-id moves to the muted subtitle secondary. Never
+  // fabricated: absent name+hostname falls back to short-id.
+  const selfName = mesh.self.name || selfStats?.hostname || "";
   const rows: RowModel[] = [
     {
       key: "self",
       kind: "self",
-      title: mesh.self.name || mesh.self.peer_id.slice(0, 12) + "…",
-      subtitle: mesh.self.name ? `${mesh.self.peer_id.slice(0, 12)}… · this peer` : "this peer",
+      title: selfName || mesh.self.peer_id.slice(0, 12) + "…",
+      subtitle: selfName ? `${mesh.self.peer_id.slice(0, 12)}… · this peer` : "this peer",
       badge: "this peer",
       latest: selfStats ?? undefined,
       history: selfHist,
@@ -84,8 +94,8 @@ function buildRows(mesh: PeerMesh, selfStats: PeerStatsSample | null, selfHist: 
     rows.push({
       key: p.url,
       kind: p.reachable ? "peer" : "offline",
-      title: p.name || (p.peer_id ? p.peer_id.slice(0, 12) + "…" : p.url),
-      subtitle: p.name && p.peer_id ? `${p.peer_id.slice(0, 12)}… · ${p.url}` : p.url,
+      title: p.name || p.hostname || p.stats?.hostname || (p.peer_id ? p.peer_id.slice(0, 12) + "…" : p.url),
+      subtitle: (p.name || p.hostname || p.stats?.hostname) && p.peer_id ? `${p.peer_id.slice(0, 12)}… · ${p.url}` : p.url,
       latest: p.stats,
       history: p.stats_history ?? [],
       reachable: p.reachable,
@@ -145,10 +155,14 @@ function PeerRow({ row, selected, onSelect }: { row: RowModel; selected: boolean
             style={{ background: row.reachable ? (h === "bad" ? "var(--destructive)" : h === "warn" ? "#f59e0b" : "#10b981") : "var(--muted-foreground)" }}
             aria-hidden="true"
           />
-          <span className="font-mono">{row.title}</span>
+          {/* Session 351 round-5: name/hostname primary (semibold),
+              short-id in the muted subtitle secondary. The trailing
+              hostname span is kept only when it differs from the
+              primary title, so no fact is duplicated or dropped. */}
+          <span className="font-semibold" data-testid="peer-row-name">{row.title}</span>
           {row.badge && <Badge>this peer</Badge>}
-          <span className="text-xs font-normal text-muted-foreground">{row.subtitle}</span>
-          {latest?.hostname && <span className="text-xs font-normal text-muted-foreground">{latest.hostname}</span>}
+          <span className="text-xs font-normal text-muted-foreground" data-testid="peer-row-id">{row.subtitle}</span>
+          {latest?.hostname && latest.hostname !== row.title && <span className="text-xs font-normal text-muted-foreground">{latest.hostname}</span>}
         </button>
       </TableCell>
       <TableCell data-testid="peer-row-containers" className="tabular-nums">
@@ -541,10 +555,18 @@ export function KnownHosts() {
   );
 }
 
-/** Tabbed detail for one peer: connectivity + performance
- *  in one place. Rendered inline in the expanded table row
- *  (session 347 operator round-3, replacing the Sheet). */
+/** Detail for one peer: performance + connectivity in one
+ *  place. Rendered inline in the expanded table row (347,
+ *  replacing the Sheet). Session 351 (operator round-5):
+ *  wide (useMedia(WIDE_QUERY), the StackDetail breakpoint)
+ *  shows Performance LEFT + Connectivity RIGHT side by side
+ *  with NO Tabs root and NO draggable handle (fixed split at
+ *  StackDetail's DEFAULT_SPLIT_FR 0.6/0.4 — a drag handle is
+ *  a follow-up only if the operator later asks); narrow keeps
+ *  the exact Radix Tabs behaviour below. One range fetch at
+ *  this level feeds BOTH panels in either mode. */
 function PeerDetail({ row, syncStatus, meshPeers }: { row: RowModel; syncStatus?: SyncStatus; meshPeers: PeerMeshPeer[] }) {
+  const wide = useMedia(WIDE_QUERY);
   const latest = row.latest;
   const raw = row.raw as PeerMeshPeer & Partial<PeerMeshSelf>;
   const isSelf = row.kind === "self";
@@ -628,15 +650,8 @@ function PeerDetail({ row, syncStatus, meshPeers }: { row: RowModel; syncStatus?
         ["Error kind", raw.error_kind ?? "—"],
       ];
 
-  return (
-    <div data-testid="peer-detail" className="flex min-h-0 flex-1 flex-col">
-      <Tabs defaultValue="performance" className="flex min-h-0 flex-1 flex-col">
-        <TabsList className="self-start">
-          <TabsTrigger value="performance">Performance</TabsTrigger>
-          <TabsTrigger value="connectivity">Connectivity</TabsTrigger>
-        </TabsList>
-
-        <TabsContent value="performance" className="min-h-0 flex-1 overflow-y-auto">
+  const performancePanel = (
+    <>
           <div className="mb-3 flex items-center gap-2">
             <div className="inline-flex h-9 items-center gap-1 rounded-lg bg-muted p-1" role="group" aria-label="Time range" data-testid="range-presets">
               {RANGE_PRESETS.map((p) => (
@@ -696,9 +711,11 @@ function PeerDetail({ row, syncStatus, meshPeers }: { row: RowModel; syncStatus?
               </dl>
             </div>
           </div>
-        </TabsContent>
-
-        <TabsContent value="connectivity" className="min-h-0 flex-1 overflow-y-auto">
+        
+    </>
+  );
+  const connectivityPanel = (
+    <>
           <dl className="grid gap-x-6 gap-y-1 text-sm sm:grid-cols-2" data-testid="detail-facts">
             {facts.map(([k, v]) => (
               <div key={k} className="flex justify-between gap-4 border-b border-border/50 py-1">
@@ -712,8 +729,39 @@ function PeerDetail({ row, syncStatus, meshPeers }: { row: RowModel; syncStatus?
               ? "This peer serves its own stored history; no probe needed."
               : "Stats and identity are read from the mesh — this peer's own stored data, served by the reporting peer (ADR 0019/0020). A dead peer degrades to its offline row, never the page."}
           </p>
+        
+    </>
+  );
+
+  return (
+    <div data-testid="peer-detail" className="flex min-h-0 flex-1 flex-col">
+      {wide ? (
+        <div data-testid="peer-detail-split" className="flex min-h-0 flex-1 gap-3">
+          <section data-testid="peer-detail-performance" aria-label="Performance" className="flex min-h-0 min-w-0 flex-col overflow-y-auto" style={{ flex: `${DEFAULT_SPLIT_FR} 1 0` }}>
+            <h4 className="mb-2 text-sm font-medium">Performance</h4>
+            {performancePanel}
+          </section>
+          <section data-testid="peer-detail-connectivity" aria-label="Connectivity" className="flex min-h-0 min-w-0 flex-col overflow-y-auto" style={{ flex: `${1 - DEFAULT_SPLIT_FR} 1 0` }}>
+            <h4 className="mb-2 text-sm font-medium">Connectivity</h4>
+            {connectivityPanel}
+          </section>
+        </div>
+      ) : (
+      <Tabs defaultValue="performance" className="flex min-h-0 flex-1 flex-col">
+        <TabsList className="self-start">
+          <TabsTrigger value="performance">Performance</TabsTrigger>
+          <TabsTrigger value="connectivity">Connectivity</TabsTrigger>
+        </TabsList>
+
+        <TabsContent value="performance" className="min-h-0 flex-1 overflow-y-auto">
+          {performancePanel}
+        </TabsContent>
+
+        <TabsContent value="connectivity" className="min-h-0 flex-1 overflow-y-auto">
+          {connectivityPanel}
         </TabsContent>
       </Tabs>
+      )}
     </div>
   );
 }

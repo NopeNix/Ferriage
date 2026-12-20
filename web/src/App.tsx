@@ -205,7 +205,11 @@ export default function App() {
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
         {state.status === "ok" && state.peer && (
           <span className="whitespace-nowrap text-xs text-muted-foreground" data-testid="peer-badge">
-            peer {state.peer.peer_id.slice(0, 12)}…{knownCommit(state.peer.commit) ? ` · ${state.peer.commit}` : ""}
+            {/* Session 351 round-5 (name-first sidebar): state.peer is
+                the already-fetched api.peer() Peer (name?: types.ts:39)
+                — no new fetch. Name present: name · short-id · commit.
+                Absent (live dev fleet today): exact prior text. */}
+            {state.peer.name ? `${state.peer.name} · ${state.peer.peer_id.slice(0, 12)}…` : `peer ${state.peer.peer_id.slice(0, 12)}…`}{knownCommit(state.peer.commit) ? ` · ${state.peer.commit}` : ""}
           </span>
         )}
         {state.status === "ok" && state.sub && (
