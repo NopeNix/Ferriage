@@ -20,6 +20,32 @@ import (
 
 const carrierPeerID = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
+// wsWriteSink is a mutex-guarded byte sink for WS test
+// writes: the handler copy goroutine writes while the
+// test goroutine polls Len and copies out Bytes.
+type wsWriteSink struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (s *wsWriteSink) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.buf.Write(p)
+}
+
+func (s *wsWriteSink) Len() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.buf.Len()
+}
+
+func (s *wsWriteSink) Bytes() []byte {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]byte(nil), s.buf.Bytes()...)
+}
+
 // fakeCarrier implements the CarrierFetcher carrier
 // interface (RoundTrip + RoundTripStream; DocEntries
 // dropped in WP-7 C4 — the manifest is dialed per-peer)
@@ -32,9 +58,11 @@ type fakeCarrier struct {
 	streamed int
 	// WS test wiring: wsEcho is the stream body's
 	// read side (far side -> client); wsWrites is
-	// its write side (client -> far side).
+	// its write side (client -> far side). The sink
+	// is goroutine-safe (writer = handler copy
+	// goroutine, reader = test goroutine).
 	wsEcho   io.Reader
-	wsWrites *bytes.Buffer
+	wsWrites *wsWriteSink
 	// Doc head served by DocEntries (WP-3, pre-C4 local
 	// source). Retained ONLY as the C4 red-proof sentinel:
 	// post-C4 CarrierFetcher never calls it (the method is
@@ -186,7 +214,7 @@ func (f *fakeCarrier) RoundTrip(_ context.Context, peerID string, req []byte) ([
 type fakeStreamBody struct {
 	r      io.Reader
 	rc     io.ReadCloser
-	writes *bytes.Buffer
+	writes *wsWriteSink
 }
 
 func (b *fakeStreamBody) Read(p []byte) (int, error)  { return b.r.Read(p) }
@@ -232,7 +260,7 @@ func (f *fakeCarrier) RoundTripStream(_ context.Context, req *carrier.StreamRequ
 	return &carrier.StreamResponse{
 		Status: rec.Code,
 		Header: rec.Header(),
-		Body:   &fakeStreamBody{r: strings.NewReader(rec.Body.String()), rc: io.NopCloser(strings.NewReader("")), writes: new(bytes.Buffer)},
+		Body:   &fakeStreamBody{r: strings.NewReader(rec.Body.String()), rc: io.NopCloser(strings.NewReader("")), writes: &wsWriteSink{}},
 	}, nil
 }
 
@@ -328,7 +356,7 @@ func TestServeWSQuicRoundTrip(t *testing.T) {
 	fc := &fakeCarrier{
 		handler:  func(w http.ResponseWriter, r *http.Request) {},
 		wsEcho:   pr,
-		wsWrites: new(bytes.Buffer),
+		wsWrites: &wsWriteSink{},
 	}
 	agg := carrierAgg(t, fc)
 	mux := http.NewServeMux()
