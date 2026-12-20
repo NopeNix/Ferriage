@@ -92,7 +92,7 @@ func readLabelled(ctx context.Context, c dockerClient, s *adopt.Stack) ([]byte, 
 	if data, ok := adopt.HostRead(ctx, path, maxFileBytes); ok {
 		return data, path, nil
 	}
-	return nil, path, fmt.Errorf("compose file %s is not readable", path)
+	return nil, path, fmt.Errorf("compose file %s is not readable — restore the checkout file on this host first, then adopt — or import a snapshot instead", path)
 }
 
 func copyFrom(ctx context.Context, c dockerClient, containerID, srcPath string) ([]byte, bool) {

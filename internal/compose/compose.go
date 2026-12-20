@@ -121,7 +121,9 @@ func (h *Handler) noStateErr(w http.ResponseWriter, r *http.Request, name string
 //
 // Returns false when the stack is unknown, has no label,
 // or the file is unreadable — the caller answers 409 (the
-// stack exists, its file simply is not reachable).
+// stack exists, its file simply is not reachable). On a
+// known-but-unreadable label this returns the labelled path
+// with ok=false so the caller can name it in the 409 (C5).
 func (h *Handler) adoptedCompose(ctx context.Context, name string) (path, content string, ok bool) {
 	var stacks []adopt.Stack
 	if h.Lister != nil {
@@ -175,7 +177,7 @@ func (h *Handler) adoptedCompose(ctx context.Context, name string) (path, conten
 	if data, ok := adopt.HostRead(ctx, path, MaxBytes); ok {
 		return path, string(data), true
 	}
-	return "", "", false
+	return path, "", false
 }
 
 // hostRoot is the peer container's view of the daemon
@@ -243,12 +245,14 @@ func resolveWritablePath(path string) (string, bool) {
 // they have no write channel. The probe checks the file and
 // its parent dir: rename needs dir write, truncate needs file
 // write. The caller must re-check at PUT time (TOCTOU).
-func (h *Handler) writablePath(ctx context.Context, name string) (string, bool) {
+// It also returns the labelled path ("" when unknown) so a
+// non-writable PUT can name it in its 409 (C5).
+func (h *Handler) writablePath(ctx context.Context, name string) (string, string, bool) {
 	var stack *adopt.Stack
 	if h.Lister != nil {
 		stacks, err := h.Lister(ctx)
 		if err != nil {
-			return "", false
+			return "", "", false
 		}
 		for i := range stacks {
 			if stacks[i].Name == name {
@@ -259,12 +263,12 @@ func (h *Handler) writablePath(ctx context.Context, name string) (string, bool) 
 	} else {
 		c, err := adopt.NewClient()
 		if err != nil {
-			return "", false
+			return "", "", false
 		}
 		defer func() { _ = c.Close() }()
 		stacks, err := adopt.List(ctx, c)
 		if err != nil {
-			return "", false
+			return "", "", false
 		}
 		for i := range stacks {
 			if stacks[i].Name == name {
@@ -274,22 +278,22 @@ func (h *Handler) writablePath(ctx context.Context, name string) (string, bool) 
 		}
 	}
 	if stack == nil || stack.ComposeFile == "" {
-		return "", false
+		return "", "", false
 	}
 	path := stack.ComposeFile
 	// Same filesystem (host peer, tests). The label path
 	// must be the compose file itself (ADR 0045
 	// compose-only): a symlink or dir is not writable.
 	if isComposeCandidate(path) && writableFile(path) {
-		return path, true
+		return path, path, true
 	}
 	// Host-root mount (containerized peer): the host path
 	// does not exist here, so the candidate check applies
 	// to the mapped path.
 	if joined, ok := resolveWritablePath(path); ok && isComposeCandidate(joined) && writableFile(joined) {
-		return joined, true
+		return joined, path, true
 	}
-	return "", false
+	return "", path, false
 }
 
 // isComposeCandidate reports whether path names a regular
@@ -402,9 +406,10 @@ func (h *Handler) serveGet(w http.ResponseWriter, r *http.Request) {
 		// serve the labelled file so the workbench can
 		// show and copy it. ADR 0045: writable=true when
 		// the checkout file is editable in place.
-		if path, content, ok := h.adoptedCompose(r.Context(), name); ok {
-			base := filepath.Base(path)
-			_, writable := h.writablePath(r.Context(), name)
+		labelPath, content, ok := h.adoptedCompose(r.Context(), name)
+		if ok {
+			base := filepath.Base(labelPath)
+			_, _, writable := h.writablePath(r.Context(), name)
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(api.ComposeResponse{
 				Name:            name,
@@ -414,6 +419,10 @@ func (h *Handler) serveGet(w http.ResponseWriter, r *http.Request) {
 				Source:          "adopted",
 				Writable:        writable,
 			})
+			return
+		}
+		if labelPath != "" && h.isAdopted(r.Context(), name) {
+			writeErr(w, http.StatusConflict, state.ErrAdoptedUnreachable(name, labelPath))
 			return
 		}
 		h.noStateErr(w, r, name)
@@ -465,9 +474,9 @@ func (h *Handler) servePut(w http.ResponseWriter, r *http.Request) {
 	adoptedPath := ""
 	if _, err := os.Stat(path); err != nil {
 		if os.IsNotExist(err) && h.isAdopted(r.Context(), name) {
-			wp, ok := h.writablePath(r.Context(), name)
+			wp, labelPath, ok := h.writablePath(r.Context(), name)
 			if !ok {
-				writeErr(w, http.StatusConflict, state.ErrAdopted(name))
+				writeErr(w, http.StatusConflict, state.ErrAdoptedUnreachable(name, labelPath))
 				return
 			}
 			adoptedPath = wp

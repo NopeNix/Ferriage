@@ -88,6 +88,56 @@ func TestAdoptedComposeIs409Not404(t *testing.T) {
 	}
 }
 
+// TestAdoptedUnreachableLabelledCompose409: an adopted stack
+// whose labelled compose path exists as a label but is
+// unreadable on every channel answers 409 naming the path
+// with restore-or-import guidance and no adopt-state
+// prescription (C5). The no-label case keeps ErrAdopted
+// verbatim (TestAdoptedComposeIs409Not404).
+func TestAdoptedUnreachableLabelledCompose409(t *testing.T) {
+	t.Setenv("FERRIAGE_HOST_READ_DISABLE", "1")
+	missing := filepath.Join(t.TempDir(), "missing", "compose.yaml")
+	h := &Handler{StateDir: t.TempDir(), Lister: func(context.Context) ([]adopt.Stack, error) {
+		return []adopt.Stack{{Name: "gone", ComposeFile: missing}}, nil
+	}, CopyFrom: func() (dockerCopyClient, error) { return nil, errors.New("no daemon") }}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /stacks/{name}/compose", h.serveGet)
+	mux.HandleFunc("PUT /stacks/{name}/compose", h.servePut)
+
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/stacks/gone/compose", nil))
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("get: status %d (%s)", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, "is adopted only") {
+		t.Fatalf("get body missing adopted wording = %q", body)
+	}
+	if !strings.Contains(body, missing) {
+		t.Fatalf("get body missing labelled path %q = %q", missing, body)
+	}
+	if !strings.Contains(body, "can't be reached") {
+		t.Fatalf("get body missing unreachable wording = %q", body)
+	}
+	if !strings.Contains(body, "restore that file") || !strings.Contains(body, "import a snapshot") {
+		t.Fatalf("get body missing restore/import guidance = %q", body)
+	}
+	if strings.Contains(body, "adopt-state") || strings.Contains(body, "adopt it into Ferriage first") {
+		t.Fatalf("get body still prescribes adopt-state = %q", body)
+	}
+
+	// PUT on the same unreachable adopted stack takes the
+	// same 409 helper (status unchanged).
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("PUT", "/stacks/gone/compose", strings.NewReader(`{"content":"services: {}"}`)))
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("put: status %d (%s)", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), missing) || strings.Contains(rec.Body.String(), "adopt-state") {
+		t.Fatalf("put body = %q", rec.Body.String())
+	}
+}
+
 // TestAdoptedComposeFileServed: an adopted stack whose
 // Docker label points at a readable file serves its
 // content with source "adopted" (ADR 0022). ADR 0045:

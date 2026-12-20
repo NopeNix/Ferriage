@@ -119,3 +119,18 @@ func (d *Dir) Origin(name string) string {
 func ErrAdopted(name string) string {
 	return "stack \"" + name + "\" is adopted only (no Ferriage state dir) — adopt it into Ferriage first (POST /stacks/{name}/adopt-state) or import a snapshot (POST /stacks/{name}/import)"
 }
+
+// ErrAdoptedUnreachable builds the 409 message for an adopted
+// stack whose labelled compose file exists as a label but could
+// not be read through any channel (same-fs, /host-root, daemon
+// copy, host read). It keeps the "is adopted only" substring of
+// ErrAdopted so existing matchers still fire, names the labelled
+// path, and does not prescribe adopt-state — that cannot work
+// while the file is unreadable. With no known path it falls back
+// to ErrAdopted verbatim.
+func ErrAdoptedUnreachable(name, path string) string {
+	if path == "" {
+		return ErrAdopted(name)
+	}
+	return "stack \"" + name + "\" is adopted only (no Ferriage state dir) and its compose file " + path + " can't be reached from this peer — restore that file on this host, or import a snapshot (POST /stacks/{name}/import) to manage it here. Services, logs and stats still work."
+}

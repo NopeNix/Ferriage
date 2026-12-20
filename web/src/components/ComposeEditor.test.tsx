@@ -145,6 +145,34 @@ describe("ComposeEditor", () => {
     expect(screen.queryByTestId("compose-deploy-confirm")).toBeNull();
   });
 
+  it("renders a calm unavailable pane for an unreachable adopted compose (C5)", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: URL | Request | string) => {
+        const u = String(url);
+        if (u.includes("/auth/me")) return { ok: true, status: 200, json: async () => ({ sub: "dev@example.com", csrf: "tok" }) };
+        if (u.includes("/compose"))
+          return {
+            ok: false,
+            status: 409,
+            json: async () => ({
+              error:
+                'stack "api" is adopted only (no Ferriage state dir) and its compose file /stacks/api/compose.yaml can\'t be reached from this peer — restore that file on this host, or import a snapshot (POST /stacks/{name}/import) to manage it here. Services, logs and stats still work.',
+            }),
+          };
+        return { ok: true, status: 200, json: async () => ({}) };
+      }),
+    );
+    render(<ComposeEditor stack="api" />);
+    await waitFor(() => expect(screen.getByTestId("compose-unavailable")).toBeInTheDocument());
+    expect(screen.getByTestId("compose-unavailable")).toHaveTextContent("/stacks/api/compose.yaml");
+    expect(screen.getByTestId("compose-unavailable")).toHaveTextContent("Restore the file");
+    expect(screen.getByTestId("compose-unavailable").textContent).not.toContain("/stacks/api/compose: 409");
+    expect(screen.queryByTestId("compose-error")).toBeNull();
+    expect(screen.queryByTestId("compose-monaco")).toBeNull();
+    expect(screen.getByTestId("compose-save")).toBeDisabled();
+  });
+
   it("shows a fetch error inline", async () => {
     vi.stubGlobal(
       "fetch",

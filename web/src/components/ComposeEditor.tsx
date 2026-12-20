@@ -36,6 +36,7 @@ export function ComposeEditor({ stack, peer, onSaved, fill, onDeploy, deploying 
   const [readOnly, setReadOnly] = useState(false);
   const [external, setExternal] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [unavailablePath, setUnavailablePath] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [savedAt, setSavedAt] = useState<string | null>(null);
   const [dirty, setDirty] = useState(false);
@@ -45,6 +46,7 @@ export function ComposeEditor({ stack, peer, onSaved, fill, onDeploy, deploying 
   useEffect(() => {
     let cancelled = false;
     setError(null);
+    setUnavailablePath(null);
     setContent(null);
     setDirty(false);
     setSavedAt(null);
@@ -64,7 +66,21 @@ export function ComposeEditor({ stack, peer, onSaved, fill, onDeploy, deploying 
         }
       })
       .catch((err) => {
-        if (!cancelled) setError(err instanceof Error ? err.message : String(err));
+        if (cancelled) return;
+        const msg = err instanceof Error ? err.message : String(err);
+        // C5: an adopted stack whose labelled compose file is
+        // unreachable answers 409 with the shared "is adopted
+        // only" wording. Render that as a calm unavailable
+        // pane, not the raw red "/stacks/...: 409 ..." line.
+        // The labelled path, when the message carries it
+        // ("its compose file <path> can't be reached"), is
+        // named; all other errors keep compose-error.
+        if (/\b409\b/.test(msg) && msg.includes("is adopted only")) {
+          const m = msg.match(/its compose file (\S+) can't be reached/);
+          setUnavailablePath(m ? m[1] : "");
+        } else {
+          setError(msg);
+        }
       });
     return () => {
       cancelled = true;
@@ -194,6 +210,14 @@ export function ComposeEditor({ stack, peer, onSaved, fill, onDeploy, deploying 
           <X className="mt-0.5 size-4" /> {error}
         </p>
       )}
+      {unavailablePath !== null && (
+        <p data-testid="compose-unavailable" className="mt-2 text-sm text-muted-foreground">
+          This stack's compose file can't be reached from this computer — it isn't in
+          Ferriage state and the original file{unavailablePath ? <> (<code className="font-mono">{unavailablePath}</code>)</> : ""} isn't
+          readable here. Its services, logs and stats above still work. Restore the file
+          on this host, or import a snapshot, to edit it here.
+        </p>
+      )}
       {confirmDeploy && (
         <div data-testid="compose-deploy-confirm" className="mt-2 flex flex-wrap items-center gap-2 rounded-md border border-amber-500/50 bg-amber-500/10 p-2 text-sm">
           <span className="text-amber-600 dark:text-amber-400">
@@ -209,7 +233,7 @@ export function ComposeEditor({ stack, peer, onSaved, fill, onDeploy, deploying 
           </span>
         </div>
       )}
-      {content === null && !error && <p className="mt-3 text-sm text-muted-foreground">Loading compose file…</p>}
+      {content === null && !error && unavailablePath === null && <p className="mt-3 text-sm text-muted-foreground">Loading compose file…</p>}
       {content !== null && (
         <div className={fill ? "mt-3 min-h-0 flex-1 overflow-hidden rounded-md border" : "mt-3 overflow-hidden rounded-md border"} data-testid="compose-monaco">
           <Editor
