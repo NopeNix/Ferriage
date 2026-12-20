@@ -11,6 +11,8 @@
 #                             (stamped via ldflags) + dev peer
 #                             bind-mount overlay + fleet stop/up.
 #                             No Rust, no image build.
+#   scripts/dev refresh-snake fold only (normally via refresh-go):
+#                             recreate stale snake-b/c/d into bindir.
 #   scripts/dev refresh-ui    FAST (~30s): host vite build + restart
 #                             all three UIs (:8435 main, :8436 ui2,
 #                             :8444 snake-ui) when present, each with
@@ -60,6 +62,233 @@ snake_reattach() {
   # shellcheck disable=SC1091
   . "$REPO_ROOT/scripts/snake-lib.sh"
   snake_head_reattach "" "" "" || echo "  ! snake re-attach failed (non-fatal; head may be offline)"
+}
+
+# ---- snake fold (WP-7 refresh-snake, spec §2) ----
+# Recreate stale snake-b/c/d (chain order B->C->D, one at a
+# time) onto the current bindir, so a bindir-moving
+# refresh-go no longer leaves them silently stale. Per peer:
+# skip-if-fresh (both binaries, proc-exe truth), else save the
+# running binary content-addressed, recreate via the proven
+# 298 overlay shape (base + neighbor-only map from LIVE ids),
+# health-wait, raw-nc re-pin, settle poll (post-recreate round,
+# cf==0 everywhere, fresh ok round), freshness re-read. First
+# gate failure stops the chain (no retry, no auto-rollback);
+# callers capture fold_rc, always run check(), return fold_rc.
+refresh_snake_fold() {
+  local x name bindir_peer bindir_iroh cur_peer cur_iroh
+  local ida="" idb="" idc="" idd=""
+  if ! docker ps --format '{{.Names}}' 2>/dev/null | grep -q '^ferriage-snake-a$'; then
+    echo "== snake fold: skipped (ferriage-snake-a absent) =="
+    return 0
+  fi
+  for x in b c d; do
+    name="ferriage-snake-$x"
+    if [ "$(docker inspect -f '{{.State.Status}}' "$name" 2>/dev/null || echo absent)" != "running" ]; then
+      echo "== snake fold: skipped ($name absent/not running) =="
+      return 0
+    fi
+  done
+  if [ ! -f "$BINDIR/ferriage-peer" ]; then
+    echo "== snake fold: FAILED bindir missing ($BINDIR/ferriage-peer) -- no peer recreated"
+    return 1
+  fi
+  bindir_peer="$(hash_of "$BINDIR/ferriage-peer")"
+  bindir_iroh="$(hash_of "$BINDIR/ferriage-iroh")"
+  if [ -z "$bindir_peer" ] || [ "$bindir_peer" = "-" ]; then
+    echo "== snake fold: FAILED bindir peer unreadable ($BINDIR/ferriage-peer) -- no peer recreated"
+    return 1
+  fi
+  fold_peer_health() { docker exec "$1" wget -q -O- http://127.0.0.1:8080/healthz >/dev/null 2>&1; }
+  fold_peer_id() { docker exec "$1" wget -q -O- http://127.0.0.1:8080/peer 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["peer_id"])' 2>/dev/null || true; }
+  fold_wait_healthy() { local i; for i in $(seq 1 60); do fold_peer_health "$1" && return 0; sleep 2; done; return 1; }
+  fold_ok_total() {
+    docker exec "$1" wget -q -O- http://127.0.0.1:8080/peer 2>/dev/null | python3 -c '
+import json,sys
+try:
+    d=json.load(sys.stdin); print(int((d.get("sync_status") or {}).get("ok_rounds_total") or 0))
+except Exception: print(0)' 2>/dev/null || echo 0
+  }
+  fold_settle_ok() { # $1=container $2=recreate_start $3=ok_before (informational)
+    # Spec §2.3 gate 4: a round AFTER recreate start with
+    # ok_rounds_total>=1 post-recreate and cf==0 for every
+    # configured peer. ok_rounds_total is in-memory and resets
+    # on restart, so >=1 + last_round_at>start is the proof --
+    # a delta vs the pre-recreate counter cannot hold.
+    docker exec "$1" wget -q -O- http://127.0.0.1:8080/peer 2>/dev/null | python3 -c '
+import json,sys
+start=sys.argv[1]
+try: d=json.load(sys.stdin)
+except Exception: sys.exit(1)
+ss=d.get("sync_status") or {}
+peers=ss.get("peers") or []
+if not peers: sys.exit(1)
+if (ss.get("last_round_at") or "") <= start: sys.exit(1)
+if int(ss.get("ok_rounds_total") or 0) < 1: sys.exit(1)
+if any(int(p.get("consecutive_failures") or 0) != 0 for p in peers): sys.exit(1)
+' "$2" >/dev/null 2>&1
+  }
+  echo "== snake fold: sb/sc/sd -> bindir $bindir_peer =="
+  ida="$(fold_peer_id ferriage-snake-a)"; idb="$(fold_peer_id ferriage-snake-b)"
+  idc="$(fold_peer_id ferriage-snake-c)"; idd="$(fold_peer_id ferriage-snake-d)"
+  if [ -z "$ida" ] || [ -z "$idb" ] || [ -z "$idc" ] || [ -z "$idd" ]; then
+    echo "  FAIL ids (missing live peer id: a=${ida:-none} b=${idb:-none} c=${idc:-none} d=${idd:-none}) -- no peer recreated"
+    echo "== snake fold: FAILED at live-id capture -- snake-b/c/d NOT refreshed (see dev check below)"
+    return 1
+  fi
+  local recreated_any=0 fail_x="" fail_name="" fail_gate="" fail_detail=""
+  local rem="" perpeer_rem=""
+  for x in b c d; do
+    name="ferriage-snake-$x"
+    case "$x" in
+      b) rem="snake-b/c/d"; perpeer_rem="ferriage-snake-c/d" ;;
+      c) rem="snake-c/d"; perpeer_rem="ferriage-snake-d" ;;
+      d) rem="snake-d"; perpeer_rem="" ;;
+    esac
+    cur_peer="$(proc_exe_hash "$name" ferriage-peer)"
+    cur_iroh="$(proc_exe_hash "$name" ferriage-iroh)"
+    if [ "$cur_peer" = "$bindir_peer" ] && [ "$cur_iroh" = "$bindir_iroh" ]; then
+      echo "  $name: fresh — skipped"
+      continue
+    fi
+    if [ "$cur_peer" != "$bindir_peer" ]; then
+      echo "  $name: stale (${cur_peer:-empty} != bindir $bindir_peer) [...] recreating"
+    else
+      echo "  $name: stale (iroh ${cur_iroh:-empty} != bindir $bindir_iroh) [...] recreating"
+    fi
+    # Save-before-recreate (spec §2.2): content-addressed by
+    # the FULL running md5 — never the 8-char 680a0092 name.
+    local old_md5="$cur_peer" target="" save_tmp="" verified=""
+    target="$BINDIR/ferriage-peer-$old_md5.rollback"
+    if [ -z "$old_md5" ]; then
+      fail_x="$x"; fail_name="$name"; fail_gate="save"; fail_detail="empty proc-exe hash for $name"
+      break
+    elif [ -f "$target" ]; then
+      verified="$(hash_of "$target")"
+      if [ "$verified" = "$old_md5" ]; then
+        echo "  $name: saved binary already present: ferriage-peer-$old_md5.rollback (verified)"
+      else
+        fail_x="$x"; fail_name="$name"; fail_gate="save"
+        fail_detail="existing ferriage-peer-$old_md5.rollback md5 $verified != $old_md5"
+        break
+      fi
+    else
+      save_tmp="$BINDIR/.ferriage-peer-$old_md5.rollback.tmp.$$"
+      if timeout 120 docker exec "$name" cat /proc/1/exe > "$save_tmp" 2>/dev/null && [ -s "$save_tmp" ]; then
+        verified="$(hash_of "$save_tmp")"
+        if [ "$verified" = "$old_md5" ]; then
+          chmod +x "$save_tmp"
+          mv "$save_tmp" "$target"
+          echo "  $name: saved rollback ferriage-peer-$old_md5.rollback (md5 verified)"
+        else
+          rm -f "$save_tmp"
+          fail_x="$x"; fail_name="$name"; fail_gate="save"
+          fail_detail="extracted md5 $verified != proc-exe $old_md5"
+          break
+        fi
+      else
+        rm -f "$save_tmp"
+        fail_x="$x"; fail_name="$name"; fail_gate="save"; fail_detail="extraction of running binary failed/empty"
+        break
+      fi
+    fi
+    # Recreate (spec §2.5): 298 base+map overlays, map from LIVE ids.
+    ida="$(fold_peer_id ferriage-snake-a)"; idb="$(fold_peer_id ferriage-snake-b)"
+    idc="$(fold_peer_id ferriage-snake-c)"; idd="$(fold_peer_id ferriage-snake-d)"
+    if [ -z "$ida" ] || [ -z "$idb" ] || [ -z "$idc" ] || [ -z "$idd" ]; then
+      fail_x="$x"; fail_name="$name"; fail_gate="ids"; fail_detail="missing live peer id before recreate"
+      break
+    fi
+    local map="" pin_json="" pinlbl=""
+    case "$x" in
+      b) map="$ida=172.31.10.10:19401,$idc=172.31.11.11:19403"; pin_json="{\"sync_peers\":[\"$ida\",\"$idc\"]}"; pinlbl="A,C" ;;
+      c) map="$idb=172.31.11.10:19402,$idd=172.31.12.11:19404"; pin_json="{\"sync_peers\":[\"$idb\",\"$idd\"]}"; pinlbl="B,D" ;;
+      d) map="$idc=172.31.12.10:19403"; pin_json="{\"sync_peers\":[\"$idc\"]}"; pinlbl="C" ;;
+    esac
+    local ok_before recreate_start base mapf compose_rc=0
+    ok_before="$(fold_ok_total "$name")"
+    recreate_start="$(date -u +%FT%TZ)"
+    base="$(mktemp /tmp/ferriage-snake-overlay.XXXXXX.yml)"
+    mapf="$(mktemp /tmp/ferriage-snake-map.XXXXXX.yml)"
+    {
+      echo "services:"
+      local qi=1 qp=""
+      for qp in a b c d; do
+        echo "  s$qp:"
+        echo "    volumes:"
+        echo "      - $ENTRY:/entry.sh:ro"
+        echo "      - $BINDIR:/opt/ferriage:ro"
+        echo "    environment:"
+        echo "      FERRIAGE_ADDR: ':8080'"
+        echo "      FERRIAGE_STATE_DIR: /stacks"
+        echo "      FERRIAGE_IROH_BIND_ADDR: 0.0.0.0:$((19400 + qi))"
+        echo "      IROH_RELAY_MODE: disabled"
+        echo "      GOMEMLIMIT: 1152MiB"
+        qi=$((qi + 1))
+      done
+      echo "  snake-ui:"
+      echo "    volumes:"
+      echo "      - $REPO_ROOT/web/dist:/app/dist:ro"
+      echo "      - $REPO_ROOT/web/bff:/app/bff:ro"
+    } > "$base"
+    { echo "services:"; echo "  s$x:"; echo "    environment:"; echo "      FERRIAGE_IROH_ADDR: $map"; } > "$mapf"
+    docker compose -f scripts/snake-peers.yml -p snake -f "$base" -f "$mapf" up -d --force-recreate "s$x" || compose_rc=$?
+    rm -f "$base" "$mapf"
+    if [ "$compose_rc" -ne 0 ]; then
+      fail_x="$x"; fail_name="$name"; fail_gate="recreate"; fail_detail="compose exit $compose_rc"
+      break
+    fi
+    if ! fold_wait_healthy "$name"; then
+      echo "  $name: not healthy after 60x2s; last logs:"
+      timeout 15 docker logs --tail 80 "$name" 2>&1 || true
+      fail_x="$x"; fail_name="$name"; fail_gate="health"; fail_detail="wait_healthy 60x2s timeout"
+      break
+    fi
+    local pin_resp=""
+    pin_resp="$(timeout 15 docker exec "$name" sh -c "printf 'PUT /peer/config HTTP/1.1\r\nHost: 127.0.0.1:8080\r\nContent-Type: application/json\r\nContent-Length: ${#pin_json}\r\nConnection: close\r\n\r\n$pin_json' | nc 127.0.0.1 8080" 2>&1 || true)"
+    if ! echo "$pin_resp" | grep -q "200 OK"; then
+      fail_x="$x"; fail_name="$name"; fail_gate="re-pin"
+      fail_detail="PUT response head: $(echo "$pin_resp" | head -1)"
+      break
+    fi
+    local settled=0 si=0
+    for si in $(seq 1 24); do
+      if fold_settle_ok "$name" "$recreate_start" "$ok_before"; then settled=1; break; fi
+      if [ "$si" -lt 24 ]; then sleep 5; fi
+    done
+    if [ "$settled" != "1" ]; then
+      fail_x="$x"; fail_name="$name"; fail_gate="settle"
+      fail_detail="no cf=0 round with fresh ok after $recreate_start within 120s (ok_before=$ok_before)"
+      break
+    fi
+    local fresh_now=""
+    fresh_now="$(proc_exe_hash "$name" ferriage-peer)"
+    if [ "$fresh_now" != "$bindir_peer" ]; then
+      fail_x="$x"; fail_name="$name"; fail_gate="freshness"
+      fail_detail="proc-exe ${fresh_now:-empty} != bindir $bindir_peer"
+      break
+    fi
+    echo "  $name: healthy, re-pinned [$pinlbl], sync cf=0 fresh"
+    recreated_any=1
+  done
+  if [ -n "$fail_x" ]; then
+    case "$fail_x" in
+      b) rem="snake-b/c/d"; perpeer_rem="ferriage-snake-c/d" ;;
+      c) rem="snake-c/d"; perpeer_rem="ferriage-snake-d" ;;
+      d) rem="snake-d"; perpeer_rem="" ;;
+    esac
+    if [ "$fail_gate" = "save" ] && [ "$recreated_any" = "0" ]; then
+      echo "  $fail_name: FAIL save ($fail_detail) -- no peer recreated, $perpeer_rem NOT refreshed"
+    elif [ -n "$perpeer_rem" ]; then
+      echo "  $fail_name: FAIL $fail_gate ($fail_detail) -- chain stopped, $perpeer_rem NOT refreshed"
+    else
+      echo "  $fail_name: FAIL $fail_gate ($fail_detail) -- chain stopped"
+    fi
+    echo "== snake fold: FAILED at $fail_name -- $rem NOT refreshed (see dev check below)"
+    return 1
+  fi
+  echo "== snake fold: sb/sc/sd refreshed =="
+  return 0
 }
 
 hash_of() { # $1=path
@@ -230,7 +459,10 @@ refresh() {
   docker compose -f deploy/docker-compose.yml up -d --build peer 2>&1 | tail -2
   sleep 4
   snake_reattach
+  local fold_rc=0
+  refresh_snake_fold || fold_rc=$?
   check
+  return $fold_rc
 }
 
 # refresh-go is the DEFAULT loop (session 103): host Go
@@ -253,8 +485,11 @@ refresh_go() {
   docker compose -f deploy/docker-compose.yml -f deploy/dev/docker-compose.fast.yml up -d --force-recreate peer 2>&1 | tail -2
   sleep 4
   snake_reattach
+  local fold_rc=0
+  refresh_snake_fold || fold_rc=$?
   check
   echo "NOTE: dev peer runs the host-built binary (overlay). Ship/releases still use the image."
+  return $fold_rc
 }
 
 # C6 (WP-7): refresh-ui updates ALL three UIs when present — main
@@ -330,9 +565,10 @@ refresh_ui() {
 case "${1:-check}" in
   refresh) refresh ;;
   refresh-go) refresh_go ;;
+  refresh-snake) refresh_snake_fold ;;
   refresh-ui) refresh_ui ;;
   check)   check ;;
   diag)    diag ;;
   -h|--help) sed -n '2,10p' "$0" ;;
-  *) echo "Usage: $0 [refresh|refresh-go|refresh-ui|check|diag]" >&2; exit 2 ;;
+  *) echo "Usage: $0 [refresh|refresh-go|refresh-snake|refresh-ui|check|diag]" >&2; exit 2 ;;
 esac

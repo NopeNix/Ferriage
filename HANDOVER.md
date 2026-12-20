@@ -4,24 +4,22 @@
 > Frozen detail in `handover/`; learnings in `.openhands/memory/`.
 > Read order: this file → memory index → `AGENTS.md`.
 
-**Updated:** 2026-12-20, session 304 sync_status honesty close (**sync_status honesty DONE — PASS; WS race fix done (296); snake upgrade done (297-300); next free 305**). Local commits only on `orchestrator-work`; no tag/release, `main` untouched.
+**Updated:** 2026-12-20, session 308 refresh-snake fold close (**Refresh-snake fold DONE — PASS; sync_status honesty done (301-304); snake upgrade done (297-300); WS race fix done (292-296); next free 309**). Local commits only on `orchestrator-work`; push local-only ahead 5 after this commit, no tag/release, `main` untouched.
 
-**Next session: refresh-snake fold — sb/sc/sd recreate into refresh-go (snake-spec D1 follow-up), PM reprioritized ahead of error_kind (logged PM call, reversible).**
+**Next session: 309 planner — error_kind classification (carried OPEN, next slice per STATUS 308).**
 
-**Current state:** D1-D4 + C1-C6 COMPLETE (259-290); WS race 292-296 DONE; snake upgrade 297-300 DONE; sync_status honesty 301-304 DONE (spec `WP-7-sync-status-honesty-spec.md` §0-5, 765 lines; computation-only, no wire change, no ADR — ADR 0018 semantics). PM-verified verdicts: H1 partial-rounds-counted-ok, H2 un-attempted=success, H3 local-head fallback masquerade all CONFIRMED code-proven; H4/H6/H7/H8 not found; H5 explained by H3.
+**Done list:** D1-D4 + C1-C6 COMPLETE (259-290); WS race 292-296 DONE; snake B/C/D upgrade 297-300 DONE; sync_status honesty 301-304 DONE; refresh-snake fold 305-308 DONE (spec `WP-7-refresh-snake-fold-spec.md` §0-5, 911 lines, frozen as-is; `refresh_snake_fold()` in `scripts/dev` ONLY between snake_reattach and check in refresh_go + Tier-2 refresh() call site + refresh-snake debug arm, B->C->D, save-before-recreate full-md5, skip-if-fresh, settle gates, stop-on-first-failure + fold_rc with check() always running).
 
-**Proof (telegraphic):** Coder 302: F1 RecordRound outcomes-map ok-ness, F2a abort-fill "not attempted (round aborted)", F3 Manifest.fallbackErr provenance — 7 files +349/-28, OUT hashes identical to spec pins, sync PASS (PM 3.979s), full-package -race 2 join_test FAILs+3 DATA RACE identical on stashed HEAD baseline (pre-existing OPEN). Tester 303 **PASS** §4.0-4.6: healthy ok==total cf0; new F1/F2a/F3 unit arms PASS, docentries golden keys identical; LIVE p3 stop 11:48:57Z → rounds 25 ok24 cf1, 26 ok24 cf2, frozen last_success, other5 cf0, F3 fallback fired (F2a unit-proven, no abort strings — §4.3 allows either); restore 11:50:22Z → cf0, ok resumes (28/25); Layer1 run1 `== Summary: 6 passed, 0 failed ==`; §4.4 UI skipped by design (no web change).
+**Proof (telegraphic):** Coder 306: run1 healed 7/3->10/0 (bindir `1c5278e4601067243ca394344b4800b6`; saved `c4f94eb24a772ddb1e562ade8f9b9d9b.rollback` md5-verified + 2 verified-skips; b/c/d StartedAt 12:37:20/29/38Z) + run2 all fresh-skipped 10/0; `bash -n` OK; PM diff-read faithful, OUT hashes identical. Tester 307 **PASS** §4.0-4.6 + PLANNER-FLAW adaptation (§4.1 literal sequence flawed — refresh_go rebuilds bindir BEFORE fold overwriting sim bindir; positioned b/c/d onto simulated `ae58ab95…` via spec-sanctioned refresh-snake debug arm, then §4.2/4.3/4.4 verbatim; spec unchanged): run1 exit0 86.32s settle 10/0 mesh9/9 x2; run2 exit0 74.90s fresh-skipped; §4.3 exit1 verbatim `FAIL save … no peer recreated, ferriage-snake-c/d NOT refreshed` + `FAILED at ferriage-snake-b`, check honest 7/3, StartedAts bit-identical; §4.4 restore exit0 102.37s 10/0 mesh9/9 cf0; Layer1 `== Summary: 6 passed, 0 failed ==`; caveats in-run mesh 6/6 mid-settle, Tier-2 refresh() not live-exercised (Tier-2 forbidden; debug arm exercised 4.1/4.3).
 
-**Closed OPENs:** sync_status honesty **CLOSED-BY-SYNCSTATUS** (303 evidence incl F2a-unit/F3-live split). Prior: WS-race/C1-C4 CLOSED-BY-WSRACE (296); C2/C4/C3-frozen CLOSED-BY-SNAKEUPGRADE (297-300).
+**Closed OPENs:** refresh-snake fold priority **CLOSED-BY-FOLD** (306/307 evidence incl §4.1 adaptation + §4.3 verbatim lines); sync_status honesty CLOSED-BY-SYNCSTATUS (301-304, earlier); WS-race/C1-C4 CLOSED-BY-WSRACE (292-296); C2/C4/C3-frozen CLOSED-BY-SNAKEUPGRADE (297-300).
 
-**DEVIATION (PM ruling):** final dev check is 7 fresh/3 stale, mesh 9/9, exit0 — coder's §3.3 refresh-go moved bindir c4f94eb2…→3d317e96… and snake-b/c/d (read-only per §3.3) stayed on the 298 binary, invalidating spec §4.3-step5's "back to 10 fresh" assumption (planner assumption error, not a coder/tester regression; all honesty criteria met). Fleet left healthy (mesh 9/9, p3 restored).
+**Fleet / estate:** dev check 10 fresh/0 stale/0 unknown, mesh 9/9, exit0, bindir `1c5278e4…`; estate FOUR artefacts each md5==filename in `.test-peers-bin/ferriage-peer-<md5>.rollback` (gitignored, NEVER commit): `680a0092…` first (prefix-name, 17535160B, intact), `c4f94eb2…`, `1c5278e4…`, `ae58ab95…`.
 
-**OPENs carried:** (a) NEW priority refresh-snake fold (7 fresh/3 stale vs bindir 3d317e96…, b/c/d on c4f94eb2…, mesh 9/9); (b) join_test full-package -race pre-existing (2 FAIL/3 warnings identical baseline); (c) gen:check live skew (types.ts committed drift vs live API; tester restored after probe, pin hash intact); (d) error_kind (next after refresh-snake); (e) exit-code semantics; (f) snapshot parity; (g) snake-d routed timeout (not hit in 299); (h) preserved-old-mtime by design; (i) D6 skew; (j) merged-row damping, roster wording, walk-semaphore, UI version-skew, Save&Deploy visual accepted-as-is.
-
-**Fleet note:** dev check 7 fresh/3 stale, mesh 9/9; bindir 3d317e96…, snake-b/c/d on c4f94eb2… pending refresh-snake fold; rollback artefact 680a0092… untouched; peer binary now carries 302 code on 7 peers.
+**OPENs carried (STATUS 308):** error_kind classification (NEXT slice 309 planner), exit-code semantics, snapshot wording parity, join_test full-package -race pre-existing, gen:check live skew, snake-d routed timeout (not hit 299/307), preserved-old-mtime by design, D6 skew, merged-row damping, roster wording, walk-semaphore, UI version-skew, Save&Deploy visual accepted-as-is, dev-check frozen-annotation cleanup candidate (snake §2 D4, cosmetic).
 
 **Dev host:** home box. Live: `ferriage-nbg.sec.nopenix.de` (NetBird forward-auth → `:8435`, auth-off dev BFF; curl there = OAuth2 redirect = expected).
 
-Frozen: rollback tag `pre-orchestrator-2026-12-05` @ `5587a80` unchanged. Push local-only ahead, no tag/release, `main` untouched.
+Frozen: rollback tag `pre-orchestrator-2026-12-05` @ `5587a80` unchanged. Push local-only ahead 5 after this commit, no tag/release, `main` untouched.
 
-**Next free session: 305** (refresh-snake fold planner first).
+**Next free session: 309** (error_kind planner first).
