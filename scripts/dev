@@ -19,7 +19,7 @@
 #                             the host dist mount via --no-deps
 #                             single-service recreates. No npm ci in
 #                             a container. Run refresh-go LAST.
-#   scripts/dev check         freshness + health report (no rebuild)
+#   scripts/dev check         freshness + health report (no rebuild; exit 1 iff stale/unknown or dev healthz NOT UP — WP-7 exit-code spec §2.1)
 #   scripts/dev diag          mesh state bundle (health, hashes, docs, logs)
 #
 # Rust builds happen in the release image; Go is built
@@ -312,7 +312,8 @@ check() {
   if command -v docker >/dev/null 2>&1; then
     # Per-peer freshness over the fixed expected fleet (10 names).
     # Bucket rule: either binary stale counts stale; else either
-    # unknown counts unknown; else fresh. Exit code stays 0 (spec 3.4).
+    # unknown counts unknown; else fresh. Exit 1 iff stale/unknown
+    # or dev healthz NOT UP, else 0 (WP-7 exit-code spec §2.1).
     local expected="deploy-peer-1 ferriage-test-p1 ferriage-test-p2 ferriage-test-p3 ferriage-test-p4 ferriage-test-p5 ferriage-snake-a ferriage-snake-b ferriage-snake-c ferriage-snake-d"
     local n_fresh=0 n_stale=0 n_unknown=0 name status
     for name in $expected; do
@@ -351,7 +352,9 @@ check() {
       fi
     done
     echo "  peers: 10 checked, $n_fresh fresh, $n_stale stale, $n_unknown unknown"
+    local healthz_ok=0
     if curl -fsS "$DEV_PEER_URL/healthz" >/dev/null 2>&1; then
+      healthz_ok=1
       echo "  dev healthz: OK"
       curl -s "$DEV_PEER_URL/peer/mesh" 2>/dev/null | python3 -c "
 import json,sys
@@ -374,12 +377,18 @@ for p in peers:
     else
       echo "  dev healthz: NOT UP ($DEV_PEER_URL)"
     fi
+    if [ "$n_stale" -gt 0 ] || [ "$n_unknown" -gt 0 ] || [ "$healthz_ok" -ne 1 ]; then
+      return 1
+    fi
+    return 0
+  else
+    return 1
   fi
 }
 
 diag() {
   echo "== diag bundle =="
-  check
+  check || true
   echo
   echo "== peer config =="
   if curl -fsS "$DEV_PEER_URL/peer/config" >/dev/null 2>&1; then
@@ -459,9 +468,9 @@ refresh() {
   docker compose -f deploy/docker-compose.yml up -d --build peer 2>&1 | tail -2
   sleep 4
   snake_reattach
-  local fold_rc=0
+  local fold_rc=0 check_rc=0
   refresh_snake_fold || fold_rc=$?
-  check
+  check || check_rc=$?
   return $fold_rc
 }
 
@@ -485,9 +494,9 @@ refresh_go() {
   docker compose -f deploy/docker-compose.yml -f deploy/dev/docker-compose.fast.yml up -d --force-recreate peer 2>&1 | tail -2
   sleep 4
   snake_reattach
-  local fold_rc=0
+  local fold_rc=0 check_rc=0
   refresh_snake_fold || fold_rc=$?
-  check
+  check || check_rc=$?
   echo "NOTE: dev peer runs the host-built binary (overlay). Ship/releases still use the image."
   return $fold_rc
 }
