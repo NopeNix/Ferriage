@@ -12,8 +12,11 @@
 #                             bind-mount overlay + fleet stop/up.
 #                             No Rust, no image build.
 #   scripts/dev refresh-ui    FAST (~30s): host vite build + restart
-#                             the UI container with a dist mount.
-#                             No npm ci in a container.
+#                             all three UIs (:8435 main, :8436 ui2,
+#                             :8444 snake-ui) when present, each with
+#                             the host dist mount via --no-deps
+#                             single-service recreates. No npm ci in
+#                             a container. Run refresh-go LAST.
 #   scripts/dev check         freshness + health report (no rebuild)
 #   scripts/dev diag          mesh state bundle (health, hashes, docs, logs)
 #
@@ -254,6 +257,23 @@ refresh_go() {
   echo "NOTE: dev peer runs the host-built binary (overlay). Ship/releases still use the image."
 }
 
+# C6 (WP-7): refresh-ui updates ALL three UIs when present — main
+# :8435, test ui2 :8436, snake-ui :8444 — each a --no-deps
+# single-service recreate with the host web/dist (+web/bff) mount, so
+# no peer (deploy peer, test p2, frozen snake sa..sd) is ever in the
+# action set: ui/snake-ui/ui2 all depends_on a peer, and without
+# --no-deps compose could recreate that peer to converge config
+# (spec 3.3; snake peers are frozen). ui2/snake-ui have no volumes in
+# their base compose files, so each arm generates the same one-liner
+# dist+bff overlay as test-peers.sh/snake-peers.sh. Main-arm bootstrap
+# guard shape (chosen, spec 4(iv)): env-or-cat-file WITHOUT failing —
+# FERRIAGE_IROH_ADDR from the caller env, else /tmp/bootstrap-map.txt,
+# else empty; never calls bootstrap_map() here because that fails
+# loudly when no map exists and a first-ever UI refresh on a box with
+# no fleet yet must not newly hard-fail. --no-deps is the primary
+# protection (peer never recreated); the env pass is belt-and-braces
+# so even a peer re-evaluation cannot drop the bootstrap map (C5).
+# Canonical order remains: refresh-ui first, refresh-go LAST (3.4).
 refresh_ui() {
   echo "== refresh-ui (fast) =="
   if [ ! -d "$REPO_ROOT/web/node_modules" ]; then
@@ -264,7 +284,8 @@ refresh_ui() {
   # The BFF reads dist/ relative to its CWD (/app).
   echo "== restart UI (dist from host build) =="
   REPO_ROOT="$REPO_ROOT" FERRIAGE_TAG="${FERRIAGE_TAG:-skeleton}" FERRIAGE_PORT=18080 FERRIAGE_UI_PORT=8435 \
-  docker compose -f deploy/docker-compose.yml -f deploy/dev/docker-compose.fast.yml up -d --force-recreate ui 2>&1 | tail -2
+  FERRIAGE_IROH_ADDR="${FERRIAGE_IROH_ADDR:-$(cat /tmp/bootstrap-map.txt 2>/dev/null)}" \
+  docker compose -f deploy/docker-compose.yml -f deploy/dev/docker-compose.fast.yml up -d --no-deps --force-recreate ui 2>&1 | tail -2
   sleep 3
   curl -s http://127.0.0.1:8435/healthz 2>/dev/null || echo "UI not answering on :8435 yet"
   # Second UI: ui2 in the test-peers stack (session 130),
@@ -272,16 +293,36 @@ refresh_ui() {
   # via the test-peers overlay (skip if the fleet is down).
   # The overlay fn lives in test-peers.sh; recreate with a
   # generated one-liner overlay instead of sourcing it.
-  if docker ps --format '{{.Names}}' 2>/dev/null | grep -q '^ferriage-test-ui2-1$'; then
+  # Detection shape chosen (spec 4(i)): plain-name ^scripts-ui2-1$
+  # — smallest correct; test-peers.yml sets no top-level name:, so
+  # the project defaults to the scripts dir basename and the real
+  # container is scripts-ui2-1 (the old pattern never matched).
+  if docker ps --format '{{.Names}}' 2>/dev/null | grep -q '^scripts-ui2-1$'; then
     echo "== restart second UI (ui2 :8436, test-p2) =="
     _ov="$(mktemp /tmp/ferriage-ui2-overlay.XXXXXX.yml)"
     { echo "services:"; echo "  ui2:"; echo "    volumes:";
       echo "      - $REPO_ROOT/web/dist:/app/dist:ro";
       echo "      - $REPO_ROOT/web/bff:/app/bff:ro"; } > "$_ov"
-    docker compose -f scripts/test-peers.yml -f "$_ov" up -d --force-recreate ui2 2>&1 | tail -1
+    docker compose -f scripts/test-peers.yml -f "$_ov" up -d --no-deps --force-recreate ui2 2>&1 | tail -1
     rm -f "$_ov"
     sleep 2
     curl -s http://127.0.0.1:8436/healthz 2>/dev/null || echo "second UI not answering on :8436 yet"
+  fi
+  # Snake UI: snake-snake-ui-1 (project snake, service snake-ui).
+  # --no-deps is mandatory: snake-ui depends_on sa and sa must never
+  # be recreated by a UI refresh — the snake fleet is frozen (spec
+  # 3.3). Same generated-overlay shape as ui2; project snake is
+  # explicit (-p snake) as in snake-peers.sh. Skip if fleet is down.
+  if docker ps --format '{{.Names}}' 2>/dev/null | grep -q '^snake-snake-ui-1$'; then
+    echo "== restart snake UI (snake-ui :8444, snake-a) =="
+    _ov="$(mktemp /tmp/ferriage-snake-ui-overlay.XXXXXX.yml)"
+    { echo "services:"; echo "  snake-ui:"; echo "    volumes:";
+      echo "      - $REPO_ROOT/web/dist:/app/dist:ro";
+      echo "      - $REPO_ROOT/web/bff:/app/bff:ro"; } > "$_ov"
+    docker compose -f scripts/snake-peers.yml -p snake -f "$_ov" up -d --no-deps --force-recreate snake-ui 2>&1 | tail -1
+    rm -f "$_ov"
+    sleep 2
+    curl -s http://127.0.0.1:8444/healthz 2>/dev/null || echo "snake UI not answering on :8444 yet"
   fi
   echo
 }
