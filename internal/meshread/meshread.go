@@ -61,6 +61,15 @@ const Timeout = 10 * time.Second
 // one-line reversible change to this constant.
 const meshFlapGrace = 60 * time.Second
 
+// meshFlapGraceLastSeen is the LastSeen-age cap for MERGED
+// damped rows (session 339 dual bound): entry age (from
+// merge time) <= meshFlapGrace AND row LastSeen age <=
+// grace+30s. Whichever expires first wins, so reporter
+// damping + merger damping cannot compose to ~120s, while
+// a routinely lagged deepest-row LastSeen (20-36s at merge)
+// does not spend the entry grace before failure starts.
+const meshFlapGraceLastSeen = meshFlapGrace + 30*time.Second
+
 // walkLog reports one mesh-walk / BFS-level / expand
 // outcome. Logs (not wire fields) carry walk timing —
 // the PeerMeshResponse shape stays byte-identical
@@ -669,11 +678,17 @@ type Aggregator struct {
 	lastGoodMu *sync.Mutex
 }
 
-// lastGoodEntry is one remembered successful direct-probe
-// row and when it was observed (nowFn time at probe land).
+// lastGoodEntry is one remembered successful row and when
+// it was observed (nowFn at probe/merge land). merged marks
+// entries remembered at the merge landing: only they carry
+// the retained LastSeen dual bound (lastSeen/lastSeenOK).
+// Direct entries keep entry-age-only behaviour unchanged.
 type lastGoodEntry struct {
-	row api.PeerMeshPeer
-	at  time.Time
+	row        api.PeerMeshPeer
+	at         time.Time
+	merged     bool
+	lastSeen   time.Time
+	lastSeenOK bool
 }
 
 // lastGoodInitMu serializes lazy initialization of an
@@ -708,14 +723,28 @@ func (a *Aggregator) lastGoodLock() *sync.Mutex {
 // for later damping, evicting entries older than grace
 // (decision 7: bounded to O(configured peers)).
 func (a *Aggregator) rememberLastGood(key string, row api.PeerMeshPeer, at time.Time) {
+	a.rememberLastGoodEntry(key, row, lastGoodEntry{at: at})
+}
+
+// rememberLastGoodMerged records a reachable merged row AS
+// SERVED: entry time is merge time (nowFn, like direct rows),
+// row LastSeen retained for the dual bound. Damped serves
+// never call this (no refresh by serving).
+func (a *Aggregator) rememberLastGoodMerged(key string, row api.PeerMeshPeer, at time.Time) {
+	ls, ok := parsedLastSeen(row)
+	a.rememberLastGoodEntry(key, row, lastGoodEntry{at: at, merged: true, lastSeen: ls, lastSeenOK: ok})
+}
+
+func (a *Aggregator) rememberLastGoodEntry(key string, row api.PeerMeshPeer, entry lastGoodEntry) {
 	mu := a.lastGoodLock()
 	mu.Lock()
 	defer mu.Unlock()
 	if a.lastGood == nil {
 		a.lastGood = map[string]lastGoodEntry{}
 	}
+	at := entry.at
 	for k, e := range a.lastGood {
-		if at.Sub(e.at) > meshFlapGrace {
+		if lastGoodExpired(e, at) {
 			delete(a.lastGood, k)
 		}
 	}
@@ -740,7 +769,8 @@ func (a *Aggregator) rememberLastGood(key string, row api.PeerMeshPeer, at time.
 		st := *row.Stats
 		cp.Stats = &st
 	}
-	a.lastGood[key] = lastGoodEntry{row: cp, at: at}
+	entry.row = cp
+	a.lastGood[key] = entry
 }
 
 // dampingKey is the ONE canonical last-good key (spec 3.3):
@@ -754,17 +784,28 @@ func dampingKey(row api.PeerMeshPeer) string {
 	return row.URL
 }
 
-// mergedEntryTime keys a merged store entry by the row's own
-// LastSeen when parseable, else merge time (spec 5.2 Arm B):
-// reporter damping then merger damping compose to <=~75s
-// total linger, not ~120s.
-func mergedEntryTime(row api.PeerMeshPeer, now time.Time) time.Time {
-	if row.LastSeen != "" {
-		if t, err := time.Parse(time.RFC3339, row.LastSeen); err == nil {
-			return t
-		}
+// parsedLastSeen parses row.LastSeen (RFC3339); ok=false when
+// empty/unparseable (then only the entry-age bound applies).
+func parsedLastSeen(row api.PeerMeshPeer) (time.Time, bool) {
+	if row.LastSeen == "" {
+		return time.Time{}, false
 	}
-	return now
+	t, err := time.Parse(time.RFC3339, row.LastSeen)
+	return t, err == nil
+}
+
+// lastGoodExpired reports whether e is past its bound at now:
+// entry age past grace, or (merged entries only) retained
+// LastSeen age past the LastSeen cap. Direct entries are
+// entry-bound only, so direct grace cannot shorten.
+func lastGoodExpired(e lastGoodEntry, now time.Time) bool {
+	if now.Sub(e.at) > meshFlapGrace {
+		return true
+	}
+	if e.merged && e.lastSeenOK && now.Sub(e.lastSeen) > meshFlapGraceLastSeen {
+		return true
+	}
+	return false
 }
 
 // copyLastGoodRow deep-copies the pointer/slice fields of a
@@ -833,11 +874,11 @@ func (a *Aggregator) findDampedByURL(url string, now time.Time) (api.PeerMeshPee
 		if e.row.URL != url {
 			continue
 		}
-		if now.Sub(e.at) > meshFlapGrace {
+		if lastGoodExpired(e, now) {
 			delete(a.lastGood, k)
 			continue
 		}
-		return e.row, true
+		return copyLastGoodRow(e.row), true
 	}
 	return api.PeerMeshPeer{}, false
 }
@@ -868,11 +909,11 @@ func (a *Aggregator) dampedLastGood(key string, now time.Time) (api.PeerMeshPeer
 	if !ok {
 		return api.PeerMeshPeer{}, false
 	}
-	if now.Sub(e.at) > meshFlapGrace {
+	if lastGoodExpired(e, now) {
 		delete(a.lastGood, key)
 		return api.PeerMeshPeer{}, false
 	}
-	return e.row, true
+	return copyLastGoodRow(e.row), true
 }
 
 // meshCacheMu guards every Aggregator's cache map. One
@@ -1585,15 +1626,16 @@ func (a *Aggregator) aggregate(ctx context.Context) api.PeerMeshResponse {
 				// Merged-row damping at the merge landing: a
 				// reachable merged row is remembered AS SERVED
 				// (post Via/history/LoadStatus stamping), keyed
-				// by its entry time from the row's own LastSeen
-				// when parseable else merge time (Arm B <=~75s).
+				// at MERGE time retaining row LastSeen (dual bound s339)
+				// (entry<=60s AND LastSeen<=90s).
 				// An offline merged row serves the verbatim
-				// last-good within grace, else honest verbatim.
+				// last-good within grace, else honest verbatim. Damped
+				// serves never re-remember (no refresh).
 				// Damped rows never write Routes (above, only
 				// for rows merged this poll) and never need a
 				// separate frontier push when absent (sweep).
 				if row.Reachable {
-					a.rememberLastGood(dampingKey(row), row, mergedEntryTime(row, nowFn()))
+					a.rememberLastGoodMerged(dampingKey(row), row, nowFn())
 					servedMerged[dampingKey(row)] = true
 				} else if good, ok := a.dampedForRow(row, nowFn()); ok {
 					// Serve the last-good verbatim except fresh

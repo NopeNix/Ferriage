@@ -3451,6 +3451,124 @@ func TestMeshreadDampingMergedNeverSucceeded(t *testing.T) {
 	cur = base.Add(30 * time.Second)
 	if _, c := mergedPoll(t, agg2); c != nil {
 		t.Fatalf("never-succeeded absent at +30s must stay absent: %+v", *c)
+
+	}
+}
+
+// --- Session 339 dual-bound expiry (tester-338 finding) ---
+// Merged entries store merge time as entry time and retain row
+// LastSeen; serve only if BOTH entry age <=60s AND LastSeen age
+// <=90s (unparseable LastSeen: entry bound only).
+
+func TestMeshreadDampingMergedLaggedLsDamped(t *testing.T) {
+	base := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	cur := base
+	ls := base.Add(-36 * time.Second)
+	f := &mergedRowFetcher{cVersion: "v1", cLastSeen: ls.Format(time.RFC3339), mode: "live"}
+	agg := mergedAgg(f, &cur)
+	if _, c := mergedPoll(t, agg); c == nil || !c.Reachable || c.LastSeen != ls.Format(time.RFC3339) {
+		t.Fatalf("setup lagged merged live = %+v", c)
+	}
+	f.mu.Lock()
+	f.mode = "omit"
+	f.mu.Unlock()
+	// T+25s: entry age 25<=60, ls age 61<=90 -> damped.
+	// On 337 LS-keyed code: entry age 61>60 expired (RED).
+	cur = base.Add(25 * time.Second)
+	_, c := mergedPoll(t, agg)
+	if c == nil || !c.Reachable || c.LastSeen != ls.Format(time.RFC3339) || c.Error != "" {
+		t.Fatalf("lagged-LS at T+25s must damp (entry25<=60, ls61<=90): %+v", c)
+	}
+}
+
+func TestMeshreadDampingMergedLaggedLsCap(t *testing.T) {
+	base := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	cur := base
+	ls := base.Add(-36 * time.Second)
+	f := &mergedRowFetcher{cVersion: "v1", cLastSeen: ls.Format(time.RFC3339), mode: "live"}
+	agg := mergedAgg(f, &cur)
+	if _, c := mergedPoll(t, agg); c == nil || !c.Reachable {
+		t.Fatalf("setup = %+v", c)
+	}
+	f.mu.Lock()
+	f.mode = "omit"
+	f.mu.Unlock()
+	// T+65s: entry 65>60 and ls 101>90 -> absent (bounds other side).
+	cur = base.Add(65 * time.Second)
+	if _, c := mergedPoll(t, agg); c != nil {
+		t.Fatalf("lagged-LS at T+65s must be absent: %+v", *c)
+	}
+}
+
+func TestMeshreadDampingMergedDoubleGraceCap(t *testing.T) {
+	base := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	cur := base
+	ls := base.Add(-50 * time.Second)
+	f := &mergedRowFetcher{cVersion: "v1", cLastSeen: ls.Format(time.RFC3339), mode: "live"}
+	agg := mergedAgg(f, &cur)
+	if _, c := mergedPoll(t, agg); c == nil || !c.Reachable {
+		t.Fatalf("setup = %+v", c)
+	}
+	f.mu.Lock()
+	f.mode = "omit"
+	f.mu.Unlock()
+	// T+20s: ls70<=90, entry20<=60 -> damped.
+	// On 337: entry LS-keyed age 70>60 expired (RED).
+	cur = base.Add(20 * time.Second)
+	if _, c := mergedPoll(t, agg); c == nil || !c.Reachable {
+		t.Fatalf("double-grace at T+20s must damp (ls70<=90, entry20<=60): %+v", c)
+	}
+	// T+45s: ls95>90 expired by LS cap despite entry45<=60.
+	cur = base.Add(45 * time.Second)
+	if _, c := mergedPoll(t, agg); c != nil {
+		t.Fatalf("double-grace at T+45s must expire by LS cap (95>90): %+v", *c)
+	}
+}
+
+func TestMeshreadDampingMergedNoRefreshOnDampedServe(t *testing.T) {
+	base := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	cur := base
+	ls := base.Add(-36 * time.Second)
+	f := &mergedRowFetcher{cVersion: "v1", cLastSeen: ls.Format(time.RFC3339), mode: "live"}
+	agg := mergedAgg(f, &cur)
+	if _, c := mergedPoll(t, agg); c == nil || !c.Reachable {
+		t.Fatalf("setup = %+v", c)
+	}
+	f.mu.Lock()
+	f.mode = "omit"
+	f.mu.Unlock()
+	// Absence-sweep damped serve at T+30 must NOT refresh entry:
+	// entry25..30<=60, ls66..<=90 -> damped here.
+	cur = base.Add(30 * time.Second)
+	if _, c := mergedPoll(t, agg); c == nil || !c.Reachable {
+		t.Fatalf("absence damped serve at T+30s must damp: %+v", c)
+	}
+	// T+65s: if T+30 serve had refreshed, entry age would be 35<=60
+	// and (with LS retained) ls101>90 still expired; the entry-bound
+	// discriminator is T+65 entry65>60 from original merge. Expired.
+	cur = base.Add(65 * time.Second)
+	if _, c := mergedPoll(t, agg); c != nil {
+		t.Fatalf("no-refresh: T+65s must be expired (damped serve must not extend): %+v", *c)
+	}
+	// Refresh-isolating scenario: fresh LastSeen, so only the entry
+	// bound can expire it. A T+30 damped serve that re-remembered
+	// would still be live at T+65 (age 35s) and fail here.
+	cur = base
+	f2 := &mergedRowFetcher{cVersion: "v1", cLastSeen: base.Format(time.RFC3339), mode: "live"}
+	agg2 := mergedAgg(f2, &cur)
+	if _, c := mergedPoll(t, agg2); c == nil || !c.Reachable {
+		t.Fatalf("setup2 = %+v", c)
+	}
+	f2.mu.Lock()
+	f2.mode = "omit"
+	f2.mu.Unlock()
+	cur = base.Add(30 * time.Second)
+	if _, c := mergedPoll(t, agg2); c == nil || !c.Reachable {
+		t.Fatalf("fresh-LS absence damped serve at T+30s must damp: %+v", c)
+	}
+	cur = base.Add(65 * time.Second)
+	if _, c := mergedPoll(t, agg2); c != nil {
+		t.Fatalf("fresh-LS no-refresh: T+65s must expire on original entry time: %+v", *c)
 	}
 }
 
