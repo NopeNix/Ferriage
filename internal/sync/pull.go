@@ -466,7 +466,39 @@ func SyncOnceDetailed(ctx context.Context, store *Store, ledger *Ledger, fetch F
 		if err != nil {
 			wrapped := fmt.Errorf("sync: apply %s: %w", base, err)
 			perPeer[base] = PeerOutcome{Err: wrapped, Dur: time.Since(start)}
+			// F2a (WP-7 sync-status honesty): the abort
+			// itself is unchanged, but every peer not yet
+			// attempted this round gets an explicit
+			// "not attempted (round aborted)" failure
+			// instead of a missing (zero-value success)
+			// outcome. Side effect, stated deliberately:
+			// a peer stuck behind a persistently failing
+			// earlier peer accumulates consecutive
+			// failures and shows amber — correct, it IS
+			// not syncing — and it clears the first round
+			// the earlier peer succeeds.
+			for _, later := range peers {
+				if _, done := perPeer[later]; !done {
+					perPeer[later] = PeerOutcome{Err: fmt.Errorf("sync: peer %s: not attempted (round aborted)", later)}
+				}
+			}
 			return stats, perPeer, wrapped
+		}
+		if m.fallbackErr != nil {
+			// F3 (WP-7 sync-status honesty): the manifest
+			// came from CarrierFetcher's local-head
+			// fallback (primary dial failed). Apply above
+			// still ran for progress and its files/bytes
+			// stay counted in stats, but this peer gets a
+			// FAILURE outcome wrapping the primary dial
+			// error — never a remote success. The round
+			// error contract is untouched: a fallback peer
+			// does not by itself make SyncOnceDetailed
+			// error (it applied); ErrorKind stays whatever
+			// it yields for the raw wrapped error.
+			wrapped := fmt.Errorf("sync: peer %s: %w", base, m.fallbackErr)
+			perPeer[base] = PeerOutcome{Err: wrapped, Dur: time.Since(start)}
+			continue
 		}
 		perPeer[base] = PeerOutcome{Dur: time.Since(start)}
 	}
@@ -585,11 +617,7 @@ func LoopWithTracker(ctx context.Context, store *Store, ledger *Ledger, fetch Fe
 		roundPeers := peersOf(peers)
 		stats, perPeer, roundErr := SyncOnceDetailed(ctx, store, ledger, fetch, roundPeers)
 		if tracker != nil {
-			durs := map[string]time.Duration{}
-			for u, o := range perPeer {
-				durs[u] = o.Dur
-			}
-			tracker.RecordRound(roundPeers, start, stats, roundErr, durs)
+			tracker.RecordRound(roundPeers, start, stats, roundErr, perPeer)
 			for _, u := range roundPeers {
 				tracker.RecordPeerResult(u, perPeer[u].Err, perPeer[u].Dur)
 			}

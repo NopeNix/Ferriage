@@ -80,6 +80,17 @@ type Manifest struct {
 	// Optional/additive: pre-0054 peers omit it and
 	// receivers fall back to the dial-label arm.
 	Deleted []DeletedEntry `json:"deleted,omitempty"`
+
+	// fallbackErr is non-nil only when this manifest
+	// came from CarrierFetcher's LOCAL-head fallback
+	// after the primary dial to the named peer failed
+	// (WP-7 sync-status honesty F3). It is unexported
+	// and never serialized: /peer/doc/entries wire
+	// bytes must not change. SyncOnceDetailed records
+	// that peer's outcome as a failure wrapping this
+	// primary dial error while still Apply-ing the
+	// fallback manifest for progress.
+	fallbackErr error
 }
 
 // DeletedEntry is one origin-attributed deletion

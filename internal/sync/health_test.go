@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -32,20 +33,29 @@ func TestTrackerRoundAndPeerResults(t *testing.T) {
 	at := time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC)
 	tr := pinnedTracker(at)
 
-	// Round 1: B ok, C fails (refused).
+	// Round 1: B ok, C fails (refused). F1 (WP-7 §4.2):
+	// a round with any failing configured peer is NOT ok,
+	// even with roundErr=nil (SyncOnceDetailed partial
+	// rounds return nil). Intent-preserved adjustment:
+	// round 1 becomes 0 ok of 1; recovery round ⇒ 1 of 2.
+	cErr := &url.Error{Op: "Get", URL: "http://c/sync/manifest", Err: fmt.Errorf("dial tcp: %w", syscall.ECONNREFUSED)}
 	tr.RecordRound([]string{"http://b", "http://c"}, at,
-		sync.RoundStats{FilesPulled: 2, BytesPulled: 100}, errors.New("sync: peer http://c: dial refused"), nil)
+		sync.RoundStats{FilesPulled: 2, BytesPulled: 100}, nil,
+		map[string]sync.PeerOutcome{
+			"http://b": {Dur: 5 * time.Millisecond},
+			"http://c": {Err: cErr, Dur: 10 * time.Millisecond},
+		})
 	tr.RecordPeerResult("http://b", nil, 5*time.Millisecond)
 	// A real refused transport error: *url.Error wrapping
 	// ECONNREFUSED — the shape net/http actually produces.
-	tr.RecordPeerResult("http://c", &url.Error{Op: "Get", URL: "http://c/sync/manifest", Err: fmt.Errorf("dial tcp: %w", syscall.ECONNREFUSED)}, 10*time.Millisecond)
+	tr.RecordPeerResult("http://c", cErr, 10*time.Millisecond)
 
 	snap := tr.Snapshot()
 	if snap == nil {
 		t.Fatal("snapshot nil after one round")
 	}
 	if snap.RoundsTotal != 1 || snap.OKRoundsTotal != 0 {
-		t.Fatalf("rounds = %d/%d, want 1/0 (roundErr non-nil)", snap.RoundsTotal, snap.OKRoundsTotal)
+		t.Fatalf("rounds = %d/%d, want 1/0 (one peer failed, F1)", snap.RoundsTotal, snap.OKRoundsTotal)
 	}
 	if snap.FilesPulledTotal != 2 || snap.BytesPulledTotal != 100 {
 		t.Fatalf("pulled totals = %d/%d, want 2/100", snap.FilesPulledTotal, snap.BytesPulledTotal)
@@ -71,7 +81,11 @@ func TestTrackerRoundAndPeerResults(t *testing.T) {
 	}
 
 	// Round 2: C recovers → failures clear, error clears.
-	tr.RecordRound([]string{"http://b", "http://c"}, at, sync.RoundStats{}, nil, nil)
+	tr.RecordRound([]string{"http://b", "http://c"}, at, sync.RoundStats{}, nil,
+		map[string]sync.PeerOutcome{
+			"http://b": {Dur: time.Millisecond},
+			"http://c": {Dur: time.Millisecond},
+		})
 	tr.RecordPeerResult("http://b", nil, time.Millisecond)
 	tr.RecordPeerResult("http://c", nil, time.Millisecond)
 	snap = tr.Snapshot()
@@ -90,11 +104,13 @@ func TestTrackerRoundAndPeerResults(t *testing.T) {
 func TestTrackerDropsRemovedPeers(t *testing.T) {
 	at := time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC)
 	tr := pinnedTracker(at)
-	tr.RecordRound([]string{"http://b", "http://c"}, at, sync.RoundStats{}, nil, nil)
+	bothOK := map[string]sync.PeerOutcome{"http://b": {}, "http://c": {}}
+	tr.RecordRound([]string{"http://b", "http://c"}, at, sync.RoundStats{}, nil, bothOK)
 	tr.RecordPeerResult("http://b", nil, time.Millisecond)
 	tr.RecordPeerResult("http://c", nil, time.Millisecond)
 	// C removed from config: next round must drop its row.
-	tr.RecordRound([]string{"http://b"}, at, sync.RoundStats{}, nil, nil)
+	tr.RecordRound([]string{"http://b"}, at, sync.RoundStats{}, nil,
+		map[string]sync.PeerOutcome{"http://b": {}})
 	snap := tr.Snapshot()
 	if len(snap.Peers) != 1 || snap.Peers[0].URL != "http://b" {
 		t.Fatalf("peers after removal = %+v, want only B", snap.Peers)
@@ -154,4 +170,138 @@ func TestSyncOnceDetailedCountsAndOutcomes(t *testing.T) {
 		t.Fatalf("live peer duration negative: %v", outcomes["peer-a"].Dur)
 	}
 	_ = api.SyncStatus{}
+}
+
+// abortFetcher serves a manifest for peer-a whose single
+// entry's blob fetch fails (so Apply fails mid-round and
+// SyncOnceDetailed aborts), and delegates everything else
+// to the wrapped docFetcher. WP-7 F2a arm.
+type abortFetcher struct {
+	inner    *docFetcher
+	manifest *sync.Manifest
+}
+
+func (f *abortFetcher) GetManifest(ctx context.Context, base string) (*sync.Manifest, error) {
+	if base == "peer-a" {
+		return f.manifest, nil
+	}
+	return f.inner.GetManifest(ctx, base)
+}
+
+func (f *abortFetcher) GetBlob(ctx context.Context, base, path string) ([]byte, error) {
+	if base == "peer-a" {
+		return nil, fmt.Errorf("blob fetch exploded")
+	}
+	return f.inner.GetBlob(ctx, base, path)
+}
+
+// TestSyncOnceApplyAbortFillsLaterPeers (WP-7 §4.2b, F2a):
+// when Apply fails for an early peer, every later
+// configured peer must appear in the outcome map with a
+// non-nil "not attempted (round aborted)" error — never a
+// missing/zero-value success — and feeding those outcomes
+// through the tracker must record them as failures with
+// no last_success_at advance.
+func TestSyncOnceApplyAbortFillsLaterPeers(t *testing.T) {
+	a := newMeshPeer(t, "peer-a")
+	b := newMeshPeer(t, "peer-b")
+	c := newMeshPeer(t, "peer-c")
+	peers := map[string]*meshPeer{"peer-a": a, "peer-b": b, "peer-c": c}
+	inner := &docFetcher{store: b.store, peers: peers}
+	// peer-a offers one NEWER entry whose blob fetch will
+	// fail, so Apply returns an error on the first peer.
+	poison := &sync.Manifest{
+		PeerID: "peer-a", GeneratedAt: time.Now().UTC(),
+		Entries: []sync.Entry{{
+			Path: "web/compose.yaml", SHA256: "deadbeef",
+			Size: 4, UpdatedAt: time.Now().Add(time.Hour).UTC(),
+			PeerID: "peer-a", OriginID: "peer-a",
+		}},
+	}
+	fetch := &abortFetcher{inner: inner, manifest: poison}
+	roundPeers := []string{"peer-a", "peer-b", "peer-c"}
+	_, outcomes, err := sync.SyncOnceDetailed(context.Background(), b.store, b.ledger, fetch, roundPeers)
+	if err == nil {
+		t.Fatal("Apply-failure round must return the apply error")
+	}
+	if outcomes["peer-a"].Err == nil {
+		t.Fatal("peer-a outcome must carry the apply error")
+	}
+	for _, later := range []string{"peer-b", "peer-c"} {
+		o, ok := outcomes[later]
+		if !ok {
+			t.Fatalf("%s missing from outcome map after abort (F2a)", later)
+		}
+		if o.Err == nil {
+			t.Fatalf("%s outcome Err nil after abort, want not-attempted failure (F2a)", later)
+		}
+		if got := o.Err.Error(); !strings.Contains(got, "not attempted (round aborted)") {
+			t.Fatalf("%s error = %q, want not-attempted marker", later, got)
+		}
+	}
+	// Tracker leg: later peers are failures, never
+	// success-cleared; ok_rounds_total does not move.
+	at := time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC)
+	tr := pinnedTracker(at)
+	tr.RecordRound(roundPeers, at, sync.RoundStats{}, err, outcomes)
+	for _, u := range roundPeers {
+		tr.RecordPeerResult(u, outcomes[u].Err, outcomes[u].Dur)
+	}
+	snap := tr.Snapshot()
+	if snap.RoundsTotal != 1 || snap.OKRoundsTotal != 0 {
+		t.Fatalf("rounds = %d/%d, want 1/0 after abort", snap.RoundsTotal, snap.OKRoundsTotal)
+	}
+	for _, row := range snap.Peers {
+		if row.ConsecutiveFailures < 1 {
+			t.Fatalf("row %s consecutive_failures = %d, want >=1 (F2a)", row.URL, row.ConsecutiveFailures)
+		}
+		if row.LastSuccessAt != "" {
+			t.Fatalf("row %s last_success_at = %q, want empty (never succeeded)", row.URL, row.LastSuccessAt)
+		}
+	}
+}
+
+// TestTrackerF1OkNeedsEveryPeer (WP-7 §4.2a/d/e): F1
+// ok-ness from the outcome map — a mixed round is not ok
+// even when roundErr is nil; a missing peer is not ok; a
+// zero-peer round is vacuously ok; a self-skip (nil-Err
+// outcome) still allows an ok round.
+func TestTrackerF1OkNeedsEveryPeer(t *testing.T) {
+	at := time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC)
+
+	// (a) mixed round, roundErr=nil ⇒ not ok.
+	tr := pinnedTracker(at)
+	tr.RecordRound([]string{"http://b", "http://c"}, at, sync.RoundStats{}, nil,
+		map[string]sync.PeerOutcome{
+			"http://b": {},
+			"http://c": {Err: errors.New("sync: peer http://c: refused")},
+		})
+	if snap := tr.Snapshot(); snap.RoundsTotal != 1 || snap.OKRoundsTotal != 0 {
+		t.Fatalf("(a) mixed rounds = %d/%d, want 1/0", snap.RoundsTotal, snap.OKRoundsTotal)
+	}
+
+	// Missing-from-map ⇒ not ok (even with roundErr=nil
+	// and the present peer succeeding).
+	tr2 := pinnedTracker(at)
+	tr2.RecordRound([]string{"http://b", "http://c"}, at, sync.RoundStats{}, nil,
+		map[string]sync.PeerOutcome{"http://b": {}})
+	if snap := tr2.Snapshot(); snap.RoundsTotal != 1 || snap.OKRoundsTotal != 0 {
+		t.Fatalf("missing-peer rounds = %d/%d, want 1/0", snap.RoundsTotal, snap.OKRoundsTotal)
+	}
+
+	// (d) zero-peer round ⇒ vacuously ok, no panic.
+	tr3 := pinnedTracker(at)
+	tr3.RecordRound(nil, at, sync.RoundStats{}, nil, nil)
+	if snap := tr3.Snapshot(); snap == nil || snap.RoundsTotal != 1 || snap.OKRoundsTotal != 1 {
+		t.Fatalf("(d) zero-peer snapshot = %+v, want 1/1 ok", snap)
+	}
+
+	// (e) self-skip peer present as nil-Err outcome ⇒
+	// a round can still be ok.
+	tr4 := pinnedTracker(at)
+	tr4.RecordRound([]string{"peer-self", "http://b"}, at, sync.RoundStats{}, nil,
+		map[string]sync.PeerOutcome{"peer-self": {}, "http://b": {}})
+	if snap := tr4.Snapshot(); snap.RoundsTotal != 1 || snap.OKRoundsTotal != 1 {
+		t.Fatalf("(e) self-skip rounds = %d/%d, want 1/1 ok", snap.RoundsTotal, snap.OKRoundsTotal)
+	}
 }

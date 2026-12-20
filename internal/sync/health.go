@@ -45,7 +45,21 @@ func (t *Tracker) nowFn() time.Time {
 // RecordRound folds one SyncOnce round into the tracker:
 // per-peer attempt/success/error rows (dropping peers that
 // are no longer configured) plus the round aggregates.
-func (t *Tracker) RecordRound(peers []string, start time.Time, stats RoundStats, roundErr error, perPeerDur map[string]time.Duration) {
+//
+// F1 (WP-7 sync-status honesty): ok_rounds_total counts a
+// round ok only when EVERY configured peer's outcome is
+// success. The caller passes the per-peer outcomes; the
+// tracker stays the single counter owner and computes
+// ok-ness here: any configured peer missing from outcomes,
+// or with a non-nil Err, makes the round not-ok. Self-skip
+// arrives as a nil-Err outcome and counts success; a round
+// over zero peers is vacuously ok. SyncOnceDetailed's
+// round-error contract (non-nil iff every dialed peer
+// failed its manifest fetch) is untouched — roundErr is
+// still accepted for call-site compatibility but no longer
+// decides ok-ness by itself (a partial round returning nil
+// is not an ok round).
+func (t *Tracker) RecordRound(peers []string, start time.Time, stats RoundStats, roundErr error, outcomes map[string]PeerOutcome) {
 	now := t.nowFn().UTC().Format(time.RFC3339)
 	dur := time.Since(start)
 	t.mu.Lock()
@@ -60,8 +74,8 @@ func (t *Tracker) RecordRound(peers []string, start time.Time, stats RoundStats,
 			t.order = append(t.order, u)
 		}
 		row.LastAttemptAt = now
-		if d, ok := perPeerDur[u]; ok {
-			row.LastRoundMs = d.Milliseconds()
+		if o, ok := outcomes[u]; ok {
+			row.LastRoundMs = o.Dur.Milliseconds()
 		}
 	}
 	// Drop removed peers so the list never lies.
@@ -79,11 +93,23 @@ func (t *Tracker) RecordRound(peers []string, start time.Time, stats RoundStats,
 	t.order = kept
 
 	t.rounds.RoundsTotal++
-	// OK = the round returned no error. SyncOnce already
-	// tolerates partial failure (returns nil when at least
-	// one peer answered), so a nil roundErr is full success
-	// of the round as a whole.
-	if roundErr == nil {
+	// F1: ok iff every configured peer's outcome is
+	// success (present in the map with nil Err). A peer
+	// missing from outcomes was not successfully synced
+	// this round (e.g. behind an Apply abort before F2a
+	// filled it, or any future producer gap) and counts
+	// against ok-ness. Zero peers is vacuously ok.
+	// roundErr no longer decides alone: SyncOnceDetailed
+	// returns nil for partial rounds, which are not ok.
+	roundOK := true
+	for _, u := range peers {
+		o, present := outcomes[u]
+		if !present || o.Err != nil {
+			roundOK = false
+			break
+		}
+	}
+	if roundOK {
 		t.rounds.OKRoundsTotal++
 	}
 	t.rounds.LastRoundAt = now

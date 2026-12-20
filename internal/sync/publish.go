@@ -495,11 +495,7 @@ func PublishWithTracker(ctx context.Context, pub *Publisher, fetch Fetcher, peer
 			log.Printf("sync: round deleted peers=%v filesDeleted=%d paths=%v dur=%s", roundPeers, stats.FilesDeleted, stats.DeletedPaths, time.Since(start))
 		}
 		if tracker != nil {
-			durs := map[string]time.Duration{}
-			for u, o := range perPeer {
-				durs[u] = o.Dur
-			}
-			tracker.RecordRound(roundPeers, start, stats, roundErr, durs)
+			tracker.RecordRound(roundPeers, start, stats, roundErr, perPeer)
 			for _, u := range roundPeers {
 				tracker.RecordPeerResult(u, perPeer[u].Err, perPeer[u].Dur)
 			}

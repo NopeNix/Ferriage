@@ -91,7 +91,8 @@ func (f *CarrierFetcher) GetManifest(ctx context.Context, base string) (*Manifes
 	// failure falls back to the local-head read below
 	// (today's behavior) — a failed remote read degrades
 	// to an offline-ish row, never aborts the round.
-	if m, err := f.fetchRemoteManifest(ctx, base); err == nil {
+	m, primaryErr := f.fetchRemoteManifest(ctx, base)
+	if primaryErr == nil {
 		return m, nil
 	}
 	de, err := f.Carrier.DocEntries(ctx)
@@ -120,8 +121,17 @@ func (f *CarrierFetcher) GetManifest(ctx context.Context, base string) (*Manifes
 	// it via the manifest carrier below; here we
 	// leave it empty (the sync loop's SyncOnce
 	// passes the configured peers as the base).
-	m := docEntriesToManifest(base, ticket, nil, de, nil)
-	return &m, nil
+	fm := docEntriesToManifest(base, ticket, nil, de, nil)
+	m = &fm
+	// F3 provenance (WP-7 sync-status honesty): the
+	// local-head fallback STAYS for sync progress, but
+	// it must not masquerade as remote success. Stamp
+	// the (unexported, never-serialized) fallbackErr
+	// with the primary dial error so SyncOnceDetailed
+	// records a failure outcome while still Apply-ing
+	// this manifest. Wire bytes unchanged.
+	m.fallbackErr = primaryErr
+	return m, nil
 }
 
 func (f *CarrierFetcher) GetBlob(ctx context.Context, base, path string) ([]byte, error) {

@@ -4,8 +4,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -356,5 +358,103 @@ func TestLedgerWithoutBlobHashParses(t *testing.T) {
 	}
 	if re.Entries["web/compose.yaml"].BlobHash != "blake3hash" {
 		t.Fatalf("BlobHash after Save/Load = %q, want blake3hash", re.Entries["web/compose.yaml"].BlobHash)
+	}
+}
+
+// fallbackFetcher simulates CarrierFetcher's local-head
+// fallback (WP-7 F3): GetManifest returns a manifest
+// stamped with the primary dial error in the unexported
+// fallbackErr field — exactly what carrier_fetch.go does
+// after fetchRemoteManifest fails and DocEntries
+// succeeds. GetBlob serves the fallback entry's bytes so
+// Apply still pulls for progress.
+type fallbackFetcher struct {
+	manifest *Manifest
+	blobs    map[string][]byte
+}
+
+func (f *fallbackFetcher) GetManifest(_ context.Context, _ string) (*Manifest, error) {
+	return f.manifest, nil
+}
+func (f *fallbackFetcher) GetBlob(_ context.Context, _, path string) ([]byte, error) {
+	data, ok := f.blobs[path]
+	if !ok {
+		return nil, notFound("blob not found")
+	}
+	return data, nil
+}
+
+// TestSyncOnceFallbackManifestIsFailure (WP-7 §4.2c, F3):
+// a fallback (local-head) manifest still Applies — files
+// pulled counted — but the peer outcome is a FAILURE
+// wrapping the primary dial error, the tracker's
+// consecutive_failures increments, last_success_at does
+// not advance, and the round is not ok.
+func TestSyncOnceFallbackManifestIsFailure(t *testing.T) {
+	root := t.TempDir()
+	dst := New(root, "peer-a")
+	ledger, err := LoadLedger(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := []byte("v2")
+	primaryErr := errors.New("carrier: peer-b dial refused")
+	m := &Manifest{
+		PeerID: "peer-b", GeneratedAt: time.Now().UTC(),
+		Entries: []Entry{{
+			Path:      "web/compose.yaml",
+			SHA256:    sha(data),
+			Size:      int64(len(data)),
+			UpdatedAt: time.Now().Add(time.Hour).UTC(),
+			PeerID:    "peer-b",
+			OriginID:  "peer-b",
+		}},
+		fallbackErr: primaryErr,
+	}
+	fetch := &fallbackFetcher{manifest: m, blobs: map[string][]byte{"web/compose.yaml": data}}
+	stats, outcomes, roundErr := SyncOnceDetailed(context.Background(), dst, ledger, fetch, []string{"peer-b"})
+	if roundErr != nil {
+		t.Fatalf("fallback round error = %v, want nil (Apply progress; round contract untouched)", roundErr)
+	}
+	if stats.FilesPulled != 1 || stats.BytesPulled != int64(len(data)) {
+		t.Fatalf("stats = %+v, want 1 file / %d bytes pulled via fallback Apply", stats, len(data))
+	}
+	got, err := os.ReadFile(filepath.Join(root, "web", "compose.yaml"))
+	if err != nil || string(got) != "v2" {
+		t.Fatalf("fallback Apply did not pull: %q, %v", got, err)
+	}
+	o := outcomes["peer-b"]
+	if o.Err == nil {
+		t.Fatal("fallback peer outcome Err nil, want failure wrapping primary dial error (F3)")
+	}
+	if !errors.Is(o.Err, primaryErr) {
+		t.Fatalf("outcome Err = %v, want it to wrap primary error %v", o.Err, primaryErr)
+	}
+	if !strings.Contains(o.Err.Error(), "peer-b") {
+		t.Fatalf("outcome Err = %q, want peer name", o.Err.Error())
+	}
+	// Tracker leg: failure recorded, no success stamp,
+	// round not ok despite roundErr=nil.
+	at := time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC)
+	tr := NewTracker()
+	tr.SetNowForTest(at)
+	tr.RecordRound([]string{"peer-b"}, at, stats, roundErr, outcomes)
+	tr.RecordPeerResult("peer-b", o.Err, o.Dur)
+	snap := tr.Snapshot()
+	if snap.RoundsTotal != 1 || snap.OKRoundsTotal != 0 {
+		t.Fatalf("rounds = %d/%d, want 1/0 (fallback round not ok)", snap.RoundsTotal, snap.OKRoundsTotal)
+	}
+	if len(snap.Peers) != 1 {
+		t.Fatalf("peers = %d, want 1", len(snap.Peers))
+	}
+	row := snap.Peers[0]
+	if row.ConsecutiveFailures != 1 {
+		t.Fatalf("consecutive_failures = %d, want 1 (F3)", row.ConsecutiveFailures)
+	}
+	if row.LastSuccessAt != "" {
+		t.Fatalf("last_success_at = %q, want empty (fallback is not remote success)", row.LastSuccessAt)
+	}
+	if snap.FilesPulledTotal != 1 || snap.BytesPulledTotal != int64(len(data)) {
+		t.Fatalf("pulled totals = %d/%d, want fallback progress counted", snap.FilesPulledTotal, snap.BytesPulledTotal)
 	}
 }
