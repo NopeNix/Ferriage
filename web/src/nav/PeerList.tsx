@@ -779,7 +779,7 @@ export function PeerList() {
   // self history (existing peerstats poll) + each peer's stats_history
   // carried on the mesh rows. Memoized on rows identity; no new fetches.
   const combinedPeers = useMemo(
-    () => rows.map((r) => ({ key: r.key, history: r.history })),
+    () => rows.map((r) => ({ key: r.key, label: r.title, isSelf: r.kind === "self", history: r.history })),
     [rows],
   );
 
@@ -808,7 +808,7 @@ export function PeerList() {
   const singlePeer = mesh.peers.length === 0;
 
   return (
-    <div data-testid="peer-list" className="space-y-4">
+    <div data-testid="peer-list" className="min-h-0 flex-1 space-y-4 overflow-y-auto pb-2 pr-1">
       <div className="flex flex-wrap items-center gap-3">
         {/* Session 108: the page headline lives in ShellHeader
             above the <hr>; this line only carries badges/controls. */}

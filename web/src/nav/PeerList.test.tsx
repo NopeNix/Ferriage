@@ -21,7 +21,7 @@ vi.mock("../api/client", () => ({
 }));
 
 import { PeerList } from "./PeerList";
-import { aggregateCombined, decimateSeries, COMBINED_MAX_POINTS } from "./CombinedHostsGraph";
+import { buildPerHostGraph, decimateSeries, COMBINED_MAX_POINTS, HOST_COLORS } from "./CombinedHostsGraph";
 import type { PeerStatsSample } from "../api/types";
 
 /** Realistic stats sample + history for sparklines. */
@@ -416,27 +416,52 @@ describe("PeerList", () => {
     expect(document.body.querySelector('[data-testid="detail-facts"]')).toHaveTextContent("peer-c:8080");
   });
 
-  // Session 347 operator round-3: combined all-hosts graph above table.
-  it("combined hosts graph renders above table with 4 metric legends from mesh history, no extra per-peer fetches", async () => {
+  // Session 349 operator round-4: per-host combined graph above table.
+  it("per-host graph renders above table with shared right legend from mesh history, no extra per-peer fetches", async () => {
     peerMeshMock.mockResolvedValue(SELF);
     render(<PeerList />);
     await waitFor(() => expect(screen.getByTestId("peer-list")).toBeInTheDocument());
     const graph = screen.getByTestId("combined-hosts-graph");
     expect(graph).toBeInTheDocument();
-    // graph is ABOVE the table in DOM order
     const table = screen.getByTestId("peers-table");
     expect(graph.compareDocumentPosition(table) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     for (const id of ["combined-graph-cpu", "combined-graph-mem", "combined-graph-io", "combined-graph-net"]) {
       expect(screen.getByTestId(id)).toBeInTheDocument();
     }
-    // legend labels for the four aggregated metrics
-    expect(graph).toHaveTextContent("CPU");
-    expect(graph).toHaveTextContent(/MEM|Mem/);
-    expect(graph).toHaveTextContent(/IO/);
-    expect(graph).toHaveTextContent(/NET|Net/);
-    // No per-peer detail/range fetches were needed to render the graph/table:
-    // self range poll (no-arg) is the pre-existing Tier fetch; proxy must be 0 calls before any expansion.
+    expect(graph).toHaveTextContent(/one line per host/);
+    expect(graph).toHaveTextContent(/gaps skipped/);
+    // Shared legend (right side of graph block): only hosts WITH series data.
+    // SELF fixture: self (peerStatsRange history) + peer-b (stats_history);
+    // offline peer-c has no history and must be omitted.
+    const legend = screen.getByTestId("combined-graph-legend");
+    expect(graph.contains(legend)).toBe(true);
+    const entries = screen.getAllByTestId("combined-legend-host");
+    expect(entries).toHaveLength(2);
+    expect(entries[0]).toHaveTextContent("selfpeer1234");
+    expect(entries[0]).toHaveTextContent(/this peer/);
+    expect(entries[1]).toHaveTextContent("peerb1234567");
+    expect(legend).not.toHaveTextContent("peer-c");
     expect(peerStatsRangeProxyMock).not.toHaveBeenCalled();
+  });
+
+  // Session 349 operator round-4: Peers page must scroll vertically.
+  // jsdom cannot layout-scroll; assert structural fix honestly here,
+  // real scrollTop proof is tester CDP.
+  it("peers page scrolls: peer-list root is the vertical scroll container holding graph, table and expanded detail", async () => {
+    peerMeshMock.mockResolvedValue(SELF);
+    render(<PeerList />);
+    await waitFor(() => expect(screen.getByTestId("peer-list")).toBeInTheDocument());
+    const root = screen.getByTestId("peer-list");
+    expect(root.className).toMatch(/overflow-y-auto/);
+    expect(root.className).toMatch(/min-h-0/);
+    expect(root.className).toMatch(/flex-1/);
+    // graph + table inside the scroll container
+    expect(root.contains(screen.getByTestId("combined-hosts-graph"))).toBe(true);
+    expect(root.contains(screen.getByTestId("peers-table"))).toBe(true);
+    fireEvent.click(screen.getAllByTestId("peer-row-open")[1]);
+    await waitFor(() => expect(screen.getByTestId("peer-detail-expanded")).toBeInTheDocument());
+    expect(root.contains(screen.getByTestId("peer-detail-expanded"))).toBe(true);
+    expect(root.className).not.toMatch(/overflow-hidden/);
   });
 
   it("combined graph degrades gracefully with no history (empty state, table still renders)", async () => {
@@ -454,58 +479,106 @@ describe("PeerList", () => {
 function mkSample(ts: number, over: Partial<PeerStatsSample> = {}): PeerStatsSample {
   return { ts: new Date(ts).toISOString(), cpu_percent: 10, mem_used_bytes: 2_000_000_000, mem_total_bytes: 8_000_000_000, disk_used_bytes: 50_000_000_000, disk_total_bytes: 100_000_000_000, net_rx_bytes: 1_000_000, net_tx_bytes: 500_000, disk_read_bytes: 1_000_000, disk_write_bytes: 500_000, containers: 4, load1: 0.5, uptime_sec: 3600, docker_ok: true, ...over };
 }
-describe("aggregateCombined (session 347 pure helper)", () => {
+describe("buildPerHostGraph (session 349 round-4 pure helper; supersedes 347 aggregateCombined mean/sum)", () => {
   it("decimates each series to <=160 points", () => {
     const big = Array.from({ length: 1000 }, (_, i) => mkSample(1_700_000_000_000 + i * 5000));
     const out = decimateSeries(big, COMBINED_MAX_POINTS);
     expect(out.length).toBeLessThanOrEqual(160);
-    expect(out.length).toBeGreaterThan(0);
-    // endpoints preserved
     expect(out[0].ts).toBe(big[0].ts);
     expect(out[out.length - 1].ts).toBe(big[big.length - 1].ts);
   });
 
-  it("aggregates CPU/MEM/IO/NET across peers by timestamp bucket, gaps skipped on misalignment", () => {
+  it("preserves per-host values NOT averaged: two hosts at same timestamps keep distinct cpu/mem/io/net values", () => {
     const t0 = 1_700_000_000_000;
-    // peer A at t0, t0+10s ; peer B offset by 3s (misaligned), at t0+3s, t0+13s
-    const a = [mkSample(t0, { cpu_percent: 20, net_rx_bytes: 1000, net_tx_bytes: 1000, disk_read_bytes: 1000, disk_write_bytes: 1000 }),
-               mkSample(t0 + 10_000, { cpu_percent: 40, net_rx_bytes: 11000, net_tx_bytes: 6000, disk_read_bytes: 21000, disk_write_bytes: 11000 })];
-    const b = [mkSample(t0 + 3_000, { cpu_percent: 30, net_rx_bytes: 2000, net_tx_bytes: 2000, disk_read_bytes: 2000, disk_write_bytes: 2000 }),
-               mkSample(t0 + 13_000, { cpu_percent: 50, net_rx_bytes: 13000, net_tx_bytes: 7000, disk_read_bytes: 23000, disk_write_bytes: 12000 })];
-    const out = aggregateCombined([
-      { key: "a", history: a },
-      { key: "b", history: b },
-      { key: "empty", history: [] },
+    const a = [mkSample(t0, { cpu_percent: 20, mem_used_bytes: 2_000_000_000, net_rx_bytes: 1000, net_tx_bytes: 1000, disk_read_bytes: 1000, disk_write_bytes: 1000 }),
+               mkSample(t0 + 10_000, { cpu_percent: 40, mem_used_bytes: 4_000_000_000, net_rx_bytes: 11000, net_tx_bytes: 6000, disk_read_bytes: 21000, disk_write_bytes: 11000 })];
+    const b = [mkSample(t0, { cpu_percent: 80, mem_used_bytes: 6_000_000_000, net_rx_bytes: 2000, net_tx_bytes: 2000, disk_read_bytes: 2000, disk_write_bytes: 2000 }),
+               mkSample(t0 + 10_000, { cpu_percent: 60, mem_used_bytes: 2_000_000_000, net_rx_bytes: 12000, net_tx_bytes: 7000, disk_read_bytes: 22000, disk_write_bytes: 12000 })];
+    const g = buildPerHostGraph([
+      { key: "self", label: "SelfHost", isSelf: true, history: a },
+      { key: "b", label: "HostB", history: b },
+      { key: "empty", label: "EmptyHost", history: [] },
     ]);
-    // every bucket has cpu/mem/io/net numeric fields; gaps are undefined not fabricated zeros-as-measured? (io/net missing -> undefined)
-    expect(out.length).toBeGreaterThanOrEqual(2);
-    for (const row of out) {
-      expect(typeof row.ts).toBe("string");
-      // at least one peer contributed cpu at each bucket
-      expect(row.cpu).toBeDefined();
+    // missing-history host omitted from hosts/legend
+    expect(g.hosts.map((h) => h.key)).toEqual(["self", "b"]);
+    expect(g.hosts.map((h) => h.label)).toEqual(["SelfHost", "HostB"]);
+    expect(g.hosts[0].isSelf).toBe(true);
+    expect(g.hosts[1].isSelf).toBe(false);
+    expect(g.rows.length).toBeGreaterThanOrEqual(2);
+    expect(g.rows.length).toBeLessThanOrEqual(COMBINED_MAX_POINTS);
+    const first = g.rows[0];
+    const aId = g.hosts[0].id, bId = g.hosts[1].id;
+    // same bucket, distinct per-host values (old 347 mean would be 50)
+    expect(first[`${aId}__cpu`]).toBe(20);
+    expect(first[`${bId}__cpu`]).toBe(80);
+    expect(first[`${aId}__mem`]).toBe(25);
+    expect(first[`${bId}__mem`]).toBe(75);
+    const last = g.rows[g.rows.length - 1];
+    expect(last[`${aId}__cpu`]).toBe(40);
+    expect(last[`${bId}__cpu`]).toBe(60);
+    // io/net rates computed within each host's own series (second sample)
+    expect(last[`${aId}__net`]).toBe(1500);
+    expect(last[`${bId}__net`]).toBe(1500);
+    expect(last[`${aId}__io`]).toBe(3000);
+    expect(last[`${bId}__io`]).toBe(3000);
+  });
+
+  it("gaps: host absent from a bucket leaves its field undefined (no fabricated carry-forward)", () => {
+    const t0 = 1_700_000_000_000;
+    const a = [mkSample(t0, { cpu_percent: 10 }), mkSample(t0 + 10_000, { cpu_percent: 30 })];
+    const b = [mkSample(t0, { cpu_percent: 90 })];
+    const g = buildPerHostGraph([
+      { key: "a", label: "A", history: a },
+      { key: "b", label: "B", history: b },
+    ]);
+    const aId = g.hosts[0].id, bId = g.hosts[1].id;
+    const last = g.rows[g.rows.length - 1];
+    expect(last[`${aId}__cpu`]).toBe(30);
+    expect(last[`${bId}__cpu`]).toBeUndefined();
+  });
+
+  it("decimates per host to <=160 points each and <=160 union buckets", () => {
+    const t0 = 1_700_000_000_000;
+    const mk = (cpu: number) => Array.from({ length: 1000 }, (_, i) => mkSample(t0 + i * 5000, { cpu_percent: cpu }));
+    const g = buildPerHostGraph([
+      { key: "self", label: "S", isSelf: true, history: mk(10) },
+      { key: "b", label: "B", history: mk(70) },
+    ]);
+    expect(g.rows.length).toBeLessThanOrEqual(160);
+    for (const h of g.hosts) {
+      const n = g.rows.filter((r) => r[`${h.id}__cpu`] !== undefined).length;
+      expect(n).toBeLessThanOrEqual(160);
+      expect(n).toBeGreaterThan(0);
     }
-    // first bucket: only A (B misaligned by 3s falls in same 10s bucket? bucket width = median step; assert finite cpu)
-    expect(Number.isFinite(out[0].cpu)).toBe(true);
-    // mem is percent 0-100
-    expect(out[0].mem).toBeGreaterThanOrEqual(0);
-    expect(out[0].mem).toBeLessThanOrEqual(100);
-    // series decimation applied to output buckets
-    expect(out.length).toBeLessThanOrEqual(COMBINED_MAX_POINTS);
+  });
+
+  it("colour mapping stable order: self first gets first palette colour, distinct per host", () => {
+    const t0 = 1_700_000_000_000;
+    const g = buildPerHostGraph([
+      { key: "self", label: "S", isSelf: true, history: [mkSample(t0)] },
+      { key: "empty", label: "E", history: [] },
+      { key: "peer", label: "P", history: [mkSample(t0)] },
+    ]);
+    expect(g.hosts.map((h) => h.key)).toEqual(["self", "peer"]);
+    expect(g.hosts[0].color).toBe(HOST_COLORS[0]);
+    expect(g.hosts[1].color).not.toBe(g.hosts[0].color);
+    expect(g.hosts[1].label).toBe("P");
   });
 
   it("empty / no-history peers degrade to empty output", () => {
-    expect(aggregateCombined([{ key: "x", history: [] }])).toEqual([]);
-    expect(aggregateCombined([])).toEqual([]);
+    expect(buildPerHostGraph([{ key: "x", history: [] }])).toEqual({ hosts: [], rows: [], bucketCount: 0 });
+    expect(buildPerHostGraph([])).toEqual({ hosts: [], rows: [], bucketCount: 0 });
   });
 
-  it("PERF: aggregate 10 peers x 1000 points synthetic (measured, quoted not asserted flaky)", () => {
+  it("PERF: buildPerHostGraph 10 peers x 1000 points (measured, quoted not asserted flaky)", () => {
     const peers = Array.from({ length: 10 }, (_, p) =>
       Array.from({ length: 1000 }, (_, i) => mkSample(1_700_000_000_000 + i * 5000, { cpu_percent: (p + i % 50) % 100, net_rx_bytes: i * 1000 })));
     const t0 = performance.now();
-    const out = aggregateCombined(peers.map((h, i) => ({ key: `p${i}`, history: h })));
+    const g = buildPerHostGraph(peers.map((h, i) => ({ key: `p${i}`, label: `H${i}`, history: h })));
     const ms = performance.now() - t0;
-    console.log(`PERF aggregate 10x1000 -> ${out.length} buckets in ${ms.toFixed(1)}ms`);
-    expect(out.length).toBeLessThanOrEqual(160);
+    console.log(`PERF buildPerHostGraph 10x1000 -> ${g.rows.length} buckets, ${g.hosts.length} hosts in ${ms.toFixed(1)}ms`);
+    expect(g.rows.length).toBeLessThanOrEqual(160);
+    expect(g.hosts).toHaveLength(10);
     expect(ms).toBeLessThan(5000);
   });
 });

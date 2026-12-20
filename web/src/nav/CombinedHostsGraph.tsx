@@ -1,33 +1,44 @@
 import { useMemo } from "react";
-import { Area, AreaChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import type { PeerStatsSample } from "../api/types";
 import { fmtPct } from "./statsfmt";
 
-/** Session 347 operator round-3: ONE combined all-hosts graph above the
- *  Peers table. Pure aggregation from series ALREADY fetched by the page
- *  mesh query (PeerMeshPeer.stats_history) + self history (existing
- *  peerStatsRange poll) — no new endpoints, no per-peer mount fetches.
+/** Session 349 operator round-4 (supersedes 347 aggregation): ONE graph
+ *  block above the Peers table, 4 metric panels, ONE LINE PER HOST per
+ *  panel — no cross-host averaging/summing. Pure prep from series
+ *  ALREADY fetched by the page mesh query (PeerMeshPeer.stats_history)
+ *  + self history (existing peerStatsRange poll) — no new endpoints,
+ *  no per-peer mount fetches.
  *
- *  Alignment (honest, no fabricated precision): bucket samples by
- *  timestamp into fixed-width buckets spanning [minTs,maxTs]; bucket
- *  width = max( (max-min)/(160-1), smallest positive median-ish step
- *  sampled from first peer ) so output <=160 buckets. Each bucket
- *  aggregates the peers that actually have a sample in it: CPU/MEM are
- *  means (% ), IO/NET are sums of per-peer byte/s rates computed inside
- *  each peer's own series before bucketing (gaps skipped — a peer with
- *  no sample in a bucket contributes nothing; a bucket with no peer for
- *  a metric leaves that field undefined, Recharts draws a gap). */
+ *  Alignment (honest): fixed-width union buckets over [minTs,maxTs]
+ *  (same bucketing the 347 code and the detail charts' categorical
+ *  time axis use). Each host's series is decimated to <=160 points
+ *  first (rates computed on its own full series before decimation),
+ *  then placed into union buckets; a host with no sample in a bucket
+ *  leaves its field undefined (gap, connectNulls=false — no fabricated
+ *  carry-forward). Empty buckets are skipped entirely. A host lands
+ *  at most one point per bucket (last decimated sample in it wins).
+ *  Hosts with no history are omitted from lines and legend entirely.
+ *  Colour: stable palette by host order (self first as passed in,
+ *  then peers as listed); same host keeps its colour in all panels. */
 
 export const COMBINED_MAX_POINTS = 160;
 
-export type CombinedRow = {
+export const HOST_COLORS = [
+  "#6366f1", "#0ea5e9", "#10b981", "#f59e0b", "#ec4899", "#8b5cf6",
+  "#14b8a6", "#f97316", "#84cc16", "#e11d48", "#06b6d4", "#78716c",
+];
+
+export type PerHostSeries = { key: string; label?: string; isSelf?: boolean; history: PeerStatsSample[] };
+
+export type HostMeta = { id: string; key: string; label: string; isSelf: boolean; color: string };
+
+export type PerHostRow = {
   ts: string;
-  cpu?: number;
-  mem?: number;
-  io?: number;
-  net?: number;
   [k: string]: string | number | undefined;
 };
+
+export type PerHostGraph = { hosts: HostMeta[]; rows: PerHostRow[]; bucketCount: number };
 
 /** Even decimation preserving first+last; step = ceil(n/max). */
 export function decimateSeries<T>(arr: readonly T[], max: number): T[] {
@@ -38,8 +49,6 @@ export function decimateSeries<T>(arr: readonly T[], max: number): T[] {
   if (out[out.length - 1] !== arr[arr.length - 1]) out[out.length - 1] = arr[arr.length - 1];
   return out;
 }
-
-type PeerSeries = { key: string; history: PeerStatsSample[] };
 
 function ratesFor(h: PeerStatsSample[]) {
   return h.map((s, i, arr) => {
@@ -54,54 +63,41 @@ function ratesFor(h: PeerStatsSample[]) {
   });
 }
 
-export function aggregateCombined(peers: PeerSeries[], maxPoints = COMBINED_MAX_POINTS): CombinedRow[] {
+export function buildPerHostGraph(peers: PerHostSeries[], maxPoints = COMBINED_MAX_POINTS): PerHostGraph {
   const nonEmpty = peers.filter((p) => p.history.length > 0);
-  if (nonEmpty.length === 0) return [];
+  if (nonEmpty.length === 0) return { hosts: [], rows: [], bucketCount: 0 };
   let min = Infinity, max = -Infinity;
   for (const p of nonEmpty) for (const s of p.history) {
     const t = Date.parse(s.ts); if (Number.isFinite(t)) { if (t < min) min = t; if (t > max) max = t; }
   }
-  if (!Number.isFinite(min) || !Number.isFinite(max) || max <= min) {
-    // single timestamp: one bucket from available samples
-    const rows: CombinedRow[] = [];
-    let cpuSum = 0, cpuN = 0, memSum = 0;
-    for (const p of nonEmpty) for (const s of p.history) {
-      cpuSum += s.cpu_percent; cpuN++;
-      const m = fmtPct(s.mem_used_bytes, s.mem_total_bytes); if (m !== null) memSum += m;
-    }
-    if (cpuN) rows.push({ ts: new Date(min).toISOString(), cpu: cpuSum / cpuN, mem: memSum / cpuN });
-    return rows;
-  }
-  // bucket width: span/(maxPoints-1), but not finer than 1s
-  const width = Math.max(1000, (max - min) / Math.max(1, maxPoints - 1));
-  const nBuckets = Math.min(maxPoints, Math.ceil((max - min) / width) + 1);
-  type Acc = { cpuSum: number; cpuN: number; memSum: number; memN: number; ioSum: number; ioN: number; netSum: number; netN: number; ts: number };
-  const buckets: Acc[] = Array.from({ length: nBuckets }, (_, i) => ({ cpuSum: 0, cpuN: 0, memSum: 0, memN: 0, ioSum: 0, ioN: 0, netSum: 0, netN: 0, ts: min + i * width }));
-  for (const p of nonEmpty) {
+  if (!Number.isFinite(min)) return { hosts: [], rows: [], bucketCount: 0 };
+  const hosts: HostMeta[] = nonEmpty.map((p, i) => ({
+    id: `h${i}`,
+    key: p.key,
+    label: p.label || p.key,
+    isSelf: p.isSelf ?? p.key === "self",
+    color: HOST_COLORS[i % HOST_COLORS.length],
+  }));
+  const width = max > min ? Math.max(1000, (max - min) / Math.max(1, maxPoints - 1)) : 1000;
+  const nBuckets = max > min ? Math.min(maxPoints, Math.ceil((max - min) / width) + 1) : 1;
+  const rows: PerHostRow[] = Array.from({ length: nBuckets }, (_, i) => ({ ts: new Date(min + i * width).toISOString() }));
+  nonEmpty.forEach((p, hi) => {
+    const host = hosts[hi];
     const r = ratesFor(p.history);
-    p.history.forEach((s, idx) => {
-      const t = Date.parse(s.ts); if (!Number.isFinite(t)) return;
-      const b = Math.min(nBuckets - 1, Math.floor((t - min) / width));
-      const acc = buckets[b];
-      acc.cpuSum += s.cpu_percent; acc.cpuN++;
-      const m = fmtPct(s.mem_used_bytes, s.mem_total_bytes);
-      if (m !== null) { acc.memSum += m; acc.memN++; }
-      if (r[idx].net !== undefined) { acc.netSum += r[idx].net!; acc.netN++; }
-      if (r[idx].io !== undefined) { acc.ioSum += r[idx].io!; acc.ioN++; }
-    });
-  }
-  const rows: CombinedRow[] = [];
-  for (const acc of buckets) {
-    if (acc.cpuN === 0 && acc.memN === 0 && acc.ioN === 0 && acc.netN === 0) continue; // gap bucket: skip, no fabricated point
-    rows.push({
-      ts: new Date(acc.ts).toISOString(),
-      ...(acc.cpuN ? { cpu: acc.cpuSum / acc.cpuN } : {}),
-      ...(acc.memN ? { mem: acc.memSum / acc.memN } : {}),
-      ...(acc.ioN ? { io: acc.ioSum / acc.ioN } : {}),
-      ...(acc.netN ? { net: acc.netSum / acc.netN } : {}),
-    });
-  }
-  return decimateSeries(rows, maxPoints);
+    const points = p.history
+      .map((s, idx) => ({ t: Date.parse(s.ts), cpu: s.cpu_percent, mem: fmtPct(s.mem_used_bytes, s.mem_total_bytes) ?? undefined, io: r[idx].io, net: r[idx].net }))
+      .filter((pt) => Number.isFinite(pt.t));
+    for (const pt of decimateSeries(points, maxPoints)) {
+      const b = Math.min(nBuckets - 1, Math.max(0, Math.floor((pt.t - min) / width)));
+      const row = rows[b];
+      row[`${host.id}__cpu`] = pt.cpu;
+      if (pt.mem !== undefined) row[`${host.id}__mem`] = pt.mem;
+      if (pt.io !== undefined) row[`${host.id}__io`] = pt.io;
+      if (pt.net !== undefined) row[`${host.id}__net`] = pt.net;
+    }
+  });
+  const filled = rows.filter((row) => Object.keys(row).length > 1);
+  return { hosts, rows: filled, bucketCount: filled.length };
 }
 
 const fmtTime = (ts: string) => {
@@ -109,52 +105,67 @@ const fmtTime = (ts: string) => {
   return Number.isNaN(d.getTime()) ? ts : d.toLocaleTimeString();
 };
 
-const SERIES: Array<{ key: "cpu" | "mem" | "io" | "net"; name: string; color: string; testId: string }> = [
-  { key: "cpu", name: "CPU %", color: "#6366f1", testId: "combined-graph-cpu" },
-  { key: "mem", name: "MEM %", color: "#0ea5e9", testId: "combined-graph-mem" },
-  { key: "io", name: "IO B/s", color: "#f59e0b", testId: "combined-graph-io" },
-  { key: "net", name: "NET B/s", color: "#10b981", testId: "combined-graph-net" },
+const METRICS: Array<{ key: "cpu" | "mem" | "io" | "net"; name: string; testId: string }> = [
+  { key: "cpu", name: "CPU %", testId: "combined-graph-cpu" },
+  { key: "mem", name: "MEM %", testId: "combined-graph-mem" },
+  { key: "io", name: "IO B/s", testId: "combined-graph-io" },
+  { key: "net", name: "NET B/s", testId: "combined-graph-net" },
 ];
 
-/** Combined chart: 4 small multiples are avoided — ONE AreaChart per metric
- *  (different units) inside one card, each with its own legend title,
- *  sharing the same aggregated rows (memoized by caller via useMemo on
- *  rows identity; aggregation itself memoized here on peers identity). */
-export function CombinedHostsGraph({ peers }: { peers: PeerSeries[] }) {
-  const data = useMemo(() => aggregateCombined(peers), [peers]);
-  if (data.length < 2) {
+/** Per-host combined chart: 4 panels (different units), one Area per
+ *  host per panel, same host colour across panels, ONE shared legend
+ *  on the right of the whole block listing only hosts with series data. */
+export function CombinedHostsGraph({ peers }: { peers: PerHostSeries[] }) {
+  const { hosts, rows, bucketCount } = useMemo(() => buildPerHostGraph(peers), [peers]);
+  if (hosts.length === 0 || rows.length < 2) {
     return (
       <div data-testid="combined-hosts-graph" className="rounded-md border border-dashed p-4 text-sm text-muted-foreground">
         <p className="mb-1 font-medium text-foreground">All hosts</p>
         <p data-testid="combined-graph-empty">Collecting — need at least two samples across peers.</p>
-        {SERIES.map((s) => (
+        {METRICS.map((s) => (
           <span key={s.key} data-testid={s.testId} className="mr-3 text-xs">{s.name}</span>
         ))}
       </div>
     );
   }
   return (
-    <div data-testid="combined-hosts-graph" className="grid gap-3 lg:grid-cols-2">
-      <p className="text-sm font-medium lg:col-span-2">
-        All hosts combined <span className="text-xs font-normal text-muted-foreground">(CPU / MEM mean, IO / NET summed rates, {data.length} buckets ≤160, gaps skipped)</span>
+    <div data-testid="combined-hosts-graph">
+      <p className="mb-2 text-sm font-medium">
+        All hosts <span className="text-xs font-normal text-muted-foreground">(one line per host, {bucketCount} buckets ≤160, gaps skipped)</span>
       </p>
-      {SERIES.map((s) => (
-        <div key={s.key} data-testid={s.testId} className="rounded-md border p-3">
-          <p className="mb-2 text-xs font-medium text-muted-foreground">{s.name}</p>
-          <div className="h-28 w-full">
-            <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={data} margin={{ top: 4, right: 6, bottom: 0, left: 0 }}>
-                <CartesianGrid stroke="var(--border)" strokeDasharray="3 3" vertical={false} />
-                <XAxis dataKey="ts" tickFormatter={fmtTime} tick={{ fontSize: 10, fill: "var(--muted-foreground)" }} minTickGap={40} />
-                <YAxis tick={{ fontSize: 10, fill: "var(--muted-foreground)" }} width={44} />
-                <Tooltip contentStyle={{ background: "var(--popover)", border: "1px solid var(--border)", borderRadius: 8, fontSize: 12 }} labelFormatter={(v) => fmtTime(String(v))} />
-                <Legend />
-                <Area type="monotone" dataKey={s.key} name={s.name} stroke={s.color} fill={s.color} fillOpacity={0.22} strokeWidth={2} isAnimationActive={false} connectNulls={false} />
-              </AreaChart>
-            </ResponsiveContainer>
-          </div>
+      <div className="flex flex-col gap-3 lg:flex-row">
+        <div className="grid flex-1 gap-3 sm:grid-cols-2">
+          {METRICS.map((m) => (
+            <div key={m.key} data-testid={m.testId} className="rounded-md border p-3">
+              <p className="mb-2 text-xs font-medium text-muted-foreground">{m.name}</p>
+              <div className="h-28 w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  <AreaChart data={rows} margin={{ top: 4, right: 6, bottom: 0, left: 0 }}>
+                    <CartesianGrid stroke="var(--border)" strokeDasharray="3 3" vertical={false} />
+                    <XAxis dataKey="ts" tickFormatter={fmtTime} tick={{ fontSize: 10, fill: "var(--muted-foreground)" }} minTickGap={40} />
+                    <YAxis tick={{ fontSize: 10, fill: "var(--muted-foreground)" }} width={44} />
+                    <Tooltip contentStyle={{ background: "var(--popover)", border: "1px solid var(--border)", borderRadius: 8, fontSize: 12 }} labelFormatter={(v) => fmtTime(String(v))} />
+                    {hosts.map((h) => (
+                      <Area key={h.id} type="monotone" dataKey={`${h.id}__${m.key}`} name={h.label} stroke={h.color} fill={h.color} fillOpacity={0.12} strokeWidth={2} isAnimationActive={false} connectNulls={false} />
+                    ))}
+                  </AreaChart>
+                </ResponsiveContainer>
+              </div>
+            </div>
+          ))}
         </div>
-      ))}
+        <aside data-testid="combined-graph-legend" aria-label="Hosts in graph" className="w-full shrink-0 rounded-md border p-3 lg:w-48">
+          <p className="mb-2 text-xs font-medium text-muted-foreground">Hosts ({hosts.length})</p>
+          <ul className="space-y-1.5">
+            {hosts.map((h) => (
+              <li key={h.id} data-testid="combined-legend-host" className="flex items-center gap-2 text-sm">
+                <span aria-hidden="true" className="size-2.5 shrink-0 rounded-full" style={{ background: h.color }} />
+                <span className="truncate">{h.label}{h.isSelf ? " · this peer" : ""}</span>
+              </li>
+            ))}
+          </ul>
+        </aside>
+      </div>
     </div>
   );
 }
