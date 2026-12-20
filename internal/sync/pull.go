@@ -4,10 +4,12 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
 
+	"github.com/NopeNix/Ferriage/internal/carrier"
 	"github.com/NopeNix/Ferriage/internal/events"
 	"lukechampine.com/blake3"
 	"net"
@@ -520,13 +522,23 @@ func addInto(dst *RoundStats, src RoundStats) {
 // ErrorKind classifies a sync/mesh transport error for
 // UI display (ADR 0018): timeout, refused, http, decode,
 // apply, or "" when it cannot be determined. Best-effort:
-// the raw error string is always kept alongside.
+// the raw error string is always kept alongside. WP-7
+// error_kind: typed/sentinel causes win over wrapper
+// substrings (R1) — an apply-wrapped dial failure reads
+// as its cause, never "apply".
 func ErrorKind(err error) string {
 	if err == nil {
 		return ""
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		return "timeout"
+	}
+	var de *carrier.DialError
+	if errors.As(err, &de) {
+		if isTimeoutText(de.Msg) {
+			return "timeout"
+		}
+		return "refused"
 	}
 	var ue *url.Error
 	if errors.As(err, &ue) {
@@ -549,19 +561,75 @@ func ErrorKind(err error) string {
 		// answered).
 		return "refused"
 	}
+	if isJSONDecodeError(err) {
+		return "decode"
+	}
+	var se *Error
+	if errors.As(err, &se) {
+		return "apply"
+	}
 	msg := err.Error()
 	switch {
+	case hasStatusCodeShape(msg):
+		return "http"
 	case strings.Contains(msg, "decode"):
 		return "decode"
+	case isTimeoutText(msg):
+		return "timeout"
+	case strings.Contains(msg, "carrier: dial"):
+		return "refused"
 	case strings.Contains(msg, "apply"):
 		return "apply"
-	case strings.Contains(msg, "500") || strings.Contains(msg, "502") ||
-		strings.Contains(msg, "503") || strings.Contains(msg, "404") ||
-		strings.Contains(msg, "403") || strings.Contains(msg, "401"):
-		return "http"
 	}
 	return ""
 }
+
+// isTimeoutText reports whether s carries a timeout
+// shape: the Rust sidecar's "TimeoutError"/"timed out"
+// wording (lower-cased here). Callers run the status
+// arm first on raw strings so "504 Gateway Timeout"
+// stays http; a bare timed-out elsewhere is a timeout
+// by any reading.
+func isTimeoutText(s string) bool {
+	lower := strings.ToLower(s)
+	return strings.Contains(lower, "timeout") || strings.Contains(lower, "timed out")
+}
+
+// isJSONDecodeError reports a typed JSON decode failure
+// (*json.SyntaxError / *json.UnmarshalTypeError) anywhere
+// in the chain. Bare EOF is deliberately not mapped:
+// it is ambiguous (truncated stream vs dial cut).
+func isJSONDecodeError(err error) bool {
+	var syn *json.SyntaxError
+	if errors.As(err, &syn) {
+		return true
+	}
+	var ute *json.UnmarshalTypeError
+	return errors.As(err, &ute)
+}
+
+// hasStatusCodeShape reports an HTTP status in msg:
+// "status <3 digits>" (carrier doc-entries shape) or a
+// " <3 digits> " token (resp.Status shape). Bounded scan,
+// no regexp; peer ids are 64-hex and never produce a
+// space-bracketed 3-digit token.
+func hasStatusCodeShape(msg string) bool {
+	if i := strings.Index(msg, "status "); i >= 0 {
+		rest := msg[i+len("status "):]
+		if len(rest) >= 3 && isDigit(rest[0]) && isDigit(rest[1]) && isDigit(rest[2]) {
+			return true
+		}
+	}
+	for i := 0; i+4 < len(msg); i++ {
+		if msg[i] == ' ' && isDigit(msg[i+1]) && isDigit(msg[i+2]) &&
+			isDigit(msg[i+3]) && msg[i+4] == ' ' && msg[i+1] != '0' {
+			return true
+		}
+	}
+	return false
+}
+
+func isDigit(b byte) bool { return b >= '0' && b <= '9' }
 
 // PeerList resolves the current sync-peer list. The loop
 // and meshread pass a getter so a runtime config change

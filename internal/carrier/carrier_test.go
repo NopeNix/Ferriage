@@ -5,6 +5,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"testing"
@@ -153,4 +155,26 @@ func TestCall_BoundedWhenSidecarNeverReplies(t *testing.T) {
 			t.Logf("call failed after %v: %v", time.Since(start).Round(10*time.Millisecond), err)
 		})
 	}
+}
+
+// TestDialErrorRoundTrip is the WP-7 C1 arm: Error() is
+// byte-identical to the legacy fmt.Errorf format, and
+// errors.As finds it through a %w wrap.
+func TestDialErrorRoundTrip(t *testing.T) {
+	id := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	msg := "connect: No addressing information available"
+	de := &carrier.DialError{PeerID: id, Msg: msg}
+	want := fmt.Sprintf("carrier: dial %s: %s", id, msg)
+	if de.Error() != want {
+		t.Fatalf("DialError.Error() = %q, want legacy %q", de.Error(), want)
+	}
+	wrapped := fmt.Errorf("sync: peer %s: %w", id, de)
+	var got *carrier.DialError
+	if !errors.As(wrapped, &got) {
+		t.Fatal("errors.As did not find DialError through %w wrap")
+	}
+	if got != de || got.PeerID != id || got.Msg != msg {
+		t.Fatalf("DialError via As = %+v, want peer=%s msg=%q", got, id, msg)
+	}
+	t.Logf("C1 DialError string byte-identical + As-through-wrap PASS")
 }

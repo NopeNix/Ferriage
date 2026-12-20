@@ -2,15 +2,19 @@ package sync_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
+	"os"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/NopeNix/Ferriage/internal/api"
+	"github.com/NopeNix/Ferriage/internal/carrier"
 	"github.com/NopeNix/Ferriage/internal/sync"
 )
 
@@ -118,21 +122,77 @@ func TestTrackerDropsRemovedPeers(t *testing.T) {
 }
 
 func TestErrorKindClassification(t *testing.T) {
+	var syntaxErr error
+	{
+		var v any
+		syntaxErr = json.Unmarshal([]byte("{garbage"), &v)
+	}
+	id := strings.Repeat("ab", 32)
 	cases := []struct {
+		name string
 		want string
 		err  error
 	}{
-		{"timeout", fmt.Errorf("sync: peer x: %w", context.DeadlineExceeded)},
-		{"decode", fmt.Errorf("sync: decode manifest: EOF")},
-		{"apply", fmt.Errorf("sync: apply http://b: boom")},
-		{"http", fmt.Errorf("sync: manifest http://b: 502 Bad Gateway")},
-		{"", errors.New("mystery")},
-		{"", nil},
+		// S1/S2: typed carrier dial (R2), wrapped as pull.go:459.
+		{"S1 dial addressing", "refused", fmt.Errorf("sync: peer %s: %w", id, &carrier.DialError{PeerID: id, Msg: "connect: No addressing information available"})},
+		{"S2 dial timeout", "timeout", fmt.Errorf("sync: peer %s: %w", id, &carrier.DialError{PeerID: id, Msg: "connect: TimeoutError { timeout: 15s }"})},
+		// S3: sentinel deadline (existing arm).
+		{"S3 deadline", "timeout", fmt.Errorf("sync: peer x: %w", context.DeadlineExceeded)},
+		// S4/S5: *url.Error arms (R3).
+		{"S4 url refused", "refused", fmt.Errorf("sync: peer x: %w", &url.Error{Op: "Get", URL: "http://x", Err: fmt.Errorf("dial tcp: %w", syscall.ECONNREFUSED)})},
+		{"S5 url catch-all", "refused", &url.Error{Op: "Get", URL: "http://x", Err: errors.New("dial tcp: lookup x: no such host")}},
+		// S6/S7: typed JSON decode (R4) + decode substring fallback.
+		{"S6 json syntax", "decode", fmt.Errorf("sync: peer x: %w", syntaxErr)},
+		{"S7 decode wrap", "decode", fmt.Errorf("peer x: decode: %w", io.ErrUnexpectedEOF)},
+		// S8/S9/S10: status shapes (R5) — ALL codes, not subset.
+		{"S8 carrier status 503", "http", fmt.Errorf("carrier: %s doc entries status %d", id, 503)},
+		{"S9 status 409", "http", fmt.Errorf("peer %s: %s", id, "409 Conflict")},
+		{"S10 status 504", "http", fmt.Errorf("peer %s: %s", id, "504 Gateway Timeout")},
+		// S11: cause wins over apply wrapper (R1).
+		{"S11 apply over dial", "refused", fmt.Errorf("sync: apply %s: %w", id, &carrier.DialError{PeerID: id, Msg: "connect: No addressing information available"})},
+		// S12/S13: genuine local apply failures.
+		{"S12 apply local", "apply", fmt.Errorf("sync: apply %s: %w", id, os.ErrPermission)},
+		{"S13 apply typed", "apply", fmt.Errorf("sync: apply %s: %w", id, &sync.Error{Code: "hash_mismatch", Msg: "sha256 mismatch"})},
+		// S14: round-abort stays "" deliberately (R6).
+		{"S14 not attempted", "", fmt.Errorf("sync: peer %s: not attempted (round aborted)", id)},
+		// S15: unknowns (existing arms, outcome unchanged).
+		{"S15 mystery", "", errors.New("mystery")},
+		{"S15 nil", "", nil},
+		// Pre-existing arms stay green.
+		{"legacy deadline", "timeout", fmt.Errorf("sync: peer x: %w", context.DeadlineExceeded)},
+		{"legacy decode", "decode", fmt.Errorf("sync: decode manifest: EOF")},
+		{"legacy apply", "apply", fmt.Errorf("sync: apply http://b: boom")},
+		{"legacy http 502", "http", fmt.Errorf("sync: manifest http://b: 502 Bad Gateway")},
 	}
 	for _, tc := range cases {
 		if got := sync.ErrorKind(tc.err); got != tc.want {
-			t.Errorf("ErrorKind(%v) = %q, want %q", tc.err, got, tc.want)
+			t.Errorf("%s: ErrorKind(%v) = %q, want %q", tc.name, tc.err, got, tc.want)
+		} else {
+			t.Logf("%s: ErrorKind = %q PASS", tc.name, got)
 		}
+	}
+}
+
+// TestTrackerDialErrorKind is the §4.2 tracker arm: a
+// DialError-shaped failure records kind=refused end-to-end
+// while last_error stays the legacy raw string.
+func TestTrackerDialErrorKind(t *testing.T) {
+	at := time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC)
+	tr := pinnedTracker(at)
+	id := strings.Repeat("cd", 32)
+	err := fmt.Errorf("sync: peer %s: %w", id, &carrier.DialError{PeerID: id, Msg: "connect: No addressing information available"})
+	tr.RecordPeerResult(id, err, time.Millisecond)
+	snap := tr.Snapshot()
+	if len(snap.Peers) != 1 {
+		t.Fatalf("peers = %d, want 1", len(snap.Peers))
+	}
+	row := snap.Peers[0]
+	want := "carrier: dial " + id + ": connect: No addressing information available"
+	if row.LastErrorKind != "refused" {
+		t.Fatalf("kind = %q, want refused (err %q)", row.LastErrorKind, row.LastError)
+	}
+	if row.LastError != "sync: peer "+id+": "+want {
+		t.Fatalf("last_error = %q, want legacy string", row.LastError)
 	}
 }
 

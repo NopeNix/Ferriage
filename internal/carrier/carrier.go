@@ -512,6 +512,16 @@ func (c *Client) BlobFetch(ctx context.Context, hash, fromID string) (int64, err
 	return *resp.Size, nil
 }
 
+// DialError is a sidecar-reported dial failure (the
+// Rust error string flattened over IPC in
+// response.Error). Msg is the verbatim sidecar string;
+// classifiers errors.As it and match on Msg (WP-7
+// error_kind). Error() reproduces the exact legacy
+// "carrier: dial <id>: <msg>" string.
+type DialError struct{ PeerID, Msg string }
+
+func (e *DialError) Error() string { return "carrier: dial " + e.PeerID + ": " + e.Msg }
+
 // RoundTrip carries one full HTTP/1.1 request to
 // peerID and returns the raw HTTP/1.1 response bytes.
 // This is the sync/mesh probe path: buffered request,
@@ -579,7 +589,7 @@ func (c *Client) roundTripEx(ctx context.Context, peerID string, req []byte, bud
 		return nil, err
 	}
 	if !resp.OK {
-		return nil, fmt.Errorf("carrier: dial %s: %s", peerID, resp.Error)
+		return nil, &DialError{PeerID: peerID, Msg: resp.Error}
 	}
 	return base64.StdEncoding.DecodeString(resp.Response)
 }

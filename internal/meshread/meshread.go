@@ -2565,10 +2565,12 @@ func (h *StacksHandler) serve(w http.ResponseWriter, r *http.Request) {
 }
 
 // errorKind classifies a probe failure for the UI
-// (ADR 0018): timeout, refused, http, decode, or "" when
-// unknown. Mirrors sync.ErrorKind's vocabulary but stays
-// local — meshread intentionally does not import
+// (ADR 0018): timeout, refused, http, decode, loop, or ""
+// when unknown. Mirrors sync.ErrorKind's vocabulary but
+// stays local — meshread intentionally does not import
 // internal/sync (see the manifest struct note above).
+// WP-7 error_kind: typed/sentinel causes win over
+// wrapper substrings (R1), in lockstep with sync.
 func errorKind(err error) string {
 	if err == nil {
 		return ""
@@ -2579,6 +2581,13 @@ func errorKind(err error) string {
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		return "timeout"
+	}
+	var de *carrier.DialError
+	if errors.As(err, &de) {
+		if isTimeoutText(de.Msg) {
+			return "timeout"
+		}
+		return "refused"
 	}
 	var ue *url.Error
 	if errors.As(err, &ue) {
@@ -2591,17 +2600,61 @@ func errorKind(err error) string {
 		}
 		return "refused"
 	}
+	if isJSONDecodeError(err) {
+		return "decode"
+	}
 	msg := err.Error()
 	switch {
+	case hasStatusCodeShape(msg):
+		return "http"
 	case strings.Contains(msg, "decode"):
 		return "decode"
-	case strings.Contains(msg, "500") || strings.Contains(msg, "502") ||
-		strings.Contains(msg, "503") || strings.Contains(msg, "404") ||
-		strings.Contains(msg, "403") || strings.Contains(msg, "401"):
-		return "http"
+	case isTimeoutText(msg):
+		return "timeout"
+	case strings.Contains(msg, "carrier: dial"):
+		return "refused"
 	}
 	return ""
 }
+
+// isTimeoutText mirrors sync.isTimeoutText (lockstep).
+func isTimeoutText(s string) bool {
+	lower := strings.ToLower(s)
+	return strings.Contains(lower, "timeout") || strings.Contains(lower, "timed out")
+}
+
+// isJSONDecodeError mirrors sync.isJSONDecodeError
+// (lockstep): typed JSON decode failure anywhere in
+// the chain; bare EOF deliberately unmapped.
+func isJSONDecodeError(err error) bool {
+	var syn *json.SyntaxError
+	if errors.As(err, &syn) {
+		return true
+	}
+	var ute *json.UnmarshalTypeError
+	return errors.As(err, &ute)
+}
+
+// hasStatusCodeShape mirrors sync.hasStatusCodeShape
+// (lockstep): "status <3 digits>" or a " <3 digits> "
+// token. Bounded scan, no regexp.
+func hasStatusCodeShape(msg string) bool {
+	if i := strings.Index(msg, "status "); i >= 0 {
+		rest := msg[i+len("status "):]
+		if len(rest) >= 3 && isDigit(rest[0]) && isDigit(rest[1]) && isDigit(rest[2]) {
+			return true
+		}
+	}
+	for i := 0; i+4 < len(msg); i++ {
+		if msg[i] == ' ' && isDigit(msg[i+1]) && isDigit(msg[i+2]) &&
+			isDigit(msg[i+3]) && msg[i+4] == ' ' && msg[i+1] != '0' {
+			return true
+		}
+	}
+	return false
+}
+
+func isDigit(b byte) bool { return b >= '0' && b <= '9' }
 
 // fetchMesh probes one peer's /peer/mesh under a bounded
 // timeout; nil on any error (peer may predate transitive

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/NopeNix/Ferriage/internal/api"
+	"github.com/NopeNix/Ferriage/internal/carrier"
 )
 
 // fakeFetcher is an in-memory Fetcher: peers maps base URL
@@ -3256,4 +3257,35 @@ func TestMeshreadDampingConcurrentClonesRace(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+}
+
+// TestErrorKindMeshreadArms is the WP-7 §4.2 meshread
+// classifier table (M1-M6), mirroring sync's S-arms.
+// The loop arms at :1458/:2023/:2556 stay green elsewhere.
+func TestErrorKindMeshreadArms(t *testing.T) {
+	var syntaxErr error
+	{
+		var v any
+		syntaxErr = json.Unmarshal([]byte("{garbage"), &v)
+	}
+	id := strings.Repeat("ab", 32)
+	cases := []struct {
+		name string
+		want string
+		err  error
+	}{
+		{"M1 dial addressing", "refused", fmt.Errorf("sync: peer %s: %w", id, &carrier.DialError{PeerID: id, Msg: "connect: No addressing information available"})},
+		{"M2 dial timeout", "timeout", fmt.Errorf("sync: peer %s: %w", id, &carrier.DialError{PeerID: id, Msg: "connect: TimeoutError { timeout: 15s }"})},
+		{"M3 loop wrapped", "loop", fmt.Errorf("mesh route to %s: %w", id, &loopError{msg: "mesh route loop at x"})},
+		{"M4 status 500", "http", fmt.Errorf("peer %s: %s", id, "500 Internal Server Error")},
+		{"M5 decode wrap", "decode", fmt.Errorf("peer %s: decode: %w", id, syntaxErr)},
+		{"M6 deadline", "timeout", fmt.Errorf("expand peer %s: %w", id, context.DeadlineExceeded)},
+	}
+	for _, tc := range cases {
+		if got := errorKind(tc.err); got != tc.want {
+			t.Errorf("%s: errorKind(%v) = %q, want %q", tc.name, tc.err, got, tc.want)
+		} else {
+			t.Logf("%s: errorKind = %q PASS", tc.name, got)
+		}
+	}
 }
