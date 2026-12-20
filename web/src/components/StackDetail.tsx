@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ArrowLeft, Download, Import as ImportIcon, X } from "lucide-react";
+import { AlertTriangle, ArrowLeft, Download, Import as ImportIcon, X } from "lucide-react";
 import { api } from "../api/client";
 import type { Stack } from "../api/types";
 import { useMedia, WIDE_QUERY } from "../hooks/useMedia";
@@ -27,6 +27,40 @@ export interface StackDetailProps {
   host?: string;
   peerUrl?: string;
   fill?: boolean;
+}
+
+// WP-7 snapshot parity: a 409 "is adopted only" export
+// failure (compose file known but unreachable, or no label)
+// renders as the calm unavailable line; everything else
+// keeps the raw red error. Path named when present, same
+// regex as ComposeEditor. Returns null for non-adopted.
+function ioUnavailablePath(msg: string): string | null {
+  if (!/\b409\b/.test(msg) || !msg.includes("is adopted only")) return null;
+  const m = msg.match(/its compose file (\S+) can't be reached/);
+  return m ? m[1] : "";
+}
+
+// Visible warning alert (320 retry: the muted paragraph was
+// easy to miss). Amber bordered box on the
+// ComposeEditor compose-deploy-confirm pattern, AlertTriangle
+// icon on the App/MeshMap banner pattern, role="alert" so it
+// announces as a warning. Same calm wording; path in parens
+// with explicit {" "} only for sentence spacing.
+function IoUnavailableAlert({ path, className }: { path: string; className: string }) {
+  return (
+    <div
+      data-testid="stack-io-unavailable"
+      role="alert"
+      className={`flex shrink-0 items-start gap-2 rounded-md border border-amber-500/50 bg-amber-500/10 p-2 text-sm ${className}`}
+    >
+      <AlertTriangle className="mt-0.5 size-4 shrink-0 text-amber-600 dark:text-amber-400" />
+      <p>
+        This stack&apos;s compose file{path ? <>{" "}(<code className="font-mono">{path}</code>)</> : ""} can&apos;t be
+        reached from this computer, so it can&apos;t be exported here. Restore the file on this host, or import a
+        snapshot, to manage it here — its services, logs and stats still work.
+      </p>
+    </div>
+  );
 }
 
 export function StackDetail({ stack, onBack, onChanged, host, peerUrl, fill }: StackDetailProps) {
@@ -233,11 +267,13 @@ export function StackDetail({ stack, onBack, onChanged, host, peerUrl, fill }: S
                   )}
                 </span>
               </div>
-              {ioError && (
+              {ioError && ioUnavailablePath(ioError) !== null ? (
+                <IoUnavailableAlert path={ioUnavailablePath(ioError) ?? ""} className="" />
+              ) : ioError ? (
                 <p data-testid="stack-io-error" className="flex shrink-0 items-start gap-2 text-sm text-destructive">
                   <X className="mt-0.5 size-4" /> {ioError}
                 </p>
-              )}
+              ) : null}
               <div className="flex min-h-0 flex-1 gap-2 overflow-hidden">
               <div data-testid="split-services" className="flex min-h-0 min-w-0 flex-col overflow-hidden" style={{ flex: `${splitFr} 1 0` }}>
                 {services}
@@ -297,11 +333,13 @@ export function StackDetail({ stack, onBack, onChanged, host, peerUrl, fill }: S
                   )}
                 </span>
               </div>
-              {ioError && (
+              {ioError && ioUnavailablePath(ioError) !== null ? (
+                <IoUnavailableAlert path={ioUnavailablePath(ioError) ?? ""} className="mt-2" />
+              ) : ioError ? (
                 <p data-testid="stack-io-error" className="mt-2 flex items-start gap-2 text-sm text-destructive">
                   <X className="mt-0.5 size-4" /> {ioError}
                 </p>
-              )}
+              ) : null}
               <TabsContent value="services" data-testid="tab-content-services" forceMount className={fill ? "mt-0 flex min-h-0 flex-1 flex-col overflow-hidden" : undefined}>
                 {services}
               </TabsContent>

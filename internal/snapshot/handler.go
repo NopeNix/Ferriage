@@ -19,6 +19,7 @@ import (
 	"github.com/NopeNix/Ferriage/internal/adopt"
 	"github.com/NopeNix/Ferriage/internal/api"
 	"github.com/NopeNix/Ferriage/internal/events"
+	"github.com/NopeNix/Ferriage/internal/state"
 )
 
 // clientFor returns a Backend for the request's daemon; created
@@ -72,11 +73,20 @@ func RegisterWithBlobs(mux *http.ServeMux, stateDir, peerID string, bus interfac
 	mux.HandleFunc("POST "+BlobHasPath, h.hasBlob)
 }
 
+// adoptedMaxBytes caps the labelled-compose read on the
+// adopted export arm (WP-7 snapshot parity). Named per spec:
+// >= compose's 4MiB cap so export never refuses a file the
+// compose pane shows.
+const adoptedMaxBytes = 64 << 20
+
 type Handler struct {
 	StateDir string
 	PeerID   string
 	// Lister overrides the adoption check (tests); nil = daemon.
 	Lister func(context.Context) ([]adopt.Stack, error)
+	// CopyFrom overrides the daemon client for the adopted
+	// label read (tests); nil = adopt.NewClient.
+	CopyFrom func() (adopt.CopyClient, error)
 	// Bus receives a stacks-topic invalidation after a
 	// successful import (ADR 0013). Set via SetBus.
 	Bus interface{ Publish(events.Topic) }
@@ -179,9 +189,11 @@ func (h *Handler) export(w http.ResponseWriter, r *http.Request) {
 // adoptedComposeContent resolves an external stack's
 // labelled compose bytes through the same read order as
 // the compose handler (same-fs, /host-root, daemon copy,
-// HostRead). Ghosts and unreadable labels are 404 — the
-// stack exists in labels but its definition cannot be
-// exported, which is a missing definition, not a conflict.
+// HostRead). Three honest outcomes (WP-7 §2.1): lister/
+// client error or unknown stack keeps 404 "stack not
+// found"; a found stack with no label answers 409
+// state.ErrAdopted; a found, labelled stack no channel
+// can read answers 409 state.ErrAdoptedUnreachable.
 func (h *Handler) adoptedComposeContent(ctx context.Context, name string) ([]byte, error) {
 	var stack *adopt.Stack
 	if h.Lister != nil {
@@ -212,14 +224,20 @@ func (h *Handler) adoptedComposeContent(ctx context.Context, name string) ([]byt
 			}
 		}
 	}
-	if stack == nil || stack.ComposeFile == "" {
+	if stack == nil {
 		return nil, notFound("stack not found")
 	}
-	// Same filesystem first (host peers, tests).
-	if data, err := os.ReadFile(stack.ComposeFile); err == nil {
+	if stack.ComposeFile == "" {
+		return nil, conflict(state.ErrAdopted(name))
+	}
+	newClient := h.CopyFrom
+	if newClient == nil {
+		newClient = func() (adopt.CopyClient, error) { return adopt.NewClient() }
+	}
+	if data, ok := adopt.ReadLabelledCompose(ctx, stack, adoptedMaxBytes, newClient); ok {
 		return data, nil
 	}
-	return nil, notFound("stack not found")
+	return nil, conflict(state.ErrAdoptedUnreachable(name, stack.ComposeFile))
 }
 
 // exportAdopted serves a read-only export of an external

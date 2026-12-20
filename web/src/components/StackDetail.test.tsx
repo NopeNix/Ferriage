@@ -405,6 +405,84 @@ describe("StackDetail", () => {
     unmount();
   });
 
+  it("export 409 adopted-only renders visible warning alert, not raw red (WP-7, 320 retry)", async () => {
+    mockFetch((url) => {
+      if (url.includes("/export")) {
+        return {
+          ok: false, status: 409, statusText: "Conflict",
+          json: async () => ({
+            error: 'stack "api" is adopted only (no Ferriage state dir) and its compose file /stacks/api/compose.yaml can\'t be reached from this peer — restore that file on this host, or import a snapshot (POST /stacks/{name}/import) to manage it here. Services, logs and stats still work.',
+          }),
+        };
+      }
+      if (url.includes("/compose")) return { ok: true, status: 200, statusText: "OK", json: async () => ({ name: "api", file: "compose.yaml", content: "", source: "adopted" }) };
+      if (url.includes("/services") && !url.includes("/services/")) return { ok: true, status: 200, statusText: "OK", json: async () => ({ services: [] }) };
+      if (url.includes("/stats")) return { ok: true, status: 200, statusText: "OK", json: async () => ({ stats: [] }) };
+      return { ok: true, status: 200, statusText: "OK", json: async () => ({}) };
+    });
+    const adopted: Stack = { ...STACK, name: "api", origin: "adopted" };
+    const { unmount } = render(<StackDetail stack={adopted} onBack={() => {}} onChanged={() => {}} />);
+    await waitFor(() => expect(screen.getByTestId("detail-name")).toHaveTextContent("api"));
+    fireEvent.click(screen.getByTestId("stack-export"));
+    await waitFor(() => expect(screen.getByTestId("stack-io-unavailable")).toBeInTheDocument());
+    const alert = screen.getByTestId("stack-io-unavailable");
+    expect(alert).toHaveAttribute("role", "alert");
+    expect(screen.getByRole("alert")).toBe(alert);
+    expect(alert.className).toContain("border-amber-500/50");
+    expect(alert.className).toContain("bg-amber-500/10");
+    expect(alert.querySelector("svg")).not.toBeNull();
+    expect(alert).toHaveTextContent("/stacks/api/compose.yaml");
+    expect(alert.textContent).not.toContain("/stacks/api/export: 409");
+    expect(alert.textContent).not.toContain("409");
+    expect(alert.textContent).not.toContain("( /");
+    expect(alert.textContent).toContain("(/stacks/api/compose.yaml)");
+    expect(alert.textContent).not.toContain("/ )");
+    expect(alert.textContent).toContain("can't be reached from this computer");
+    expect(alert.textContent).toContain("Restore the file on this host, or import a snapshot");
+    expect(alert.textContent).toContain("services, logs and stats still work");
+    expect(screen.queryByTestId("stack-io-error")).toBeNull();
+    unmount();
+
+    // Wide rail is the second render site — same alert there.
+    Object.defineProperty(window, "matchMedia", {
+      value: (query: string) => ({
+        matches: true, media: query, onchange: null,
+        addEventListener: () => {}, removeEventListener: () => {},
+        addListener: () => {}, removeListener: () => {}, dispatchEvent: () => false,
+      }),
+      writable: true, configurable: true,
+    });
+    const wide = render(<StackDetail stack={adopted} onBack={() => {}} onChanged={() => {}} fill />);
+    await waitFor(() => expect(screen.getByTestId("detail-name")).toHaveTextContent("api"));
+    fireEvent.click(screen.getByTestId("stack-export"));
+    await waitFor(() => expect(screen.getByTestId("stack-io-unavailable")).toBeInTheDocument());
+    const wideAlert = screen.getByTestId("stack-io-unavailable");
+    expect(wideAlert).toHaveAttribute("role", "alert");
+    expect(wideAlert.className).toContain("border-amber-500/50");
+    expect(wideAlert.textContent).toContain("(/stacks/api/compose.yaml)");
+    expect(wideAlert.textContent).not.toContain("( /");
+    expect(screen.queryByTestId("stack-io-error")).toBeNull();
+    wide.unmount();
+  });
+
+  it("export 404 keeps raw red error (WP-7 control)", async () => {
+    mockFetch((url) => {
+      if (url.includes("/export")) {
+        return { ok: false, status: 404, statusText: "Not Found", json: async () => ({ error: "stack not found" }) };
+      }
+      if (url.includes("/compose")) return { ok: true, status: 200, statusText: "OK", json: async () => ({ name: "demo", file: "compose.yaml", content: "services: {}\n", source: "state" }) };
+      if (url.includes("/services") && !url.includes("/services/")) return { ok: true, status: 200, statusText: "OK", json: async () => ({ services: [] }) };
+      return { ok: true, status: 200, statusText: "OK", json: async () => ({}) };
+    });
+    const { unmount } = render(<StackDetail stack={STACK} onBack={() => {}} onChanged={() => {}} />);
+    await waitFor(() => expect(screen.getByTestId("detail-name")).toHaveTextContent("demo"));
+    fireEvent.click(screen.getByTestId("stack-export"));
+    await waitFor(() => expect(screen.getByTestId("stack-io-error")).toBeInTheDocument());
+    expect(screen.getByTestId("stack-io-error")).toHaveTextContent("stack not found");
+    expect(screen.queryByTestId("stack-io-unavailable")).toBeNull();
+    unmount();
+  });
+
   it("back button is inline with the stack name (117)", async () => {
     mockFetch(() => ({ ok: true, status: 200, statusText: "OK", json: async () => ({ services: [] }) }));
     const onBack = vi.fn();

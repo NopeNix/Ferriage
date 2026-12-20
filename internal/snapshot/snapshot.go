@@ -101,6 +101,7 @@ func (e *Error) Error() string { return e.Msg }
 
 func badRequest(msg string) error { return &Error{Code: "bad_request", Msg: msg} }
 func notFound(msg string) error   { return &Error{Code: "not_found", Msg: msg} }
+func conflict(msg string) error   { return &Error{Code: "conflict", Msg: msg} }
 
 // Backend reads and creates volumes on the daemon. An interface so
 // tests can fake it; the Docker client implements it.
