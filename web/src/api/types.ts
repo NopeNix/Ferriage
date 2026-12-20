@@ -39,6 +39,7 @@ export interface Peer {
   name?: string;
   version: string;
   commit: string;
+  intended_ns?: string;
   sync_peers: string[];
   sync_status?: SyncStatus;
 }
@@ -120,10 +121,17 @@ export interface SyncEntry {
   origin_id?: string;
 }
 
+export interface SyncDeletedEntry {
+  path: string;
+  origin_id: string;
+  updated_at: string;
+}
+
 export interface SyncManifest {
   peer_id: string;
   generated_at: string;
   entries: SyncEntry[];
+  deleted?: SyncDeletedEntry[];
 }
 
 export interface OnboardStep {
@@ -252,9 +260,6 @@ export interface ComposeFile {
   content: string;
   compose_file_used?: string;
   source?: string;
-  // ADR 0045: true when the peer can edit this file in
-  // place (state always; external checkout only when the
-  // label path resolves writable same-fs//host-root).
   writable?: boolean;
 }
 
@@ -320,6 +325,30 @@ export interface EventEnvelope {
   topic: string;
   rev: number;
   ts: string;
+}
+
+export interface ExecJob {
+  id: string;
+  stack: string;
+  service: string;
+  status: string;
+  exec_id?: string;
+  exit_code?: number;
+  output?: string;
+  truncated?: boolean;
+  error?: string;
+  started_at: string;
+  finished_at?: string;
+}
+
+export interface ExecJobAccepted {
+  id: string;
+}
+
+export interface ExecJobCancel {
+  id: string;
+  status: string;
+  cancelled: boolean;
 }
 
 export interface ExecRequest {
@@ -423,6 +452,7 @@ export interface MigrationSettings {
   backup_source_first: boolean;
   notify: boolean;
   overwrite_volumes?: boolean;
+  overwrite_stack?: boolean;
 }
 
 export interface MigrateRequest {
@@ -513,6 +543,7 @@ export interface PeerConfig {
   sync_peers: string[];
   exclude_peers: string[];
   max_neighbours: number;
+  namespace?: string;
   source: string;
   name?: string;
   unreachable?: string[];
@@ -522,6 +553,7 @@ export interface PeerConfigSet {
   sync_peers: string[];
   exclude_peers?: string[];
   max_neighbours?: number;
+  namespace?: string;
   name?: string;
 }
 
@@ -581,6 +613,8 @@ export interface PeerMeshPeer {
   hostname?: string;
   uptime_sec?: number;
   load_status?: PeerLoadStatus;
+  via?: string;
+  manifest_err?: string;
 }
 
 export interface PeerMesh {
