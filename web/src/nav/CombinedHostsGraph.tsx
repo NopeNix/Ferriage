@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import type { PeerStatsSample } from "../api/types";
 import { fmtPct } from "./statsfmt";
 
@@ -112,11 +112,19 @@ const METRICS: Array<{ key: "cpu" | "mem" | "io" | "net"; name: string; testId: 
   { key: "net", name: "NET B/s", testId: "combined-graph-net" },
 ];
 
-/** Per-host combined chart: 4 panels (different units), one Area per
- *  host per panel, same host colour across panels, ONE shared legend
- *  on the right of the whole block listing only hosts with series data. */
+/** Per-host combined chart: 4 panels (different units), one stroke-only
+ *  Line per host per panel (round-6: no area fill — filled Areas buried
+ *  the nine non-self lines under the self fill at idle values), same
+ *  host colour across panels, ONE shared legend on the right of the
+ *  whole block listing only hosts with series data. Draw order (later
+ *  paints over earlier): this-peer first (bottom layer), then remaining
+ *  hosts in listed order — colours stay pinned to prep order. */
 export function CombinedHostsGraph({ peers }: { peers: PerHostSeries[] }) {
   const { hosts, rows, bucketCount } = useMemo(() => buildPerHostGraph(peers), [peers]);
+  const drawHosts = useMemo(
+    () => [...hosts.filter((h) => h.isSelf), ...hosts.filter((h) => !h.isSelf)],
+    [hosts],
+  );
   if (hosts.length === 0 || rows.length < 2) {
     return (
       <div data-testid="combined-hosts-graph" className="rounded-md border border-dashed p-4 text-sm text-muted-foreground">
@@ -140,15 +148,15 @@ export function CombinedHostsGraph({ peers }: { peers: PerHostSeries[] }) {
               <p className="mb-2 text-xs font-medium text-muted-foreground">{m.name}</p>
               <div className="h-28 w-full">
                 <ResponsiveContainer width="100%" height="100%">
-                  <AreaChart data={rows} margin={{ top: 4, right: 6, bottom: 0, left: 0 }}>
+                  <LineChart data={rows} margin={{ top: 4, right: 6, bottom: 0, left: 0 }}>
                     <CartesianGrid stroke="var(--border)" strokeDasharray="3 3" vertical={false} />
                     <XAxis dataKey="ts" tickFormatter={fmtTime} tick={{ fontSize: 10, fill: "var(--muted-foreground)" }} minTickGap={40} />
                     <YAxis tick={{ fontSize: 10, fill: "var(--muted-foreground)" }} width={44} />
                     <Tooltip contentStyle={{ background: "var(--popover)", border: "1px solid var(--border)", borderRadius: 8, fontSize: 12 }} labelFormatter={(v) => fmtTime(String(v))} />
-                    {hosts.map((h) => (
-                      <Area key={h.id} type="monotone" dataKey={`${h.id}__${m.key}`} name={h.label} stroke={h.color} fill={h.color} fillOpacity={0.12} strokeWidth={2} isAnimationActive={false} connectNulls={false} />
+                    {drawHosts.map((h) => (
+                      <Line key={h.id} type="monotone" dataKey={`${h.id}__${m.key}`} name={h.label} stroke={h.color} fill="none" strokeWidth={2} dot={false} isAnimationActive={false} connectNulls={false} />
                     ))}
-                  </AreaChart>
+                  </LineChart>
                 </ResponsiveContainer>
               </div>
             </div>
