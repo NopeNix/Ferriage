@@ -23,9 +23,8 @@ import { ContainerPanels, CpuChart, DiskChart, LoadChart, MemChart, NetChart, RA
 import { clickSelection, filterByQuery, isAllVisible } from "./selection";
 import { Input } from "../components/ui/input";
 import { HOST_COLORS } from "./CombinedHostsGraph";
-import { fmtBytes, fmtPct, fmtUptime, healthOf, pctClass, rates } from "./statsfmt";
+import { fmtBytes, fmtPct, fmtUptime, healthOf, rates } from "./statsfmt";
 import { useMedia, WIDE_QUERY } from "../hooks/useMedia";
-import { DEFAULT_SPLIT_FR } from "../lib/sizes";
 import type { KnownHostEntry, SyncStatus } from "../api/types";
 
 function fmtTs(ts?: string): string {
@@ -620,7 +619,6 @@ function PeerDetail({ row, syncStatus, meshPeers }: { row: RowModel; syncStatus?
   }, [loadRange]);
 
   const h = rangeHistory.length > 0 ? rangeHistory : row.history;
-  const r = rates(h);
 
   // Session 381 container derivation: stable name-sorted
   // rows with history only; selection starts at all and is
