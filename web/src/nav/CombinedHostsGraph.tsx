@@ -1,7 +1,11 @@
 import { useMemo, useState } from "react";
+import { Loader2 } from "lucide-react";
 import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import type { PeerStatsSample } from "../api/types";
 import { fmtPct } from "./statsfmt";
+import { RANGE_PRESETS } from "./statsCharts";
+import { Input } from "../components/ui/input";
+import { Button } from "../components/ui/button";
 
 /** Session 359 operator round-8 (supersedes 357 small multiples;
  *  restores the 349/355 combined overlay): ONE graph block above
@@ -103,9 +107,72 @@ export const HOST_COLORS = [
   "#14b8a6", "#f97316", "#84cc16", "#e11d48", "#06b6d4", "#78716c",
 ];
 
-export type PerHostSeries = { key: string; label?: string; isSelf?: boolean; history: PeerStatsSample[] };
+export type PerHostSeries = { key: string; label?: string; isSelf?: boolean; history: PeerStatsSample[]; fallback?: boolean };
 
-export type HostMeta = { id: string; key: string; label: string; isSelf: boolean; color: string };
+/** Session 369 (WP-7 graph time-range, spec 3.4): the selected
+ *  window is the axis frame. Every host's series is clipped to
+ *  it (carry-in anchor + in-window carry-forward retained);
+ *  hosts with no in-frame point drop. Absent frame = today's
+ *  intersection behaviour, byte-identical for existing callers. */
+export type GraphFrame = { startISO: string; endISO: string; label?: string };
+
+/** Session 369 (spec 3.3): combined step math — server thinning
+ *  to ~160 points/host, NOT the detail view's <=600 steps.
+ *  step = max(5, ceil(spanSec/160)): 15m=6, 1h=23, 6h=135,
+ *  24h=540, 7d=3780; custom spans use the same formula. */
+export function combinedStep(spanSec: number): number {
+  return Math.max(5, Math.ceil(spanSec / 160));
+}
+
+/** Session 369 (spec 3.2/3.4): combined presets = first five
+ *  RANGE_PRESETS spans (imported read-only from statsCharts,
+ *  no copied table) + an ephemeral 24h default on mount. */
+export const COMBINED_RANGE_PRESETS = RANGE_PRESETS.slice(0, 5);
+export const COMBINED_DEFAULT_PRESET = "24h";
+export const COMBINED_MAX_SPAN_MS = 7 * 24 * 3600_000;
+
+export type CombinedRangeSelection =
+  | { kind: "preset"; id: string }
+  | { kind: "custom"; startISO: string; endISO: string };
+
+/** Resolve a selection to exact fetch params at instant `now`
+ *  (spec 3.3/3.4). Trailing presets: until = now. Custom: ends
+ *  in the future clamp to now (honest effective window). */
+export function combinedRangeArgs(sel: CombinedRangeSelection, now: Date): { since: string; until: string; step: number; spanSec: number } {
+  if (sel.kind === "preset") {
+    const p = COMBINED_RANGE_PRESETS.find((x) => x.id === sel.id) ?? COMBINED_RANGE_PRESETS[3]!;
+    const until = now.toISOString();
+    return { since: new Date(now.getTime() - p.spanSec * 1000).toISOString(), until, step: combinedStep(p.spanSec), spanSec: p.spanSec };
+  }
+  let end = Date.parse(sel.endISO);
+  if (!Number.isFinite(end) || end > now.getTime()) end = now.getTime();
+  const start = Date.parse(sel.startISO);
+  const spanSec = Math.max(0, Math.round((end - start) / 1000));
+  return { since: new Date(start).toISOString(), until: new Date(end).toISOString(), step: combinedStep(spanSec), spanSec };
+}
+
+/** Session 369 (spec 3.4 custom validation): both datetimes must
+ *  parse, start < end, span <= 7d. Returns the honest inline
+ *  error text, or null when valid. Never triggers a fetch. */
+export function validateCombinedCustom(startLocal: string, endLocal: string): string | null {
+  const start = new Date(startLocal).getTime();
+  const end = new Date(endLocal).getTime();
+  if (!Number.isFinite(start) || !Number.isFinite(end)) return "Enter both a start and an end date/time.";
+  if (start >= end) return "Start must be before end.";
+  if (end - start > COMBINED_MAX_SPAN_MS) return "Custom windows can span at most 7 days";
+  return null;
+}
+
+/** datetime-local value (local time) for an instant — custom
+ *  form defaults (preset end - 6h .. preset end). */
+export function toLocalInputValue(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+export type HostMeta = { id: string; key: string; label: string; isSelf: boolean; color: string; fallback?: boolean };
 
 export type PerHostRow = {
   ts: string;
@@ -147,7 +214,7 @@ type Pt = { t: number; cpu: number; mem: number | undefined; memBytes: number | 
  *  the host's latest decimated sample at or before the bucket.
  *  Before-first / after-last stays undefined (absent, not null) —
  *  lines only exist across their own window. Empty rows dropped. */
-export function buildPerHostGraph(peers: PerHostSeries[], maxPoints = COMBINED_MAX_POINTS): PerHostGraph {
+export function buildPerHostGraph(peers: PerHostSeries[], maxPoints = COMBINED_MAX_POINTS, frame?: GraphFrame): PerHostGraph {
   // Per-host [first,last] over finite timestamps (history already sorted live).
   type Span = { p: PerHostSeries; first: number; last: number };
   const spans: Span[] = [];
@@ -157,6 +224,13 @@ export function buildPerHostGraph(peers: PerHostSeries[], maxPoints = COMBINED_M
     if (Number.isFinite(first)) spans.push({ p, first, last });
   }
   if (spans.length === 0) return { hosts: [], rows: [], bucketCount: 0 };
+  // Session 369 frame mode (spec 3.4): the SELECTED window is the
+  // axis — a fallback host carrying only minutes must not
+  // re-collapse it (the 362 failure mode). Intersection below is
+  // kept ONLY for the no-frame path (existing tests byte-equal).
+  const frameStart = frame ? Date.parse(frame.startISO) : NaN;
+  const frameEnd = frame ? Date.parse(frame.endISO) : NaN;
+  const hasFrame = Number.isFinite(frameStart) && Number.isFinite(frameEnd) && frameEnd > frameStart;
   // Intersection window [maxFirst, maxLast]; empty -> most-recent host's window.
   let winStart = Math.max(...spans.map((x) => x.first));
   let winEnd = Math.max(...spans.map((x) => x.last));
@@ -164,6 +238,7 @@ export function buildPerHostGraph(peers: PerHostSeries[], maxPoints = COMBINED_M
     const recent = spans.reduce((a, b) => (b.last > a.last ? b : a));
     winStart = recent.first; winEnd = recent.last;
   }
+  if (hasFrame) { winStart = frameStart; winEnd = frameEnd; }
   // Filter ALL hosts to intersection (rates computed on own full series
   // below, then points filtered). Hosts with no in-window sample drop.
   const bounded: Array<{ p: PerHostSeries; pts: Pt[] }> = [];
@@ -186,6 +261,7 @@ export function buildPerHostGraph(peers: PerHostSeries[], maxPoints = COMBINED_M
   const hosts: HostMeta[] = bounded.map(({ p }, i) => ({
     id: `h${i}`, key: p.key, label: p.label || p.key,
     isSelf: p.isSelf ?? p.key === "self", color: HOST_COLORS[i % HOST_COLORS.length],
+    fallback: p.fallback ?? undefined,
   }));
   const width = max > min ? Math.max(1000, (max - min) / Math.max(1, maxPoints - 1)) : 1000;
   const nBuckets = max > min ? Math.min(maxPoints, Math.ceil((max - min) / width) + 1) : 1;
@@ -217,6 +293,11 @@ export function buildPerHostGraph(peers: PerHostSeries[], maxPoints = COMBINED_M
     windowStart: new Date(min).toISOString(), windowEnd: new Date(max).toISOString(), windowSpanMs: max - min,
   };
 }
+
+const fmtAbs = (ts: string) => {
+  const d = new Date(ts);
+  return Number.isNaN(d.getTime()) ? ts : d.toISOString().replace("T", " ").slice(0, 19) + "Z";
+};
 
 const fmtTime = (ts: string) => {
   const d = new Date(ts);
@@ -285,8 +366,101 @@ function fmtSpan(spanMs: number): string {
   return `last ${(secs / 86400).toFixed(1)}d`;
 }
 
-export function CombinedHostsGraph({ peers }: { peers: PerHostSeries[] }) {
-  const { hosts, rows, bucketCount, windowSpanMs } = useMemo(() => buildPerHostGraph(peers), [peers]);
+export type CombinedRangeHandlers = {
+  selection: CombinedRangeSelection;
+  onPreset: (id: string) => void;
+  onCustom: (startISO: string, endISO: string) => void;
+  loading?: boolean;
+  error?: string | null;
+  fetchedAt?: string | null;
+  frame?: GraphFrame;
+  fallbackLabels?: string[];
+};
+
+/** Session 369 selector row (spec 3.1): detail-preset group
+ *  styling verbatim, custom form below. Controlled props —
+ *  state/fetches live in PeerList (spec 1.5/3.4); this file
+ *  renders + validates custom input, never fetches. */
+function CombinedRangeSelector({ handlers }: { handlers: CombinedRangeHandlers }) {
+  const activeId = handlers.selection.kind === "preset" ? handlers.selection.id : null;
+  const [customOpen, setCustomOpen] = useState(handlers.selection.kind === "custom");
+  const [startLocal, setStartLocal] = useState("");
+  const [endLocal, setEndLocal] = useState("");
+  const [customError, setCustomError] = useState<string | null>(null);
+  const openCustom = () => {
+    const now = new Date();
+    setEndLocal(toLocalInputValue(now.toISOString()));
+    setStartLocal(toLocalInputValue(new Date(now.getTime() - 6 * 3600_000).toISOString()));
+    setCustomError(null);
+    setCustomOpen(true);
+  };
+  const applyCustom = () => {
+    const err = validateCombinedCustom(startLocal, endLocal);
+    if (err) { setCustomError(err); return; }
+    handlers.onCustom(new Date(startLocal).toISOString(), new Date(endLocal).toISOString());
+    setCustomOpen(false);
+  };
+  return (
+    <div className="mb-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="inline-flex h-9 items-center gap-1 rounded-lg bg-muted p-1" role="group" aria-label="Graph time range" data-testid="combined-range-presets">
+          {COMBINED_RANGE_PRESETS.map((p) => (
+            <button
+              key={p.id}
+              type="button"
+              data-testid={`combined-range-preset-${p.id}`}
+              aria-pressed={activeId === p.id}
+              onClick={() => handlers.onPreset(p.id)}
+              className={`inline-flex h-7 items-center rounded-md px-2.5 text-xs font-medium transition-colors ${
+                activeId === p.id ? "bg-background text-foreground shadow" : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              {p.label}
+            </button>
+          ))}
+          <button
+            type="button"
+            data-testid="combined-range-preset-custom"
+            aria-pressed={handlers.selection.kind === "custom"}
+            onClick={openCustom}
+            className={`inline-flex h-7 items-center rounded-md px-2.5 text-xs font-medium transition-colors ${
+              handlers.selection.kind === "custom" ? "bg-background text-foreground shadow" : "text-muted-foreground hover:text-foreground"
+            }`}
+          >
+            Custom
+          </button>
+        </div>
+        {handlers.loading && (
+          <span className="flex items-center gap-1 text-xs text-muted-foreground" data-testid="combined-range-loading">
+            <Loader2 className="size-3 animate-spin" /> loading…
+          </span>
+        )}
+      </div>
+      {customOpen && handlers.selection.kind !== "custom" && (
+        <div className="mt-2 flex flex-wrap items-center gap-2" data-testid="combined-range-custom-form">
+          <label className="text-xs text-muted-foreground" htmlFor="combined-range-start">Start</label>
+          <Input id="combined-range-start" data-testid="combined-range-start" type="datetime-local" className="h-8 w-auto" value={startLocal} onChange={(e) => setStartLocal(e.target.value)} />
+          <label className="text-xs text-muted-foreground" htmlFor="combined-range-end">End</label>
+          <Input id="combined-range-end" data-testid="combined-range-end" type="datetime-local" className="h-8 w-auto" value={endLocal} onChange={(e) => setEndLocal(e.target.value)} />
+          <Button type="button" size="sm" data-testid="combined-range-apply" onClick={applyCustom}>Apply</Button>
+          <Button type="button" size="sm" variant="outline" data-testid="combined-range-cancel" onClick={() => setCustomOpen(false)}>Cancel</Button>
+        </div>
+      )}
+      {customError && (
+        <p className="mt-1 text-xs text-destructive" data-testid="combined-range-custom-error" role="alert">{customError}</p>
+      )}
+      {handlers.error && (
+        <p className="mt-1 text-xs text-destructive" data-testid="combined-range-error" role="alert">{handlers.error}</p>
+      )}
+    </div>
+  );
+}
+
+export function CombinedHostsGraph({ peers, range }: { peers: PerHostSeries[]; range?: CombinedRangeHandlers }) {
+  const { hosts, rows, bucketCount, windowSpanMs, windowStart, windowEnd } = useMemo(
+    () => buildPerHostGraph(peers, COMBINED_MAX_POINTS, range?.frame),
+    [peers, range?.frame],
+  );
   const hostsByKey = useMemo(() => new Map(hosts.map((h) => [h.id, h])), [hosts]);
   const [hidden, setHidden] = useState<ReadonlySet<string>>(new Set());
   const [hovered, setHovered] = useState<string | null>(null);
@@ -296,10 +470,15 @@ export function CombinedHostsGraph({ peers }: { peers: PerHostSeries[] }) {
     () => [...hosts.filter((h) => h.isSelf), ...hosts.filter((h) => !h.isSelf)].filter((h) => !hidden.has(h.id)),
     [hosts, hidden],
   );
-  if (hosts.length === 0 || rows.length < 2) {
+  // Session 369: in frame mode a wide frame legitimately holds
+  // few filled buckets (10 recent samples in a 24h frame = 2);
+  // the rows<2 collecting guard applies to the intersection
+  // path only. No in-frame hosts still shows collecting.
+  if (hosts.length === 0 || (!range?.frame && rows.length < 2)) {
     return (
       <div data-testid="combined-hosts-graph" className="rounded-md border border-dashed p-4 text-sm text-muted-foreground">
         <p className="mb-1 font-medium text-foreground">All hosts</p>
+        {range && <CombinedRangeSelector handlers={range} />}
         <p data-testid="combined-graph-empty">Collecting — need at least two samples across peers.</p>
         {METRICS.map((s) => (
           <span key={s.key} data-testid={s.testId} className="mr-3 text-xs">{s.name}</span>
@@ -321,6 +500,18 @@ export function CombinedHostsGraph({ peers }: { peers: PerHostSeries[] }) {
           (one line per host, ≤160 pts/host/metric, latest sample carry-forward within each host&apos;s own window, {windowSpanMs !== undefined ? `${fmtSpan(windowSpanMs)} · ${bucketCount} buckets` : "collecting window"})
         </span>
       </p>
+      {range && <CombinedRangeSelector handlers={range} />}
+      {range && (
+        <p className="mb-2 text-xs text-muted-foreground" data-testid="combined-range-label">
+          {range.frame && windowStart && windowEnd
+            ? `window ${range.frame.label ?? ""}: ${fmtAbs(windowStart)} – ${fmtAbs(windowEnd)} (actual span ${fmtSpan(windowSpanMs ?? 0)})`
+            : `actual span ${windowSpanMs !== undefined ? fmtSpan(windowSpanMs) : "collecting"}`}
+          {range.fetchedAt ? ` · fetched ${fmtAbs(range.fetchedAt)}` : ""}
+          {range.fallbackLabels && range.fallbackLabels.length > 0
+            ? ` · ${range.fallbackLabels.map((l) => `${l}: short history only`).join("; ")}`
+            : ""}
+        </p>
+      )}
       <div className="flex flex-col gap-3 lg:flex-row">
         <div className="grid flex-1 gap-3 sm:grid-cols-2">
           {METRICS.map((m) => (
@@ -382,7 +573,7 @@ export function CombinedHostsGraph({ peers }: { peers: PerHostSeries[] }) {
                     data-testid="combined-legend-host"
                     data-host-id={h.id}
                     aria-pressed={!isHidden}
-                    aria-label={`${h.label}${h.isSelf ? ", this peer" : ""}${isHidden ? ", hidden" : ""}`}
+                    aria-label={`${h.label}${h.isSelf ? ", this peer" : ""}${h.fallback ? ", short history" : ""}${isHidden ? ", hidden" : ""}`}
                     className={`flex w-full items-center gap-2 rounded px-1 py-0.5 text-left text-sm hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring${isHidden ? " opacity-40" : ""}${hovered === h.id ? " bg-accent" : ""}`}
                     onMouseEnter={() => setHovered(h.id)}
                     onMouseOver={() => setHovered(h.id)}
@@ -392,7 +583,7 @@ export function CombinedHostsGraph({ peers }: { peers: PerHostSeries[] }) {
                     onClick={() => toggle(h.id)}
                   >
                     <span data-testid="combined-legend-chip" aria-hidden="true" className="size-2.5 shrink-0 rounded-full" style={{ background: h.color }} />
-                    <span className={`truncate${isHidden ? " line-through" : ""}`}>{h.label}{h.isSelf ? " · this peer" : ""}</span>
+                    <span className={`truncate${isHidden ? " line-through" : ""}`}>{h.label}{h.isSelf ? " · this peer" : ""}{h.fallback ? " · short history" : ""}</span>
                   </button>
                 </li>
               );

@@ -518,3 +518,126 @@ describe("CombinedHostsGraph round-9 polish (session 365 retry-11)", () => {
     expect(last[`${g.hosts[0]!.id}__memBytes`]).toBe(2_000_000_000);
   });
 });
+
+describe("session 369 time-range control (WP-7 spec 3.1-3.4)", () => {
+  const NOW = new Date("2026-12-21T15:34:06.000Z");
+  it("param builder: exact since/until/step per preset (spec 3.3)", async () => {
+    const { combinedRangeArgs, combinedStep } = await import("./CombinedHostsGraph");
+    const cases: Array<[string, number, number]> = [
+      ["15m", 900, 6], ["1h", 3600, 23], ["6h", 21600, 135], ["24h", 86400, 540], ["7d", 604800, 3780],
+    ];
+    for (const [id, spanSec, step] of cases) {
+      const a = combinedRangeArgs({ kind: "preset", id }, NOW);
+      expect(a.step, id).toBe(step);
+      expect(a.step, id).toBe(combinedStep(spanSec));
+      expect(Date.parse(a.until), id).toBe(NOW.getTime());
+      expect(Date.parse(a.until) - Date.parse(a.since), id).toBe(spanSec * 1000);
+    }
+    // custom span -> same formula; future end clamps to now
+    const c = combinedRangeArgs({ kind: "custom", startISO: "2026-12-21T09:34:06Z", endISO: "2027-01-01T00:00:00Z" }, NOW);
+    expect(c.until).toBe(NOW.toISOString());
+    expect(c.step).toBe(combinedStep(6 * 3600));
+  });
+
+  it("selector renders presets+Custom, 24h default active, custom validation honest", () => {
+    const onPreset = vi.fn(); const onCustom = vi.fn();
+    render(<CombinedHostsGraph peers={fixture10()} range={{
+      selection: { kind: "preset", id: "24h" }, onPreset, onCustom,
+    }} />);
+    for (const id of ["15m", "1h", "6h", "24h", "7d"]) {
+      expect(screen.getByTestId(`combined-range-preset-${id}`)).toBeInTheDocument();
+    }
+    expect(screen.getByTestId("combined-range-preset-custom")).toBeInTheDocument();
+    expect(screen.getByTestId("combined-range-preset-24h")).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByTestId("combined-range-preset-1h")).toHaveAttribute("aria-pressed", "false");
+    // preset click -> handler with id
+    fireEvent.click(screen.getByTestId("combined-range-preset-1h"));
+    expect(onPreset).toHaveBeenCalledWith("1h");
+    // Custom: end <= start rejected, no fetch (handler untouched)
+    fireEvent.click(screen.getByTestId("combined-range-preset-custom"));
+    const start = screen.getByTestId("combined-range-start") as HTMLInputElement;
+    const end = screen.getByTestId("combined-range-end") as HTMLInputElement;
+    fireEvent.change(start, { target: { value: "2026-12-21T10:00" } });
+    fireEvent.change(end, { target: { value: "2026-12-21T09:00" } });
+    fireEvent.click(screen.getByTestId("combined-range-apply"));
+    expect(screen.getByTestId("combined-range-custom-error")).toHaveTextContent(/before/i);
+    expect(onCustom).not.toHaveBeenCalled();
+    // >7d rejected with the stated message
+    fireEvent.change(start, { target: { value: "2026-12-01T10:00" } });
+    fireEvent.change(end, { target: { value: "2026-12-21T10:00" } });
+    fireEvent.click(screen.getByTestId("combined-range-apply"));
+    expect(screen.getByTestId("combined-range-custom-error")).toHaveTextContent("Custom windows can span at most 7 days");
+    expect(onCustom).not.toHaveBeenCalled();
+    // valid apply fetches the exact typed range (local->ISO)
+    fireEvent.change(start, { target: { value: "2026-12-21T08:00" } });
+    fireEvent.change(end, { target: { value: "2026-12-21T14:00" } });
+    fireEvent.click(screen.getByTestId("combined-range-apply"));
+    expect(onCustom).toHaveBeenCalledTimes(1);
+    const [sISO, eISO] = onCustom.mock.calls[0]!;
+    expect(Date.parse(eISO) - Date.parse(sISO)).toBe(6 * 3600_000);
+  });
+
+  it("frame honesty: axis spans the selected frame, 1-min fallback host confined to its tail", () => {
+    const T_END = T0 + 24 * 3600_000;
+    const long: PerHostSeries = {
+      key: "long", label: "LongHost", isSelf: false,
+      history: Array.from({ length: 100 }, (_, i) => mkSample(T0 + i * (24 * 3600_000 / 99), { cpu_percent: 20 })),
+    };
+    const shortTail: PerHostSeries = {
+      key: "snake-d", label: "snake-d", isSelf: false, fallback: true,
+      history: Array.from({ length: 12 }, (_, i) => mkSample(T_END - 60_000 + i * 5000, { cpu_percent: 33 })),
+    };
+    const frame = { startISO: new Date(T0).toISOString(), endISO: new Date(T_END).toISOString(), label: "24h" };
+    const g = buildPerHostGraph([long, shortTail], 160, frame);
+    expect(Date.parse(g.windowStart!)).toBe(T0);
+    expect(Date.parse(g.windowEnd!)).toBe(T_END);
+    expect(g.windowSpanMs).toBe(24 * 3600_000);
+    const shortId = g.hosts.find((h) => h.key === "snake-d")!.id;
+    expect(g.hosts.find((h) => h.key === "snake-d")!.fallback).toBe(true);
+    // first bucket: short host absent (no data that early), long present
+    expect(g.rows[0]![`${shortId}__cpu`]).toBeUndefined();
+    // short host present at its own tail buckets (value 33)
+    // and absent from the frame's early buckets (asserted above)
+    expect(g.rows.some((r) => r[`${shortId}__cpu`] === 33)).toBe(true);
+    const last = g.rows[g.rows.length - 1]!;
+    expect(last[`${g.hosts.find((h) => h.key === "long")!.id}__cpu`]).toBe(20);
+    // no-frame call unchanged (intersection) for the same inputs
+    const g2 = buildPerHostGraph([long, shortTail]);
+    expect(g2.windowSpanMs).toBeLessThan(24 * 3600_000);
+  });
+
+  it("7d decimation: <=160 buckets/host through the framed builder", () => {
+    const T_END = T0 + 7 * 24 * 3600_000;
+    const s: PerHostSeries = {
+      key: "self", label: "S", isSelf: true,
+      history: Array.from({ length: 2000 }, (_, i) => mkSample(T0 + i * (7 * 24 * 3600_000 / 1999), { cpu_percent: 10 + (i % 7) })),
+    };
+    const frame = { startISO: new Date(T0).toISOString(), endISO: new Date(T_END).toISOString(), label: "7d" };
+    const g = buildPerHostGraph([s], 160, frame);
+    expect(g.rows.length).toBeLessThanOrEqual(160);
+    const n = g.rows.filter((r) => r[`${g.hosts[0]!.id}__cpu`] !== undefined).length;
+    expect(n).toBeLessThanOrEqual(160);
+  });
+
+  it("fallback chrome: legend suffix + caption names fallback hosts; LOAD still switches inside frame", () => {
+    const peers: PerHostSeries[] = [
+      { key: "self", label: "ai", isSelf: true, history: Array.from({ length: 30 }, (_, i) => mkSample(T0 + i * 60_000, { load1: 1 })) },
+      { key: "snake-d", label: "snake-d", isSelf: false, fallback: true, history: Array.from({ length: 12 }, (_, i) => mkSample(T0 + 29 * 60_000 - (11 - i) * 5000, { load1: 2 })) },
+    ];
+    render(<CombinedHostsGraph peers={peers} range={{
+      selection: { kind: "preset", id: "24h" }, onPreset: vi.fn(), onCustom: vi.fn(),
+      frame: { startISO: new Date(T0).toISOString(), endISO: new Date(T0 + 24 * 3600_000).toISOString(), label: "24h" },
+      fetchedAt: new Date(T0 + 30 * 60_000).toISOString(), fallbackLabels: ["snake-d"],
+    }} />);
+    const entries = screen.getAllByTestId("combined-legend-host");
+    expect(entries[1]).toHaveTextContent(/short history/);
+    const label = screen.getByTestId("combined-range-label");
+    expect(label).toHaveTextContent(/snake-d: short history only/);
+    expect(label).toHaveTextContent(/fetched/);
+    expect(label).toHaveTextContent(/actual span/);
+    // LOAD trailing zoom still works inside the frame
+    fireEvent.click(screen.getByTestId("combined-load-window-1m"));
+    expect(screen.getByTestId("combined-load-window-1m")).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByTestId("combined-graph-load")).toBeInTheDocument();
+  });
+});

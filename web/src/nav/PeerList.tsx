@@ -11,7 +11,14 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "../components/ui/tabs"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../components/ui/table";
 import { OnboardHost } from "../components/OnboardHost";
 import { Sparkline } from "./Sparkline";
-import { CombinedHostsGraph } from "./CombinedHostsGraph";
+import {
+  CombinedHostsGraph,
+  COMBINED_DEFAULT_PRESET,
+  combinedRangeArgs,
+  type CombinedRangeSelection,
+  type GraphFrame,
+  type PerHostSeries,
+} from "./CombinedHostsGraph";
 import { CpuChart, DiskChart, LoadChart, MemChart, NetChart, RANGE_PRESETS, presetArgs } from "./statsCharts";
 import { fmtBytes, fmtPct, fmtUptime, healthOf, pctClass, rates } from "./statsfmt";
 import { useMedia, WIDE_QUERY } from "../hooks/useMedia";
@@ -818,6 +825,181 @@ export function PeerList() {
 
   useLiveTopic("stacks", load);
   useLiveTopic("peerstats", loadSelfStats, { safetyNetMs: 15_000 });
+
+  // Session 369 (WP-7 graph time-range, spec 3.4): range state
+  // lives HERE beside the rows/api (spec 1.5) — the graph is a
+  // controlled, fetch-free renderer. Policy (exact): fetch on
+  // mount (default 24h) + on explicit range change + once for a
+  // newly-appeared peer; mesh/self POLL TICKS NEVER REFETCH
+  // ranges (zero range refetches on poll). Cache keyed
+  // (peerKey, since|until|step) for the component lifetime;
+  // re-selecting a cached window costs 0 requests. There is
+  // deliberately NO trailing-edge timer refresh: spec policy
+  // freezes series at fetch time under the fetched-at caption.
+  type RangeOutcome = { history: PeerStatsSample[]; ok: boolean };
+  const [rangeSel, setRangeSel] = useState<CombinedRangeSelection>({ kind: "preset", id: COMBINED_DEFAULT_PRESET });
+  const [rangeSeries, setRangeSeries] = useState<Map<string, RangeOutcome>>(new Map());
+  const [rangeFrame, setRangeFrame] = useState<GraphFrame | undefined>(undefined);
+  const [rangeLoading, setRangeLoading] = useState(false);
+  const [rangeError, setRangeError] = useState<string | null>(null);
+  const [rangeFetchedAt, setRangeFetchedAt] = useState<string | null>(null);
+  const rangeCacheRef = useMemo(() => new Map<string, RangeOutcome>(), []);
+  const rangeInFlightRef = useMemo(() => new Set<string>(), []);
+  const rangeKeyOf = useCallback(
+    (peerKey: string, since: string, until: string, step: number) => `${peerKey}|${since}|${until}|${step}`,
+    [],
+  );
+  // Session 369 cache identity for TRAILING presets: the
+  // window is (preset, step) — the fetch instant is NOT part
+  // of the key, so re-clicking the active preset is a true
+  // cache hit (0 requests, spec 5.1) instead of refetching a
+  // window shifted by milliseconds. Custom windows key on
+  // their exact span (same instants = same window).
+  const rangeWindowKey = useCallback(
+    (sel: CombinedRangeSelection, args: { since: string; until: string; step: number }) =>
+      sel.kind === "preset" ? `preset:${sel.id}|${args.step}` : `custom:${args.since}|${args.until}|${args.step}`,
+    [],
+  );
+
+  // Fetch the selected window for the given rows (cache hits
+  // skipped; in-flight deduped). All-hosts-fail on a CHANGE
+  // keeps the previous series + combined-range-error text
+  // (spec 3.4/0 packet promise); per-host failures fall back
+  // to mesh stats_history at merge time below.
+  const fetchCombinedRange = useCallback(
+    async (sel: CombinedRangeSelection, fetchRows: RowModel[], isChange: boolean) => {
+      const now = new Date();
+      const args = combinedRangeArgs(sel, now);
+      const frame: GraphFrame = {
+        startISO: args.since,
+        endISO: args.until,
+        label: sel.kind === "preset" ? sel.id : "custom",
+      };
+      const windowKey = rangeWindowKey(sel, args);
+      const jobs: Array<{ key: string; cacheKey: string; row: RowModel }> = [];
+      for (const row of fetchRows) {
+        const cacheKey = `${row.key}|${windowKey}`;
+        if (rangeCacheRef.has(cacheKey)) continue;
+        if (rangeInFlightRef.has(cacheKey)) continue;
+        rangeInFlightRef.add(cacheKey);
+        jobs.push({ key: row.key, cacheKey, row });
+      }
+      // Session 369 refinement: a CHANGE always sweeps every row
+      // through the outcome path so per-host fallback labels for
+      // the NEW window are exact even when some hosts were
+      // previously cached under a different window. Cached
+      // successes still cost 0 requests (served at merge) —
+      // only uncached hosts actually fetch.
+      if (jobs.length === 0) {
+        // Fully cached window: just re-frame onto it.
+        const merged = new Map<string, RangeOutcome>();
+        for (const row of fetchRows) {
+          const hit = rangeCacheRef.get(`${row.key}|${windowKey}`);
+          if (hit) merged.set(row.key, hit);
+        }
+        if (merged.size > 0) {
+          setRangeSeries(merged);
+          setRangeFrame(frame);
+          setRangeError(null);
+        }
+        return;
+      }
+      setRangeLoading(true);
+      if (!isChange) {
+        // Mount/new-peer: frame + fallback seeding lands at
+        // once so already-loaded hosts render inside the
+        // selected frame while their range fetch flies.
+        const seeded = new Map<string, RangeOutcome>();
+        for (const row of fetchRows) {
+          const hit = rangeCacheRef.get(`${row.key}|${windowKey}`);
+          seeded.set(row.key, hit ?? { history: [], ok: false });
+        }
+        setRangeFrame(frame);
+        setRangeSeries((prev) => new Map([...prev, ...seeded]));
+      }
+      const results = await Promise.allSettled(
+        jobs.map(async (job) => {
+          const res = job.row.kind === "self"
+            ? await api.peerStatsRange(args.since, args.until, args.step)
+            : await api.peerStatsRangeProxy((job.row.raw as PeerMeshPeer).url ?? "", args.since, args.until, args.step);
+          return res.history ?? [];
+        }),
+      );
+      const fresh = new Map<string, RangeOutcome>();
+      let anyOk = false;
+      results.forEach((r, i) => {
+        const job = jobs[i]!;
+        rangeInFlightRef.delete(job.cacheKey);
+        if (r.status === "fulfilled" && r.value.length > 0) {
+          const outcome: RangeOutcome = { history: r.value, ok: true };
+          rangeCacheRef.set(job.cacheKey, outcome);
+          fresh.set(job.key, outcome);
+          anyOk = true;
+        } else {
+          // Error OR empty history: per-host fallback (never
+          // fabricated) — NOT cached, so a later explicit
+          // change / new-peer sweep may retry it.
+          fresh.set(job.key, { history: [], ok: false });
+        }
+      });
+      setRangeLoading(false);
+      if (!anyOk && isChange) {
+        // Keep previous series + frame on screen (spec 3.4).
+        setRangeError("Couldn't load that window — still showing the previous one.");
+        return;
+      }
+      // Merge: fresh outcomes win; cache hits fill the rest;
+      // any other swept host gets an explicit fallback outcome
+      // so its mesh-history series renders NAMED (not silently
+      // absent) under the new frame.
+      const merged = new Map<string, RangeOutcome>();
+      for (const row of fetchRows) {
+        const hit = fresh.get(row.key) ?? rangeCacheRef.get(`${row.key}|${windowKey}`);
+        merged.set(row.key, hit ?? { history: [], ok: false });
+      }
+      setRangeSeries(merged);
+      setRangeFrame(frame);
+      setRangeFetchedAt(new Date().toISOString());
+      setRangeError(null);
+    },
+    [rangeCacheRef, rangeInFlightRef, rangeKeyOf, rangeWindowKey],
+  );
+
+  const applyRangeSelection = useCallback(
+    (sel: CombinedRangeSelection) => {
+      setRangeSel(sel);
+      if (mesh) {
+        const fetchRows = buildRows(mesh, selfStats.latest, selfStats.history);
+        void fetchCombinedRange(sel, fetchRows, true);
+      }
+    },
+    [fetchCombinedRange, mesh, selfStats],
+  );
+
+  // Mount fetch (default 24h) once mesh rows exist; afterwards
+  // ONLY newly-appeared peers fetch (once, current window).
+  // Poll ticks rebuild `rows` but never enter this path.
+  const rangeSeededKeysRef = useMemo(() => new Set<string>(), []);
+  const rowsForRange = useMemo(
+    () => (mesh ? buildRows(mesh, selfStats.latest, selfStats.history) : []),
+    [mesh, selfStats],
+  );
+  useEffect(() => {
+    if (!mesh || rowsForRange.length === 0) return;
+    // Mark seeded BEFORE any await (fetchCombinedRange is
+    // async): a same-tick effect re-run (StrictMode dev
+    // double-invoke) must not double-fetch a host. The
+    // in-flight set inside fetchCombinedRange dedupes the
+    // network call; this guard keeps exactly 1 request/host
+    // on mount (spec 5.1 fetch policy).
+    const freshRows = rowsForRange.filter((r) => !rangeSeededKeysRef.has(r.key));
+    if (freshRows.length === 0) return;
+    for (const r of freshRows) rangeSeededKeysRef.add(r.key);
+    void fetchCombinedRange(rangeSel, freshRows, false);
+    // rangeSel intentionally excluded: selection changes go
+    // through applyRangeSelection; this sweep is mount/new-peer.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mesh, rowsForRange, fetchCombinedRange, rangeSeededKeysRef]);
   const [showActions, setShowActions] = useState(false);
 
   const rows = useMemo(
@@ -831,12 +1013,31 @@ export function PeerList() {
     return [...rows].sort((a, b) => key(a).localeCompare(key(b), undefined, { numeric: true }) * sort.dir);
   }, [rows, sort]);
 
-  // Session 347: combined graph series from data already fetched —
-  // self history (existing peerstats poll) + each peer's stats_history
-  // carried on the mesh rows. Memoized on rows identity; no new fetches.
-  const combinedPeers = useMemo(
-    () => rows.map((r) => ({ key: r.key, label: r.title, isSelf: r.kind === "self", history: r.history })),
-    [rows],
+  // Session 347: combined graph series from data already fetched.
+  // Session 369 (spec 3.4): when a range outcome exists for the
+  // host its history is the graph series; on range error/empty
+  // the host falls back to its mesh stats_history (live row
+  // history, kept fresh by polls) marked `fallback` — legend
+  // suffix "· short history" + caption clause render in the graph.
+  // Before any range settles (first load), mesh history renders
+  // through the existing intersection window (363 preserved).
+  const combinedPeers: PerHostSeries[] = useMemo(
+    () =>
+      rows.map((r) => {
+        const outcome = rangeSeries.get(r.key);
+        if (rangeFrame && outcome?.ok) {
+          return { key: r.key, label: r.title, isSelf: r.kind === "self", history: outcome.history };
+        }
+        if (rangeFrame && outcome && !outcome.ok) {
+          return { key: r.key, label: r.title, isSelf: r.kind === "self", history: r.history, fallback: true };
+        }
+        return { key: r.key, label: r.title, isSelf: r.kind === "self", history: r.history };
+      }),
+    [rows, rangeFrame, rangeSeries],
+  );
+  const fallbackLabels = useMemo(
+    () => combinedPeers.filter((p) => p.fallback).map((p) => p.label || p.key),
+    [combinedPeers],
   );
 
   if (mesh === null && error === null) {
@@ -897,7 +1098,19 @@ export function PeerList() {
         never the page.
       </CardDescription>
 
-      <CombinedHostsGraph peers={combinedPeers} />
+      <CombinedHostsGraph
+        peers={combinedPeers}
+        range={{
+          selection: rangeSel,
+          onPreset: (id) => applyRangeSelection({ kind: "preset", id }),
+          onCustom: (startISO, endISO) => applyRangeSelection({ kind: "custom", startISO, endISO }),
+          loading: rangeLoading,
+          error: rangeError,
+          fetchedAt: rangeFetchedAt,
+          frame: rangeFrame,
+          fallbackLabels,
+        }}
+      />
 
       <Card>
         <CardHeader>

@@ -452,7 +452,7 @@ describe("PeerList", () => {
   // Session 349 round-4 per-host graph; session 357 round-7 small
   // multiples SUPERSEDED by session 359 round-8 operator correction:
   // ONE combined overlay (4 panels, right legend) back above table.
-  it("per-host graph renders above table with shared right legend from mesh history, no extra per-peer fetches", async () => {
+  it("per-host graph renders above table with shared right legend from mesh history (session 369: mount range fetch supersedes the old no-fetch assertion)", async () => {
     peerMeshMock.mockResolvedValue(SELF);
     render(<PeerList />);
     await waitFor(() => expect(screen.getByTestId("peer-list")).toBeInTheDocument());
@@ -478,7 +478,16 @@ describe("PeerList", () => {
     expect(entries[1]).not.toHaveTextContent("peerb1234567");
     expect(legend).not.toHaveTextContent("peer-c");
     expect(screen.queryAllByTestId("combined-host-block")).toHaveLength(0);
-    expect(peerStatsRangeProxyMock).not.toHaveBeenCalled();
+    // Session 369 (WP-7 time-range, spec 3.4): mount fetches
+    // the default 24h window once per host — peer-b here,
+    // step = max(5, ceil(86400/160)) = 540, since/until body
+    // params (ADR 0033). Poll ticks add ZERO further calls.
+    await waitFor(() => expect(peerStatsRangeProxyMock.mock.calls.length).toBeGreaterThanOrEqual(1));
+    const mountCall = peerStatsRangeProxyMock.mock.calls[0]!;
+    expect(mountCall[0]).toBe("http://peer-b:8080");
+    expect(mountCall[3]).toBe(540);
+    expect(typeof mountCall[1]).toBe("string");
+    expect(typeof mountCall[2]).toBe("string");
   });
 
   // Session 349 operator round-4: Peers page must scroll vertically.
@@ -578,6 +587,15 @@ describe("PeerList", () => {
     await waitForPeerRows(3);
     // peer-b detail goes through the mesh proxy; count ONLY those
     // calls (self-range calls are the list poll, unrelated).
+    // Session 369: clear AFTER the mount range fetch settled
+    // (wait for the 24h graph call) so the count below isolates
+    // the DETAIL fetch — the mount call is graph, not detail.
+    await waitFor(() => expect(screen.getByTestId("combined-range-presets")).toBeInTheDocument());
+    await waitFor(() =>
+      expect(peerStatsRangeProxyMock.mock.calls.filter((c) => c[3] === 540).length).toBeGreaterThanOrEqual(1),
+    );
+    // Let in-flight mount calls settle, then isolate detail.
+    await new Promise((r) => setTimeout(r, 50));
     peerStatsRangeProxyMock.mockClear();
     fireEvent.click(screen.getAllByTestId("peer-row-open")[1]);
     await waitFor(() =>
@@ -590,8 +608,14 @@ describe("PeerList", () => {
           .querySelector('[data-testid="chart-cpu"]'),
       ).toBeTruthy(),
     );
-    // One expanded mount = one range fetch feeding BOTH panels.
-    expect(rangeMock).toHaveBeenCalledTimes(1);
+    // One expanded mount = one DETAIL range fetch feeding BOTH
+    // panels. Session 369: count only detail-step calls (the
+    // detail default preset 1h -> step 10); the graph mount
+    // 24h call (step 540) is a different fetch, not a detail
+    // duplicate. Wide+narrow detail parity is asserted by the
+    // sibling parity test below.
+    const detailCalls = rangeMock.mock.calls.filter((c) => c[3] === 10);
+    expect(detailCalls.length).toBe(1);
   });
 
   // Session 353 (tester-352 FAIL wide): at 1920 the wide split
@@ -762,8 +786,11 @@ describe("PeerList", () => {
     });
     render(<PeerList />);
     await waitForPeerRows(2);
+    // Session 369: legend settles once the mount 24h range
+    // lands (frame mode); wait for both entries instead of
+    // racing the fetch.
+    await waitFor(() => expect(screen.getAllByTestId("combined-legend-host")).toHaveLength(2));
     const entries = screen.getAllByTestId("combined-legend-host");
-    expect(entries).toHaveLength(2);
     // peer-b legend entry NAME-first (hostname), this-peer mark intact.
     expect(entries[1]).toHaveTextContent("nbg-edge-01");
     expect(entries[1]).not.toHaveTextContent("peerb1234567");
@@ -784,7 +811,9 @@ describe("PeerList", () => {
     await waitForPeerRows(3);
     // (a) bounded call with since(string)+step(number) must occur
     await waitFor(() => expect(peerStatsRangeMock.mock.calls.some((c) => typeof c[0] === "string" && typeof c[2] === "number")).toBe(true), { timeout: 4000 });
-    // (b) self legend present (fresh series reaches combined graph)
+    // (b) self legend present (fresh series reaches combined graph;
+    // session 369: in frame mode the fresh bounded series lands
+    // inside the 24h frame, so the self line renders there)
     await waitFor(() => expect(screen.getAllByTestId("combined-legend-host").length).toBeGreaterThanOrEqual(2), { timeout: 4000 });
     const entries = screen.getAllByTestId("combined-legend-host");
     expect(entries[0]).toHaveTextContent(/this peer/);
@@ -910,4 +939,100 @@ describe("buildPerHostGraph (session 349 round-4 pure helper; supersedes 347 agg
     expect(ms).toBeLessThan(5000);
   });
 });
+});
+
+describe("session 369 range fetch policy (WP-7 spec 3.4/5.1)", () => {
+  beforeEach(() => {
+    mockViewportWide(false);
+    peerMeshMock.mockReset();
+    peerConfigMock.mockReset();
+    setPeerConfigMock.mockReset();
+    removeHostMock.mockReset();
+    peerStatsRangeMock.mockReset();
+    peerStatsRangeProxyMock.mockReset();
+    peerStatsRangeProxyMock.mockResolvedValue({ latest: HIST[HIST.length - 1], history: HIST });
+    peerConfigMock.mockResolvedValue({ sync_peers: [], source: "env" });
+    setPeerConfigMock.mockResolvedValue({ sync_peers: [], source: "file" });
+    peerStatsRangeMock.mockResolvedValue({ latest: HIST[HIST.length - 1], history: HIST });
+  });
+
+  const graphProxyCalls = (step: number) =>
+    peerStatsRangeProxyMock.mock.calls.filter((c) => c[3] === step).length;
+
+  it("mount = exactly 1 range request/host (default 24h, step 540); preset click = 1/host; re-click cached = 0", async () => {
+    peerMeshMock.mockResolvedValue(SELF);
+    render(<PeerList />);
+    await waitForPeerRows(3);
+    await waitFor(() => expect(screen.getByTestId("combined-range-preset-24h")).toHaveAttribute("aria-pressed", "true"));
+    // settle mount fetch (self poll + graph range both live)
+    await waitFor(() => expect(graphProxyCalls(540)).toBeGreaterThanOrEqual(1));
+    await new Promise((r) => setTimeout(r, 60));
+    const proxyMount = peerStatsRangeProxyMock.mock.calls.length;
+    const selfMount = peerStatsRangeMock.mock.calls.filter((c) => c[2] === 540).length;
+    // SELF carries peer-b (reachable) + peer-c (offline row):
+    // both are mesh rows, so mount = exactly 1 call PER ROW
+    // (2 total at step 540) — per-host exactly-once, the spec
+    // policy. Offline rows fall back to their (empty) mesh
+    // history and are omitted from the graph like today.
+    expect(graphProxyCalls(540)).toBe(2);
+    const perHost540 = new Map<string, number>();
+    for (const c of peerStatsRangeProxyMock.mock.calls.filter((x) => x[3] === 540)) {
+      perHost540.set(String(c[0]), (perHost540.get(String(c[0])) ?? 0) + 1);
+    }
+    for (const [host, n] of perHost540) expect(n, host).toBe(1);
+    expect(selfMount).toBeGreaterThanOrEqual(1);
+    // preset click -> one fresh request/host at the new step
+    fireEvent.click(screen.getByTestId("combined-range-preset-1h"));
+    await waitFor(() => expect(graphProxyCalls(23)).toBeGreaterThanOrEqual(1));
+    await new Promise((r) => setTimeout(r, 60));
+    // per-host exactly once at the new step as well (2 rows)
+    expect(graphProxyCalls(23)).toBe(2);
+    // re-click SAME preset -> 0 new requests: trailing-preset
+    // cache keys on (preset, step), not the click instant
+    // (session 369 refinement, spec 5.1 "re-click = 0 (cache)").
+    const before = graphProxyCalls(23);
+    fireEvent.click(screen.getByTestId("combined-range-preset-1h"));
+    await new Promise((r) => setTimeout(r, 60));
+    expect(graphProxyCalls(23)).toBe(before);
+    expect(proxyMount).toBeGreaterThanOrEqual(1);
+  });
+
+  it("snake-d shape: proxy rejects 404 -> mesh-history series + short-history label + caption names it", async () => {
+    peerMeshMock.mockResolvedValue(SELF);
+    peerStatsRangeProxyMock.mockRejectedValue(new Error("/peer/stats/range: 404 peer not in this peer's mesh config"));
+    render(<PeerList />);
+    await waitForPeerRows(3);
+    await waitFor(() => expect(screen.getByTestId("combined-range-label")).toHaveTextContent(/short history only/));
+    const entries = screen.getAllByTestId("combined-legend-host");
+    // peer-b fell back: its legend entry carries the suffix
+    expect(entries.some((e) => /short history/.test(e.textContent ?? ""))).toBe(true);
+    // caption names the host (row title = hostname here)
+    expect(screen.getByTestId("combined-range-label")).toHaveTextContent(/nbg-edge-01: short history only/);
+  });
+
+  it("all-hosts-fail on change keeps previous series + combined-range-error text", async () => {
+    peerMeshMock.mockResolvedValue(SELF);
+    render(<PeerList />);
+    await waitForPeerRows(3);
+    await waitFor(() => expect(screen.getByTestId("combined-range-label")).toHaveTextContent(/fetched/));
+    // now every host fails on the next window
+    peerStatsRangeMock.mockRejectedValue(new Error("/peer/stats/range: 502 stats proxy: timeout"));
+    peerStatsRangeProxyMock.mockRejectedValue(new Error("/peer/stats/range: 502 stats proxy: timeout"));
+    fireEvent.click(screen.getByTestId("combined-range-preset-6h"));
+    await waitFor(() =>
+      expect(screen.getByTestId("combined-range-error")).toHaveTextContent(/still showing the previous one/),
+    );
+    // previous graph still rendered (legend intact)
+    expect(screen.getAllByTestId("combined-legend-host").length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("empty range history also falls back (mesh series present, labelled)", async () => {
+    peerMeshMock.mockResolvedValue(SELF);
+    peerStatsRangeProxyMock.mockResolvedValue({ latest: HIST[HIST.length - 1], history: [] });
+    render(<PeerList />);
+    await waitForPeerRows(3);
+    await waitFor(() => expect(screen.getByTestId("combined-range-label")).toHaveTextContent(/short history only/));
+    const entries = screen.getAllByTestId("combined-legend-host");
+    expect(entries.some((e) => /short history/.test(e.textContent ?? ""))).toBe(true);
+  });
 });

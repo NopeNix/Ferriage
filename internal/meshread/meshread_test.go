@@ -3788,3 +3788,122 @@ func TestStacksHandlerRoutedSlowHopSurvivesDirectDoesNot(t *testing.T) {
 		t.Fatalf("direct slow row error_kind=%q want timeout (err %q)", row2.ErrorKind, row2.Error)
 	}
 }
+
+// Session 369 G2 (WP-7 time-range, fault F2): the range
+// guard must refresh routes once before 404ing a
+// transitive peer (live: snake-b/c/d range 404
+// "peer not in this peer's mesh config" at every window),
+// and the range proxies must use routedCallBudget for
+// routed targets. RED on d671070.
+func TestRangeHandlerTransitiveRefreshProxies(t *testing.T) {
+	const peerHead = "1111111111111111111111111111111111111111111111111111111111111111"
+	const peerFar = "2222222222222222222222222222222222222222222222222222222222222222"
+	urlHead := "http://head:8080"
+	f := &fakeFetcher{peers: map[string]*fakePeer{
+		urlHead: {peerID: peerHead, version: "v1", commit: "abc", hostname: "h-head",
+			syncPeers: []string{peerFar}, meshPeers: []string{peerFar}},
+		peerFar: {peerID: peerFar, version: "v1", commit: "abc", hostname: "h-far"},
+	}}
+	agg := &Aggregator{
+		Self:  Self{PeerID: "3333333333333333333333333333333333333333333333333333333333"},
+		Peers: []string{urlHead}, Fetch: f, SelfURL: "http://a:8080", Timeout: 2 * time.Second,
+	}
+	var hopVia, hopPeer, hopPath string
+	agg.NextHop = func(ctx context.Context, via, peer, method, path string, body []byte, headers http.Header, timeout time.Duration) (*http.Response, error) {
+		hopVia, hopPeer, hopPath = via, peer, path
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}},
+			Body: io.NopCloser(strings.NewReader(`{"latest":{},"history":[{"ts":"2026-11-23T01:00:00Z"}]}`))}, nil
+	}
+	if _, _, ok := agg.ResolveTarget(peerFar); ok {
+		t.Fatal("cold: far peer must not resolve before the walk")
+	}
+	h := &RangeHandler{Aggregator: agg}
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /peer/stats/range", h.servePost)
+	mux.HandleFunc("GET /peer/stats/range", h.serve)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("POST", "/peer/stats/range?peer="+peerFar, strings.NewReader(`{"since":"2026-11-23T00:00:00Z","step":300}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("transitive POST range: got %d want 200 body=%s (guard must refresh once)", rec.Code, rec.Body.String())
+	}
+	if hopPeer != peerFar || hopPath != "/peer/stats/range" || hopVia != urlHead {
+		t.Fatalf("hop via=%q peer=%q path=%q, want via head / far / /peer/stats/range", hopVia, hopPeer, hopPath)
+	}
+	// GET parity on a second cold aggregator.
+	agg2 := &Aggregator{
+		Self:  Self{PeerID: "3333333333333333333333333333333333333333333333333333333333"},
+		Peers: []string{urlHead}, Fetch: f, SelfURL: "http://a:8080", Timeout: 2 * time.Second,
+	}
+	agg2.NextHop = agg.NextHop
+	h2 := &RangeHandler{Aggregator: agg2}
+	mux2 := http.NewServeMux()
+	mux2.HandleFunc("GET /peer/stats/range", h2.serve)
+	rec2 := httptest.NewRecorder()
+	mux2.ServeHTTP(rec2, httptest.NewRequest("GET", "/peer/stats/range?peer="+peerFar+"&since=2026-11-23T00:00:00Z", nil))
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("transitive GET range: got %d want 200 body=%s (GET parity refresh)", rec2.Code, rec2.Body.String())
+	}
+	// Still-unknown peer after refresh: honest 404, never dialed.
+	rec3 := httptest.NewRecorder()
+	mux.ServeHTTP(rec3, httptest.NewRequest("POST", "/peer/stats/range?peer=http://evil:8080", strings.NewReader(`{}`)))
+	if rec3.Code != http.StatusNotFound {
+		t.Fatalf("unknown after refresh: got %d want 404 (SSRF guard)", rec3.Code)
+	}
+}
+
+// Session 369 G2 routed budget arm (mirrors the 333
+// discriminating style at test scale): a routed range
+// proxy survives a hop slower than Timeout but faster
+// than routedCallBudget; the same delay on a direct
+// peer times out at Timeout.
+func TestRangeHandlerRoutedBudgetSurvivesDirectDoesNot(t *testing.T) {
+	timeout := 100 * time.Millisecond
+	delay := 300 * time.Millisecond
+	if timeout >= delay || delay >= routedCallBudget(timeout) {
+		t.Fatalf("arithmetic: timeout=%v delay=%v routed=%v", timeout, delay, routedCallBudget(timeout))
+	}
+	// Routed arm: Routes pre-seeded; NextHop delays.
+	agg := &Aggregator{
+		Self: Self{PeerID: "peer-a"}, Peers: []string{},
+		Fetch: &fakeFetcher{peers: map[string]*fakePeer{}}, Routes: map[string]string{routedPeerID: nextHopID},
+		SelfURL: "http://a:8080", Timeout: timeout,
+	}
+	agg.NextHop = func(ctx context.Context, via, peer, method, path string, body []byte, headers http.Header, to time.Duration) (*http.Response, error) {
+		if to <= timeout {
+			return nil, fmt.Errorf("routed proxy must pass routedCallBudget, got timeout=%v", to)
+		}
+		select {
+		case <-time.After(delay):
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}},
+			Body: io.NopCloser(strings.NewReader(`{"latest":{},"history":[]}`))}, nil
+	}
+	h := &RangeHandler{Aggregator: agg}
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /peer/stats/range", h.servePost)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("POST", "/peer/stats/range?peer="+routedPeerID, strings.NewReader(`{}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("routed slow range: got %d want 200 body=%s", rec.Code, rec.Body.String())
+	}
+	// Direct arm: slow server > Timeout must 502 (timeout kind).
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-time.After(delay):
+		case <-r.Context().Done():
+		}
+		_, _ = w.Write([]byte(`{"latest":{},"history":[]}`))
+	}))
+	defer slow.Close()
+	agg2 := &Aggregator{Peers: []string{slow.URL}, SelfURL: "http://a:8080", Timeout: timeout}
+	h2 := &RangeHandler{Aggregator: agg2}
+	mux2 := http.NewServeMux()
+	mux2.HandleFunc("POST /peer/stats/range", h2.servePost)
+	rec2 := httptest.NewRecorder()
+	mux2.ServeHTTP(rec2, httptest.NewRequest("POST", "/peer/stats/range?peer="+slow.URL, strings.NewReader(`{}`)))
+	if rec2.Code != http.StatusBadGateway {
+		t.Fatalf("direct slow range: got %d want 502 body=%s", rec2.Code, rec2.Body.String())
+	}
+}

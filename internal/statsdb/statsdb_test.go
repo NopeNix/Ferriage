@@ -202,3 +202,68 @@ func TestOpenCreatesDir(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// Session 369 G1 (WP-7 time-range): with stepSec > 0 the query
+// must thin-cover the ENTIRE [since,until] window and only then
+// cap — today's ASC-LIMIT shape returns the OLDEST DefaultLimit
+// raw rows thinned, silently dropping the window tail (live:
+// 24h step540 ending ~10h ago). RED on d671070, GREEN after G1.
+func TestQueryStepCoversWindowTail(t *testing.T) {
+	s := mustOpen(t)
+	base := time.Now().Truncate(time.Second)
+	step := int64(540)
+	span := 24 * time.Hour
+	// 24h at 5s cadence = 17280 raw rows > DefaultLimit.
+	until := base.Add(span)
+	for ts := base; !ts.After(until); ts = ts.Add(5 * time.Second) {
+		if err := s.Insert(mkSample(ts, 10)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, err := s.Query(base.Unix(), until.Unix(), step, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) == 0 {
+		t.Fatal("no rows")
+	}
+	lastTs, err := time.Parse(time.RFC3339, rows[len(rows)-1].Ts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lastTs.Before(until.Add(-time.Duration(step) * time.Second)) {
+		t.Fatalf("tail dropped: last=%v until=%v step=%ds (want end >= until-step)", lastTs, until, step)
+	}
+	firstTs, _ := time.Parse(time.RFC3339, rows[0].Ts)
+	if firstTs.After(base.Add(time.Duration(step) * time.Second)) {
+		t.Fatalf("head dropped: first=%v since=%v", firstTs, base)
+	}
+	// 7d window at detail step900 must also cover its tail.
+	rows7, err := s.Query(base.Add(-6*24*time.Hour).Unix(), until.Unix(), 900, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows7) == 0 {
+		t.Fatal("7d: no rows")
+	}
+	last7, _ := time.Parse(time.RFC3339, rows7[len(rows7)-1].Ts)
+	if last7.Before(until.Add(-900 * time.Second)) {
+		t.Fatalf("7d tail dropped: last=%v until=%v", last7, until)
+	}
+	// stepSec <= 0: behaviour pinned unchanged (oldest-first
+	// raw cap at DefaultLimit, thinned never).
+	raw, err := s.Query(base.Unix(), until.Unix(), 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(raw) != DefaultLimit {
+		t.Fatalf("step<=0 cap: got %d rows, want %d (oldest-first unchanged)", len(raw), DefaultLimit)
+	}
+	rawNeg, err := s.Query(base.Unix(), until.Unix(), -3, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rawNeg) != DefaultLimit {
+		t.Fatalf("step<0 cap: got %d rows, want %d", len(rawNeg), DefaultLimit)
+	}
+}

@@ -3030,6 +3030,41 @@ func boundedKnown(in []string) []string {
 	return out
 }
 
+// rangePeerResolves reports whether peer is dialable
+// (direct-configured or routed) for the range proxy.
+// Session 369 G2 (WP-7 time-range, fault F2): when the
+// peer is neither, ONE route refresh (total-walk budget,
+// mirroring RouteViaGate) runs and the target is
+// re-resolved before the caller answers its honest 404
+// — transitive peers learned only by a walk (snake-b/
+// c/d via snake-a live) no longer die at the guard.
+// SSRF guard intact: still unknown after the refresh
+// stays 404, never an arbitrary dial (ADR 0022).
+func (h *RangeHandler) rangePeerResolves(w http.ResponseWriter, r *http.Request, peer string) bool {
+	agg := h.Aggregator
+	for _, u := range agg.PeerListURLs() {
+		if u == peer {
+			return true
+		}
+	}
+	if _, via, ok := agg.ResolveTarget(peer); ok && via != "" {
+		return true
+	}
+	wtimeout := agg.Timeout
+	if wtimeout <= 0 {
+		wtimeout = Timeout
+	}
+	wctx, wcancel := context.WithTimeout(r.Context(), totalWalkBudget(wtimeout))
+	agg.refreshRoutesForTarget(wctx, peer)
+	wcancel()
+	_, _, resolved := agg.ResolveTarget(peer)
+	if resolved {
+		return true
+	}
+	http.Error(w, `{"error":"peer not in this peer's mesh config"}`, http.StatusNotFound)
+	return false
+}
+
 // RangeHandler serves GET /peer/stats/range (ADR 0020)
 // and POST /peer/stats/range (ADR 0033): the REPORTING
 // peer proxies a stored-history range query to one of
@@ -3088,18 +3123,9 @@ func (h *RangeHandler) serve(w http.ResponseWriter, r *http.Request) {
 	// Configured-peers-only (SSRF guard, ADR 0020):
 	// direct or routed (ADR 0046) peers only; anything
 	// else is 404, never an arbitrary host dial.
-	found := false
-	for _, u := range agg.PeerListURLs() {
-		if u == peer {
-			found = true
-			break
-		}
-	}
-	if !found {
-		if _, via, ok := agg.ResolveTarget(peer); !ok || via == "" {
-			http.Error(w, `{"error":"peer not in this peer's mesh config"}`, http.StatusNotFound)
-			return
-		}
+	// Session 369 G2: refresh-once before the 404.
+	if !h.rangePeerResolves(w, r, peer) {
+		return
 	}
 	proxyStatsRange(w, r, agg, peer)
 }
@@ -3150,18 +3176,8 @@ func (h *RangeHandler) servePost(w http.ResponseWriter, r *http.Request) {
 		h.SelfPost(w, r2)
 		return
 	}
-	found := false
-	for _, u := range agg.PeerListURLs() {
-		if u == peer {
-			found = true
-			break
-		}
-	}
-	if !found {
-		if _, via, ok := agg.ResolveTarget(peer); !ok || via == "" {
-			http.Error(w, `{"error":"peer not in this peer's mesh config"}`, http.StatusNotFound)
-			return
-		}
+	if !h.rangePeerResolves(w, r, peer) {
+		return
 	}
 	proxyStatsRangePost(w, r, agg, peer, req)
 }
@@ -3174,6 +3190,11 @@ func proxyStatsRangePost(w http.ResponseWriter, r *http.Request, agg *Aggregator
 	timeout := agg.Timeout
 	if timeout <= 0 {
 		timeout = Timeout
+	}
+	// Session 369 G2: routed targets ride the relay budget
+	// (332-hunt pattern); direct keeps bare Timeout.
+	if _, via, ok := agg.ResolveTarget(peer); ok && via != "" {
+		timeout = routedCallBudget(timeout)
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
@@ -3227,6 +3248,11 @@ func proxyStatsRange(w http.ResponseWriter, r *http.Request, agg *Aggregator, pe
 	timeout := agg.Timeout
 	if timeout <= 0 {
 		timeout = Timeout
+	}
+	// Session 369 G2: routed targets ride the relay budget
+	// (332-hunt pattern); direct keeps bare Timeout.
+	if _, via, ok := agg.ResolveTarget(peer); ok && via != "" {
+		timeout = routedCallBudget(timeout)
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()

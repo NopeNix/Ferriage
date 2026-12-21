@@ -185,6 +185,11 @@ func boolInt(b bool) int {
 // averaging over stepSec buckets (same aggregation as
 // compaction). limit caps the result; 0 = server default
 // (DefaultLimit). A nil store returns (nil, nil).
+//
+// Session 369 G1 (fault F1): with stepSec > 0 the cap is
+// applied after thinning over the entire window; with
+// stepSec <= 0 behaviour is unchanged (oldest-first raw
+// cap).
 func (s *Store) Query(since, until, stepSec, limit int64) ([]Sample, error) {
 	if s == nil || s.db == nil {
 		return nil, nil
@@ -195,14 +200,45 @@ func (s *Store) Query(since, until, stepSec, limit int64) ([]Sample, error) {
 	if limit > MaxLimit {
 		limit = MaxLimit
 	}
-	rows, err := s.queryRaw(since, until, limit)
-	if err != nil {
-		return nil, err
+	if stepSec <= 0 {
+		return s.queryRaw(since, until, limit)
 	}
-	if stepSec <= 0 || len(rows) == 0 {
+	// Session 369 G1 (WP-7 time-range, fault F1): thin
+	// covers the whole [since,until], cap applies AFTER
+	// thinning. Page the raw window in limit-sized chunks
+	// (cursor = last ts + 1) so a >DefaultLimit-row window
+	// no longer returns only its oldest slice.
+	var rows []Sample
+	cursor := since
+	for {
+		page, err := s.queryRaw(cursor, until, limit)
+		if err != nil {
+			return nil, err
+		}
+		if len(page) == 0 {
+			break
+		}
+		rows = append(rows, page...)
+		if int64(len(page)) < limit {
+			break
+		}
+		last, err := time.Parse(time.RFC3339, page[len(page)-1].Ts)
+		if err != nil {
+			return nil, err
+		}
+		cursor = last.Unix() + 1
+		if until > 0 && cursor > until {
+			break
+		}
+	}
+	if len(rows) == 0 {
 		return rows, nil
 	}
-	return thin(rows, stepSec), nil
+	thinned := thin(rows, stepSec)
+	if int64(len(thinned)) > limit {
+		thinned = thinned[:limit]
+	}
+	return thinned, nil
 }
 
 // DefaultLimit caps one range response.
