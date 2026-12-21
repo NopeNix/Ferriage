@@ -1061,3 +1061,96 @@ describe("session 369 range fetch policy (WP-7 spec 3.4/5.1)", () => {
     for (const mm of [1, 5, 10]) expect(loadPanel.querySelector(`[data-testid="combined-load-window-${mm}m"]`)).toBeNull();
   });
 });
+
+// Session 381 (WP-7 spec 2.6/5.1): expanded Performance side
+// shows per-container CPU/MEM/IO/NET panels (NO load panel),
+// with container legend + search on top; old-peer/proxy-error
+// falls back to host graphs with a plain label.
+function containerSamples(name: string) {
+  return HIST.map((s, i) => ({
+    ts: s.ts,
+    cpu_percent: name === "web-1" ? 20 + i : 5,
+    memory_bytes: name === "web-1" ? 2_000_000_000 : 500_000_000,
+    memory_limit: 8_000_000_000,
+    net_rx_bytes: 1_000_000 + i * 100_000,
+    net_tx_bytes: 500_000 + i * 50_000,
+    blkio_read_bytes: 2_000_000 + i * 10_000,
+    blkio_write_bytes: 1_000_000 + i * 10_000,
+  }));
+}
+
+describe("session 381 container stats in peer expansion (WP-7 spec 2.6)", () => {
+  it("renders container panels only (no LOAD), legend solo/Shift+click/search work", async () => {
+    mockViewportWide(true);
+    peerMeshMock.mockResolvedValue(SELF);
+    const withContainers = {
+      latest: HIST[HIST.length - 1],
+      history: HIST,
+      container_series: [
+        { container: "web-1", samples: containerSamples("web-1") },
+        { container: "db-1", samples: containerSamples("db-1") },
+        { container: "ghost-0", samples: [] },
+      ],
+    };
+    peerStatsRangeMock.mockImplementation(async (...args: unknown[]) => {
+      // detail fetch carries the containers discovery ask
+      if (Array.isArray(args[3])) return withContainers;
+      return { latest: HIST[HIST.length - 1], history: HIST };
+    });
+    render(<PeerList />);
+    await waitForPeerRows(3);
+    fireEvent.click(screen.getAllByTestId("peer-row-open")[0]); // self
+    await waitFor(() => expect(screen.getByTestId("peer-containers-cpu")).toBeTruthy());
+    const perf = screen.getByTestId("peer-detail-performance");
+    // format check (names? rough) — panels are CPU/MEM/IO/NET, NO load
+    for (const t of ["peer-containers-cpu", "peer-containers-mem", "peer-containers-io", "peer-containers-net"]) {
+      expect(perf.querySelector(`[data-testid="${t}"]`), t).toBeTruthy();
+    }
+    expect(perf.querySelector('[data-testid="chart-load"]')).toBeNull();
+    expect(perf.querySelector('[data-testid="peer-containers-load"]')).toBeNull();
+    // host charts replaced in container mode
+    expect(perf.querySelector('[data-testid="chart-cpu"]')).toBeNull();
+    // honest count line: 3 reported, 2 with history
+    expect(screen.getByTestId("peer-containers-count")).toHaveTextContent(/2 with history/);
+    // legend: containers with history only
+    const entries = screen.getAllByTestId("peer-containers-legend-entry");
+    expect(entries).toHaveLength(2);
+    // discovery ask went out (containers: [] as 4th arg)
+    expect(peerStatsRangeMock.mock.calls.some((c) => Array.isArray(c[3]) && (c[3] as unknown[]).length === 0)).toBe(true);
+    // plain click solos db-1: its legend entry solo-marks.
+    // (jsdom has no layout, so curve paths may not paint —
+    // the solo state on the entry is the honest unit surface;
+    // tester CDP is the pixel gate, same as 375.)
+    const dbEntry = entries.find((e) => e.getAttribute("data-container-id") === "db-1")!;
+    fireEvent.click(dbEntry);
+    expect(dbEntry).toHaveAttribute("aria-pressed", "true");
+    expect(dbEntry).toHaveTextContent(/solo/);
+    // search filters legend; no-match honest line
+    fireEvent.change(screen.getByTestId("peer-containers-search"), { target: { value: "zzz" } });
+    await waitFor(() => expect(screen.getByTestId("peer-containers-empty")).toBeTruthy());
+  });
+
+  it("old peer without container_series falls back to host graphs with a plain label", async () => {
+    mockViewportWide(true);
+    peerMeshMock.mockResolvedValue(SELF);
+    peerStatsRangeMock.mockResolvedValue({ latest: HIST[HIST.length - 1], history: HIST });
+    render(<PeerList />);
+    await waitForPeerRows(3);
+    fireEvent.click(screen.getAllByTestId("peer-row-open")[0]);
+    await waitFor(() => expect(screen.getByTestId("peer-containers-fallback")).toBeTruthy());
+    const perf = screen.getByTestId("peer-detail-performance");
+    expect(perf.querySelector('[data-testid="chart-cpu"]')).toBeTruthy();
+    expect(screen.getByTestId("peer-containers-fallback")).toHaveTextContent(/host/i);
+  });
+
+  it("proxy failure falls back to host graphs with a plain label (never an empty panel)", async () => {
+    mockViewportWide(true);
+    peerMeshMock.mockResolvedValue(SELF);
+    peerStatsRangeProxyMock.mockRejectedValue(new Error("/peer/stats/range: 502 stats proxy: timeout"));
+    render(<PeerList />);
+    await waitForPeerRows(3);
+    fireEvent.click(screen.getAllByTestId("peer-row-open")[1]); // peer-b via proxy
+    await waitFor(() => expect(screen.getByTestId("peer-containers-fallback")).toBeTruthy());
+  });
+});
+

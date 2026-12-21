@@ -579,21 +579,26 @@ func (h *Handler) writeRange(w http.ResponseWriter, since, until, step int64, co
 	if len(rows) > 0 {
 		resp.Latest = rows[len(rows)-1]
 	}
-	// ADR-0055 additive arm: only a non-empty containers
-	// list attaches container_series. Absent/empty leaves
-	// the response byte-identical to today (omitempty
-	// drops the field entirely).
+	// ADR-0055 additive arm: containers present (non-nil)
+	// attaches container_series — named series, or every
+	// in-window container when the list is present-but-empty
+	// (discovery). Absent (nil, e.g. a legacy caller or the
+	// GET form) leaves the response byte-identical to today:
+	// the field is omitted entirely.
 	var names []string
+	present := false
 	if len(containers) > 0 {
 		names = containers[0]
+		present = names != nil
 	}
-	if len(names) > 0 && h.Sampler != nil && h.Sampler.Store != nil {
+	if present && h.Sampler != nil && h.Sampler.Store != nil {
 		if series, serr := h.Sampler.Store.QueryContainers(since, until, step, 0, names); serr == nil {
 			resp.ContainerSeries = series
 		}
-	} else if len(names) > 0 {
+	} else if present && len(names) > 0 {
 		// Storeless peer: requested containers still get
-		// honest empty series (never an error).
+		// honest empty series (never an error). A storeless
+		// discovery ask has no names to echo — omit the field.
 		resp.ContainerSeries = make([]api.ContainerStatsSeries, 0, len(names))
 		for _, name := range names {
 			resp.ContainerSeries = append(resp.ContainerSeries, api.ContainerStatsSeries{

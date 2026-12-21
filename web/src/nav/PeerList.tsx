@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { AlertTriangle, Check, Loader2, Boxes, ChevronRight, Trash2, X } from "lucide-react";
 import { api } from "../api/client";
-import type { PeerMesh, PeerMeshPeer, PeerMeshSelf, PeerStatsSample, RemoveResponse } from "../api/types";
+import type { ContainerStatsSeries, PeerMesh, PeerMeshPeer, PeerMeshSelf, PeerStats, PeerStatsSample, RemoveResponse } from "../api/types";
 import { useLiveTopic } from "../hooks/useLiveTopic";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
@@ -19,7 +19,10 @@ import {
   type GraphFrame,
   type PerHostSeries,
 } from "./CombinedHostsGraph";
-import { CpuChart, DiskChart, LoadChart, MemChart, NetChart, RANGE_PRESETS, presetArgs } from "./statsCharts";
+import { ContainerPanels, CpuChart, DiskChart, LoadChart, MemChart, NetChart, RANGE_PRESETS, presetArgs } from "./statsCharts";
+import { clickSelection, filterByQuery, isAllVisible } from "./selection";
+import { Input } from "../components/ui/input";
+import { HOST_COLORS } from "./CombinedHostsGraph";
 import { fmtBytes, fmtPct, fmtUptime, healthOf, pctClass, rates } from "./statsfmt";
 import { useMedia, WIDE_QUERY } from "../hooks/useMedia";
 import { DEFAULT_SPLIT_FR } from "../lib/sizes";
@@ -581,6 +584,13 @@ function PeerDetail({ row, syncStatus, meshPeers }: { row: RowModel; syncStatus?
   const [rangeHistory, setRangeHistory] = useState<PeerStatsSample[]>([]);
   const [rangeError, setRangeError] = useState<string | null>(null);
   const [rangeLoading, setRangeLoading] = useState(false);
+  // Session 381 (ADR-0055): container series ride the same
+  // range fetch as a discovery ask (`containers: []`).
+  // null = not asked/failed-to-load yet; [] = asked, none back.
+  const [containerSeries, setContainerSeries] = useState<ContainerStatsSeries[] | null>(null);
+  const [containerVisible, setContainerVisible] = useState<ReadonlySet<string> | null>(null);
+  const [containerQuery, setContainerQuery] = useState("");
+  const [containerHover, setContainerHover] = useState<string | null>(null);
 
   // The Performance tab charts the SELECTED range, not
   // the row's 60-sample window. Self/remote both go
@@ -591,13 +601,15 @@ function PeerDetail({ row, syncStatus, meshPeers }: { row: RowModel; syncStatus?
     setRangeLoading(true);
     setRangeError(null);
     try {
-      const res = isSelf
-        ? await api.peerStatsRange(since, undefined, step)
-        : await api.peerStatsRangeProxy((raw as PeerMeshPeer).url ?? "", since, undefined, step);
+      const res: PeerStats = isSelf
+        ? await api.peerStatsRange(since, undefined, step, [])
+        : await api.peerStatsRangeProxy((raw as PeerMeshPeer).url ?? "", since, undefined, step, []);
       setRangeHistory(res.history ?? []);
+      setContainerSeries(res.container_series ?? null);
     } catch (err) {
       setRangeError(err instanceof Error ? err.message : String(err));
       setRangeHistory([]);
+      setContainerSeries(null);
     } finally {
       setRangeLoading(false);
     }
@@ -609,6 +621,37 @@ function PeerDetail({ row, syncStatus, meshPeers }: { row: RowModel; syncStatus?
 
   const h = rangeHistory.length > 0 ? rangeHistory : row.history;
   const r = rates(h);
+
+  // Session 381 container derivation: stable name-sorted
+  // rows with history only; selection starts at all and is
+  // pruned to what exists so a preset change never solos a
+  // vanished container.
+  const containerRows = useMemo(() => {
+    const withHistory = (containerSeries ?? [])
+      .filter((s) => s.samples && s.samples.length > 0)
+      .slice()
+      .sort((a, b) => a.container.localeCompare(b.container));
+    return withHistory.map((s, i) => ({
+      id: s.container,
+      label: s.container,
+      color: HOST_COLORS[i % HOST_COLORS.length],
+      samples: s.samples,
+    }));
+  }, [containerSeries]);
+  const containerAllIds = useMemo(() => containerRows.map((c) => c.id), [containerRows]);
+  const containerVisibleAll = useMemo(
+    () => new Set(containerAllIds.filter((id) => containerVisible === null || containerVisible.has(id))),
+    [containerAllIds, containerVisible],
+  );
+  const containerHasSeries = containerSeries != null && containerSeries.length > 0;
+  const containerDraw = useMemo(
+    () => filterByQuery(containerRows, containerVisibleAll, containerQuery),
+    [containerRows, containerVisibleAll, containerQuery],
+  );
+  const containerLegend = useMemo(
+    () => filterByQuery(containerRows, new Set(containerAllIds), containerQuery),
+    [containerRows, containerAllIds, containerQuery],
+  );
 
   // Connectivity: every mesh field we already carry, for
   // this peer (self: sync health + inbound edges from the
@@ -690,12 +733,90 @@ function PeerDetail({ row, syncStatus, meshPeers }: { row: RowModel; syncStatus?
           <div className="mb-3">
             <StatCells row={row} />
           </div>
+          {containerHasSeries ? (
+            <div data-testid="peer-containers">
+              <div className="mb-2 flex flex-wrap items-center gap-2">
+                <Input
+                  data-testid="peer-containers-search"
+                  type="search"
+                  aria-label="Filter containers by name"
+                  placeholder="Filter containers…"
+                  className="h-8 w-48"
+                  value={containerQuery}
+                  onChange={(e) => setContainerQuery(e.target.value)}
+                />
+                {!isAllVisible(containerVisibleAll, containerAllIds) && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    data-testid="peer-containers-show-all"
+                    onClick={() => setContainerVisible(new Set(containerAllIds))}
+                  >
+                    Show all
+                  </Button>
+                )}
+                <span className="text-xs text-muted-foreground" data-testid="peer-containers-count">
+                  {containerSeries!.length} containers · {containerRows.length} with history
+                </span>
+              </div>
+              {containerLegend.length === 0 ? (
+                <p data-testid="peer-containers-empty" className="mb-2 text-xs text-muted-foreground">
+                  No containers match ‘{containerQuery.trim()}’
+                </p>
+              ) : (
+                <ul className="mb-3 space-y-1.5" aria-label="Containers in graph">
+                  {containerLegend.map((c) => {
+                    const off = !containerVisibleAll.has(c.id);
+                    const solo = containerVisibleAll.size === 1 && containerVisibleAll.has(c.id);
+                    return (
+                      <li key={c.id}>
+                        <button
+                          type="button"
+                          data-testid="peer-containers-legend-entry"
+                          data-container-id={c.id}
+                          aria-pressed={containerVisibleAll.has(c.id)}
+                          aria-label={`${c.label}${solo ? ", solo" : ""}${off ? ", not shown" : ""}`}
+                          className={`flex w-full items-center gap-2 rounded px-1 py-0.5 text-left text-sm hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring${off ? " opacity-40" : ""}${containerHover === c.id ? " bg-accent" : ""}`}
+                          onMouseEnter={() => setContainerHover(c.id)}
+                          onMouseOver={() => setContainerHover(c.id)}
+                          onMouseLeave={() => setContainerHover(null)}
+                          onFocus={() => setContainerHover(c.id)}
+                          onBlur={() => setContainerHover(null)}
+                          onClick={(e) =>
+                            setContainerVisible((prev) =>
+                              clickSelection(prev ?? new Set(containerAllIds), containerAllIds, c.id, e.shiftKey),
+                            )
+                          }
+                        >
+                          <span aria-hidden="true" className="size-2.5 shrink-0 rounded-full" style={{ background: c.color }} />
+                          <span className={`truncate${off ? " line-through" : ""}`}>{c.label}{solo ? " · solo" : ""}</span>
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+              <ContainerPanels series={containerDraw} />
+              <p className="mt-1 text-[11px] text-muted-foreground">Click a container to solo it · Shift+click to add/remove</p>
+            </div>
+          ) : (
+            <>
+              <p className="mb-2 text-xs text-muted-foreground" data-testid="peer-containers-fallback">
+                {rangeError
+                  ? "Container history is unavailable right now — showing this peer’s host graphs."
+                  : "This peer does not report per-container history yet — showing its host graphs."}
+              </p>
+              <div className="grid gap-3">
+                <CpuChart history={h} />
+                <MemChart history={h} />
+                <DiskChart history={h} />
+                <NetChart history={h} />
+                <LoadChart history={h} />
+              </div>
+            </>
+          )}
           <div className="grid gap-3">
-            <CpuChart history={h} />
-            <MemChart history={h} />
-            <DiskChart history={h} />
-            <NetChart history={h} />
-            <LoadChart history={h} />
             <div className="rounded-md border p-3 text-sm" data-testid="detail-numbers">
               <p className="mb-2 text-xs font-medium text-muted-foreground">Now</p>
               <dl className="grid grid-cols-2 gap-x-4 gap-y-1 tabular-nums">

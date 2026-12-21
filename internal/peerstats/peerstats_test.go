@@ -427,3 +427,37 @@ func TestRangePostContainersAdditive(t *testing.T) {
 		t.Fatalf("host series intact: %+v", body.History)
 	}
 }
+
+// Session 381 follow-up: `"containers":[]` (present, empty)
+// is the discovery ask — every container with in-window
+// samples. Absent field stays host-only (byte-identical).
+func TestRangePostContainersEmptyDiscoversAll(t *testing.T) {
+	s := New(nil)
+	store := &fake381Store{series: []api.ContainerStatsSeries{
+		{Container: "db-1", Samples: []api.ContainerStatsSample{{Ts: "2026-12-21T12:00:00Z", CPUPercent: 7}}},
+		{Container: "web-1", Samples: []api.ContainerStatsSample{{Ts: "2026-12-21T12:00:00Z", CPUPercent: 42}}},
+	}}
+	s.Store = store
+	s.push(api.PeerStatsSample{Ts: "2026-12-21T12:00:00Z", CPUPercent: 5})
+	h := &Handler{Sampler: s}
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/peer/stats/range", strings.NewReader(`{"containers":[]}`))
+	h.ServeRangePost(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("discovery: %d %s", rec.Code, rec.Body.String())
+	}
+	var body api.PeerStatsResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body.ContainerSeries) != 2 {
+		t.Fatalf("present-empty must discover all in-window containers: %+v", body.ContainerSeries)
+	}
+	// Absent field: still host-only even though store has series.
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/peer/stats/range", strings.NewReader(`{}`))
+	h.ServeRangePost(rec, req)
+	if strings.Contains(rec.Body.String(), "container_series") {
+		t.Fatalf("absent must stay host-only: %s", rec.Body.String())
+	}
+}

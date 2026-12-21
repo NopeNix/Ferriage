@@ -149,18 +149,40 @@ describe("CombinedHostsGraph combined overlay visible (session 359 round-8)", ()
     for (const id of PANELS) {
       expect(curvePaths(panel(id)).filter((p) => p.getAttribute("stroke-opacity") === "0.15")).toHaveLength(0);
     }
-    // click toggles Host2 off: 9 lines/panel, entry marked pressed/hidden
+    // Session 381 (spec 2.5 supersede): plain click SOLOS Host2
+    // (1 line/panel, entry solo-pressed); re-clicking the solo
+    // resets to all 10. (Was: click toggles off/on.)
     fireEvent.click(host2);
-    expect(host2).toHaveAttribute("aria-pressed", "false");
+    expect(host2).toHaveAttribute("aria-pressed", "true");
     for (const id of PANELS) {
-      expect(curvePaths(panel(id)), id).toHaveLength(9);
+      expect(curvePaths(panel(id)), id).toHaveLength(1);
     }
-    // click again restores all 10
+    // click again (the solo) restores all 10
     fireEvent.click(host2);
     expect(host2).toHaveAttribute("aria-pressed", "true");
     for (const id of PANELS) {
       expect(curvePaths(panel(id)), id).toHaveLength(10);
     }
+  });
+
+  it("session 381 selection: Shift+click adds, Show-all restores, search filters without mutating selection", () => {
+    render(<CombinedHostsGraph peers={fixture10()} />);
+    const entries = screen.getAllByTestId("combined-legend-host");
+    fireEvent.click(entries[1]!); // solo Host1
+    for (const id of PANELS) expect(curvePaths(panel(id))).toHaveLength(1);
+    fireEvent.click(entries[2]!, { shiftKey: true }); // + Host2
+    for (const id of PANELS) expect(curvePaths(panel(id))).toHaveLength(2);
+    // Show-all restores everything
+    fireEvent.click(screen.getByTestId("combined-legend-show-all"));
+    for (const id of PANELS) expect(curvePaths(panel(id))).toHaveLength(10);
+    // Search narrows legend entries (visible set untouched)
+    const search = screen.getByTestId("combined-legend-search");
+    fireEvent.change(search, { target: { value: "host1" } });
+    expect(screen.getAllByTestId("combined-legend-host")).toHaveLength(1);
+    fireEvent.change(search, { target: { value: "zzz-no-match" } });
+    expect(screen.getByTestId("combined-legend-empty")).toHaveTextContent(/No hosts match/);
+    fireEvent.change(search, { target: { value: "" } });
+    expect(screen.getAllByTestId("combined-legend-host")).toHaveLength(10);
   });
 
   it("empty state when no host has history (no legend/panels crash)", () => {

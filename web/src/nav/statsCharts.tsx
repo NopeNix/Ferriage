@@ -1,4 +1,4 @@
-import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { Area, AreaChart, CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import type { PeerStatsSample } from "../api/types";
 import { fmtPct } from "./statsfmt";
 
@@ -127,6 +127,122 @@ export function LoadChart({ history }: { history: PeerStatsSample[] }) {
     </ChartShell>
   );
 }
+
+// Session 381 (WP-7 spec 2.6, ADR-0055): per-container
+// panels for the expanded peer view. Same panel chrome as
+// the host charts; one stroke Line per visible container
+// (selection resolved by the caller). CPU%/MEM% are gauges
+// straight from the stored samples; IO/NET derive rates
+// from consecutive cumulative counters exactly like the
+// host panels. There is deliberately NO load panel here.
+export type ContainerPanelSeries = {
+  id: string;
+  label: string;
+  color: string;
+  samples: Array<{
+    ts: string;
+    cpu_percent: number;
+    memory_bytes: number;
+    memory_limit: number;
+    net_rx_bytes: number;
+    net_tx_bytes: number;
+    blkio_read_bytes: number;
+    blkio_write_bytes: number;
+  }>;
+};
+
+const CONTAINER_PANELS = [
+  { key: "cpu", name: "CPU %", testId: "peer-containers-cpu" },
+  { key: "mem", name: "MEM %", testId: "peer-containers-mem" },
+  { key: "io", name: "IO B/s", testId: "peer-containers-io" },
+  { key: "net", name: "NET B/s", testId: "peer-containers-net" },
+] as const;
+
+function containerPanelRows(series: ContainerPanelSeries[]) {
+  const stamps = new Map<string, number>();
+  for (const s of series) {
+    for (const smp of s.samples) {
+      const t = Date.parse(smp.ts);
+      if (Number.isFinite(t)) stamps.set(smp.ts, t);
+    }
+  }
+  const ordered = [...stamps.entries()].sort((a, b) => a[1] - b[1]).map(([ts]) => ts);
+  const rateOf = (
+    samples: ContainerPanelSeries["samples"],
+    pick: (s: ContainerPanelSeries["samples"][number]) => number,
+  ) => {
+    const out = new Map<string, number>();
+    for (let i = 1; i < samples.length; i++) {
+      const prev = samples[i - 1]!;
+      const cur = samples[i]!;
+      const dt = (Date.parse(cur.ts) - Date.parse(prev.ts)) / 1000;
+      if (!(dt > 0)) continue;
+      out.set(cur.ts, Math.max(0, (pick(cur) - pick(prev)) / dt));
+    }
+    return out;
+  };
+  return ordered.map((ts) => {
+    const row: Record<string, string | number | undefined> = { ts };
+    for (const s of series) {
+      const smp = s.samples.find((x) => x.ts === ts);
+      if (smp) {
+        row[`${s.id}__cpu`] = smp.cpu_percent;
+        row[`${s.id}__mem`] = fmtPct(smp.memory_bytes, smp.memory_limit) ?? undefined;
+        row[`${s.id}__memBytes`] = smp.memory_bytes;
+      }
+    }
+    return row;
+  }).map((row, idx, arr) => {
+    // IO/NET rates per container from its own consecutive samples.
+    for (const s of series) {
+      const io = rateOf(s.samples, (x) => x.blkio_read_bytes + x.blkio_write_bytes);
+      const net = rateOf(s.samples, (x) => x.net_rx_bytes + x.net_tx_bytes);
+      const ts = String(row.ts);
+      if (io.has(ts)) row[`${s.id}__io`] = io.get(ts);
+      if (net.has(ts)) row[`${s.id}__net`] = net.get(ts);
+    }
+    void idx; void arr;
+    return row;
+  });
+}
+
+export function ContainerPanels({ series }: { series: ContainerPanelSeries[] }) {
+  const rows = containerPanelRows(series);
+  if (rows.length < 2) {
+    return (
+      <div data-testid="peer-containers-cpu" className="rounded-md border border-dashed p-4 text-sm text-muted-foreground">
+        Containers: collecting — need at least two samples.
+      </div>
+    );
+  }
+  return (
+    <div className="grid gap-3">
+      {CONTAINER_PANELS.map((m) => (
+        <div key={m.key} data-testid={m.testId} className="rounded-md border p-3">
+          <p className="mb-2 text-xs font-medium text-muted-foreground">{m.name}</p>
+          <div className="h-36 w-full">
+            <ResponsiveContainer width="100%" height="100%">
+              <LineChart data={rows} margin={{ top: 4, right: 6, bottom: 0, left: 0 }}>
+                <CartesianGrid stroke="var(--border)" strokeDasharray="3 3" vertical={false} />
+                <XAxis dataKey="ts" tickFormatter={fmtTime} tick={{ fontSize: 10, fill: "var(--muted-foreground)" }} minTickGap={40} />
+                <YAxis tick={{ fontSize: 10, fill: "var(--muted-foreground)" }} width={44} />
+                <Tooltip contentStyle={{ background: "var(--popover)", border: "1px solid var(--border)", borderRadius: 8, fontSize: 12 }} labelFormatter={(v) => fmtTime(String(v))} />
+                {series.map((s) => (
+                  <Line
+                    key={s.id} type="monotone" dataKey={`${s.id}__${m.key}`} name={s.label}
+                    stroke={s.color} fill="none" strokeWidth={2} dot={false} isAnimationActive={false}
+                    connectNulls={false}
+                  />
+                ))}
+              </LineChart>
+            </ResponsiveContainer>
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 
 /** Time presets for the detail Performance tab. Each maps a
  *  range width (seconds) to an auto step (seconds) so the

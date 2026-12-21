@@ -155,13 +155,16 @@ export const api = {
   // a bounded `stats_history` already; this is for the
   // detail view's longer windows. POST carries the filter
   // in the body (ADR 0033).
-  peerStatsRange: async (since?: string, until?: string, step?: number) => {
+  // ADR-0055: `containers` rides in the body only when the
+  // caller asks (undefined = absent = host-only byte-identical
+  // response; [] = discover every in-window container).
+  peerStatsRange: async (since?: string, until?: string, step?: number, containers?: string[]) => {
     const session = await getSession();
     if (!session) throw new Error(`/peer/stats/range: 401 Unauthorized`);
     const res = await fetch(`/api/peer/stats/range`, {
       method: "POST",
       headers: { "x-csrf-token": session.csrf, "content-type": "application/json" },
-      body: JSON.stringify({ since, until, step }),
+      body: JSON.stringify({ since, until, step, ...(containers !== undefined ? { containers } : {}) }),
     });
     if (!res.ok) {
       const body = (await res.json().catch(() => null)) as ApiError | null;
@@ -176,13 +179,13 @@ export const api = {
   // (or server-side self). Errors surface as 404/502 with
   // the mesh error_kind. POST carries the filter in the
   // body (ADR 0033); peer stays a ?peer= routing key.
-  peerStatsRangeProxy: async (peer: string, since?: string, until?: string, step?: number) => {
+  peerStatsRangeProxy: async (peer: string, since?: string, until?: string, step?: number, containers?: string[]) => {
     const session = await getSession();
     if (!session) throw new Error(`/peer/stats/range: 401 Unauthorized`);
     const res = await fetch(`/api/peer/stats/range?peer=${encodeURIComponent(peer)}`, {
       method: "POST",
       headers: { "x-csrf-token": session.csrf, "content-type": "application/json" },
-      body: JSON.stringify({ since, until, step }),
+      body: JSON.stringify({ since, until, step, ...(containers !== undefined ? { containers } : {}) }),
     });
     if (!res.ok) {
       const body = (await res.json().catch(() => null)) as ApiError | null;

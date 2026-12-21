@@ -3,6 +3,7 @@ import { Loader2 } from "lucide-react";
 import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import type { PeerStatsSample } from "../api/types";
 import { fmtPct } from "./statsfmt";
+import { clickSelection, filterByQuery, isAllVisible } from "./selection";
 import { RANGE_PRESETS } from "./statsCharts";
 import { Input } from "../components/ui/input";
 import { Button } from "../components/ui/button";
@@ -473,11 +474,30 @@ export function CombinedHostsGraph({ peers, range }: { peers: PerHostSeries[]; r
     [peers, range?.frame],
   );
   const hostsByKey = useMemo(() => new Map(hosts.map((h) => [h.id, h])), [hosts]);
-  const [hidden, setHidden] = useState<ReadonlySet<string>>(new Set());
+  // Session 381 (spec 2.5): selection state replaces the old
+  // hidden-set toggle — visible starts at all; null = all.
+  const [visible, setVisible] = useState<ReadonlySet<string> | null>(null);
+  const [query, setQuery] = useState("");
   const [hovered, setHovered] = useState<string | null>(null);
+  const allIds = useMemo(() => hosts.map((h) => h.id), [hosts]);
+  const effectiveVisible = useMemo(
+    () => visible ?? new Set(allIds),
+    [visible, allIds],
+  );
+  // Legend lists every search-matching host (off-selection
+  // entries stay dimmed so Shift+click can re-add them);
+  // the graph draws visible ∩ query.
+  const legendHosts = useMemo(
+    () => filterByQuery(hosts, new Set(allIds), query),
+    [hosts, allIds, query],
+  );
+  const showAllHosts = useMemo(
+    () => [...hosts.filter((h) => h.isSelf), ...hosts.filter((h) => !h.isSelf)],
+    [hosts],
+  );
   const drawHosts = useMemo(
-    () => [...hosts.filter((h) => h.isSelf), ...hosts.filter((h) => !h.isSelf)].filter((h) => !hidden.has(h.id)),
-    [hosts, hidden],
+    () => filterByQuery(showAllHosts, effectiveVisible, query),
+    [showAllHosts, effectiveVisible, query],
   );
   // Session 369: in frame mode a wide frame legitimately holds
   // few filled buckets (10 recent samples in a 24h frame = 2);
@@ -495,12 +515,9 @@ export function CombinedHostsGraph({ peers, range }: { peers: PerHostSeries[]; r
       </div>
     );
   }
-  const toggle = (id: string) =>
-    setHidden((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id); else next.add(id);
-      return next;
-    });
+  const onLegendClick = (id: string, shiftKey: boolean) =>
+    setVisible((prev) => clickSelection(prev ?? new Set(allIds), allIds, id, shiftKey));
+  const showAll = !isAllVisible(effectiveVisible, allIds);
   return (
     <div data-testid="combined-hosts-graph">
       <p className="mb-2 text-sm font-medium">
@@ -565,33 +582,61 @@ export function CombinedHostsGraph({ peers, range }: { peers: PerHostSeries[]; r
         </div>
         <aside data-testid="combined-graph-legend" aria-label="Hosts in graph" className="w-full shrink-0 rounded-md border p-3 lg:w-48">
           <p className="mb-2 text-xs font-medium text-muted-foreground">Hosts ({hosts.length})</p>
-          <ul className="space-y-1.5">
-            {hosts.map((h) => {
-              const isHidden = hidden.has(h.id);
-              return (
-                <li key={h.id}>
-                  <button
-                    type="button"
-                    data-testid="combined-legend-host"
-                    data-host-id={h.id}
-                    aria-pressed={!isHidden}
-                    aria-label={`${h.label}${h.isSelf ? ", this peer" : ""}${h.fallback ? ", short history" : ""}${isHidden ? ", hidden" : ""}`}
-                    className={`flex w-full items-center gap-2 rounded px-1 py-0.5 text-left text-sm hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring${isHidden ? " opacity-40" : ""}${hovered === h.id ? " bg-accent" : ""}`}
-                    onMouseEnter={() => setHovered(h.id)}
-                    onMouseOver={() => setHovered(h.id)}
-                    onMouseLeave={() => setHovered(null)}
-                    onFocus={() => setHovered(h.id)}
-                    onBlur={() => setHovered(null)}
-                    onClick={() => toggle(h.id)}
-                  >
-                    <span data-testid="combined-legend-chip" aria-hidden="true" className="size-2.5 shrink-0 rounded-full" style={{ background: h.color }} />
-                    <span className={`truncate${isHidden ? " line-through" : ""}`}>{h.label}{h.isSelf ? " · this peer" : ""}{h.fallback ? " · short history" : ""}</span>
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
-          <p className="mt-2 text-[11px] text-muted-foreground">Hover to isolate · click to show/hide</p>
+          <Input
+            data-testid="combined-legend-search"
+            type="search"
+            aria-label="Filter hosts by name"
+            placeholder="Filter hosts…"
+            className="mb-2 h-8"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+          {showAll && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              data-testid="combined-legend-show-all"
+              className="mb-2 w-full"
+              onClick={() => setVisible(new Set(allIds))}
+            >
+              Show all
+            </Button>
+          )}
+          {legendHosts.length === 0 ? (
+            <p data-testid="combined-legend-empty" className="text-xs text-muted-foreground">
+              No hosts match ‘{query.trim()}’
+            </p>
+          ) : (
+            <ul className="space-y-1.5">
+              {legendHosts.map((h) => {
+                const isSolo = effectiveVisible.size === 1 && effectiveVisible.has(h.id);
+                const isOff = !effectiveVisible.has(h.id);
+                return (
+                  <li key={h.id}>
+                    <button
+                      type="button"
+                      data-testid="combined-legend-host"
+                      data-host-id={h.id}
+                      aria-pressed={effectiveVisible.has(h.id)}
+                      aria-label={`${h.label}${h.isSelf ? ", this peer" : ""}${h.fallback ? ", short history" : ""}${isSolo ? ", solo" : ""}${isOff ? ", not shown" : ""}`}
+                      className={`flex w-full items-center gap-2 rounded px-1 py-0.5 text-left text-sm hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring${isOff ? " opacity-40" : ""}${hovered === h.id ? " bg-accent" : ""}`}
+                      onMouseEnter={() => setHovered(h.id)}
+                      onMouseOver={() => setHovered(h.id)}
+                      onMouseLeave={() => setHovered(null)}
+                      onFocus={() => setHovered(h.id)}
+                      onBlur={() => setHovered(null)}
+                      onClick={(e) => onLegendClick(h.id, e.shiftKey)}
+                    >
+                      <span data-testid="combined-legend-chip" aria-hidden="true" className="size-2.5 shrink-0 rounded-full" style={{ background: h.color }} />
+                      <span className={`truncate${isOff ? " line-through" : ""}`}>{h.label}{h.isSelf ? " · this peer" : ""}{h.fallback ? " · short history" : ""}{isSolo ? " · solo" : ""}</span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+          <p className="mt-2 text-[11px] text-muted-foreground">Hover to isolate · click to solo · Shift+click to add/remove</p>
         </aside>
       </div>
       <span className="sr-only">{bucketCount} buckets</span>

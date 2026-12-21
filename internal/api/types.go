@@ -672,13 +672,17 @@ type PeerStatsResponse struct {
 // string. Since/Until accept RFC 3339 or unix seconds;
 // empty means unbounded. Step is the minimum resolution
 // in seconds. Containers (ADR-0055) optionally names the
-// containers whose stored history rides along; absent or
-// empty = host-only response.
+// containers whose stored history rides along. The field
+// is NOT omitempty: absent = host-only response
+// (byte-identical to pre-0055), while present-but-empty
+// (`"containers":[]`) is the discovery ask — every
+// container with in-window samples. Presence is the
+// signal, so the zero value must survive a marshal.
 type PeerStatsRangeRequest struct {
 	Since      string   `json:"since,omitempty"`
 	Until      string   `json:"until,omitempty"`
 	Step       int64    `json:"step,omitempty"`
-	Containers []string `json:"containers,omitempty"`
+	Containers []string `json:"containers"`
 }
 
 // LogsRequest is the body of POST
