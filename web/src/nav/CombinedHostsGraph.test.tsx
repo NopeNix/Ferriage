@@ -189,9 +189,14 @@ describe("buildPerHostGraph window alignment (session 361 round-9, tester-360 V2
     expect(Date.parse(g.rows[0]!.ts)).toBeGreaterThanOrEqual(winStart);
     expect(Date.parse(g.rows[0]!.ts)).toBeLessThan(winStart + 60_000);
     expect(g.rows.length).toBeLessThanOrEqual(COMBINED_MAX_POINTS);
-    // self points before window excluded: no bucket carries the 99 marker; in-window 55 present
+    // Session 363 REWRITE (intersection + carry-in anchor): the 99 marker
+    // (T_END-40m, latest pre-window self sample) is now the carry-in anchor
+    // -- its real value fills only the first bucket(s) until the in-window
+    // 55 sample arrives; it is NOT extended beyond that. Axis WINDOW is the
+    // intersection [T_END-30m, T_END] (asserted in the 363 describe below).
     const selfId = g.hosts.find((h) => h.isSelf)!.id;
-    expect(g.rows.some((r) => r[`${selfId}__cpu`] === 99)).toBe(false);
+    expect(g.rows.some((r) => r[`${selfId}__cpu`] === 99)).toBe(true);
+    expect(g.rows[0]![`${selfId}__cpu`]).toBe(99);
     expect(g.rows.some((r) => r[`${selfId}__cpu`] === 55)).toBe(true);
     expect(g.rows[g.rows.length - 1]![`${selfId}__cpu`]).toBe(57);
     // mid-window bucket carrying self's in-window 55 sample (20min before
@@ -262,9 +267,13 @@ describe("buildPerHostGraph alignment carry rule (session 359 round-8)", () => {
     const sId = g.hosts.find((h) => h.key === "short")!.id;
     const gId = g.hosts.find((h) => h.key === "gapped")!.id;
     const first = g.rows[0]!;
-    // before short's first sample: absent (never extended backwards)
-    expect(first[`${sId}__cpu`]).toBeUndefined();
-    // gapped starts at T0 so first bucket present
+    // Session 363 round-10 REWRITE (intersection window): chart now starts
+    // at maxFirst = Short's T0+100s, so there is no pre-Short bucket; the
+    // first bucket IS Short's first sample (66). Gapped carries its real
+    // T0 sample (30) into the window (carry-in anchor, its window covers
+    // winStart). Before-first absence is now proven by after-last (below).
+    expect(Date.parse(first.ts)).toBe(T0 + 100_000);
+    expect(first[`${sId}__cpu`]).toBe(66);
     expect(first[`${gId}__cpu`]).toBe(30);
     // interior bucket (inside both short window and gapped window): carried latest
     const interior = g.rows.find((r) => {
@@ -361,5 +370,52 @@ describe("buildPerHostGraph alignment carry rule (session 359 round-8)", () => {
     expect(g.rows.length).toBeLessThanOrEqual(160);
     expect(g.hosts).toHaveLength(10);
     expect(ms).toBeLessThan(5000);
+  });
+});
+
+describe("buildPerHostGraph intersection window (session 363 round-10, tester-362 W1/W2/W3)", () => {
+  it("intersection: window==[maxFirst,maxLast] with self-long + peers-short; mid-window bucket contains ALL hosts incl self", () => {
+    const T_END = T0 + 22 * 24 * 3600_000;
+    const selfHist = [
+      ...Array.from({ length: 100 }, (_, i) => mkSample(T0 + i * (T_END - T0) / 100, { cpu_percent: 11 })),
+      mkSample(T_END - 20 * 60_000, { cpu_percent: 55 }),
+      // dense fresh self samples in the intersection span (live bounded poll)
+      ...Array.from({ length: 6 }, (_, i) => mkSample(T_END - 5 * 60_000 + i * 60_000, { cpu_percent: 51 + i })),
+    ];
+    // 8 peers: 5 long (last 30m), 3 short snake-like (last 5m, first at T_END-5m)
+    const longPeers: PerHostSeries[] = Array.from({ length: 5 }, (_, p) => ({
+      key: `long${p}`, label: `Long${p}`, isSelf: false,
+      history: Array.from({ length: 9 }, (_, i) => mkSample(T_END - 30 * 60_000 + i * 225_000, { cpu_percent: 20 + p })),
+    }));
+    const shortPeers: PerHostSeries[] = Array.from({ length: 3 }, (_, p) => ({
+      key: `short${p}`, label: `Short${p}`, isSelf: false,
+      history: Array.from({ length: 12 }, (_, i) => mkSample(T_END - 5 * 60_000 + i * 25_000, { cpu_percent: 60 + p })),
+    }));
+    const g = buildPerHostGraph([{ key: "self", label: "SelfHost", isSelf: true, history: selfHist }, ...longPeers, ...shortPeers]);
+    // intersection: maxFirst = T_END-5m (short), maxLast = T_END
+    expect(Date.parse(g.windowStart!)).toBe(T_END - 5 * 60_000);
+    expect(Date.parse(g.windowEnd!)).toBe(T_END);
+    expect(g.windowSpanMs).toBe(5 * 60_000);
+    expect(g.hosts).toHaveLength(9);
+    // mid-window bucket (~T_END-2.5m) contains ALL 9 hosts
+    const mid = g.rows.find((r) => { const t = Date.parse(r.ts); return t >= T_END - 150_000 && t <= T_END - 100_000; })!;
+    expect(mid, "mid bucket exists").toBeTruthy();
+    const present = g.hosts.filter((h) => mid[`${h.id}__cpu`] !== undefined).map((h) => h.label);
+    expect(present).toContain("SelfHost");
+    expect(present).toHaveLength(9);
+    // first bucket: also all hosts (intersection start, carry within own window)
+    const firstPresent = g.hosts.filter((h) => g.rows[0]![`${h.id}__cpu`] !== undefined);
+    expect(firstPresent).toHaveLength(9);
+  });
+
+  it("intersection disjoint fallback: most-recent host window, never crash", () => {
+    const old = Array.from({ length: 5 }, (_, i) => mkSample(T0 + i * 60_000, { cpu_percent: 33 }));
+    const recent = Array.from({ length: 5 }, (_, i) => mkSample(T0 + 10 * 24 * 3600_000 + i * 60_000, { cpu_percent: 44 }));
+    const g = buildPerHostGraph([
+      { key: "old", label: "Old", history: old },
+      { key: "recent", label: "Recent", history: recent },
+    ]);
+    expect(g.hosts.map((h) => h.label)).toEqual(["Recent"]);
+    expect(Date.parse(g.windowStart!)).toBe(T0 + 10 * 24 * 3600_000);
   });
 });

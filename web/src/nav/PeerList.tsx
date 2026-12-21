@@ -800,7 +800,15 @@ export function PeerList() {
 
   const loadSelfStats = useCallback(async () => {
     try {
-      const res = await api.peerStatsRange();
+      // Session 363 round-10: bounded fresh self source. The unbounded
+      // range returns the full stored series (live: 10000 samples ending
+      // 2026-12-12, BEFORE the peers' recent window) so the self line
+      // dropped out of the combined graph. Same endpoint + params shape
+      // as the detail view's self range (presetArgs since/step); the
+      // 15m preset (5s step) covers the mesh peers' 12-60 sample
+      // (~1-5min) windows with margin and stays fresh (~180 samples).
+      const { since, step } = presetArgs("15m");
+      const res = await api.peerStatsRange(since, undefined, step);
       setSelfStats({ latest: res.latest ?? null, history: res.history ?? [] });
     } catch {
       // Self stats failure must not break the mesh list —

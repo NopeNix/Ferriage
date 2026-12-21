@@ -47,7 +47,19 @@ import { fmtPct } from "./statsfmt";
  *  decimation (<=160 within window retained). Others unchanged,
  *  carry-forward retained, never extended beyond own first/last
  *  (self entirely before the window is omitted like empty hosts).
- *  Fallback: no non-self history -> self window as before. */
+ *  Fallback: no non-self history -> self window as before.
+ *
+ *  Session 363 round-10 (tester-362 W1/W2/W3): INTERSECTION window
+ *  supersedes the round-9 min-first bound. Window = [max(first-ts
+ *  over hosts with history incl. self), max(last-ts)] — the span
+ *  where every included host has data. ALL hosts filtered to it
+ *  (rates on own full series first, then filter points, decimate).
+ *  Short hosts (snake-b/c/d, 12 samples) now span the axis instead
+ *  of hugging the right edge; mid-window tooltip lists ALL hosts.
+ *  Empty intersection (disjoint windows): fallback = window of the
+ *  host with the latest last-ts (most-recent window); others filter
+ *  out if disjoint. Single host -> its own window (same formula).
+ *  Self freshness is PeerList-side (bounded peerStatsRange poll). */
 
 export const COMBINED_MAX_POINTS = 160;
 
@@ -101,55 +113,52 @@ type Pt = { t: number; cpu: number; mem: number | undefined; io: number | undefi
  *  Before-first / after-last stays undefined (absent, not null) —
  *  lines only exist across their own window. Empty rows dropped. */
 export function buildPerHostGraph(peers: PerHostSeries[], maxPoints = COMBINED_MAX_POINTS): PerHostGraph {
-  const isSelfPeer = (p: PerHostSeries) => p.isSelf ?? p.key === "self";
-  // Round-9 window bound: window start = earliest first-sample among
-  // NON-SELF hosts with history (fallback: none -> unbounded/self window).
-  // Only the self series is filtered to >= windowStart; hosts left empty
-  // by the filter are omitted (never extended beyond their own span).
-  let windowStartMs: number | undefined;
+  // Per-host [first,last] over finite timestamps (history already sorted live).
+  type Span = { p: PerHostSeries; first: number; last: number };
+  const spans: Span[] = [];
   for (const p of peers) {
-    if (isSelfPeer(p) || p.history.length === 0) continue;
-    for (const s of p.history) {
-      const t = Date.parse(s.ts);
-      if (Number.isFinite(t) && (windowStartMs === undefined || t < windowStartMs)) windowStartMs = t;
-    }
+    let first = Infinity, last = -Infinity;
+    for (const smp of p.history) { const t = Date.parse(smp.ts); if (Number.isFinite(t)) { if (t < first) first = t; if (t > last) last = t; } }
+    if (Number.isFinite(first)) spans.push({ p, first, last });
   }
-  const bounded = peers
-    .map((p) =>
-      windowStartMs !== undefined && isSelfPeer(p)
-        ? { ...p, history: p.history.filter((s) => { const t = Date.parse(s.ts); return Number.isFinite(t) && t >= windowStartMs!; }) }
-        : p,
-    )
-    .filter((p) => p.history.length > 0);
-  const nonEmpty = bounded;
-  if (nonEmpty.length === 0) return { hosts: [], rows: [], bucketCount: 0 };
-  let min = Infinity, max = -Infinity;
-  for (const p of nonEmpty) for (const s of p.history) {
-    const t = Date.parse(s.ts); if (Number.isFinite(t)) { if (t < min) min = t; if (t > max) max = t; }
+  if (spans.length === 0) return { hosts: [], rows: [], bucketCount: 0 };
+  // Intersection window [maxFirst, maxLast]; empty -> most-recent host's window.
+  let winStart = Math.max(...spans.map((x) => x.first));
+  let winEnd = Math.max(...spans.map((x) => x.last));
+  if (winStart > winEnd) {
+    const recent = spans.reduce((a, b) => (b.last > a.last ? b : a));
+    winStart = recent.first; winEnd = recent.last;
   }
-  if (!Number.isFinite(min)) return { hosts: [], rows: [], bucketCount: 0 };
-  const hosts: HostMeta[] = nonEmpty.map((p, i) => ({
-    id: `h${i}`,
-    key: p.key,
-    label: p.label || p.key,
-    isSelf: p.isSelf ?? p.key === "self",
-    color: HOST_COLORS[i % HOST_COLORS.length],
+  // Filter ALL hosts to intersection (rates computed on own full series
+  // below, then points filtered). Hosts with no in-window sample drop.
+  const bounded: Array<{ p: PerHostSeries; pts: Pt[] }> = [];
+  for (const { p } of spans) {
+    const r = ratesFor(p.history);
+    const all = p.history
+      .map((smp, idx) => ({ t: Date.parse(smp.ts), cpu: smp.cpu_percent, mem: fmtPct(smp.mem_used_bytes, smp.mem_total_bytes) ?? undefined, io: r[idx].io, net: r[idx].net }))
+      .filter((pt) => Number.isFinite(pt.t));
+    const ptsIn = all.filter((pt) => pt.t >= winStart && pt.t <= winEnd);
+    if (ptsIn.length === 0) continue;
+    // Carry-in anchor (359 semantics): latest pre-window sample so a
+    // host whose own window covers winStart shows its value from the
+    // first bucket (never invented: it is the host's real latest sample,
+    // and its own window extends past winStart by construction here).
+    const anchor = [...all].reverse().find((pt) => pt.t < winStart);
+    bounded.push({ p, pts: anchor ? [anchor, ...ptsIn] : ptsIn });
+  }
+  if (bounded.length === 0) return { hosts: [], rows: [], bucketCount: 0 };
+  const min = winStart, max = winEnd;
+  const hosts: HostMeta[] = bounded.map(({ p }, i) => ({
+    id: `h${i}`, key: p.key, label: p.label || p.key,
+    isSelf: p.isSelf ?? p.key === "self", color: HOST_COLORS[i % HOST_COLORS.length],
   }));
   const width = max > min ? Math.max(1000, (max - min) / Math.max(1, maxPoints - 1)) : 1000;
   const nBuckets = max > min ? Math.min(maxPoints, Math.ceil((max - min) / width) + 1) : 1;
   const rows: PerHostRow[] = Array.from({ length: nBuckets }, (_, i) => ({ ts: new Date(min + i * width).toISOString() }));
-  nonEmpty.forEach((p, hi) => {
-    const host = hosts[hi];
-    const r = ratesFor(p.history);
-    const points: Pt[] = p.history
-      .map((s, idx) => ({ t: Date.parse(s.ts), cpu: s.cpu_percent, mem: fmtPct(s.mem_used_bytes, s.mem_total_bytes) ?? undefined, io: r[idx].io, net: r[idx].net }))
-      .filter((pt) => Number.isFinite(pt.t));
-    const dec = decimateSeries(points, maxPoints);
+  bounded.forEach(({ pts }, hi) => {
+    const host = hosts[hi]!;
+    const dec = decimateSeries(pts, maxPoints);
     if (dec.length === 0) return;
-    // Floor-bucket window: a sample lands in bucket floor((t-min)/width)
-    // (original placement); carry fills buckets from floor(first) to
-    // floor(last) inclusive with the latest sample in/before that
-    // bucket — continuous across the window, absent outside it.
     const fb = (t: number) => Math.min(nBuckets - 1, Math.max(0, Math.floor((t - min) / width)));
     const firstB = fb(dec[0]!.t);
     const lastB = fb(dec[dec.length - 1]!.t);

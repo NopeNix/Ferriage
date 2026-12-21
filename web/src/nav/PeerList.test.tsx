@@ -770,6 +770,26 @@ describe("PeerList", () => {
     expect(entries[0]).toHaveTextContent(/this peer/);
   });
 
+  it("self source fresh (session 363 round-10): self poll is bounded since/step, stale unbounded series never reaches graph", async () => {
+    // Fixture mimics LIVE: unbounded range = stale (ends 2026-12-12, cpu 99 markers);
+    // bounded (since/step args) = fresh HIST (cpu 20..56, ts ~now). Mesh peer also HIST.
+    const staleTs = new Date("2026-12-12T22:24:00Z").getTime();
+    const staleHist = Array.from({ length: 10 }, (_, i) => ({ ...mkStats(i, 99), ts: new Date(staleTs - (9 - i) * 5000).toISOString() }));
+    peerMeshMock.mockResolvedValue(SELF);
+    peerStatsRangeMock.mockImplementation(async (...args: unknown[]) => {
+      if (args.length === 0 || args[0] === undefined) return { latest: staleHist[staleHist.length - 1], history: staleHist };
+      return { latest: HIST[HIST.length - 1], history: HIST };
+    });
+    render(<PeerList />);
+    await waitForPeerRows(3);
+    // (a) bounded call with since(string)+step(number) must occur
+    await waitFor(() => expect(peerStatsRangeMock.mock.calls.some((c) => typeof c[0] === "string" && typeof c[2] === "number")).toBe(true), { timeout: 4000 });
+    // (b) self legend present (fresh series reaches combined graph)
+    await waitFor(() => expect(screen.getAllByTestId("combined-legend-host").length).toBeGreaterThanOrEqual(2), { timeout: 4000 });
+    const entries = screen.getAllByTestId("combined-legend-host");
+    expect(entries[0]).toHaveTextContent(/this peer/);
+  });
+
   it("combined graph degrades gracefully with no history (empty state, table still renders)", async () => {
     peerMeshMock.mockResolvedValue(SINGLE);
     peerStatsRangeMock.mockResolvedValue({ latest: null, history: [] });
