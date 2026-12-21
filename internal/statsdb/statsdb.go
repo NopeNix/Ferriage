@@ -267,7 +267,18 @@ func (s *Store) Query(since, until, stepSec, limit int64) ([]Sample, error) {
 	if len(rows) == 0 {
 		return rows, nil
 	}
-	thinned := thin(rows, stepSec)
+	// Anchor read buckets to the window start so a span of
+	// N*stepSec yields exactly N buckets for any wall-clock
+	// alignment (epoch-aligned buckets spill into N+1, the
+	// session-382 flake in TestQueryWindowAndStep). Compaction
+	// keeps epoch buckets via thin().
+	anchor := since
+	if anchor <= 0 {
+		if first, err := time.Parse(time.RFC3339, rows[0].Ts); err == nil {
+			anchor = first.Unix()
+		}
+	}
+	thinned := thinAnchored(rows, stepSec, anchor)
 	if int64(len(thinned)) > limit {
 		thinned = thinned[:limit]
 	}
@@ -361,11 +372,31 @@ func StepForAge(age time.Duration) time.Duration {
 }
 
 // thin aggregates rows into stepSec buckets aligned to
-// the unix epoch. Gauges mean, counters re-stamp to the
+// the unix epoch (compaction + direct tests). Read paths
+// use thinAnchored so bucket count depends on the window,
+// not wall-clock alignment. Gauges mean, counters re-stamp to the
 // last value in the bucket (rates stay derivable from
 // consecutive bucket edges), containers max, docker_ok
 // "any false", uptime max (a gauge-like monotonic read).
 func thin(rows []Sample, stepSec int64) []Sample {
+	return thinAnchored(rows, stepSec, 0)
+}
+
+// bucketOf is the floor bucket index for unix relative to
+// anchor at stepSec width (anchor 0 = unix-epoch buckets).
+func bucketOf(unix, anchor, stepSec int64) int64 {
+	d := unix - anchor
+	q := d / stepSec
+	if d < 0 && d%stepSec != 0 {
+		q--
+	}
+	return q
+}
+
+// thinAnchored is thin with buckets anchored at anchor
+// (unix seconds) instead of the epoch: bucket starts are
+// anchor + k*stepSec. Row order must be ts-ascending.
+func thinAnchored(rows []Sample, stepSec, anchor int64) []Sample {
 	if stepSec <= 0 {
 		return rows
 	}
@@ -391,11 +422,11 @@ func thin(rows []Sample, stepSec int64) []Sample {
 		if err != nil {
 			continue
 		}
-		b := ts.Unix() / stepSec
+		b := bucketOf(ts.Unix(), anchor, stepSec)
 		if cur == nil || b != curBucket {
 			flush()
 			c := r
-			c.Ts = time.Unix(b*stepSec, 0).UTC().Format(time.RFC3339)
+			c.Ts = time.Unix(anchor+b*stepSec, 0).UTC().Format(time.RFC3339)
 			cur = &c
 			curBucket = b
 			n = 1
@@ -588,6 +619,13 @@ func (s *Store) InsertContainers(batch []ContainerSample) error {
 // gauges mean, cumulative counters re-stamp to the last
 // row in the bucket. Same shape as thin for host rows.
 func thinContainers(rows []api.ContainerStatsSample, stepSec int64) []api.ContainerStatsSample {
+	return thinContainersAnchored(rows, stepSec, 0)
+}
+
+// thinContainersAnchored is thinContainers with buckets
+// anchored at anchor (unix seconds). QueryContainers uses
+// it so host and container reads bucket identically.
+func thinContainersAnchored(rows []api.ContainerStatsSample, stepSec, anchor int64) []api.ContainerStatsSample {
 	if stepSec <= 0 {
 		return rows
 	}
@@ -611,11 +649,11 @@ func thinContainers(rows []api.ContainerStatsSample, stepSec int64) []api.Contai
 		if err != nil {
 			continue
 		}
-		b := ts.Unix() / stepSec
+		b := bucketOf(ts.Unix(), anchor, stepSec)
 		if cur == nil || b != curBucket {
 			flush()
 			c := r
-			c.Ts = time.Unix(b*stepSec, 0).UTC().Format(time.RFC3339)
+			c.Ts = time.Unix(anchor+b*stepSec, 0).UTC().Format(time.RFC3339)
 			cur = &c
 			curBucket = b
 			n = 1
@@ -666,7 +704,13 @@ func (s *Store) QueryContainers(since, until, stepSec, limit int64, names []stri
 			return nil, err
 		}
 		if stepSec > 0 && len(rows) > 0 {
-			rows = thinContainers(rows, stepSec)
+			anchor := since
+			if anchor <= 0 {
+				if first, err := time.Parse(time.RFC3339, rows[0].Ts); err == nil {
+					anchor = first.Unix()
+				}
+			}
+			rows = thinContainersAnchored(rows, stepSec, anchor)
 			if int64(len(rows)) > limit {
 				rows = rows[:limit]
 			}
