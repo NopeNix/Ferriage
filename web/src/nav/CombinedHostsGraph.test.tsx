@@ -15,15 +15,25 @@ import { buildPerHostGraph, CombinedHostsGraph, COMBINED_MAX_POINTS, COMBINED_PA
 
 // jsdom has no layout: mock ONLY Recharts ResponsiveContainer sizing
 // (same harness as 355); LineChart/Line/Tooltip render for real.
+// Session 375 retry13: also wrap (not replace) LineChart to CAPTURE its
+// rendered props (syncId/syncMethod) — jsdom renders no sync DOM attr,
+// so prop capture on the real component forwarded unchanged is the
+// honest unit surface; tester CDP hover is the live gate.
+const capturedCharts = vi.hoisted(() => ({ sync: [] as Array<{ syncId?: unknown; syncMethod?: unknown }> }));
 vi.mock("recharts", async (importOriginal) => {
   const actual = await importOriginal<typeof import("recharts")>();
-  const { cloneElement, isValidElement } = await import("react");
+  const { cloneElement, createElement, isValidElement } = await import("react");
   const ResponsiveContainer = ({ children }: { children: React.ReactNode }) => (
     <div style={{ width: 400, height: 112 }}>
       {isValidElement(children) ? cloneElement(children as React.ReactElement, { width: 400, height: 112 } as Record<string, unknown>) : children}
     </div>
   );
-  return { ...actual, ResponsiveContainer };
+  const ActualLineChart = actual.LineChart;
+  const LineChart = (props: Record<string, unknown>) => {
+    capturedCharts.sync.push({ syncId: props.syncId, syncMethod: props.syncMethod });
+    return createElement(ActualLineChart as never, props as never);
+  };
+  return { ...actual, ResponsiveContainer, LineChart };
 });
 
 function mkSample(ts: number, over: Partial<PeerStatsSample> = {}): PeerStatsSample {
@@ -766,6 +776,66 @@ describe("session 373 retry12: load panel trailing mesh source (tester-372 FAIL)
       expect(curvePaths(loadPanel).length).toBe(1);
     } finally {
       nowSpy.mockRestore();
+    }
+  });
+});
+
+describe("session 375 retry13: synchronized crosshair across the 4 main panels (Recharts syncId)", () => {
+  it("exports one shared sync constant pair: COMBINED_SYNC_ID (string) + COMBINED_SYNC_METHOD='value'", async () => {
+    const m = await import("./CombinedHostsGraph");
+    expect(typeof m.COMBINED_SYNC_ID).toBe("string");
+    expect(m.COMBINED_SYNC_ID.length).toBeGreaterThan(0);
+    // 'value' (not default 'index'): all 4 main panels plot the SAME
+    // buildPerHostGraph rows array, whose XAxis category is `ts`, so
+    // syncing by the hovered category value lands on the same timestamp
+    // even where a panel's rows were filtered to filled buckets.
+    expect(m.COMBINED_SYNC_METHOD).toBe("value");
+  });
+
+  it("rendered: all 4 main LineCharts share syncId+syncMethod; LOAD chart has NO syncId (own trailing domain)", async () => {
+    const m = await import("./CombinedHostsGraph");
+    capturedCharts.sync.length = 0;
+    render(<CombinedHostsGraph peers={fixture10()} />);
+    // render order: CPU, MEM, IO, NET (METRICS map), then LOAD
+    expect(capturedCharts.sync, "5 LineCharts captured (4 main + LOAD)").toHaveLength(5);
+    console.log("SYNC_CAPTURE", JSON.stringify(capturedCharts.sync));
+    for (const c of capturedCharts.sync.slice(0, 4)) {
+      expect(c.syncId).toBe(m.COMBINED_SYNC_ID);
+      expect(c.syncMethod).toBe("value");
+    }
+    // LOAD excluded this round: its trailing [now-Nmin,now] category
+    // domain differs from the main frame, so sync would misalign times.
+    expect(capturedCharts.sync[4]!.syncId).toBeUndefined();
+    expect(capturedCharts.sync[4]!.syncMethod).toBeUndefined();
+    // legend hover-isolate still works under sync (359 behaviour kept)
+    const entries = screen.getAllByTestId("combined-legend-host");
+    fireEvent.mouseEnter(entries[2]!);
+    for (const id of PANELS) {
+      expect(curvePaths(panel(id)).filter((p) => p.getAttribute("stroke-opacity") === "0.15")).toHaveLength(9);
+    }
+    fireEvent.mouseLeave(entries[2]!);
+  });
+
+  it("category alignment premise: buildPerHostGraph rows are ONE shared strictly-increasing ts grid for all 4 metrics", () => {
+    // varied cadences/windows per host; every panel renders this same
+    // rows array with XAxis dataKey="ts", so per-panel category
+    // sequences are identical by construction — prove the grid shape.
+    const peers: PerHostSeries[] = [
+      { key: "self", label: "Self", isSelf: true, history: Array.from({ length: 30 }, (_, i) => mkSample(T0 + i * 60_000, { cpu_percent: i })) },
+      { key: "fast", label: "Fast", history: Array.from({ length: 40 }, (_, i) => mkSample(T0 + 300_000 + i * 30_000, { cpu_percent: 50 + i })) },
+      { key: "late", label: "Late", history: Array.from({ length: 10 }, (_, i) => mkSample(T0 + 900_000 + i * 60_000, { cpu_percent: 90 })) },
+    ];
+    const g = buildPerHostGraph(peers);
+    const cats = g.rows.map((r) => r.ts);
+    console.log("ALIGN_CATS", JSON.stringify({ n: cats.length, first: cats[0], last: cats[cats.length - 1], bucketCount: g.bucketCount }));
+    expect(cats.length).toBe(g.bucketCount);
+    expect(cats.length).toBeGreaterThan(1);
+    for (let i = 1; i < cats.length; i++) expect(Date.parse(cats[i]!)).toBeGreaterThan(Date.parse(cats[i - 1]!));
+    expect(new Set(cats).size).toBe(cats.length);
+    // each host carries cpu/mem/io/net on that same grid (in-window)
+    for (const m of ["cpu", "mem", "io", "net"] as const) {
+      const present = g.rows.filter((r) => g.hosts.some((h) => r[`${h.id}__${m}`] !== undefined)).length;
+      expect(present, m).toBeGreaterThan(0);
     }
   });
 });

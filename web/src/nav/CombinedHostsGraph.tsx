@@ -63,12 +63,34 @@ import { Button } from "../components/ui/button";
  *  Empty intersection (disjoint windows): fallback = window of the
  *  host with the latest last-ts (most-recent window); others filter
  *  out if disjoint. Single host -> its own window (same formula).
- *  Self freshness is PeerList-side (bounded peerStatsRange poll). */
+ *  Self freshness is PeerList-side (bounded peerStatsRange poll).
+ *
+ *  Session 375 retry13 (operator direction): SYNCHRONIZED CROSSHAIR.
+ *  The 4 main panels (CPU/MEM/IO/NET) share one Recharts syncId +
+ *  syncMethod="value", so hovering one panel draws the tooltip +
+ *  cursor at the SAME timestamp in the other three. "value" (not the
+ *  "index" default): all four plot the SAME buildPerHostGraph rows
+ *  array (identical category sequence by construction — XAxis
+ *  dataKey="ts"), so syncing on the hovered category VALUE lands on
+ *  the same instant even where a panel's filled rows were filtered.
+ *  LOAD is deliberately EXCLUDED this round: its trailing
+ *  [now-Nmin, now] category domain (buildLoadPanelGraph, session 373)
+ *  differs from the main frame, so index/value sync would misalign
+ *  times — do not force it here. No data/fetch/decimation change. */
 
 export const COMBINED_MAX_POINTS = 160;
 
 /** Session 365 round-9: panels 20% taller (was h-28 = 112px). */
 export const COMBINED_PANEL_HEIGHT_PX = 112 * 1.2;
+
+/** Session 375 retry13: shared Recharts sync group for the 4 MAIN
+ *  panels only (CPU/MEM/IO/NET). LOAD carries neither prop — see the
+ *  file-header note. "value" syncs on the XAxis category (`ts`):
+ *  every main panel receives the identical `rows` array from
+ *  buildPerHostGraph, so the hovered timestamp exists verbatim in
+ *  each receiving chart. */
+export const COMBINED_SYNC_ID = "combined-hosts-graph";
+export const COMBINED_SYNC_METHOD: "value" = "value";
 
 export const LOAD_WINDOW_MINUTES = [1, 5, 10] as const;
 
@@ -609,7 +631,7 @@ export function CombinedHostsGraph({ peers, range, loadPanel }: { peers: PerHost
               <p className="mb-2 text-xs font-medium text-muted-foreground">{m.name}</p>
               <div data-testid="combined-panel-chart" className="w-full" style={{ height: COMBINED_PANEL_HEIGHT_PX }}>
                 <ResponsiveContainer width="100%" height="100%">
-                  <LineChart data={rows} margin={{ top: 4, right: 6, bottom: 0, left: 0 }}>
+                  <LineChart data={rows} syncId={COMBINED_SYNC_ID} syncMethod={COMBINED_SYNC_METHOD} margin={{ top: 4, right: 6, bottom: 0, left: 0 }}>
                     <CartesianGrid stroke="var(--border)" strokeDasharray="3 3" vertical={false} />
                     <XAxis dataKey="ts" tickFormatter={fmtTime} tick={{ fontSize: 10, fill: "var(--muted-foreground)" }} minTickGap={40} />
                     <YAxis tick={{ fontSize: 10, fill: "var(--muted-foreground)" }} width={44} tickFormatter={(m.key === "io" || m.key === "net") ? (v: number) => formatRate(Number(v)) : undefined} />
@@ -638,6 +660,7 @@ export function CombinedHostsGraph({ peers, range, loadPanel }: { peers: PerHost
             </div>
             <div data-testid="combined-panel-chart" className="w-full" style={{ height: COMBINED_PANEL_HEIGHT_PX }}>
               <ResponsiveContainer width="100%" height="100%">
+                {/* Session 375: LOAD intentionally has NO syncId/syncMethod — its trailing [now-Nmin,now] domain differs from the main frame; syncing would misalign times. */}
                 <LineChart data={loadRows} margin={{ top: 4, right: 6, bottom: 0, left: 0 }}>
                   <CartesianGrid stroke="var(--border)" strokeDasharray="3 3" vertical={false} />
                   {/* Category axis over loadRows: the rows themselves
