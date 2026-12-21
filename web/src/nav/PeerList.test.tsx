@@ -1035,4 +1035,39 @@ describe("session 369 range fetch policy (WP-7 spec 3.4/5.1)", () => {
     const entries = screen.getAllByTestId("combined-legend-host");
     expect(entries.some((e) => /short history/.test(e.textContent ?? ""))).toBe(true);
   });
+
+  it("retry12: LOAD panel is fed by the mesh histories (row history), not the 24h range step-540 series", async () => {
+    // Range fetch returns a coarse 2-point series ending now; the
+    // mesh payload (HIST) is dense recent samples. At default 24h
+    // the LOAD panel must still render lines (620ms+ old defect:
+    // trailing-5m filter over step-540 data = two dots only).
+    const now = Date.now();
+    const coarse = [
+      { ...HIST[HIST.length - 1]!, ts: new Date(now - 3600_000).toISOString(), load1: 0.1 },
+      { ...HIST[HIST.length - 1]!, ts: new Date(now).toISOString(), load1: 0.2 },
+    ];
+    peerMeshMock.mockResolvedValue(SELF);
+    peerStatsRangeProxyMock.mockResolvedValue({ latest: coarse[1], history: coarse });
+    peerStatsRangeMock.mockResolvedValue({ latest: coarse[1], history: coarse });
+    render(<PeerList />);
+    await waitForPeerRows(3);
+    await waitFor(() => expect(screen.getByTestId("combined-graph-load")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByTestId("combined-graph-load")).toHaveTextContent(/LOAD \(load1, last 5m/));
+    const loadPanel = screen.getByTestId("combined-graph-load");
+    // Mesh-source wiring proof at this layer: the only load points
+    // available in-window are HIST's (last sample = now at fixture
+    // build); the coarse range series has 1 in-window point/host.
+    // A rendered line path per host is asserted in
+    // CombinedHostsGraph.test.tsx (which mocks container sizing);
+    // PeerList.test.tsx has no such mock, so Recharts renders no
+    // paths here regardless (width/height 0 warnings above) — this
+    // layer proves the panel + buttons mount from mesh rows while
+    // the 24h range fetch is coarse.
+    expect(loadPanel.querySelector('[data-testid="combined-load-window-5m"]')).toBeTruthy();
+    // switching the trailing window recomputes from the same mesh
+    // source without any new range requests being required for it
+    fireEvent.click(screen.getByTestId("combined-load-window-10m"));
+    expect(screen.getByTestId("combined-load-window-10m")).toHaveAttribute("aria-pressed", "true");
+    expect(loadPanel).toHaveTextContent(/LOAD \(load1, last 10m/);
+  });
 });

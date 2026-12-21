@@ -435,6 +435,11 @@ describe("CombinedHostsGraph round-9 polish (session 365 retry-11)", () => {
     expect(LOAD_WINDOW_MINUTES).toEqual([1, 5, 10]);
     // 20 min of 1-min-spaced samples, load1 ramp 0..19
     const hist = Array.from({ length: 21 }, (_, i) => mkSample(T0 + i * 60_000, { load1: i }));
+    // Session 373 retry12 REWRITE (was: load filtered from main
+    // rows): LOAD now plots on its own trailing [now-Nmin, now]
+    // domain from the mesh source, so "now" is frozen at the
+    // history tail (T0+20m) for this T0-anchored fixture.
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(T0 + 20 * 60_000);
     render(<CombinedHostsGraph peers={[{ key: "self", label: "SelfHost", isSelf: true, history: hist }]} />);
     const loadPanel = screen.getByTestId("combined-graph-load");
     expect(loadPanel).toBeTruthy();
@@ -458,6 +463,7 @@ describe("CombinedHostsGraph round-9 polish (session 365 retry-11)", () => {
     expect(curvePaths(loadPanel).length).toBeGreaterThan(0);
     fireEvent.click(btn10);
     expect(btn10).toHaveAttribute("aria-pressed", "true");
+    nowSpy.mockRestore();
   });
 
   it("filterRowsByWindow: last-N-min from windowEnd, never exceeds intersection, honest shorter span", () => {
@@ -639,5 +645,127 @@ describe("session 369 time-range control (WP-7 spec 3.1-3.4)", () => {
     fireEvent.click(screen.getByTestId("combined-load-window-1m"));
     expect(screen.getByTestId("combined-load-window-1m")).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByTestId("combined-graph-load")).toBeInTheDocument();
+  });
+});
+
+// Session 373 retry12 (tester-372 FAIL datum): at the default 24h
+// frame the LOAD panel was visually empty (two dots only) — 365
+// filtered the RANGE series (step 540s = 9-min cadence) to a
+// trailing 5m, leaving <=1 sample/host plotted on the full 24h
+// axis. Fix: LOAD plots load1 from the MESH stats_history source
+// on its OWN trailing [now-Nmin, now] domain, full panel width.
+describe("session 373 retry12: load panel trailing mesh source (tester-372 FAIL)", () => {
+  const NOW = 1_700_000_000_000; // fixed anchor; samples below are NOW-relative
+
+  it("buildLoadPanelGraph: trailing window per host — before excluded, inside included, no-history host omitted", async () => {
+    const { buildLoadPanelGraph } = await import("./CombinedHostsGraph");
+    const hosts = [
+      { id: "h0", key: "self", label: "SelfHost", isSelf: true, color: HOST_COLORS[0]! },
+      { id: "h1", key: "peer-a", label: "PeerA", isSelf: false, color: HOST_COLORS[1]! },
+      { id: "h2", key: "peer-empty", label: "EmptyHost", isSelf: false, color: HOST_COLORS[2]! },
+    ];
+    const series: PerHostSeries[] = [
+      // self: samples from NOW-20m (1/min, load1=i) — only last 5m survive a 5m window
+      { key: "self", label: "SelfHost", isSelf: true, history: [], loadHistory: Array.from({ length: 21 }, (_, i) => mkSample(NOW - 20 * 60_000 + i * 60_000, { load1: i })) },
+      // peer-a: 5s cadence, only the last 55s (snake shape) — independent window
+      { key: "peer-a", label: "PeerA", isSelf: false, history: [], loadHistory: Array.from({ length: 12 }, (_, i) => mkSample(NOW - 55_000 + i * 5000, { load1: 100 + i })) },
+      { key: "peer-empty", label: "EmptyHost", isSelf: false, history: [], loadHistory: [] },
+    ];
+    const g5 = buildLoadPanelGraph(hosts, series, 5, NOW, COMBINED_MAX_POINTS);
+    // trailing domain is [now-5m, now], NOT the selected range frame
+    expect(g5.windowStart).toBe(new Date(NOW - 5 * 60_000).toISOString());
+    expect(g5.windowEnd).toBe(new Date(NOW).toISOString());
+    expect(g5.windowSpanMs).toBe(5 * 60_000);
+    // empty host omitted from load lines (present in main legend hosts)
+    expect(g5.hosts.map((h) => h.key)).toEqual(["self", "peer-a"]);
+    const selfId = g5.hosts.find((h) => h.key === "self")!.id;
+    const peerAId = g5.hosts.find((h) => h.key === "peer-a")!.id;
+    // rows are confined to the trailing domain
+    for (const r of g5.rows) {
+      const t = Date.parse(r.ts);
+      expect(t).toBeGreaterThanOrEqual(NOW - 5 * 60_000);
+      expect(t).toBeLessThanOrEqual(NOW);
+    }
+    // self's last in-window load1 is its NOW sample (i=20); old load1=0 (NOW-20m) excluded
+    const lastSelf = [...g5.rows].reverse().find((r) => r[`${selfId}__load`] !== undefined);
+    expect(lastSelf?.[`${selfId}__load`]).toBe(20);
+    expect(g5.rows.some((r) => r[`${selfId}__load`] === 0)).toBe(false);
+    // peer-a's 55s tail included in full (load1 100..111) despite short span
+    expect(g5.rows.some((r) => r[`${peerAId}__load`] === 100)).toBe(true);
+    expect(g5.rows.some((r) => r[`${peerAId}__load`] === 111)).toBe(true);
+    // 1m window narrows the domain to [now-1m, now]
+    const g1 = buildLoadPanelGraph(hosts, series, 1, NOW, COMBINED_MAX_POINTS);
+    expect(g1.windowSpanMs).toBe(60_000);
+    expect(Date.parse(g1.windowStart!)).toBe(NOW - 60_000);
+    // actual available span (min first .. max last inside) is honest & shorter than request
+    expect(g5.availableSpanMs).toBeLessThanOrEqual(5 * 60_000);
+    expect(g5.availableSpanMs).toBeGreaterThan(0);
+  });
+
+  it("buildLoadPanelGraph: decimation caps points per host at maxPoints", async () => {
+    const { buildLoadPanelGraph } = await import("./CombinedHostsGraph");
+    const hosts = [{ id: "h0", key: "self", label: "S", isSelf: true, color: HOST_COLORS[0]! }];
+    // 1000 samples inside one 10m window (0.6s cadence) with maxPoints=160
+    const series: PerHostSeries[] = [{ key: "self", label: "S", isSelf: true, history: [], loadHistory: Array.from({ length: 1000 }, (_, i) => mkSample(NOW - 600_000 + Math.floor(i * 600_000 / 999), { load1: i / 100 })) }];
+    const g = buildLoadPanelGraph(hosts, series, 10, NOW, 160);
+    expect(g.rows.length).toBeLessThanOrEqual(160);
+    const n = g.rows.filter((r) => r[`${g.hosts[0]!.id}__load`] !== undefined).length;
+    expect(n).toBeLessThanOrEqual(160);
+    expect(n).toBeGreaterThan(0);
+  });
+
+  it("render at 24h frame: LOAD plots mesh-source lines across its OWN trailing domain (not step-540 range dots)", () => {
+    // Range series (peers[].history) is the 24h step-540 shape: 5 samples
+    // across 24h. The mesh load source (loadHistory) is dense 5s samples
+    // ending at NOW — the pre-365 shape that rendered visibly in tester-366.
+    const T_END = NOW;
+    const rangeHist = Array.from({ length: 5 }, (_, i) => mkSample(T_END - 24 * 3600_000 + i * 6 * 3600_000, { load1: 9 }));
+    const meshHist = Array.from({ length: 60 }, (_, i) => mkSample(NOW - 55 * 5000 + i * 5000 - 55_000, { load1: 1 + i / 10 }));
+    const peers: PerHostSeries[] = [
+      { key: "self", label: "ai", isSelf: true, history: rangeHist, loadHistory: meshHist },
+      { key: "peer-b", label: "PeerB", isSelf: false, history: rangeHist.map((s) => ({ ...s })), loadHistory: meshHist.map((s) => ({ ...s, load1: 2 })) },
+    ];
+    // Freeze "now" at the mesh tail so the trailing domain is deterministic.
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(NOW);
+    try {
+      render(<CombinedHostsGraph peers={peers} range={{
+        selection: { kind: "preset", id: "24h" }, onPreset: vi.fn(), onCustom: vi.fn(),
+        frame: { startISO: new Date(NOW - 24 * 3600_000).toISOString(), endISO: new Date(NOW).toISOString(), label: "24h" },
+      }} />);
+      const loadPanel = screen.getByTestId("combined-graph-load");
+      // header states the trailing window honestly (available span from mesh data)
+      expect(loadPanel).toHaveTextContent(/LOAD \(load1, last 5m/);
+      // mesh-source lines actually render: one stroke-only line per host with data
+      const paths = curvePaths(loadPanel);
+      expect(paths).toHaveLength(2);
+      for (const p of paths) {
+        expect(p.getAttribute("fill") === "none" || p.getAttribute("fill") === "").toBe(true);
+        expect(p.getAttribute("stroke-width")).toBe("2");
+      }
+      // the load chart's x-axis ticks come from the trailing domain (last ~5m), not 24h frame labels
+      const tickText = [...loadPanel.querySelectorAll("text")].map((t) => t.textContent ?? "").join(" ");
+      expect(tickText).toMatch(/\d{1,2}:\d{2}/); // time-of-day ticks present
+      // buttons switch state AND the header/domain span
+      const btn1 = screen.getByTestId("combined-load-window-1m");
+      const btn10 = screen.getByTestId("combined-load-window-10m");
+      fireEvent.click(btn1);
+      expect(btn1).toHaveAttribute("aria-pressed", "true");
+      expect(loadPanel).toHaveTextContent(/LOAD \(load1, last 1m/);
+      expect(curvePaths(loadPanel).length).toBe(2);
+      fireEvent.click(btn10);
+      expect(btn10).toHaveAttribute("aria-pressed", "true");
+      expect(loadPanel).toHaveTextContent(/LOAD \(load1, last 10m/);
+      expect(curvePaths(loadPanel).length).toBe(2);
+      // shared legend governs load lines too: hover-isolate dims the other load line
+      const entries = screen.getAllByTestId("combined-legend-host");
+      fireEvent.mouseEnter(entries[0]!);
+      const dimmed = curvePaths(loadPanel).filter((p) => p.getAttribute("stroke-opacity") === "0.15");
+      expect(dimmed.length).toBe(1);
+      // click-toggle hides that host's load line as well
+      fireEvent.click(entries[0]!);
+      expect(curvePaths(loadPanel).length).toBe(1);
+    } finally {
+      nowSpy.mockRestore();
+    }
   });
 });

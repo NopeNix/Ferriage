@@ -1039,6 +1039,14 @@ export function PeerList() {
     () => combinedPeers.filter((p) => p.fallback).map((p) => p.label || p.key),
     [combinedPeers],
   );
+  // Session 373 retry12: LOAD panel source = the mesh histories
+  // rows already carry (remote stats_history; self bounded-15m
+  // poll), refreshed by the existing polls — never the 24h-frame
+  // range series (step-540 cadence empties a trailing-5m window).
+  const loadPanelPeers: PerHostSeries[] = useMemo(
+    () => rows.map((r) => ({ key: r.key, label: r.title, isSelf: r.kind === "self", history: r.history })),
+    [rows],
+  );
 
   if (mesh === null && error === null) {
     return (
@@ -1100,6 +1108,7 @@ export function PeerList() {
 
       <CombinedHostsGraph
         peers={combinedPeers}
+        loadPanel={loadPanelPeers}
         range={{
           selection: rangeSel,
           onPreset: (id) => applyRangeSelection({ kind: "preset", id }),
