@@ -160,6 +160,93 @@ describe("CombinedHostsGraph combined overlay visible (session 359 round-8)", ()
   });
 });
 
+describe("buildPerHostGraph window alignment (session 361 round-9, tester-360 V2 FAIL)", () => {
+  it("window-bound: self 22d series is bounded to peers common recent window; mid-window bucket lists >=8 hosts", () => {
+    const T_END = T0 + 22 * 24 * 3600_000;
+    // self: time-sorted samples spanning the full 22d (cpu 11; marker 99
+    // 40min before end = BEFORE the 30min peers window, 55/56/57 inside it).
+    // Coarse samples end before the window so the tail markers are the
+    // in-window self samples (matches the live sorted API series shape).
+    const coarseEnd = T_END - 31 * 60_000;
+    const selfHist = [
+      ...Array.from({ length: 100 }, (_, i) => mkSample(T0 + i * (coarseEnd - T0) / 99, { cpu_percent: 11 })),
+      mkSample(T_END - 40 * 60_000, { cpu_percent: 99 }),
+      mkSample(T_END - 20 * 60_000, { cpu_percent: 55 }),
+      mkSample(T_END - 10 * 60_000, { cpu_percent: 56 }),
+      mkSample(T_END, { cpu_percent: 57 }),
+    ];
+    // 8 non-self hosts, last-30min only (9 samples each, 3.75min apart)
+    const peersHist: PerHostSeries[] = Array.from({ length: 8 }, (_, p) => ({
+      key: `peer${p}`, label: `Peer${p}`, isSelf: false,
+      history: Array.from({ length: 9 }, (_, i) => mkSample(T_END - 30 * 60_000 + i * 225_000, { cpu_percent: 20 + p })),
+    }));
+    const g = buildPerHostGraph([
+      { key: "self", label: "SelfHost", isSelf: true, history: selfHist },
+      ...peersHist,
+    ]);
+    const winStart = T_END - 30 * 60_000;
+    // prepared chart data starts at peers window start (no 22d axis)
+    expect(Date.parse(g.rows[0]!.ts)).toBeGreaterThanOrEqual(winStart);
+    expect(Date.parse(g.rows[0]!.ts)).toBeLessThan(winStart + 60_000);
+    expect(g.rows.length).toBeLessThanOrEqual(COMBINED_MAX_POINTS);
+    // self points before window excluded: no bucket carries the 99 marker; in-window 55 present
+    const selfId = g.hosts.find((h) => h.isSelf)!.id;
+    expect(g.rows.some((r) => r[`${selfId}__cpu`] === 99)).toBe(false);
+    expect(g.rows.some((r) => r[`${selfId}__cpu`] === 55)).toBe(true);
+    expect(g.rows[g.rows.length - 1]![`${selfId}__cpu`]).toBe(57);
+    // mid-window bucket carrying self's in-window 55 sample (20min before
+    // end): >=8 hosts present (self + peers carried in-window). Buckets
+    // before that sample honestly lack self (its first in-window point).
+    const mid = g.rows.find((r) => r[`${selfId}__cpu`] === 55);
+    expect(mid, "mid-window bucket exists").toBeTruthy();
+    const midT = Date.parse(mid!.ts);
+    expect(midT).toBeGreaterThanOrEqual(T_END - 21 * 60_000);
+    expect(midT).toBeLessThanOrEqual(T_END - 19 * 60_000);
+    const present = g.hosts.filter((h) => mid![`${h.id}__cpu`] !== undefined);
+    expect(present.length).toBeGreaterThanOrEqual(8);
+    expect(present.map((h) => h.label)).toEqual(expect.arrayContaining(["SelfHost", "Peer0", "Peer7"]));
+    // never extend any host beyond its own first/last: Peer0 ends at T_END, starts at winStart
+    const p0 = g.hosts.find((h) => h.key === "peer0")!.id;
+    expect(Date.parse(g.rows.find((r) => r[`${p0}__cpu`] !== undefined)!.ts)).toBeGreaterThanOrEqual(winStart);
+  });
+
+  it("window-bound: self entirely before peers window is omitted (never extended), peers still render", () => {
+    const T_END = T0 + 10 * 24 * 3600_000;
+    const selfOld = Array.from({ length: 20 }, (_, i) => mkSample(T0 + i * 60_000, { cpu_percent: 33 }));
+    const peersHist: PerHostSeries[] = Array.from({ length: 3 }, (_, p) => ({
+      key: `peer${p}`, label: `Peer${p}`, isSelf: false,
+      history: Array.from({ length: 5 }, (_, i) => mkSample(T_END - 5 * 60_000 + i * 60_000, { cpu_percent: 40 + p })),
+    }));
+    const g = buildPerHostGraph([{ key: "self", label: "OldSelf", isSelf: true, history: selfOld }, ...peersHist]);
+    expect(g.hosts.map((h) => h.label)).toEqual(["Peer0", "Peer1", "Peer2"]);
+    expect(g.rows.length).toBeGreaterThanOrEqual(2);
+    expect(Date.parse(g.rows[0]!.ts)).toBeGreaterThanOrEqual(T_END - 5 * 60_000);
+  });
+
+  it("window-bound fallback: no non-self history uses self window as today", () => {
+    const long = Array.from({ length: 20 }, (_, i) => mkSample(T0 + i * 10_000, { cpu_percent: 10 + i }));
+    const g = buildPerHostGraph([{ key: "self", label: "OnlySelf", isSelf: true, history: long }]);
+    expect(g.hosts).toHaveLength(1);
+    expect(Date.parse(g.rows[0]!.ts)).toBe(T0);
+    expect(g.rows[g.rows.length - 1]![`${g.hosts[0]!.id}__cpu`]).toBe(29);
+  });
+
+  it("header states actual computed window span (not old carry-only wording, no hardcoded 22d axis)", () => {
+    const T_END = T0 + 22 * 24 * 3600_000;
+    const selfHist = Array.from({ length: 101 }, (_, i) => mkSample(T0 + i * (T_END - T0) / 100, { cpu_percent: 11 }));
+    const peersHist: PerHostSeries[] = Array.from({ length: 2 }, (_, p) => ({
+      key: `peer${p}`, label: `Peer${p}`, isSelf: false,
+      history: Array.from({ length: 9 }, (_, i) => mkSample(T_END - 30 * 60_000 + i * 225_000, { cpu_percent: 20 + p })),
+    }));
+    render(<CombinedHostsGraph peers={[{ key: "self", label: "SelfHost", isSelf: true, history: selfHist }, ...peersHist]} />);
+    const graph = screen.getByTestId("combined-hosts-graph");
+    // span computed from data: ~30min window -> header must mention the window/span in minutes/hours, not a bare carry claim alone
+    expect(graph).toHaveTextContent(/last (30|0\.5|0\.6|~0)/);
+    expect(graph).toHaveTextContent(/one line per host/);
+    expect(graph).toHaveTextContent(/carry/);
+  });
+});
+
 describe("buildPerHostGraph alignment carry rule (session 359 round-8)", () => {
   it("carry: interior bucket inside a host window carries its latest sample; before-first/after-last stays absent", () => {
     const long = Array.from({ length: 20 }, (_, i) => mkSample(T0 + i * 10_000, { cpu_percent: 10 }));
@@ -212,10 +299,17 @@ describe("buildPerHostGraph alignment carry rule (session 359 round-8)", () => {
     const present = g.hosts.filter((h) => bucket[`${h.id}__cpu`] !== undefined).map((h) => h.label);
     expect(present).toEqual(expect.arrayContaining(["LongHost", "ShortHost"]));
     expect(present).toHaveLength(2);
-    // and before short window only LongHost present (honest absence)
+    // Session 361 round-9 rewrite (justified, operator window fix): the
+    // chart window now STARTS at the earliest non-self first-sample
+    // (ShortHost's T0+100s), so there is no pre-window early bucket and
+    // self samples before it are excluded by design. The first bucket
+    // carries LongHost's latest in-window value (sample at T0+100s,
+    // cpu 20) alongside ShortHost -- honest absence still holds for
+    // non-self hosts before their own first sample (see carry test).
     const early = g.rows[0]!;
-    const earlyPresent = g.hosts.filter((h) => early[`${h.id}__cpu`] !== undefined).map((h) => h.label);
-    expect(earlyPresent).toEqual(["LongHost"]);
+    expect(Date.parse(early.ts)).toBeGreaterThanOrEqual(T0 + 100_000);
+    const longId = g.hosts.find((h) => h.label === "LongHost")!.id;
+    expect(early[`${longId}__cpu`]).toBe(20);
   });
 
   it("decimation <=160 retained: rows and per-host defined cpu points <=160, first+last values preserved", () => {

@@ -35,7 +35,19 @@ import { fmtPct } from "./statsfmt";
  *  Hosts with no history are omitted from lines and legend.
  *  Colour: stable palette by listed order (self first as passed
  *  in); same host colour in all panels. Small-multiples code from
- *  357 (buildPerHostMinis/MiniSparkline) removed with the revert. */
+ *  357 (buildPerHostMinis/MiniSparkline) removed with the revert.
+ *
+ *  Session 361 round-9 (tester-360 V2 FAIL): window alignment.
+ *  Self history arrives via PeerList peerStatsRange() unbounded
+ *  (10000 samples / 22d live) while mesh peers carry only the
+ *  latest 12-60 samples, so the union axis spanned 22d and peers
+ *  collapsed into the last buckets. Fix, prep-local: chart window
+ *  starts at the earliest first-sample among NON-SELF hosts; the
+ *  self series only is filtered to >= that start BEFORE rates/
+ *  decimation (<=160 within window retained). Others unchanged,
+ *  carry-forward retained, never extended beyond own first/last
+ *  (self entirely before the window is omitted like empty hosts).
+ *  Fallback: no non-self history -> self window as before. */
 
 export const COMBINED_MAX_POINTS = 160;
 
@@ -53,7 +65,7 @@ export type PerHostRow = {
   [k: string]: string | number | undefined;
 };
 
-export type PerHostGraph = { hosts: HostMeta[]; rows: PerHostRow[]; bucketCount: number };
+export type PerHostGraph = { hosts: HostMeta[]; rows: PerHostRow[]; bucketCount: number; windowStart?: string; windowEnd?: string; windowSpanMs?: number };
 
 /** Even decimation preserving first+last; step = ceil(n/max). */
 export function decimateSeries<T>(arr: readonly T[], max: number): T[] {
@@ -89,7 +101,27 @@ type Pt = { t: number; cpu: number; mem: number | undefined; io: number | undefi
  *  Before-first / after-last stays undefined (absent, not null) —
  *  lines only exist across their own window. Empty rows dropped. */
 export function buildPerHostGraph(peers: PerHostSeries[], maxPoints = COMBINED_MAX_POINTS): PerHostGraph {
-  const nonEmpty = peers.filter((p) => p.history.length > 0);
+  const isSelfPeer = (p: PerHostSeries) => p.isSelf ?? p.key === "self";
+  // Round-9 window bound: window start = earliest first-sample among
+  // NON-SELF hosts with history (fallback: none -> unbounded/self window).
+  // Only the self series is filtered to >= windowStart; hosts left empty
+  // by the filter are omitted (never extended beyond their own span).
+  let windowStartMs: number | undefined;
+  for (const p of peers) {
+    if (isSelfPeer(p) || p.history.length === 0) continue;
+    for (const s of p.history) {
+      const t = Date.parse(s.ts);
+      if (Number.isFinite(t) && (windowStartMs === undefined || t < windowStartMs)) windowStartMs = t;
+    }
+  }
+  const bounded = peers
+    .map((p) =>
+      windowStartMs !== undefined && isSelfPeer(p)
+        ? { ...p, history: p.history.filter((s) => { const t = Date.parse(s.ts); return Number.isFinite(t) && t >= windowStartMs!; }) }
+        : p,
+    )
+    .filter((p) => p.history.length > 0);
+  const nonEmpty = bounded;
   if (nonEmpty.length === 0) return { hosts: [], rows: [], bucketCount: 0 };
   let min = Infinity, max = -Infinity;
   for (const p of nonEmpty) for (const s of p.history) {
@@ -134,7 +166,10 @@ export function buildPerHostGraph(peers: PerHostSeries[], maxPoints = COMBINED_M
     }
   });
   const filled = rows.filter((row) => Object.keys(row).length > 1);
-  return { hosts, rows: filled, bucketCount: filled.length };
+  return {
+    hosts, rows: filled, bucketCount: filled.length,
+    windowStart: new Date(min).toISOString(), windowEnd: new Date(max).toISOString(), windowSpanMs: max - min,
+  };
 }
 
 const fmtTime = (ts: string) => {
@@ -187,8 +222,18 @@ function HostTooltip({ active, payload, label, hostsByKey }: {
  *  shared legend on the right. Legend hover isolates a host
  *  (others strokeOpacity 0.15), click toggles it off/on.
  *  Draw order: this-peer first (bottom), then listed order. */
+/** Human span from computed bounds (never hardcoded): seconds/minutes/hours/days. */
+function fmtSpan(spanMs: number): string {
+  if (!Number.isFinite(spanMs) || spanMs <= 0) return "single sample";
+  const secs = spanMs / 1000;
+  if (secs < 90) return `last ${Math.round(secs)}s`;
+  if (secs < 90 * 60) return `last ${Math.round(secs / 60)} min`;
+  if (secs < 36 * 3600) return `last ${(secs / 3600).toFixed(1)}h`;
+  return `last ${(secs / 86400).toFixed(1)}d`;
+}
+
 export function CombinedHostsGraph({ peers }: { peers: PerHostSeries[] }) {
-  const { hosts, rows, bucketCount } = useMemo(() => buildPerHostGraph(peers), [peers]);
+  const { hosts, rows, bucketCount, windowSpanMs } = useMemo(() => buildPerHostGraph(peers), [peers]);
   const hostsByKey = useMemo(() => new Map(hosts.map((h) => [h.id, h])), [hosts]);
   const [hidden, setHidden] = useState<ReadonlySet<string>>(new Set());
   const [hovered, setHovered] = useState<string | null>(null);
@@ -218,7 +263,7 @@ export function CombinedHostsGraph({ peers }: { peers: PerHostSeries[] }) {
       <p className="mb-2 text-sm font-medium">
         All hosts{" "}
         <span className="text-xs font-normal text-muted-foreground">
-          (one line per host, ≤160 pts/host/metric, latest sample carry-forward within each host&apos;s own window)
+          (one line per host, ≤160 pts/host/metric, latest sample carry-forward within each host&apos;s own window, {windowSpanMs !== undefined ? `${fmtSpan(windowSpanMs)} · ${bucketCount} buckets` : "collecting window"})
         </span>
       </p>
       <div className="flex flex-col gap-3 lg:flex-row">
