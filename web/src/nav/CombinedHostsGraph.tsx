@@ -66,33 +66,36 @@ import { Button } from "../components/ui/button";
  *  Self freshness is PeerList-side (bounded peerStatsRange poll).
  *
  *  Session 375 retry13 (operator direction): SYNCHRONIZED CROSSHAIR.
- *  The 4 main panels (CPU/MEM/IO/NET) share one Recharts syncId +
- *  syncMethod="value", so hovering one panel draws the tooltip +
- *  cursor at the SAME timestamp in the other three. "value" (not the
- *  "index" default): all four plot the SAME buildPerHostGraph rows
- *  array (identical category sequence by construction — XAxis
+ *  Session 377 retry14 (operator round-11, supersedes 365/373): LOAD
+ *  follows the MAIN selected range and joins the sync group. All 5
+ *  panels (CPU/MEM/IO/NET/LOAD) share one Recharts syncId +
+ *  syncMethod="value" over the SAME buildPerHostGraph rows array
+ *  (load1 already carried as hN__load from each host's range-series
+ *  history — range samples carry load1, verified live session 377;
+ *  range-failed hosts fall back to mesh stats_history in PeerList,
+ *  same prep path, in-window only). Hovering one panel draws the
+ *  tooltip + cursor at the SAME timestamp in the other four.
+ *  "value" (not the "index" default): every panel plots the SAME
+ *  rows array (identical category sequence by construction — XAxis
  *  dataKey="ts"), so syncing on the hovered category VALUE lands on
  *  the same instant even where a panel's filled rows were filtered.
- *  LOAD is deliberately EXCLUDED this round: its trailing
- *  [now-Nmin, now] category domain (buildLoadPanelGraph, session 373)
- *  differs from the main frame, so index/value sync would misalign
- *  times — do not force it here. No data/fetch/decimation change. */
+ *  The 365/373 trailing-window LOAD design (1m/5m/10m buttons,
+ *  buildLoadPanelGraph mesh-source trailing domain, loadPanel prop)
+ *  is REMOVED — dead code deleted session 377. */
 
 export const COMBINED_MAX_POINTS = 160;
 
 /** Session 365 round-9: panels 20% taller (was h-28 = 112px). */
 export const COMBINED_PANEL_HEIGHT_PX = 112 * 1.2;
 
-/** Session 375 retry13: shared Recharts sync group for the 4 MAIN
- *  panels only (CPU/MEM/IO/NET). LOAD carries neither prop — see the
- *  file-header note. "value" syncs on the XAxis category (`ts`):
- *  every main panel receives the identical `rows` array from
- *  buildPerHostGraph, so the hovered timestamp exists verbatim in
- *  each receiving chart. */
+/** Session 375 retry13 / 377 retry14: shared Recharts sync group for
+ *  ALL 5 panels (CPU/MEM/IO/NET/LOAD) — see the file-header note.
+ *  "value" syncs on the XAxis category (`ts`): every panel receives
+ *  the identical `rows` array from buildPerHostGraph, so the hovered
+ *  timestamp exists verbatim in each receiving chart. */
 export const COMBINED_SYNC_ID = "combined-hosts-graph";
 export const COMBINED_SYNC_METHOD: "value" = "value";
 
-export const LOAD_WINDOW_MINUTES = [1, 5, 10] as const;
 
 /** 1000-based SI rate, thresholds at 1000^n, 1 decimal trimmed. */
 export function formatRate(bytesPerSec: number): string {
@@ -110,26 +113,12 @@ export function formatGiB(bytes: number): string {
   return `${(bytes / 1024 ** 3).toFixed(1)} GiB`;
 }
 
-/** Last windowMinutes of rows ending at the intersection windowEnd.
- *  If the intersection span is shorter than the window, all rows
- *  (available span) are returned — load window never exceeds it. */
-export function filterRowsByWindow(rows: PerHostRow[], windowMinutes: number, windowSpanMs?: number): PerHostRow[] {
-  if (rows.length === 0) return rows;
-  const end = Date.parse(rows[rows.length - 1]!.ts);
-  if (!Number.isFinite(end)) return rows;
-  const spanMs = windowMinutes * 60_000;
-  if (windowSpanMs !== undefined && windowSpanMs <= spanMs) return rows;
-  const start = end - spanMs;
-  const out = rows.filter((r) => Date.parse(r.ts) >= start);
-  return out.length > 0 ? out : rows;
-}
-
 export const HOST_COLORS = [
   "#6366f1", "#0ea5e9", "#10b981", "#f59e0b", "#ec4899", "#8b5cf6",
   "#14b8a6", "#f97316", "#84cc16", "#e11d48", "#06b6d4", "#78716c",
 ];
 
-export type PerHostSeries = { key: string; label?: string; isSelf?: boolean; history: PeerStatsSample[]; fallback?: boolean; loadHistory?: PeerStatsSample[] };
+export type PerHostSeries = { key: string; label?: string; isSelf?: boolean; history: PeerStatsSample[]; fallback?: boolean };
 
 /** Session 369 (WP-7 graph time-range, spec 3.4): the selected
  *  window is the axis frame. Every host's series is clipped to
@@ -316,79 +305,6 @@ export function buildPerHostGraph(peers: PerHostSeries[], maxPoints = COMBINED_M
   };
 }
 
-export type LoadPanelGraph = PerHostGraph & { availableSpanMs: number };
-
-/** Session 373 retry12 (tester-372 FAIL): LOAD panel prep on its
- *  OWN trailing domain [now-Nmin, now], from the mesh-source
- *  series (loadHistory; callers fall back to history when absent),
- *  NEVER from the main range-frame series — at the default 24h
- *  frame that series is step-540 cadence, so a trailing-5m filter
- *  left <=1 sample/host (the two-dots panel). Per-host windows are
- *  independent: samples outside [now-Nmin, now] are excluded,
- *  hosts with no in-window sample are omitted from load lines
- *  only. Decimation <=maxPoints/host; union buckets align like
- *  buildPerHostGraph (carry-forward within each host's own
- *  in-window span only). `availableSpanMs` = actual first..last
- *  span of in-window samples (header honesty). */
-export function buildLoadPanelGraph(
-  hosts: HostMeta[],
-  series: PerHostSeries[],
-  windowMinutes: number,
-  nowMs: number,
-  maxPoints = COMBINED_MAX_POINTS,
-): LoadPanelGraph {
-  const winEnd = nowMs;
-  const winStart = nowMs - windowMinutes * 60_000;
-  const byKey = new Map(series.map((s) => [s.key, s]));
-  type LH = { host: HostMeta; pts: Array<{ t: number; load: number }> };
-  const lhs: LH[] = [];
-  let availFirst = Infinity;
-  let availLast = -Infinity;
-  for (const h of hosts) {
-    const src = byKey.get(h.key);
-    const hist = src?.loadHistory ?? src?.history ?? [];
-    const pts = hist
-      .map((smp) => ({ t: Date.parse(smp.ts), load: smp.load1 }))
-      .filter((p) => Number.isFinite(p.t) && p.load !== undefined && p.t >= winStart && p.t <= winEnd)
-      .sort((a, b) => a.t - b.t);
-    if (pts.length === 0) continue;
-    const dec = decimateSeries(pts, maxPoints);
-    lhs.push({ host: h, pts: dec });
-    if (dec[0]!.t < availFirst) availFirst = dec[0]!.t;
-    if (dec[dec.length - 1]!.t > availLast) availLast = dec[dec.length - 1]!.t;
-  }
-  const loadHosts = lhs.map((x) => x.host);
-  if (lhs.length === 0) {
-    return {
-      hosts: [], rows: [], bucketCount: 0,
-      windowStart: new Date(winStart).toISOString(), windowEnd: new Date(winEnd).toISOString(),
-      windowSpanMs: winEnd - winStart, availableSpanMs: 0,
-    };
-  }
-  const width = Math.max(1000, (winEnd - winStart) / Math.max(1, maxPoints - 1));
-  const nBuckets = Math.min(maxPoints, Math.ceil((winEnd - winStart) / width) + 1);
-  const rows: PerHostRow[] = Array.from({ length: nBuckets }, (_, i) => ({ ts: new Date(winStart + i * width).toISOString() }));
-  for (const { host, pts } of lhs) {
-    const fb = (t: number) => Math.min(nBuckets - 1, Math.max(0, Math.floor((t - winStart) / width)));
-    const firstB = fb(pts[0]!.t);
-    const lastB = fb(pts[pts.length - 1]!.t);
-    let ptr = -1;
-    for (let b = firstB; b <= lastB; b++) {
-      while (ptr + 1 < pts.length && fb(pts[ptr + 1]!.t) <= b) ptr++;
-      if (ptr < 0) continue;
-      const pt = pts[ptr]!;
-      rows[b]![`${host.id}__load`] = pt.load;
-    }
-  }
-  const filled = rows.filter((row) => Object.keys(row).length > 1);
-  return {
-    hosts: loadHosts, rows: filled, bucketCount: filled.length,
-    windowStart: new Date(winStart).toISOString(), windowEnd: new Date(winEnd).toISOString(),
-    windowSpanMs: winEnd - winStart,
-    availableSpanMs: Number.isFinite(availFirst) ? availLast - availFirst : 0,
-  };
-}
-
 const fmtAbs = (ts: string) => {
   const d = new Date(ts);
   return Number.isNaN(d.getTime()) ? ts : d.toISOString().replace("T", " ").slice(0, 19) + "Z";
@@ -551,7 +467,7 @@ function CombinedRangeSelector({ handlers }: { handlers: CombinedRangeHandlers }
   );
 }
 
-export function CombinedHostsGraph({ peers, range, loadPanel }: { peers: PerHostSeries[]; range?: CombinedRangeHandlers; loadPanel?: PerHostSeries[] }) {
+export function CombinedHostsGraph({ peers, range }: { peers: PerHostSeries[]; range?: CombinedRangeHandlers }) {
   const { hosts, rows, bucketCount, windowSpanMs, windowStart, windowEnd } = useMemo(
     () => buildPerHostGraph(peers, COMBINED_MAX_POINTS, range?.frame),
     [peers, range?.frame],
@@ -559,25 +475,6 @@ export function CombinedHostsGraph({ peers, range, loadPanel }: { peers: PerHost
   const hostsByKey = useMemo(() => new Map(hosts.map((h) => [h.id, h])), [hosts]);
   const [hidden, setHidden] = useState<ReadonlySet<string>>(new Set());
   const [hovered, setHovered] = useState<string | null>(null);
-  const [loadWindow, setLoadWindow] = useState<number>(5);
-  // Session 373 retry12: LOAD plots the mesh-source series on its
-  // OWN trailing [now-Nmin, now] domain (buildLoadPanelGraph), not
-  // a filter over the main frame rows. Source precedence: explicit
-  // loadPanel prop (PeerList mesh histories) > peers[*].loadHistory
-  // > peers[*].history (no-frame legacy path, pre-365 behaviour).
-  const loadGraph = useMemo(
-    () => buildLoadPanelGraph(hosts, loadPanel ?? peers, loadWindow, Date.now(), COMBINED_MAX_POINTS),
-    [hosts, loadPanel, peers, loadWindow],
-  );
-  const loadRows = loadGraph.rows;
-  const loadAvailableSpanMs = loadGraph.availableSpanMs;
-  const loadDrawHosts = useMemo(
-    () => {
-      const order = [...loadGraph.hosts.filter((h) => h.isSelf), ...loadGraph.hosts.filter((h) => !h.isSelf)];
-      return order.filter((h) => !hidden.has(h.id));
-    },
-    [loadGraph.hosts, hidden],
-  );
   const drawHosts = useMemo(
     () => [...hosts.filter((h) => h.isSelf), ...hosts.filter((h) => !h.isSelf)].filter((h) => !hidden.has(h.id)),
     [hosts, hidden],
@@ -650,27 +547,15 @@ export function CombinedHostsGraph({ peers, range, loadPanel }: { peers: PerHost
             </div>
           ))}
           <div data-testid="combined-graph-load" className="col-span-full w-full rounded-md border p-3 sm:col-span-2">
-            <div className="mb-2 flex items-center justify-between">
-              <p className="text-xs font-medium text-muted-foreground">LOAD (load1, last {loadWindow}m{loadAvailableSpanMs > 0 && loadAvailableSpanMs < loadWindow * 60_000 ? ` · available ${fmtSpan(loadAvailableSpanMs)}` : ""})</p>
-              <div className="flex gap-1" role="group" aria-label="Load window">
-                {LOAD_WINDOW_MINUTES.map((m) => (
-                  <button key={m} type="button" data-testid={`combined-load-window-${m}m`} aria-pressed={loadWindow === m} onClick={() => setLoadWindow(m)} className={`rounded px-2 py-0.5 text-xs${loadWindow === m ? " bg-accent font-medium" : " text-muted-foreground"}`}>{m}m</button>
-                ))}
-              </div>
-            </div>
+            <p className="mb-2 text-xs font-medium text-muted-foreground">LOAD (load1{range?.frame ? `, ${range.frame.label ?? ""} · actual span ${fmtSpan(windowSpanMs ?? 0)}` : windowSpanMs !== undefined ? `, actual span ${fmtSpan(windowSpanMs)}` : ""})</p>
             <div data-testid="combined-panel-chart" className="w-full" style={{ height: COMBINED_PANEL_HEIGHT_PX }}>
               <ResponsiveContainer width="100%" height="100%">
-                {/* Session 375: LOAD intentionally has NO syncId/syncMethod — its trailing [now-Nmin,now] domain differs from the main frame; syncing would misalign times. */}
-                <LineChart data={loadRows} margin={{ top: 4, right: 6, bottom: 0, left: 0 }}>
+                <LineChart data={rows} syncId={COMBINED_SYNC_ID} syncMethod={COMBINED_SYNC_METHOD} margin={{ top: 4, right: 6, bottom: 0, left: 0 }}>
                   <CartesianGrid stroke="var(--border)" strokeDasharray="3 3" vertical={false} />
-                  {/* Category axis over loadRows: the rows themselves
-                      ARE the trailing [now-Nmin, now] domain (built by
-                      buildLoadPanelGraph), so ticks span exactly the
-                      selected trailing window at full panel width. */}
                   <XAxis dataKey="ts" tickFormatter={fmtTime} tick={{ fontSize: 10, fill: "var(--muted-foreground)" }} minTickGap={40} />
                   <YAxis tick={{ fontSize: 10, fill: "var(--muted-foreground)" }} width={44} />
                   <Tooltip content={<HostTooltip hostsByKey={hostsByKey} />} labelFormatter={(v) => fmtTime(String(v))} />
-                  {loadDrawHosts.map((h) => (
+                  {drawHosts.map((h) => (
                     <Line key={h.id} type="monotone" dataKey={`${h.id}__load`} name={h.label} stroke={h.color} fill="none" strokeWidth={2} dot={false} isAnimationActive={false} strokeOpacity={hovered === null || hovered === h.id ? 1 : 0.15} connectNulls={false} />
                   ))}
                 </LineChart>

@@ -1,7 +1,7 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { PeerStatsSample } from "../api/types";
-import { buildPerHostGraph, CombinedHostsGraph, COMBINED_MAX_POINTS, COMBINED_PANEL_HEIGHT_PX, filterRowsByWindow, formatRate, HostTooltip, HOST_COLORS, LOAD_WINDOW_MINUTES, type PerHostSeries } from "./CombinedHostsGraph";
+import { buildPerHostGraph, CombinedHostsGraph, COMBINED_MAX_POINTS, COMBINED_PANEL_HEIGHT_PX, formatRate, HostTooltip, HOST_COLORS, type PerHostSeries } from "./CombinedHostsGraph";
 
 // Session 359 operator round-8 correction (supersedes 357 small
 // multiples — tester-356 G3: only ai+snake-a colours pixel-visible
@@ -441,57 +441,29 @@ describe("CombinedHostsGraph round-9 polish (session 365 retry-11)", () => {
     }
   });
 
-  it("LOAD panel bottom full-width, switchable 1m/5m/10m (default 5m), window filter bounded by intersection", () => {
-    expect(LOAD_WINDOW_MINUTES).toEqual([1, 5, 10]);
-    // 20 min of 1-min-spaced samples, load1 ramp 0..19
+  // Session 377 retry14 REWRITE (was: "LOAD panel bottom full-width,
+  // switchable 1m/5m/10m (default 5m), window filter bounded by
+  // intersection" asserting LOAD_WINDOW_MINUTES=[1,5,10] + button
+  // clicks/aria-pressed + Date.now freeze): operator round-11 removes
+  // the trailing buttons/state entirely; LOAD plots frame rows.
+  it("LOAD panel bottom full-width on the main frame rows, no window buttons", () => {
     const hist = Array.from({ length: 21 }, (_, i) => mkSample(T0 + i * 60_000, { load1: i }));
-    // Session 373 retry12 REWRITE (was: load filtered from main
-    // rows): LOAD now plots on its own trailing [now-Nmin, now]
-    // domain from the mesh source, so "now" is frozen at the
-    // history tail (T0+20m) for this T0-anchored fixture.
-    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(T0 + 20 * 60_000);
     render(<CombinedHostsGraph peers={[{ key: "self", label: "SelfHost", isSelf: true, history: hist }]} />);
     const loadPanel = screen.getByTestId("combined-graph-load");
     expect(loadPanel).toBeTruthy();
     expect(loadPanel).toHaveTextContent(/LOAD/);
-    // full-width: spans grid col span (class contains col-span-full/span-2/grid-column)
     expect(loadPanel.className).toMatch(/col-span|span-|w-full|grid-column/);
-    // below 2x2: DOM order after net panel
     expect(loadPanel.compareDocumentPosition(panel("combined-graph-net")) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
-    const btn5 = screen.getByTestId("combined-load-window-5m");
-    const btn1 = screen.getByTestId("combined-load-window-1m");
-    const btn10 = screen.getByTestId("combined-load-window-10m");
-    expect(btn5).toHaveAttribute("aria-pressed", "true");
-    expect(btn1).toHaveAttribute("aria-pressed", "false");
-    // same right legend governs: legend outside/above load panel intact + hover dim applies to load line too
+    for (const mm of [1, 5, 10]) expect(screen.queryByTestId(`combined-load-window-${mm}m`)).toBeNull();
     const legend = screen.getByTestId("combined-graph-legend");
     expect(legend).toBeTruthy();
-    fireEvent.click(btn1);
-    expect(btn1).toHaveAttribute("aria-pressed", "true");
-    expect(btn5).toHaveAttribute("aria-pressed", "false");
-    // 1m window on 20m history: line still rendered (stroke-only host colour)
     expect(curvePaths(loadPanel).length).toBeGreaterThan(0);
-    fireEvent.click(btn10);
-    expect(btn10).toHaveAttribute("aria-pressed", "true");
-    nowSpy.mockRestore();
   });
 
-  it("filterRowsByWindow: last-N-min from windowEnd, never exceeds intersection, honest shorter span", () => {
-    const g = buildPerHostGraph([{ key: "self", label: "S", isSelf: true, history: Array.from({ length: 21 }, (_, i) => mkSample(T0 + i * 60_000, { load1: i })) }]);
-    const end = Date.parse(g.windowEnd!);
-    const w1 = filterRowsByWindow(g.rows, 1, g.windowSpanMs);
-    expect(w1.length).toBeLessThanOrEqual(10); // bucket width ~7.5s on 20m span -> ~8 buckets/min
-    expect(Date.parse(w1[0]!.ts)).toBeGreaterThan(end - 70_000);
-    expect(Date.parse(w1[w1.length - 1]!.ts)).toBeLessThanOrEqual(end);
-    const w10 = filterRowsByWindow(g.rows, 10, g.windowSpanMs);
-    // 10m window excludes the first ~10min of a 20m span
-    expect(Date.parse(w10[0]!.ts)).toBeGreaterThan(T0);
-    expect(w10.length).toBeLessThan(g.rows.length);
-    // intersection shorter than selected window -> show available span (all rows)
-    const shortG = buildPerHostGraph([{ key: "self", label: "S", isSelf: true, history: [mkSample(T0), mkSample(T0 + 60_000)] }]);
-    const wAvail = filterRowsByWindow(shortG.rows, 10, shortG.windowSpanMs);
-    expect(wAvail.length).toBe(shortG.rows.length);
-  });
+  // Session 377 retry14: filterRowsByWindow test REMOVED (helper
+  // deleted with the trailing LOAD design; grep proved sole caller
+  // was the LOAD panel). Its honesty property now lives in the
+  // retry14 frame test below (rows confined to the selected frame).
 
   it("buildPerHostGraph carries load1 per host (hN__load rows), decimated", () => {
     const g = buildPerHostGraph([{ key: "self", label: "S", isSelf: true, history: [mkSample(T0, { load1: 0.25 }), mkSample(T0 + 60_000, { load1: 1.5 })] }]);
@@ -651,136 +623,44 @@ describe("session 369 time-range control (WP-7 spec 3.1-3.4)", () => {
     expect(label).toHaveTextContent(/snake-d: short history only/);
     expect(label).toHaveTextContent(/fetched/);
     expect(label).toHaveTextContent(/actual span/);
-    // LOAD trailing zoom still works inside the frame
-    fireEvent.click(screen.getByTestId("combined-load-window-1m"));
-    expect(screen.getByTestId("combined-load-window-1m")).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByTestId("combined-graph-load")).toBeInTheDocument();
+    // Session 377 retry14 REWRITE (was: LOAD trailing 1m button click
+    // inside frame): buttons removed; LOAD follows the 24h frame.
+    expect(screen.queryByTestId("combined-load-window-1m")).toBeNull();
+    expect(screen.getByTestId("combined-graph-load")).toHaveTextContent(/LOAD \(load1, 24h/);
   });
 });
 
-// Session 373 retry12 (tester-372 FAIL datum): at the default 24h
-// frame the LOAD panel was visually empty (two dots only) — 365
-// filtered the RANGE series (step 540s = 9-min cadence) to a
-// trailing 5m, leaving <=1 sample/host plotted on the full 24h
-// axis. Fix: LOAD plots load1 from the MESH stats_history source
-// on its OWN trailing [now-Nmin, now] domain, full panel width.
-describe("session 373 retry12: load panel trailing mesh source (tester-372 FAIL)", () => {
-  const NOW = 1_700_000_000_000; // fixed anchor; samples below are NOW-relative
-
-  it("buildLoadPanelGraph: trailing window per host — before excluded, inside included, no-history host omitted", async () => {
-    const { buildLoadPanelGraph } = await import("./CombinedHostsGraph");
-    const hosts = [
-      { id: "h0", key: "self", label: "SelfHost", isSelf: true, color: HOST_COLORS[0]! },
-      { id: "h1", key: "peer-a", label: "PeerA", isSelf: false, color: HOST_COLORS[1]! },
-      { id: "h2", key: "peer-empty", label: "EmptyHost", isSelf: false, color: HOST_COLORS[2]! },
-    ];
-    const series: PerHostSeries[] = [
-      // self: samples from NOW-20m (1/min, load1=i) — only last 5m survive a 5m window
-      { key: "self", label: "SelfHost", isSelf: true, history: [], loadHistory: Array.from({ length: 21 }, (_, i) => mkSample(NOW - 20 * 60_000 + i * 60_000, { load1: i })) },
-      // peer-a: 5s cadence, only the last 55s (snake shape) — independent window
-      { key: "peer-a", label: "PeerA", isSelf: false, history: [], loadHistory: Array.from({ length: 12 }, (_, i) => mkSample(NOW - 55_000 + i * 5000, { load1: 100 + i })) },
-      { key: "peer-empty", label: "EmptyHost", isSelf: false, history: [], loadHistory: [] },
-    ];
-    const g5 = buildLoadPanelGraph(hosts, series, 5, NOW, COMBINED_MAX_POINTS);
-    // trailing domain is [now-5m, now], NOT the selected range frame
-    expect(g5.windowStart).toBe(new Date(NOW - 5 * 60_000).toISOString());
-    expect(g5.windowEnd).toBe(new Date(NOW).toISOString());
-    expect(g5.windowSpanMs).toBe(5 * 60_000);
-    // empty host omitted from load lines (present in main legend hosts)
-    expect(g5.hosts.map((h) => h.key)).toEqual(["self", "peer-a"]);
-    const selfId = g5.hosts.find((h) => h.key === "self")!.id;
-    const peerAId = g5.hosts.find((h) => h.key === "peer-a")!.id;
-    // rows are confined to the trailing domain
-    for (const r of g5.rows) {
-      const t = Date.parse(r.ts);
-      expect(t).toBeGreaterThanOrEqual(NOW - 5 * 60_000);
-      expect(t).toBeLessThanOrEqual(NOW);
-    }
-    // self's last in-window load1 is its NOW sample (i=20); old load1=0 (NOW-20m) excluded
-    const lastSelf = [...g5.rows].reverse().find((r) => r[`${selfId}__load`] !== undefined);
-    expect(lastSelf?.[`${selfId}__load`]).toBe(20);
-    expect(g5.rows.some((r) => r[`${selfId}__load`] === 0)).toBe(false);
-    // peer-a's 55s tail included in full (load1 100..111) despite short span
-    expect(g5.rows.some((r) => r[`${peerAId}__load`] === 100)).toBe(true);
-    expect(g5.rows.some((r) => r[`${peerAId}__load`] === 111)).toBe(true);
-    // 1m window narrows the domain to [now-1m, now]
-    const g1 = buildLoadPanelGraph(hosts, series, 1, NOW, COMBINED_MAX_POINTS);
-    expect(g1.windowSpanMs).toBe(60_000);
-    expect(Date.parse(g1.windowStart!)).toBe(NOW - 60_000);
-    // actual available span (min first .. max last inside) is honest & shorter than request
-    expect(g5.availableSpanMs).toBeLessThanOrEqual(5 * 60_000);
-    expect(g5.availableSpanMs).toBeGreaterThan(0);
-  });
-
-  it("buildLoadPanelGraph: decimation caps points per host at maxPoints", async () => {
-    const { buildLoadPanelGraph } = await import("./CombinedHostsGraph");
-    const hosts = [{ id: "h0", key: "self", label: "S", isSelf: true, color: HOST_COLORS[0]! }];
-    // 1000 samples inside one 10m window (0.6s cadence) with maxPoints=160
-    const series: PerHostSeries[] = [{ key: "self", label: "S", isSelf: true, history: [], loadHistory: Array.from({ length: 1000 }, (_, i) => mkSample(NOW - 600_000 + Math.floor(i * 600_000 / 999), { load1: i / 100 })) }];
-    const g = buildLoadPanelGraph(hosts, series, 10, NOW, 160);
-    expect(g.rows.length).toBeLessThanOrEqual(160);
-    const n = g.rows.filter((r) => r[`${g.hosts[0]!.id}__load`] !== undefined).length;
-    expect(n).toBeLessThanOrEqual(160);
-    expect(n).toBeGreaterThan(0);
-  });
-
-  it("render at 24h frame: LOAD plots mesh-source lines across its OWN trailing domain (not step-540 range dots)", () => {
-    // Range series (peers[].history) is the 24h step-540 shape: 5 samples
-    // across 24h. The mesh load source (loadHistory) is dense 5s samples
-    // ending at NOW — the pre-365 shape that rendered visibly in tester-366.
-    const T_END = NOW;
-    const rangeHist = Array.from({ length: 5 }, (_, i) => mkSample(T_END - 24 * 3600_000 + i * 6 * 3600_000, { load1: 9 }));
-    const meshHist = Array.from({ length: 60 }, (_, i) => mkSample(NOW - 55 * 5000 + i * 5000 - 55_000, { load1: 1 + i / 10 }));
+// Session 373 retry12 trailing-mesh LOAD design SUPERSEDED session 377
+// retry14 (operator round-11): its buildLoadPanelGraph/unit tests and
+// trailing-domain render test are removed (exports deleted). The
+// surviving render intent — LOAD lines visible at the 24h frame with
+// shared-legend governance — is rewritten below on frame rows.
+describe("session 377 retry14: supersedes 373 trailing LOAD render (frame rows at 24h)", () => {
+  it("render at 24h frame: LOAD plots range-series load1 lines synced on frame domain", () => {
+    const NOW = 1_700_000_000_000;
+    const rangeHist = Array.from({ length: 5 }, (_, i) => mkSample(NOW - 24 * 3600_000 + i * 6 * 3600_000, { load1: 9 }));
     const peers: PerHostSeries[] = [
-      { key: "self", label: "ai", isSelf: true, history: rangeHist, loadHistory: meshHist },
-      { key: "peer-b", label: "PeerB", isSelf: false, history: rangeHist.map((s) => ({ ...s })), loadHistory: meshHist.map((s) => ({ ...s, load1: 2 })) },
+      { key: "self", label: "ai", isSelf: true, history: rangeHist },
+      { key: "peer-b", label: "PeerB", isSelf: false, history: rangeHist.map((s2) => ({ ...s2, load1: 2 })) },
     ];
-    // Freeze "now" at the mesh tail so the trailing domain is deterministic.
-    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(NOW);
-    try {
-      render(<CombinedHostsGraph peers={peers} range={{
-        selection: { kind: "preset", id: "24h" }, onPreset: vi.fn(), onCustom: vi.fn(),
-        frame: { startISO: new Date(NOW - 24 * 3600_000).toISOString(), endISO: new Date(NOW).toISOString(), label: "24h" },
-      }} />);
-      const loadPanel = screen.getByTestId("combined-graph-load");
-      // header states the trailing window honestly (available span from mesh data)
-      expect(loadPanel).toHaveTextContent(/LOAD \(load1, last 5m/);
-      // mesh-source lines actually render: one stroke-only line per host with data
-      const paths = curvePaths(loadPanel);
-      expect(paths).toHaveLength(2);
-      for (const p of paths) {
-        expect(p.getAttribute("fill") === "none" || p.getAttribute("fill") === "").toBe(true);
-        expect(p.getAttribute("stroke-width")).toBe("2");
-      }
-      // the load chart's x-axis ticks come from the trailing domain (last ~5m), not 24h frame labels
-      const tickText = [...loadPanel.querySelectorAll("text")].map((t) => t.textContent ?? "").join(" ");
-      expect(tickText).toMatch(/\d{1,2}:\d{2}/); // time-of-day ticks present
-      // buttons switch state AND the header/domain span
-      const btn1 = screen.getByTestId("combined-load-window-1m");
-      const btn10 = screen.getByTestId("combined-load-window-10m");
-      fireEvent.click(btn1);
-      expect(btn1).toHaveAttribute("aria-pressed", "true");
-      expect(loadPanel).toHaveTextContent(/LOAD \(load1, last 1m/);
-      expect(curvePaths(loadPanel).length).toBe(2);
-      fireEvent.click(btn10);
-      expect(btn10).toHaveAttribute("aria-pressed", "true");
-      expect(loadPanel).toHaveTextContent(/LOAD \(load1, last 10m/);
-      expect(curvePaths(loadPanel).length).toBe(2);
-      // shared legend governs load lines too: hover-isolate dims the other load line
-      const entries = screen.getAllByTestId("combined-legend-host");
-      fireEvent.mouseEnter(entries[0]!);
-      const dimmed = curvePaths(loadPanel).filter((p) => p.getAttribute("stroke-opacity") === "0.15");
-      expect(dimmed.length).toBe(1);
-      // click-toggle hides that host's load line as well
-      fireEvent.click(entries[0]!);
-      expect(curvePaths(loadPanel).length).toBe(1);
-    } finally {
-      nowSpy.mockRestore();
-    }
+    render(<CombinedHostsGraph peers={peers} range={{
+      selection: { kind: "preset", id: "24h" }, onPreset: vi.fn(), onCustom: vi.fn(),
+      frame: { startISO: new Date(NOW - 24 * 3600_000).toISOString(), endISO: new Date(NOW).toISOString(), label: "24h" },
+    }} />);
+    const loadPanel = screen.getByTestId("combined-graph-load");
+    expect(loadPanel).toHaveTextContent(/LOAD \(load1, 24h/);
+    for (const mm of [1, 5, 10]) expect(screen.queryByTestId(`combined-load-window-${mm}m`)).toBeNull();
+    const paths = curvePaths(loadPanel);
+    expect(paths).toHaveLength(2);
+    const entries = screen.getAllByTestId("combined-legend-host");
+    fireEvent.mouseEnter(entries[0]!);
+    expect(curvePaths(loadPanel).filter((pp) => pp.getAttribute("stroke-opacity") === "0.15")).toHaveLength(1);
+    fireEvent.click(entries[0]!);
+    expect(curvePaths(loadPanel).length).toBe(1);
   });
 });
 
-describe("session 375 retry13: synchronized crosshair across the 4 main panels (Recharts syncId)", () => {
+describe("session 375 retry13/377 retry14: synchronized crosshair across all 5 panels (Recharts syncId)", () => {
   it("exports one shared sync constant pair: COMBINED_SYNC_ID (string) + COMBINED_SYNC_METHOD='value'", async () => {
     const m = await import("./CombinedHostsGraph");
     expect(typeof m.COMBINED_SYNC_ID).toBe("string");
@@ -792,7 +672,7 @@ describe("session 375 retry13: synchronized crosshair across the 4 main panels (
     expect(m.COMBINED_SYNC_METHOD).toBe("value");
   });
 
-  it("rendered: all 4 main LineCharts share syncId+syncMethod; LOAD chart has NO syncId (own trailing domain)", async () => {
+  it("rendered: all 5 LineCharts share syncId+syncMethod including LOAD (session 377 round-11)", async () => {
     const m = await import("./CombinedHostsGraph");
     capturedCharts.sync.length = 0;
     render(<CombinedHostsGraph peers={fixture10()} />);
@@ -803,10 +683,11 @@ describe("session 375 retry13: synchronized crosshair across the 4 main panels (
       expect(c.syncId).toBe(m.COMBINED_SYNC_ID);
       expect(c.syncMethod).toBe("value");
     }
-    // LOAD excluded this round: its trailing [now-Nmin,now] category
-    // domain differs from the main frame, so sync would misalign times.
-    expect(capturedCharts.sync[4]!.syncId).toBeUndefined();
-    expect(capturedCharts.sync[4]!.syncMethod).toBeUndefined();
+    // Session 377 retry14 REWRITE (was: LOAD excluded, syncId
+    // undefined on trailing domain): LOAD now plots the same frame
+    // rows, so it shares the sync group (all 5 asserted).
+    expect(capturedCharts.sync[4]!.syncId).toBe(m.COMBINED_SYNC_ID);
+    expect(capturedCharts.sync[4]!.syncMethod).toBe("value");
     // legend hover-isolate still works under sync (359 behaviour kept)
     const entries = screen.getAllByTestId("combined-legend-host");
     fireEvent.mouseEnter(entries[2]!);
@@ -837,5 +718,103 @@ describe("session 375 retry13: synchronized crosshair across the 4 main panels (
       const present = g.rows.filter((r) => g.hosts.some((h) => r[`${h.id}__${m}`] !== undefined)).length;
       expect(present, m).toBeGreaterThan(0);
     }
+  });
+});
+
+// Session 377 retry14 (operator round-11, supersedes 365/373 trailing
+// LOAD design + 375 LOAD-excluded boundary): LOAD follows the MAIN
+// selected range — same buildPerHostGraph rows (load1 from the range
+// series each host already contributes), same syncId/syncMethod as
+// the 4 main panels, no 1m/5m/10m buttons/state, header = selected
+// range + actual span. loadPanel/trailing helpers are dead.
+describe("session 377 retry14: LOAD follows main range + joins crosshair sync", () => {
+  const NOW = 1_700_000_000_000;
+
+  it("prep: frame rows carry per-host load1 from range history; fallback host segment bounded to its own window; no cross-host mixing", () => {
+    const frame = { startISO: new Date(NOW - 20 * 60_000).toISOString(), endISO: new Date(NOW).toISOString(), label: "20m" };
+    const g = buildPerHostGraph([
+      { key: "self", label: "ai", isSelf: true, history: Array.from({ length: 21 }, (_, i) => mkSample(NOW - 20 * 60_000 + i * 60_000, { load1: i })) },
+      { key: "snake-d", label: "snake-d", isSelf: false, fallback: true, history: Array.from({ length: 12 }, (_, i) => mkSample(NOW - 55_000 + i * 5000, { load1: 42 })) },
+    ], COMBINED_MAX_POINTS, frame);
+    const selfId = g.hosts.find((h) => h.key === "self")!.id;
+    const snakeId = g.hosts.find((h) => h.key === "snake-d")!.id;
+    // self load present from its first bucket; first self value is its own (0 or anchor), never snake's 42
+    const firstSelf = g.rows.find((r) => r[`${selfId}__load`] !== undefined);
+    expect(firstSelf).toBeTruthy();
+    expect(firstSelf![`${selfId}__load`]).not.toBe(42);
+    // snake load ONLY within its 55s tail window (last bucket + a couple), never at frame start
+    const snakeRows = g.rows.filter((r) => r[`${snakeId}__load`] !== undefined);
+    expect(snakeRows.length).toBeGreaterThan(0);
+    expect(snakeRows.length).toBeLessThanOrEqual(10); // 55s tail at ~7.5s buckets (20m/160) = ~8
+    for (const r of snakeRows) {
+      expect(Date.parse(r.ts)).toBeGreaterThanOrEqual(NOW - 120_000);
+      expect(r[`${snakeId}__load`]).toBe(42);
+      expect(r[`${selfId}__load`]).not.toBe(42);
+    }
+    expect(g.rows[0]![`${snakeId}__load`]).toBeUndefined();
+    // every row ts inside the selected frame
+    for (const r of g.rows) { const t = Date.parse(r.ts); expect(t).toBeGreaterThanOrEqual(NOW - 20 * 60_000); expect(t).toBeLessThanOrEqual(NOW); }
+  });
+
+  it("prep: load1 decimation bound <=160 rows/host in frame", () => {
+    const frame = { startISO: new Date(NOW - 600_000).toISOString(), endISO: new Date(NOW).toISOString(), label: "10m" };
+    const g = buildPerHostGraph([
+      { key: "self", label: "S", isSelf: true, history: Array.from({ length: 1000 }, (_, i) => mkSample(NOW - 600_000 + Math.floor(i * 600_000 / 999), { load1: i / 100 })) },
+    ], 160, frame);
+    expect(g.rows.length).toBeLessThanOrEqual(160);
+    const n = g.rows.filter((r) => r[`${g.hosts[0]!.id}__load`] !== undefined).length;
+    expect(n).toBeLessThanOrEqual(160);
+    expect(n).toBeGreaterThan(0);
+  });
+
+  it("render: all 5 charts share syncId+syncMethod including LOAD; NO 1m/5m/10m buttons; header follows selected range", async () => {
+    const m = await import("./CombinedHostsGraph");
+    capturedCharts.sync.length = 0;
+    const peers: PerHostSeries[] = [
+      { key: "self", label: "ai", isSelf: true, history: Array.from({ length: 30 }, (_, i) => mkSample(NOW - 29 * 60_000 + i * 60_000, { load1: 1 })) },
+      { key: "peer-b", label: "PeerB", isSelf: false, history: Array.from({ length: 30 }, (_, i) => mkSample(NOW - 29 * 60_000 + i * 60_000, { load1: 2 })) },
+    ];
+    const rangeFor = (label: string, spanMs: number) => ({
+      selection: { kind: "preset" as const, id: label }, onPreset: vi.fn(), onCustom: vi.fn(),
+      frame: { startISO: new Date(NOW - spanMs).toISOString(), endISO: new Date(NOW).toISOString(), label },
+    });
+    const { rerender } = render(<CombinedHostsGraph peers={peers} range={rangeFor("24h", 24 * 3600_000)} />);
+    expect(capturedCharts.sync, "5 LineCharts captured").toHaveLength(5);
+    console.log("RETRY14_SYNC_CAPTURE", JSON.stringify(capturedCharts.sync));
+    for (const c of capturedCharts.sync) {
+      expect(c.syncId).toBe(m.COMBINED_SYNC_ID);
+      expect(c.syncMethod).toBe("value");
+    }
+    const loadPanel = screen.getByTestId("combined-graph-load");
+    for (const mm of [1, 5, 10]) expect(screen.queryByTestId(`combined-load-window-${mm}m`)).toBeNull();
+    expect(loadPanel).toHaveTextContent(/LOAD/);
+    expect(loadPanel).toHaveTextContent(/24h/);
+    expect(loadPanel.textContent).not.toMatch(/last (1|5|10)m\)/);
+    expect(curvePaths(loadPanel).length).toBe(2);
+    // range change -> load header follows
+    rerender(<CombinedHostsGraph peers={peers} range={rangeFor("15m", 15 * 60_000)} />);
+    expect(screen.getByTestId("combined-graph-load")).toHaveTextContent(/15m/);
+    expect(screen.getByTestId("combined-graph-load").textContent).not.toMatch(/24h/);
+    // legend isolate dims load lines too
+    const entries = screen.getAllByTestId("combined-legend-host");
+    fireEvent.mouseEnter(entries[0]!);
+    expect(curvePaths(screen.getByTestId("combined-graph-load")).filter((p) => p.getAttribute("stroke-opacity") === "0.15")).toHaveLength(1);
+    for (const mm of [1, 5, 10]) expect(screen.queryByTestId(`combined-load-window-${mm}m`)).toBeNull();
+  });
+
+  it("tooltip: load payload renders name-first per-host load1 value", () => {
+    const hostsByKey = new Map([["h0", { id: "h0", key: "self", label: "SelfHost", isSelf: true, color: HOST_COLORS[0]! }]]);
+    render(<HostTooltip active payload={[{ dataKey: "h0__load", name: "SelfHost", value: 2.5 }]} label={new Date(NOW).toISOString()} hostsByKey={hostsByKey} />);
+    const tip = screen.getByTestId("combined-graph-tooltip");
+    expect(tip).toHaveTextContent(/SelfHost/);
+    expect(tip).toHaveTextContent(/2\.5/);
+  });
+
+  it("dead trailing-design exports removed (buildLoadPanelGraph/LOAD_WINDOW_MINUTES/filterRowsByWindow)", async () => {
+    const m = await import("./CombinedHostsGraph") as unknown as Record<string, unknown>;
+    expect(m.buildLoadPanelGraph).toBeUndefined();
+    expect(m.LOAD_WINDOW_MINUTES).toBeUndefined();
+    expect(m.filterRowsByWindow).toBeUndefined();
+    expect(m.LoadPanelGraph).toBeUndefined();
   });
 });
