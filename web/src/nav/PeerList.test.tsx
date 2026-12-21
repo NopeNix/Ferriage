@@ -449,10 +449,10 @@ describe("PeerList", () => {
     expect(document.body.querySelector('[data-testid="detail-facts"]')).toHaveTextContent("peer-c:8080");
   });
 
-  // Session 349 round-4 per-host graph; session 357 round-7 REWRITE:
-  // shared overlay+legend superseded by per-host small-multiple blocks
-  // above the table (one block per host WITH history, 4 minis each).
-  it("per-host mini-graph blocks render above table from mesh history, no extra per-peer fetches", async () => {
+  // Session 349 round-4 per-host graph; session 357 round-7 small
+  // multiples SUPERSEDED by session 359 round-8 operator correction:
+  // ONE combined overlay (4 panels, right legend) back above table.
+  it("per-host graph renders above table with shared right legend from mesh history, no extra per-peer fetches", async () => {
     peerMeshMock.mockResolvedValue(SELF);
     render(<PeerList />);
     await waitFor(() => expect(screen.getByTestId("peer-list")).toBeInTheDocument());
@@ -460,25 +460,24 @@ describe("PeerList", () => {
     expect(graph).toBeInTheDocument();
     const table = screen.getByTestId("peers-table");
     expect(graph.compareDocumentPosition(table) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(graph).toHaveTextContent(/one mini-graph set per host/);
-    expect(graph).toHaveTextContent(/gaps skipped/);
-    // One block per host WITH series data; offline peer-c (no history)
-    // omitted and counted in the header. Labels are row titles —
-    // hostname when name absent (SELF fixture stats hostname is
-    // "nbg-edge-01" for self + peer-b), ids no longer lead.
-    const blocks = screen.getAllByTestId("combined-host-block");
-    expect(blocks).toHaveLength(2);
-    expect(graph).toHaveTextContent(/1 host\(s\) without history omitted/);
-    expect(blocks[0]).toHaveTextContent("nbg-edge-01");
-    expect(blocks[0]).toHaveTextContent(/this peer/);
-    expect(blocks[1]).toHaveTextContent("nbg-edge-01");
-    expect(blocks[1]).not.toHaveTextContent("peerb1234567");
-    expect(graph).not.toHaveTextContent("peer-c");
-    for (const m of ["cpu", "mem", "io", "net"]) {
-      expect(blocks[0].querySelector(`[data-testid="host-mini-${m}"]`)).toBeTruthy();
-      expect(blocks[1].querySelector(`[data-testid="host-mini-${m}"]`)).toBeTruthy();
+    for (const id of ["combined-graph-cpu", "combined-graph-mem", "combined-graph-io", "combined-graph-net"]) {
+      expect(screen.getByTestId(id)).toBeInTheDocument();
     }
-    expect(screen.queryByTestId("combined-graph-legend")).toBeNull();
+    expect(graph).toHaveTextContent(/one line per host/);
+    expect(graph).toHaveTextContent(/carry/);
+    // Shared right legend: only hosts WITH series data; offline
+    // peer-c (no history) omitted. Labels are row titles — hostname
+    // when name absent ("nbg-edge-01" self + peer-b), ids no longer lead.
+    const legend = screen.getByTestId("combined-graph-legend");
+    expect(graph.contains(legend)).toBe(true);
+    const entries = screen.getAllByTestId("combined-legend-host");
+    expect(entries).toHaveLength(2);
+    expect(entries[0]).toHaveTextContent("nbg-edge-01");
+    expect(entries[0]).toHaveTextContent(/this peer/);
+    expect(entries[1]).toHaveTextContent("nbg-edge-01");
+    expect(entries[1]).not.toHaveTextContent("peerb1234567");
+    expect(legend).not.toHaveTextContent("peer-c");
+    expect(screen.queryAllByTestId("combined-host-block")).toHaveLength(0);
     expect(peerStatsRangeProxyMock).not.toHaveBeenCalled();
   });
 
@@ -748,11 +747,10 @@ describe("PeerList", () => {
     expect(narrowCalls).toBe(1);
   });
 
-  // Session 351 round-5 addendum (name-first labels); session 357
-  // round-7 REWRITE: the shared legend is gone — block titles carry
-  // the same name-first row-title labels (name, else hostname on
-  // PeerMeshPeer + stats samples, else short-id).
-  it("graph block titles are name-first: hostname labels when name absent, not bare ids (round-5)", async () => {
+  // Session 351 round-5 addendum (name-first labels); restored by
+  // session 359 round-8: shared right legend carries the same
+  // name-first row-title labels (name, else hostname, else short-id).
+  it("graph legend is name-first: hostname labels when name absent, not bare ids (round-5)", async () => {
     const namedHist = HIST.map((s) => ({ ...s, hostname: "nbg-edge-01" }));
     peerMeshMock.mockResolvedValue({
       self: { peer_id: "selfpeer1234567890abcdef", version: "v0.1.0", commit: "abc123", sync_peers: ["http://peer-b:8080"] },
@@ -764,12 +762,12 @@ describe("PeerList", () => {
     });
     render(<PeerList />);
     await waitForPeerRows(2);
-    const blocks = screen.getAllByTestId("combined-host-block");
-    expect(blocks).toHaveLength(2);
-    // peer-b block NAME-first (hostname), colour chip + this-peer marks intact elsewhere.
-    expect(blocks[1]).toHaveTextContent("nbg-edge-01");
-    expect(blocks[1]).not.toHaveTextContent("peerb1234567");
-    expect(blocks[0]).toHaveTextContent(/this peer/);
+    const entries = screen.getAllByTestId("combined-legend-host");
+    expect(entries).toHaveLength(2);
+    // peer-b legend entry NAME-first (hostname), this-peer mark intact.
+    expect(entries[1]).toHaveTextContent("nbg-edge-01");
+    expect(entries[1]).not.toHaveTextContent("peerb1234567");
+    expect(entries[0]).toHaveTextContent(/this peer/);
   });
 
   it("combined graph degrades gracefully with no history (empty state, table still renders)", async () => {
@@ -831,7 +829,7 @@ describe("buildPerHostGraph (session 349 round-4 pure helper; supersedes 347 agg
     expect(last[`${bId}__io`]).toBe(3000);
   });
 
-  it("gaps: host absent from a bucket leaves its field undefined (no fabricated carry-forward)", () => {
+  it("alignment (session 359 round-8 rewrite): host field absent only outside its own window; inside window latest carried forward", () => {
     const t0 = 1_700_000_000_000;
     const a = [mkSample(t0, { cpu_percent: 10 }), mkSample(t0 + 10_000, { cpu_percent: 30 })];
     const b = [mkSample(t0, { cpu_percent: 90 })];
@@ -842,7 +840,9 @@ describe("buildPerHostGraph (session 349 round-4 pure helper; supersedes 347 agg
     const aId = g.hosts[0].id, bId = g.hosts[1].id;
     const last = g.rows[g.rows.length - 1];
     expect(last[`${aId}__cpu`]).toBe(30);
+    // b's window is only its single sample at t0: after its last sample absent.
     expect(last[`${bId}__cpu`]).toBeUndefined();
+    expect(g.rows[0][`${bId}__cpu`]).toBe(90);
   });
 
   it("decimates per host to <=160 points each and <=160 union buckets", () => {

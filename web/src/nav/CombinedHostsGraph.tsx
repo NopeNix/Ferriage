@@ -1,31 +1,41 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
+import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import type { PeerStatsSample } from "../api/types";
 import { fmtPct } from "./statsfmt";
 
-/** Session 357 operator round-7 (supersedes the 349/355 overlay):
- *  SMALL MULTIPLES above the Peers table — one block per host WITH
- *  history, each block 4 labelled minis (CPU % / MEM % / IO B/s /
- *  NET B/s) plotting ONLY that host's own series on its own time
- *  window. Pure prep from series ALREADY fetched by the page mesh
- *  query (PeerMeshPeer.stats_history) + self history (existing
- *  peerStatsRange poll) — no new endpoints, no per-peer fetches.
+/** Session 359 operator round-8 (supersedes 357 small multiples;
+ *  restores the 349/355 combined overlay): ONE graph block above
+ *  the Peers table, 4 metric panels (CPU % / MEM % / IO B/s /
+ *  NET B/s), ONE LINE PER HOST per panel, ONE shared legend on
+ *  the RIGHT. Pure prep from series ALREADY fetched by the page
+ *  mesh query (PeerMeshPeer.stats_history) + self history — no
+ *  new endpoints, no per-peer fetches.
  *
- *  Why (measured, tester-356): mesh history windows differ wildly
- *  (self spans the full axis; peers end in 12–60 samples at the
- *  right edge) and idle values overlap, so overlaid lines leave
- *  most hosts invisible. Per-host blocks make every host visible
- *  regardless of window/overlap. Each series is decimated to
- *  <=160 points (rates on its own full series first); gaps stay
- *  gaps (null points break the mini polyline — no carry-forward,
- *  no shared-axis stretching). Hosts without history are omitted
- *  and counted in the header. Colour: stable palette by listed
- *  order over hosts with history (self first as passed in); same
- *  host colour in all 4 of its minis. Minis are pure SVG polylines
- *  (like ./Sparkline, but host-coloured with gap breaks) — 40
- *  lightweight sparkline instances, no chart-library mount cost.
- *
- *  buildPerHostGraph (349 union buckets) is retained below for its
- *  existing pure-helper tests; the component no longer renders it. */
+ *  Why the overlay failed live (measured 350/356): mesh history
+ *  windows differ wildly (self spans the full axis; peers end in
+ *  12–60 samples at the right edge) and union buckets left nulls
+ *  wherever a host had no sample in a bucket, so most lines broke
+ *  into a tick and hover listed only self. Fixes (all here):
+ *   - Alignment: union timestamp grid; each host's LATEST sample
+ *     is carried forward ONLY WITHIN its own data window
+ *     (first..last sample, inclusive) — nearest-previous within
+ *     window. Never before first / after last, never invented
+ *     beyond the window, so short-window hosts are continuous
+ *     across exactly their window and tooltips list every
+ *     in-window host. Decimation to <=160/host/metric happens
+ *     FIRST (rates on the host's own full series), then align.
+ *   - Lines: stroke-only (fill none, dot false), strokeWidth 2,
+ *     strokeOpacity 1, this-peer drawn FIRST (bottom layer),
+ *     other hosts in listed order on top (355 order kept).
+ *   - Legend rescue: right-legend entries are buttons — hover
+ *     isolates that host (others dimmed to 0.15), leave restores;
+ *     click toggles that host on/off (hidden hosts leave graph
+ *     and tooltip). This is how any single host is inspected in
+ *     the overlay.
+ *  Hosts with no history are omitted from lines and legend.
+ *  Colour: stable palette by listed order (self first as passed
+ *  in); same host colour in all panels. Small-multiples code from
+ *  357 (buildPerHostMinis/MiniSparkline) removed with the revert. */
 
 export const COMBINED_MAX_POINTS = 160;
 
@@ -68,6 +78,16 @@ function ratesFor(h: PeerStatsSample[]) {
   });
 }
 
+type Pt = { t: number; cpu: number; mem: number | undefined; io: number | undefined; net: number | undefined };
+
+/** Union-grid prep with in-window carry-forward (nearest-previous
+ *  within the host's [first,last] window). Decimation (≤160
+ *  points/host, rates on own full series first) happens before
+ *  alignment. A bucket row carries a host's field iff the bucket
+ *  time lies inside that host's decimated window; the value is
+ *  the host's latest decimated sample at or before the bucket.
+ *  Before-first / after-last stays undefined (absent, not null) —
+ *  lines only exist across their own window. Empty rows dropped. */
 export function buildPerHostGraph(peers: PerHostSeries[], maxPoints = COMBINED_MAX_POINTS): PerHostGraph {
   const nonEmpty = peers.filter((p) => p.history.length > 0);
   if (nonEmpty.length === 0) return { hosts: [], rows: [], bucketCount: 0 };
@@ -89,11 +109,23 @@ export function buildPerHostGraph(peers: PerHostSeries[], maxPoints = COMBINED_M
   nonEmpty.forEach((p, hi) => {
     const host = hosts[hi];
     const r = ratesFor(p.history);
-    const points = p.history
+    const points: Pt[] = p.history
       .map((s, idx) => ({ t: Date.parse(s.ts), cpu: s.cpu_percent, mem: fmtPct(s.mem_used_bytes, s.mem_total_bytes) ?? undefined, io: r[idx].io, net: r[idx].net }))
       .filter((pt) => Number.isFinite(pt.t));
-    for (const pt of decimateSeries(points, maxPoints)) {
-      const b = Math.min(nBuckets - 1, Math.max(0, Math.floor((pt.t - min) / width)));
+    const dec = decimateSeries(points, maxPoints);
+    if (dec.length === 0) return;
+    // Floor-bucket window: a sample lands in bucket floor((t-min)/width)
+    // (original placement); carry fills buckets from floor(first) to
+    // floor(last) inclusive with the latest sample in/before that
+    // bucket — continuous across the window, absent outside it.
+    const fb = (t: number) => Math.min(nBuckets - 1, Math.max(0, Math.floor((t - min) / width)));
+    const firstB = fb(dec[0]!.t);
+    const lastB = fb(dec[dec.length - 1]!.t);
+    let ptr = -1;
+    for (let b = firstB; b <= lastB; b++) {
+      while (ptr + 1 < dec.length && fb(dec[ptr + 1]!.t) <= b) ptr++;
+      if (ptr < 0) continue;
+      const pt = dec[ptr]!;
       const row = rows[b];
       row[`${host.id}__cpu`] = pt.cpu;
       if (pt.mem !== undefined) row[`${host.id}__mem`] = pt.mem;
@@ -105,163 +137,148 @@ export function buildPerHostGraph(peers: PerHostSeries[], maxPoints = COMBINED_M
   return { hosts, rows: filled, bucketCount: filled.length };
 }
 
-export type MetricKey = "cpu" | "mem" | "io" | "net";
-
-export type MiniSeries = { points: Array<number | null>; min: number; max: number };
-
-export type MiniHost = HostMeta & {
-  cpu: MiniSeries; mem: MiniSeries; io: MiniSeries; net: MiniSeries;
-  latestCpu: number | undefined; latestMem: number | undefined;
+const fmtTime = (ts: string) => {
+  const d = new Date(ts);
+  return Number.isNaN(d.getTime()) ? ts : d.toLocaleTimeString();
 };
 
-export type PerHostMinis = { hosts: MiniHost[]; omittedCount: number; totalPeers: number };
-
-function lastValue(points: Array<number | null>): number | undefined {
-  for (let i = points.length - 1; i >= 0; i--) if (points[i] != null) return points[i]!;
-  return undefined;
-}
-
-/** Round-7 prep: per-host series on OWN timestamps (no union
- *  buckets, no cross-host mixing). Rates computed on each host's
- *  own full series first (first sample rates are gaps/null), then
- *  each metric decimated to <=maxPoints preserving first+last —
- *  so a short-window host keeps exactly its own points. Hosts with
- *  no history are omitted and counted. Latest CPU/MEM = last
- *  non-null decimated point (the series' latest value). */
-export function buildPerHostMinis(peers: PerHostSeries[], maxPoints = COMBINED_MAX_POINTS): PerHostMinis {
-  const hosts: MiniHost[] = [];
-  let omittedCount = 0;
-  for (const p of peers) {
-    if (p.history.length === 0) { omittedCount++; continue; }
-    const r = ratesFor(p.history);
-    const raw: Record<MetricKey, Array<number | null>> = {
-      cpu: p.history.map((s) => s.cpu_percent),
-      mem: p.history.map((s) => fmtPct(s.mem_used_bytes, s.mem_total_bytes)),
-      io: r.map((x) => x.io ?? null),
-      net: r.map((x) => x.net ?? null),
-    };
-    const series = {} as Record<MetricKey, MiniSeries>;
-    for (const k of ["cpu", "mem", "io", "net"] as MetricKey[]) {
-      const points = decimateSeries(raw[k], maxPoints);
-      const vals = points.filter((v): v is number => v != null && Number.isFinite(v));
-      series[k] = { points, min: vals.length ? Math.min(...vals) : 0, max: vals.length ? Math.max(...vals) : 0 };
-    }
-    const i = hosts.length;
-    hosts.push({
-      id: `h${i}`, key: p.key, label: p.label || p.key,
-      isSelf: p.isSelf ?? p.key === "self",
-      color: HOST_COLORS[i % HOST_COLORS.length],
-      ...series,
-      latestCpu: lastValue(series.cpu.points),
-      latestMem: lastValue(series.mem.points),
-    });
-  }
-  return { hosts, omittedCount, totalPeers: peers.length };
-}
-
-const METRICS: Array<{ key: MetricKey; name: string }> = [
-  { key: "cpu", name: "CPU %" },
-  { key: "mem", name: "MEM %" },
-  { key: "io", name: "IO B/s" },
-  { key: "net", name: "NET B/s" },
+const METRICS: Array<{ key: "cpu" | "mem" | "io" | "net"; name: string; testId: string }> = [
+  { key: "cpu", name: "CPU %", testId: "combined-graph-cpu" },
+  { key: "mem", name: "MEM %", testId: "combined-graph-mem" },
+  { key: "io", name: "IO B/s", testId: "combined-graph-io" },
+  { key: "net", name: "NET B/s", testId: "combined-graph-net" },
 ];
 
-const MINI_W = 120, MINI_H = 36;
-
-/** One host-only mini: pure SVG polyline segments in host colour
- *  (stroke-only), split at gaps (null points break the line).
- *  cpu/mem use the fixed 0–100 scale of the detail sparklines;
- *  io/net scale to this host's own min–max (padded). No axes —
- *  x is the host's own time order, as in ./Sparkline. */
-function MiniSparkline({ series, metric, color }: { series: MiniSeries; metric: MetricKey; color: string }) {
-  const vals = series.points.filter((v): v is number => v != null && Number.isFinite(v));
-  const first = vals.length ? series.points.find((v) => v != null) : null;
-  const last = vals.length ? [...series.points].reverse().find((v) => v != null) : null;
-  const box = `${first ?? "—"},${last ?? "—"}`;
-  if (vals.length < 2) {
-    return (
-      <div data-testid={`host-mini-${metric}`} data-points={series.points.length} data-values={box} className="flex h-9 items-center justify-center text-xs text-muted-foreground" aria-label={`${metric}: insufficient samples`}>
-        —
-      </div>
-    );
-  }
-  const fixed = metric === "cpu" || metric === "mem";
-  const lo = fixed ? 0 : series.min;
-  const hi0 = fixed ? 100 : series.max;
-  const pad = fixed ? 0 : Math.max((hi0 - lo) * 0.1, 1);
-  const loP = fixed ? 0 : lo - pad, hi = fixed ? 100 : hi0 + pad;
-  const span = hi - loP || 1;
-  const n = series.points.length;
-  const xy = (v: number, i: number) => `${n > 1 ? +((i / (n - 1)) * MINI_W).toFixed(1) : MINI_W / 2},${+((1 - (Math.min(Math.max(v, loP), hi) - loP) / span) * (MINI_H - 2) + 1).toFixed(1)}`;
-  const segments: string[] = [];
-  let cur: string[] = [];
-  const flush = () => { if (cur.length >= 2) segments.push(cur.join(" ")); cur = []; };
-  series.points.forEach((v, i) => {
-    if (v == null || !Number.isFinite(v)) { flush(); return; }
-    cur.push(xy(v, i));
-  });
-  flush();
+/** Tooltip lists every visible host present at that x (aligned
+ *  in-window data), name-first (host label, not the `hN__metric`
+ *  dataKey). Hidden (legend-toggled-off) hosts are excluded by
+ *  not rendering their Lines. */
+function HostTooltip({ active, payload, label, hostsByKey }: {
+  active?: boolean;
+  payload?: Array<{ dataKey?: string | number; name?: string; value?: number | string; color?: string; stroke?: string }>;
+  label?: string | number;
+  hostsByKey: Map<string, HostMeta>;
+}) {
+  if (!active || !payload || payload.length === 0) return null;
+  const rows = payload
+    .map((e) => {
+      const key = String(e.dataKey ?? "");
+      const hostId = key.split("__")[0] ?? "";
+      const host = hostsByKey.get(hostId);
+      return { host, name: host ? `${host.label}${host.isSelf ? " · this peer" : ""}` : String(e.name ?? key), value: e.value, color: host?.color ?? e.stroke ?? e.color };
+    })
+    .filter((r) => r.value !== undefined && r.value !== null && r.value !== "");
+  if (rows.length === 0) return null;
   return (
-    <svg data-testid={`host-mini-${metric}`} data-points={n} data-values={box} viewBox={`0 0 ${MINI_W} ${MINI_H}`} preserveAspectRatio="none" className="h-9 w-full" aria-hidden="true">
-      {segments.map((pts, i) => (
-        <polyline key={i} points={pts} fill="none" stroke={color} strokeWidth="1.5" strokeLinejoin="round" strokeLinecap="round" />
+    <div data-testid="combined-graph-tooltip" className="rounded-md border bg-popover px-2.5 py-2 text-xs shadow">
+      <p className="mb-1 font-medium">{fmtTime(String(label ?? ""))}</p>
+      {rows.map((r, i) => (
+        <p key={i} className="flex items-center gap-1.5">
+          <span aria-hidden="true" className="size-2 shrink-0 rounded-full" style={{ background: r.color ?? "var(--muted-foreground)" }} />
+          <span>{r.name}: {typeof r.value === "number" ? Math.round(r.value * 10) / 10 : r.value}</span>
+        </p>
       ))}
-    </svg>
+    </div>
   );
 }
 
-const fmtLatest = (v: number | undefined) => (v === undefined ? "—" : `${Math.round(v)}%`);
-
-/** Small multiples (round-7): one block per host with history —
- *  colour chip + name-first label (label arrives as the row title:
- *  name||hostname||short-id, self marked) + latest CPU/MEM text —
- *  each block holding 4 host-only labelled minis. Grid: 2 blocks
- *  per row at >=1100px container-ish widths, 1 per row below;
- *  inside a block the 4 minis sit in a row (2×2 on narrow).
- *  Hosts without history are omitted; the header states the count. */
+/** Per-host combined chart (round-8): 4 panels, one stroke-only
+ *  Line per host per panel, same host colour across panels, ONE
+ *  shared legend on the right. Legend hover isolates a host
+ *  (others strokeOpacity 0.15), click toggles it off/on.
+ *  Draw order: this-peer first (bottom), then listed order. */
 export function CombinedHostsGraph({ peers }: { peers: PerHostSeries[] }) {
-  const { hosts, omittedCount } = useMemo(() => buildPerHostMinis(peers), [peers]);
-  if (hosts.length === 0) {
+  const { hosts, rows, bucketCount } = useMemo(() => buildPerHostGraph(peers), [peers]);
+  const hostsByKey = useMemo(() => new Map(hosts.map((h) => [h.id, h])), [hosts]);
+  const [hidden, setHidden] = useState<ReadonlySet<string>>(new Set());
+  const [hovered, setHovered] = useState<string | null>(null);
+  const drawHosts = useMemo(
+    () => [...hosts.filter((h) => h.isSelf), ...hosts.filter((h) => !h.isSelf)].filter((h) => !hidden.has(h.id)),
+    [hosts, hidden],
+  );
+  if (hosts.length === 0 || rows.length < 2) {
     return (
       <div data-testid="combined-hosts-graph" className="rounded-md border border-dashed p-4 text-sm text-muted-foreground">
         <p className="mb-1 font-medium text-foreground">All hosts</p>
         <p data-testid="combined-graph-empty">Collecting — need at least two samples across peers.</p>
         {METRICS.map((s) => (
-          <span key={s.key} className="mr-3 text-xs">{s.name}</span>
+          <span key={s.key} data-testid={s.testId} className="mr-3 text-xs">{s.name}</span>
         ))}
       </div>
     );
   }
+  const toggle = (id: string) =>
+    setHidden((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id); else next.add(id);
+      return next;
+    });
   return (
     <div data-testid="combined-hosts-graph">
       <p className="mb-2 text-sm font-medium">
         All hosts{" "}
         <span className="text-xs font-normal text-muted-foreground">
-          (one mini-graph set per host, ≤160 pts/host/metric, gaps skipped)
-          {omittedCount > 0 ? ` — ${omittedCount} host(s) without history omitted` : ""}
+          (one line per host, ≤160 pts/host/metric, latest sample carry-forward within each host&apos;s own window)
         </span>
       </p>
-      <div className="grid gap-3 min-[1100px]:grid-cols-2">
-        {hosts.map((h) => (
-          <section key={h.key} data-testid="combined-host-block" data-host-label={h.label} className="rounded-md border p-3">
-            <div className="mb-2 flex flex-wrap items-center gap-2">
-              <span data-testid="combined-host-chip" aria-hidden="true" className="size-2.5 shrink-0 rounded-full" style={{ background: h.color }} />
-              <span className="truncate text-sm font-medium">{h.label}{h.isSelf ? " · this peer" : ""}</span>
-              <span data-testid="combined-host-latest" className="ml-auto text-xs tabular-nums text-muted-foreground">
-                CPU {fmtLatest(h.latestCpu)} · MEM {fmtLatest(h.latestMem)}
-              </span>
+      <div className="flex flex-col gap-3 lg:flex-row">
+        <div className="grid flex-1 gap-3 sm:grid-cols-2">
+          {METRICS.map((m) => (
+            <div key={m.key} data-testid={m.testId} className="rounded-md border p-3">
+              <p className="mb-2 text-xs font-medium text-muted-foreground">{m.name}</p>
+              <div className="h-28 w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  <LineChart data={rows} margin={{ top: 4, right: 6, bottom: 0, left: 0 }}>
+                    <CartesianGrid stroke="var(--border)" strokeDasharray="3 3" vertical={false} />
+                    <XAxis dataKey="ts" tickFormatter={fmtTime} tick={{ fontSize: 10, fill: "var(--muted-foreground)" }} minTickGap={40} />
+                    <YAxis tick={{ fontSize: 10, fill: "var(--muted-foreground)" }} width={44} />
+                    <Tooltip content={<HostTooltip hostsByKey={hostsByKey} />} labelFormatter={(v) => fmtTime(String(v))} />
+                    {drawHosts.map((h) => (
+                      <Line
+                        key={h.id} type="monotone" dataKey={`${h.id}__${m.key}`} name={h.label}
+                        stroke={h.color} fill="none" strokeWidth={2} dot={false} isAnimationActive={false}
+                        strokeOpacity={hovered === null || hovered === h.id ? 1 : 0.15}
+                        connectNulls={false}
+                      />
+                    ))}
+                  </LineChart>
+                </ResponsiveContainer>
+              </div>
             </div>
-            <div className="grid grid-cols-2 gap-x-3 gap-y-2 sm:grid-cols-4">
-              {METRICS.map((m) => (
-                <div key={m.key}>
-                  <p className="mb-1 text-[11px] font-medium text-muted-foreground">{m.name}</p>
-                  <MiniSparkline series={h[m.key]} metric={m.key} color={h.color} />
-                </div>
-              ))}
-            </div>
-          </section>
-        ))}
+          ))}
+        </div>
+        <aside data-testid="combined-graph-legend" aria-label="Hosts in graph" className="w-full shrink-0 rounded-md border p-3 lg:w-48">
+          <p className="mb-2 text-xs font-medium text-muted-foreground">Hosts ({hosts.length})</p>
+          <ul className="space-y-1.5">
+            {hosts.map((h) => {
+              const isHidden = hidden.has(h.id);
+              return (
+                <li key={h.id}>
+                  <button
+                    type="button"
+                    data-testid="combined-legend-host"
+                    data-host-id={h.id}
+                    aria-pressed={!isHidden}
+                    aria-label={`${h.label}${h.isSelf ? ", this peer" : ""}${isHidden ? ", hidden" : ""}`}
+                    className={`flex w-full items-center gap-2 rounded px-1 py-0.5 text-left text-sm hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring${isHidden ? " opacity-40" : ""}${hovered === h.id ? " bg-accent" : ""}`}
+                    onMouseEnter={() => setHovered(h.id)}
+                    onMouseOver={() => setHovered(h.id)}
+                    onMouseLeave={() => setHovered(null)}
+                    onFocus={() => setHovered(h.id)}
+                    onBlur={() => setHovered(null)}
+                    onClick={() => toggle(h.id)}
+                  >
+                    <span data-testid="combined-legend-chip" aria-hidden="true" className="size-2.5 shrink-0 rounded-full" style={{ background: h.color }} />
+                    <span className={`truncate${isHidden ? " line-through" : ""}`}>{h.label}{h.isSelf ? " · this peer" : ""}</span>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+          <p className="mt-2 text-[11px] text-muted-foreground">Hover to isolate · click to show/hide</p>
+        </aside>
       </div>
+      <span className="sr-only">{bucketCount} buckets</span>
     </div>
   );
 }

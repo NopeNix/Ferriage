@@ -1,23 +1,37 @@
-import { render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { fireEvent, render, screen } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
 import type { PeerStatsSample } from "../api/types";
-import { buildPerHostMinis, CombinedHostsGraph, COMBINED_MAX_POINTS, HOST_COLORS, type PerHostSeries } from "./CombinedHostsGraph";
+import { buildPerHostGraph, CombinedHostsGraph, COMBINED_MAX_POINTS, HOST_COLORS, type PerHostSeries } from "./CombinedHostsGraph";
 
-// Session 357 operator round-7 (supersedes 355 overlay): SMALL
-// MULTIPLES — one block per host with history, each block 4 labelled
-// minis (CPU/MEM/IO/NET) plotting ONLY that host's own series (own
-// timestamps/window, <=160 decimated points/host/metric, gaps
-// skipped). Old overlay tests asserted Area/line counts per shared
-// panel + shared legend — all rewritten here. No Recharts in this
-// component anymore (pure SVG minis), so no sizing mock needed.
+// Session 359 operator round-8 correction (supersedes 357 small
+// multiples — tester-356 G3: only ai+snake-a colours pixel-visible
+// at idle in the 355 overlay, short-window hosts were a tick at the
+// right edge and hover showed only ai): ONE combined graph block,
+// 4 metric panels, one visible line per host, shared RIGHT legend,
+// in-window carry-forward alignment (latest sample carried forward
+// only inside the host's own [first,last] window — never before
+// first/after last), legend hover-isolate + click-toggle rescue.
+// 357 block/mini assertions superseded: panels=4, 10 lines each.
+
+// jsdom has no layout: mock ONLY Recharts ResponsiveContainer sizing
+// (same harness as 355); LineChart/Line/Tooltip render for real.
+vi.mock("recharts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("recharts")>();
+  const { cloneElement, isValidElement } = await import("react");
+  const ResponsiveContainer = ({ children }: { children: React.ReactNode }) => (
+    <div style={{ width: 400, height: 112 }}>
+      {isValidElement(children) ? cloneElement(children as React.ReactElement, { width: 400, height: 112 } as Record<string, unknown>) : children}
+    </div>
+  );
+  return { ...actual, ResponsiveContainer };
+});
 
 function mkSample(ts: number, over: Partial<PeerStatsSample> = {}): PeerStatsSample {
   return { ts: new Date(ts).toISOString(), cpu_percent: 10, mem_used_bytes: 2_000_000_000, mem_total_bytes: 8_000_000_000, disk_used_bytes: 50_000_000_000, disk_total_bytes: 100_000_000_000, net_rx_bytes: 1_000_000, net_tx_bytes: 500_000, disk_read_bytes: 1_000_000, disk_write_bytes: 500_000, containers: 4, load1: 0.5, uptime_sec: 3600, docker_ok: true, ...over };
 }
 
 const T0 = 1_700_000_000_000;
-// 10 hosts, self first. Host5 CPU spike 95 at last sample; each host
-// has a distinct base CPU (10+p) so per-block values must differ.
+// 10 hosts, self first. Host5 CPU spike 95 at last sample.
 function fixture10(): PerHostSeries[] {
   return Array.from({ length: 10 }, (_, p) => ({
     key: p === 0 ? "self" : `p${p}`,
@@ -33,170 +47,224 @@ function fixture10(): PerHostSeries[] {
   }));
 }
 
-const METRICS = ["cpu", "mem", "io", "net"] as const;
+const PANELS = ["combined-graph-cpu", "combined-graph-mem", "combined-graph-io", "combined-graph-net"] as const;
 
-function blocks(): HTMLElement[] {
-  return screen.getAllByTestId("combined-host-block");
-}
-function blockFor(label: string): HTMLElement {
-  const b = blocks().find((el) => el.getAttribute("data-host-label") === label);
-  if (!b) throw new Error(`no block for ${label}; have ${blocks().map((x) => x.getAttribute("data-host-label"))}`);
-  return b;
-}
-function mini(block: HTMLElement, m: string): HTMLElement {
-  return block.querySelector(`[data-testid="host-mini-${m}"]`) as HTMLElement;
+function panel(id: string) {
+  return document.querySelector(`[data-testid="${id}"]`)!;
 }
 
-describe("CombinedHostsGraph small multiples (session 357 round-7)", () => {
-  it("renders 10 host blocks (names as titles), self marked, colour chip per block", () => {
+function curvePaths(scope: Element): SVGPathElement[] {
+  return [...scope.querySelectorAll<SVGPathElement>("path")].filter((p) =>
+    HOST_COLORS.includes(p.getAttribute("stroke") ?? ""),
+  );
+}
+
+describe("CombinedHostsGraph combined overlay visible (session 359 round-8)", () => {
+  it("renders 4 panels with 10 stroke-only lines each (fill none, strokeWidth 2), no area, no small-multiple blocks", () => {
     render(<CombinedHostsGraph peers={fixture10()} />);
-    expect(blocks()).toHaveLength(10);
-    for (let p = 0; p < 10; p++) {
-      const b = blockFor(`Host${p}`);
-      expect(b).toHaveTextContent(`Host${p}`);
-      const chip = b.querySelector<HTMLElement>("[data-testid='combined-host-chip']")!;
-      expect(chip.style.background).toBeTruthy();
-    }
-    expect(blockFor("Host0")).toHaveTextContent(/this peer/);
-    expect(blockFor("Host1")).not.toHaveTextContent(/this peer/);
-    const graph = screen.getByTestId("combined-hosts-graph");
-    expect(graph).toHaveTextContent(/one mini-graph set per host/);
-    expect(graph).toHaveTextContent(/gaps skipped/);
-    expect(graph).not.toHaveTextContent(/mean|summed|averaged/i);
-    // shared right legend superseded by block titles
-    expect(screen.queryByTestId("combined-graph-legend")).toBeNull();
-    expect(screen.queryByTestId("combined-legend-host")).toBeNull();
-  });
-
-  it("each block has exactly 4 labelled minis (CPU/MEM/IO/NET), host colour stroke-only, latest CPU/MEM text", () => {
-    render(<CombinedHostsGraph peers={fixture10()} />);
-    for (const b of blocks()) {
-      for (const m of METRICS) {
-        const el = mini(b, m);
-        expect(el, m).toBeTruthy();
-        const paths = [...el.querySelectorAll("path,polyline")];
-        expect(paths.length, m).toBeGreaterThan(0);
-        for (const path of paths) {
-          expect(path.getAttribute("fill") ?? "none").toBe("none");
-          expect(HOST_COLORS).toContain(path.getAttribute("stroke"));
-        }
-      }
-      expect(b).toHaveTextContent(/CPU %/);
-      expect(b).toHaveTextContent(/MEM %/);
-      expect(b).toHaveTextContent(/IO B\/s/);
-      expect(b).toHaveTextContent(/NET B\/s/);
-    }
-    // latest point values as text: Host5 last cpu 95, mem 25%
-    expect(blockFor("Host5").querySelector("[data-testid='combined-host-latest']")).toHaveTextContent("CPU 95%");
-    expect(blockFor("Host5").querySelector("[data-testid='combined-host-latest']")).toHaveTextContent("MEM 25%");
-    expect(blockFor("Host0").querySelector("[data-testid='combined-host-latest']")).toHaveTextContent("CPU 10%");
-  });
-
-  it("per-host isolation: distinct CPU blocks plot distinct values (no cross-host mean/sum)", () => {
-    render(<CombinedHostsGraph peers={fixture10()} />);
-    const cpuVal = (label: string) => mini(blockFor(label), "cpu").getAttribute("data-values");
-    expect(cpuVal("Host0")).toBe("10,10");
-    expect(cpuVal("Host1")).toBe("11,11");
-    expect(cpuVal("Host5")).toBe("15,95");
-    const all = blocks().map((b) => mini(b, "cpu").getAttribute("data-values"));
-    expect(new Set(all).size).toBe(10);
-    // single host colour per block across its 4 minis
-    for (const b of blocks()) {
-      const strokes = METRICS.flatMap((m) => [...mini(b, m).querySelectorAll("polyline")].map((p) => p.getAttribute("stroke")));
-      expect(new Set(strokes).size).toBe(1);
-    }
-  });
-
-  it("host without history omitted, count stated in header", () => {
-    const peers = [...fixture10(), { key: "ghost", label: "GhostHost", history: [] }];
-    render(<CombinedHostsGraph peers={peers} />);
-    expect(blocks()).toHaveLength(10);
-    expect(screen.getByTestId("combined-hosts-graph")).toHaveTextContent(/1 host\(s\) without history omitted/);
-    expect(screen.queryByText(/GhostHost/)).toBeNull();
-  });
-
-  it("empty state when no host has history", () => {
-    render(<CombinedHostsGraph peers={[{ key: "x", label: "X", history: [] }]} />);
     expect(screen.queryAllByTestId("combined-host-block")).toHaveLength(0);
+    expect(screen.queryByTestId("host-mini-cpu")).toBeNull();
+    for (const id of PANELS) {
+      const p = panel(id);
+      expect(p, id).toBeTruthy();
+      expect(p).toHaveTextContent(/CPU %|MEM %|IO B\/s|NET B\/s/);
+      const paths = curvePaths(p);
+      expect(paths, id).toHaveLength(10);
+      for (const path of paths) {
+        const fill = path.getAttribute("fill") ?? "";
+        expect(fill === "none" || fill === "", `${id} fill=${fill}`).toBe(true);
+        expect(path.getAttribute("stroke-width")).toBe("2");
+        expect(path.getAttribute("stroke-opacity")).not.toBe("0.15");
+      }
+      expect(p.querySelectorAll('[class*="recharts-area"]')).toHaveLength(0);
+    }
+    const graph = screen.getByTestId("combined-hosts-graph");
+    expect(graph).toHaveTextContent(/one line per host/);
+    expect(graph).toHaveTextContent(/carry/);
+    expect(graph).not.toHaveTextContent(/mean|summed|averaged/i);
+  });
+
+  it("this-peer drawn FIRST (bottom), others in listed order on top; same colour across panels", () => {
+    const peers = fixture10();
+    const scrambled = [...peers.slice(1), peers[0]!];
+    render(<CombinedHostsGraph peers={scrambled} />);
+    const selfColor = HOST_COLORS[9];
+    for (const id of PANELS) {
+      const strokes = curvePaths(panel(id)).map((p) => p.getAttribute("stroke"));
+      expect(strokes, id).toHaveLength(10);
+      expect(strokes[0], id).toBe(selfColor);
+      expect(strokes.slice(1), id).toEqual(HOST_COLORS.slice(0, 9));
+    }
+    const byPanel = PANELS.map((id) => curvePaths(panel(id)).map((p) => p.getAttribute("stroke")));
+    for (const strokes of byPanel) expect(strokes).toEqual(byPanel[0]);
+  });
+
+  it("shared RIGHT legend: name-first entries for hosts with history, self marked this-peer, chips", () => {
+    render(<CombinedHostsGraph peers={fixture10()} />);
+    const graph = screen.getByTestId("combined-hosts-graph");
+    const legend = screen.getByTestId("combined-graph-legend");
+    expect(graph.contains(legend)).toBe(true);
+    // right of the panels container in DOM order
+    expect(legend.compareDocumentPosition(panel(PANELS[0])) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
+    const entries = screen.getAllByTestId("combined-legend-host");
+    expect(entries).toHaveLength(10);
+    expect(entries[0]).toHaveTextContent("Host0");
+    expect(entries[0]).toHaveTextContent(/this peer/);
+    for (let p = 1; p < 10; p++) {
+      expect(entries[p]).toHaveTextContent(`Host${p}`);
+      expect(entries[p]).not.toHaveTextContent(/this peer/);
+    }
+    for (const e of entries) {
+      expect(e.querySelector<HTMLElement>("[data-testid='combined-legend-chip']")!.style.background).toBeTruthy();
+    }
+    // keyboard accessible button semantics
+    expect(entries[0].tagName).toBe("BUTTON");
+  });
+
+  it("legend hover isolates (others dimmed 0.15), leave restores; click toggles host off/on (excluded from graph)", () => {
+    render(<CombinedHostsGraph peers={fixture10()} />);
+    const entries = screen.getAllByTestId("combined-legend-host");
+    const host2 = entries[2]!;
+    // hover Host2 -> its 4 lines full opacity, the other 9 dimmed in every panel
+    fireEvent.mouseEnter(host2);
+    for (const id of PANELS) {
+      const paths = curvePaths(panel(id));
+      expect(paths, id).toHaveLength(10);
+      const opacities = paths.map((p) => p.getAttribute("stroke-opacity") ?? "");
+      // self-first draw order; Host2 is 3rd in draw order (self, H1, H2,...)
+      expect(opacities[2], id).not.toBe("0.15");
+      expect(opacities.filter((o) => o === "0.15")).toHaveLength(9);
+    }
+    fireEvent.mouseLeave(host2);
+    for (const id of PANELS) {
+      expect(curvePaths(panel(id)).filter((p) => p.getAttribute("stroke-opacity") === "0.15")).toHaveLength(0);
+    }
+    // click toggles Host2 off: 9 lines/panel, entry marked pressed/hidden
+    fireEvent.click(host2);
+    expect(host2).toHaveAttribute("aria-pressed", "false");
+    for (const id of PANELS) {
+      expect(curvePaths(panel(id)), id).toHaveLength(9);
+    }
+    // click again restores all 10
+    fireEvent.click(host2);
+    expect(host2).toHaveAttribute("aria-pressed", "true");
+    for (const id of PANELS) {
+      expect(curvePaths(panel(id)), id).toHaveLength(10);
+    }
+  });
+
+  it("empty state when no host has history (no legend/panels crash)", () => {
+    render(<CombinedHostsGraph peers={[{ key: "x", label: "X", history: [] }]} />);
     expect(screen.getByTestId("combined-graph-empty")).toBeInTheDocument();
+    expect(screen.queryByTestId("combined-graph-legend")).toBeNull();
   });
 });
 
-describe("buildPerHostMinis pure helper (357 round-7; supersedes union-bucket buildPerHostGraph)", () => {
-  it("per-host series equals own decimated input, never cross-host mixed; rates on own series", () => {
-    const t0 = T0;
-    const a = [mkSample(t0, { cpu_percent: 20, mem_used_bytes: 2_000_000_000, net_rx_bytes: 1000, net_tx_bytes: 1000, disk_read_bytes: 1000, disk_write_bytes: 1000 }),
-               mkSample(t0 + 10_000, { cpu_percent: 40, mem_used_bytes: 4_000_000_000, net_rx_bytes: 11000, net_tx_bytes: 6000, disk_read_bytes: 21000, disk_write_bytes: 11000 })];
-    const b = [mkSample(t0, { cpu_percent: 80, mem_used_bytes: 6_000_000_000, net_rx_bytes: 2000, net_tx_bytes: 2000, disk_read_bytes: 2000, disk_write_bytes: 2000 }),
-               mkSample(t0 + 10_000, { cpu_percent: 60, mem_used_bytes: 2_000_000_000, net_rx_bytes: 12000, net_tx_bytes: 7000, disk_read_bytes: 22000, disk_write_bytes: 12000 })];
-    const g = buildPerHostMinis([
+describe("buildPerHostGraph alignment carry rule (session 359 round-8)", () => {
+  it("carry: interior bucket inside a host window carries its latest sample; before-first/after-last stays absent", () => {
+    const long = Array.from({ length: 20 }, (_, i) => mkSample(T0 + i * 10_000, { cpu_percent: 10 }));
+    // Short host lives only in [T0+100s, T0+110s]: cpu 66 then 67.
+    const short = [mkSample(T0 + 100_000, { cpu_percent: 66 }), mkSample(T0 + 110_000, { cpu_percent: 67 })];
+    // Gap host: samples at edges only, middle bucket must carry first value.
+    const gapped = [mkSample(T0, { cpu_percent: 30 }), mkSample(T0 + 190_000, { cpu_percent: 31 })];
+    const g = buildPerHostGraph([
+      { key: "self", label: "Long", isSelf: true, history: long },
+      { key: "short", label: "Short", history: short },
+      { key: "gapped", label: "Gapped", history: gapped },
+    ]);
+    const sId = g.hosts.find((h) => h.key === "short")!.id;
+    const gId = g.hosts.find((h) => h.key === "gapped")!.id;
+    const first = g.rows[0]!;
+    // before short's first sample: absent (never extended backwards)
+    expect(first[`${sId}__cpu`]).toBeUndefined();
+    // gapped starts at T0 so first bucket present
+    expect(first[`${gId}__cpu`]).toBe(30);
+    // interior bucket (inside both short window and gapped window): carried latest
+    const interior = g.rows.find((r) => {
+      const t = Date.parse(r.ts);
+      return t > T0 + 102_000 && t < T0 + 108_000;
+    });
+    expect(interior, "interior bucket exists").toBeTruthy();
+    expect(interior![`${sId}__cpu`]).toBe(66);
+    expect(interior![`${gId}__cpu`]).toBe(30);
+    // a bucket between short's samples carries 66 (continuous across window),
+    // and the last bucket (after short's last, inside gapped window) drops short
+    const last = g.rows[g.rows.length - 1]!;
+    expect(last[`${sId}__cpu`]).toBeUndefined();
+    expect(last[`${gId}__cpu`]).toBe(31);
+  });
+
+  it("tooltip data at a bucket includes ALL in-window hosts (prepared rows carry every host field, name-first via hosts meta)", () => {
+    // Helper-level tooltip proof: at any union bucket inside a host's
+    // window its prepared field is defined, so the panel tooltip
+    // (which renders every Line's value at that x) lists that host.
+    const long = Array.from({ length: 20 }, (_, i) => mkSample(T0 + i * 10_000, { cpu_percent: 10 + i }));
+    const short = [mkSample(T0 + 100_000, { cpu_percent: 66 }), mkSample(T0 + 110_000, { cpu_percent: 67 })];
+    const g = buildPerHostGraph([
+      { key: "self", label: "LongHost", isSelf: true, history: long },
+      { key: "short", label: "ShortHost", history: short },
+    ]);
+    const bucket = g.rows.find((r) => {
+      const t = Date.parse(r.ts);
+      return t >= T0 + 100_000 && t <= T0 + 110_000;
+    })!;
+    expect(bucket).toBeTruthy();
+    const present = g.hosts.filter((h) => bucket[`${h.id}__cpu`] !== undefined).map((h) => h.label);
+    expect(present).toEqual(expect.arrayContaining(["LongHost", "ShortHost"]));
+    expect(present).toHaveLength(2);
+    // and before short window only LongHost present (honest absence)
+    const early = g.rows[0]!;
+    const earlyPresent = g.hosts.filter((h) => early[`${h.id}__cpu`] !== undefined).map((h) => h.label);
+    expect(earlyPresent).toEqual(["LongHost"]);
+  });
+
+  it("decimation <=160 retained: rows and per-host defined cpu points <=160, first+last values preserved", () => {
+    const mk = (cpu: number) => Array.from({ length: 1000 }, (_, i) => mkSample(T0 + i * 5000, { cpu_percent: cpu, net_rx_bytes: i * 1000, disk_read_bytes: i * 2000 }));
+    const g = buildPerHostGraph([
+      { key: "self", label: "S", isSelf: true, history: mk(10) },
+      { key: "b", label: "B", history: mk(70) },
+    ]);
+    expect(g.rows.length).toBeLessThanOrEqual(COMBINED_MAX_POINTS);
+    for (const h of g.hosts) {
+      const n = g.rows.filter((r) => r[`${h.id}__cpu`] !== undefined).length;
+      expect(n).toBeLessThanOrEqual(COMBINED_MAX_POINTS);
+      expect(n).toBeGreaterThan(0);
+    }
+    expect(g.rows[0]![`${g.hosts[0]!.id}__cpu`]).toBe(10);
+    expect(g.rows[g.rows.length - 1]![`${g.hosts[0]!.id}__cpu`]).toBe(10);
+  });
+
+  it("per-host values distinct (no mean/sum), rates on own series, empty degrades, colours by listed order", () => {
+    const a = [mkSample(T0, { cpu_percent: 20, mem_used_bytes: 2_000_000_000, net_rx_bytes: 1000, net_tx_bytes: 1000, disk_read_bytes: 1000, disk_write_bytes: 1000 }),
+               mkSample(T0 + 10_000, { cpu_percent: 40, mem_used_bytes: 4_000_000_000, net_rx_bytes: 11000, net_tx_bytes: 6000, disk_read_bytes: 21000, disk_write_bytes: 11000 })];
+    const b = [mkSample(T0, { cpu_percent: 80, mem_used_bytes: 6_000_000_000, net_rx_bytes: 2000, net_tx_bytes: 2000, disk_read_bytes: 2000, disk_write_bytes: 2000 }),
+               mkSample(T0 + 10_000, { cpu_percent: 60, mem_used_bytes: 2_000_000_000, net_rx_bytes: 12000, net_tx_bytes: 7000, disk_read_bytes: 22000, disk_write_bytes: 12000 })];
+    const g = buildPerHostGraph([
       { key: "self", label: "SelfHost", isSelf: true, history: a },
       { key: "b", label: "HostB", history: b },
       { key: "empty", label: "EmptyHost", history: [] },
     ]);
     expect(g.hosts.map((h) => h.key)).toEqual(["self", "b"]);
-    expect(g.omittedCount).toBe(1);
-    expect(g.totalPeers).toBe(3);
-    expect(g.hosts[0].cpu.points).toEqual([20, 40]);
-    expect(g.hosts[1].cpu.points).toEqual([80, 60]);
-    expect(g.hosts[0].mem.points).toEqual([25, 50]);
-    expect(g.hosts[1].mem.points).toEqual([75, 25]);
-    // io/net: first sample has no predecessor -> gap (null), second own-rate
-    expect(g.hosts[0].net.points).toEqual([null, 1500]);
-    expect(g.hosts[1].net.points).toEqual([null, 1500]);
-    expect(g.hosts[0].io.points).toEqual([null, 3000]);
-    expect(g.hosts[0].latestCpu).toBe(40);
-    expect(g.hosts[0].latestMem).toBe(50);
-    expect(g.hosts[1].latestCpu).toBe(60);
+    expect(g.hosts[0]!.color).toBe(HOST_COLORS[0]);
+    expect(g.hosts[1]!.color).toBe(HOST_COLORS[1]);
+    const first = g.rows[0]!;
+    expect(first[`${g.hosts[0]!.id}__cpu`]).toBe(20);
+    expect(first[`${g.hosts[1]!.id}__cpu`]).toBe(80);
+    const last = g.rows[g.rows.length - 1]!;
+    expect(last[`${g.hosts[0]!.id}__net`]).toBe(1500);
+    expect(last[`${g.hosts[1]!.id}__io`]).toBe(3000);
+    expect(buildPerHostGraph([{ key: "x", history: [] }])).toEqual({ hosts: [], rows: [], bucketCount: 0 });
+    expect(buildPerHostGraph([])).toEqual({ hosts: [], rows: [], bucketCount: 0 });
   });
 
-  it("decimates <=160 points per host per metric, first+last preserved", () => {
-    const mk = (cpu: number) => Array.from({ length: 1000 }, (_, i) => mkSample(T0 + i * 5000, { cpu_percent: cpu, net_rx_bytes: i * 1000, disk_read_bytes: i * 2000 }));
-    const g = buildPerHostMinis([
-      { key: "self", label: "S", isSelf: true, history: mk(10) },
-      { key: "b", label: "B", history: mk(70) },
-    ]);
-    for (const h of g.hosts) {
-      for (const m of METRICS) {
-        expect(h[m].points.length, `${h.key}.${m}`).toBeLessThanOrEqual(COMBINED_MAX_POINTS);
-        expect(h[m].points.length).toBeGreaterThan(0);
-      }
-      expect(h.cpu.points[0]).toBe(h.key === "self" ? 10 : 70);
-      expect(h.cpu.points[h.cpu.points.length - 1]).toBe(h.key === "self" ? 10 : 70);
-    }
-  });
-
-  it("own windows: short-window host keeps exactly its own points (no shared-axis stretching/fabrication)", () => {
-    const long = Array.from({ length: 20 }, (_, i) => mkSample(T0 + i * 10_000, { cpu_percent: 10 }));
-    const short = [mkSample(T0 + 19 * 10_000, { cpu_percent: 66 }), mkSample(T0 + 20 * 10_000, { cpu_percent: 67 })];
-    const g = buildPerHostMinis([
-      { key: "self", label: "Long", isSelf: true, history: long },
-      { key: "short", label: "Short", history: short },
-    ]);
-    expect(g.hosts[0].cpu.points).toHaveLength(20);
-    expect(g.hosts[1].cpu.points).toEqual([66, 67]);
-  });
-
-  it("colours stable by listed order over hosts WITH history; empty degrades", () => {
-    const g = buildPerHostMinis([
-      { key: "self", label: "S", isSelf: true, history: [mkSample(T0), mkSample(T0 + 5000)] },
-      { key: "empty", label: "E", history: [] },
-      { key: "peer", label: "P", history: [mkSample(T0), mkSample(T0 + 5000)] },
-    ]);
-    expect(g.hosts.map((h) => h.key)).toEqual(["self", "peer"]);
-    expect(g.hosts[0].color).toBe(HOST_COLORS[0]);
-    expect(g.hosts[1].color).toBe(HOST_COLORS[1]);
-    expect(buildPerHostMinis([{ key: "x", history: [] }])).toEqual({ hosts: [], omittedCount: 1, totalPeers: 1 });
-    expect(buildPerHostMinis([])).toEqual({ hosts: [], omittedCount: 0, totalPeers: 0 });
-  });
-
-  it("PERF: buildPerHostMinis 10 peers x 1000 points (measured, quoted not asserted flaky)", () => {
+  it("PERF: buildPerHostGraph 10 peers x 1000 points (measured, quoted not asserted flaky)", () => {
     const peers = Array.from({ length: 10 }, (_, p) =>
       Array.from({ length: 1000 }, (_, i) => mkSample(T0 + i * 5000, { cpu_percent: (p + i % 50) % 100, net_rx_bytes: i * 1000 })));
     const t0 = performance.now();
-    const g = buildPerHostMinis(peers.map((h, i) => ({ key: `p${i}`, label: `H${i}`, history: h })));
+    const g = buildPerHostGraph(peers.map((h, i) => ({ key: `p${i}`, label: `H${i}`, history: h })));
     const ms = performance.now() - t0;
-    console.log(`PERF buildPerHostMinis 10x1000 -> ${g.hosts.length} hosts, cpu pts ${g.hosts[0].cpu.points.length} in ${ms.toFixed(1)}ms`);
+    console.log(`PERF buildPerHostGraph 10x1000 -> ${g.rows.length} buckets, ${g.hosts.length} hosts in ${ms.toFixed(1)}ms`);
+    expect(g.rows.length).toBeLessThanOrEqual(160);
     expect(g.hosts).toHaveLength(10);
     expect(ms).toBeLessThan(5000);
   });
