@@ -1,0 +1,7 @@
+---
+date: 2026-12-21
+session: 375
+slug: synchronized-crosshair
+topics: [ui, graph]
+---
+coder-retry13 5bfd029 on d810c7c: operator direction — hovering one of the 4 main metric panels (CPU/MEM/IO/NET) now draws the Recharts tooltip+cursor at the SAME timestamp in the other three via shared syncId="combined-hosts-graph" + syncMethod="value" (exported COMBINED_SYNC_ID/COMBINED_SYNC_METHOD). Why "value" not default "index": all 4 panels plot the SAME buildPerHostGraph rows array (XAxis category = ts, unique strictly-increasing), so identity is exact in both modes today; "value" stays correct if filled-row filtering ever diverges per panel, and a missing tick hides rather than misaligns. LOAD panel excluded (no sync props): its trailing [now-Nmin,now] domain (373 buildLoadPanelGraph) differs from the main frame — index/value sync would misalign; boundary stated in header + inline comment. No data/fetch/decimation/tooltip/legend change. RED-first 2F/33P (SYNC_CAPTURE [{},{},{},{},{}]) -> 35/35 targeted, 82/82 with PeerList+name, tsc -b EXIT0, Layer1 6/0 (also re-run by pre-commit), gen:check EXIT0 md5 9f4f00a5c3241b694fbfc5af09bb3944. jsdom method: recharts mock wraps (not replaces) real LineChart to capture rendered props — no DOM sync attr exists; tester-376 CDP hover screenshots are the live gate. Fence: CombinedHostsGraph.tsx+test only, PeerList.tsx diff-empty; untracked WP-7 spec pre-existing untouched. Evidence /tmp/wp7-evidence/uiversion-coder-retry13/. Push pending operator; NO fleet refresh (tester owns Tier-1).
