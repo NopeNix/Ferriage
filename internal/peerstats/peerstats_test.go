@@ -355,6 +355,140 @@ func TestTickContainerCPUFromOneShotFrames(t *testing.T) {
 	}
 }
 
+// Session 389 (tester-388 arm 3, PM-adjudicated): container
+// CPU-axis garbage ~1e11. Mechanism (proven from code +
+// stored frame shape): collectContainers deltas the
+// cumulative cpu total in UINT64 — float64(snap.CPUTotalUsage-
+// prev.cpuTotal). A container restart resets its total_usage
+// to ~0 while the HOST system_cpu_usage keeps rising, so
+// the subtraction wraps to ~2^64 and the percent explodes
+// to ~1e11, isolated to the restart tick. The 20:34:10Z
+// cluster (4 containers at 9.47-9.48e10 at one tick) is the
+// same wrap over a 20s gap; the ~2x spread (9.5e10 vs
+// 1.9e11) tracks the gap. Fix: a non-positive cpu delta
+// (restart/stale boundary) or a physically impossible
+// percent skips the sample entirely — prev is still
+// re-based, so the NEXT tick deltas from the restarted
+// counter and recovers. A hog at ~102% (the proven-legit
+// ceiling, wp7-hog-385) must pass unaffected.
+func TestTickContainerCPURestartBoundarySkipsGarbage(t *testing.T) {
+	pointAtFixtures(t, map[string]string{
+		"stat":    "cpu  100 0 50 150 50 0 0 0 0 0\n",
+		"meminfo": "MemTotal:        8192000 kB\nMemAvailable:    4096000 kB\n",
+	})
+	// Daemon-shaped one-shot frames (384 helper): normal
+	// tick, host-poll gap restart of the CONTAINER (cpu
+	// total resets, system usage keeps rising 20s worth),
+	// recovery tick, hog ticks, hog restart tick.
+	fake := &fake384Docker{frames: [][]byte{
+		daemonOneShotFrame(41201242000, 38098291320000000, 18), // t0 first sighting
+		daemonOneShotFrame(42250992000, 38098309660000000, 18), // t1 normal ~103%
+		daemonOneShotFrame(500000000, 38098328090000000, 18),   // t2 restarted: cpu reset, sys +20s
+		daemonOneShotFrame(1100000000, 38098346430000000, 18),  // t3 recovery vs re-based prev
+		daemonOneShotFrame(2110000000, 38098364770000000, 18),  // t4 hog ~99%
+		daemonOneShotFrame(2110000000, 38098383110000000, 18),  // t5 idle (cpu unchanged) -> legit 0
+		daemonOneShotFrame(30000000, 38098401450000000, 18),    // t6 hog restarted
+	}}
+	s := New(nil)
+	store := &fake381Store{}
+	s.Store = store
+	s.newDock = func() (dockerClient, error) { return fake, nil }
+	base := time.Date(2026, 12, 21, 20, 5, 50, 0, time.UTC)
+	for i := 0; i < 7; i++ {
+		s.now = func() time.Time { return base.Add(time.Duration(i) * 5 * time.Second) }
+		s.tick(context.Background())
+	}
+	if len(store.batches) != 7 {
+		t.Fatalf("batches: got %d want 7", len(store.batches))
+	}
+	flat := func() []statsdb.ContainerSample {
+		var out []statsdb.ContainerSample
+		for _, b := range store.batches {
+			out = append(out, b...)
+		}
+		return out
+	}()
+	for _, smp := range flat {
+		if smp.CPUPercent > 2000 {
+			t.Fatalf("implausible cpu_percent stored: %v @ %s (restart-boundary garbage must be skipped, not stored)", smp.CPUPercent, smp.Ts)
+		}
+	}
+	// t0 first sighting (0), t1 normal, t3 recovery, t4 hog,
+	// t5 idle (legit 0): exactly 5 samples expected
+	// (t2/t6 restart ticks skipped).
+	if len(flat) != 5 {
+		t.Fatalf("samples: got %d (%+v), want 5 (restart ticks skipped)", len(flat), flat)
+	}
+	if flat[0].CPUPercent != 0 {
+		t.Fatalf("first sighting: got %v want 0", flat[0].CPUPercent)
+	}
+	// t1: (1049747000/18340000000)*18*100 ~= 103.03 (384 numbers).
+	wantT1 := (1049747000.0 / 18340000000.0) * 18 * 100
+	if d := flat[1].CPUPercent - wantT1; d < -0.01 || d > 0.01 {
+		t.Fatalf("t1 normal: got %v want ~%v", flat[1].CPUPercent, wantT1)
+	}
+	// t3 recovery: (600000000/18340000000)*18*100 ~= 58.89.
+	wantT3 := (600000000.0 / 18340000000.0) * 18 * 100
+	if d := flat[2].CPUPercent - wantT3; d < -0.01 || d > 0.01 {
+		t.Fatalf("t3 recovery: got %v want ~%v", flat[2].CPUPercent, wantT3)
+	}
+	if flat[4].CPUPercent != 0 {
+		t.Fatalf("t5 idle: got %v want 0 (legit zero must survive the reset guard)", flat[4].CPUPercent)
+	}
+	// t4 hog: (1010000000/18340000000)*18*100 ~= 99.13 — legit
+	// multi-core load near 102%+ must pass unaffected.
+	wantT4 := (1010000000.0 / 18340000000.0) * 18 * 100
+	if d := flat[3].CPUPercent - wantT4; d < -0.01 || d > 0.01 {
+		t.Fatalf("t4 hog: got %v want ~%v", flat[3].CPUPercent, wantT4)
+	}
+	// prev re-based even on skipped ticks: the map must hold
+	// the last sighting (restarted counter), never the stale
+	// pre-restart total.
+	prev := s.prevContainerCPU["wp7-hog-383"]
+	if prev.cpuTotal != 30000000 {
+		t.Fatalf("prev not re-based after restart: %+v", prev)
+	}
+}
+
+// Session 389: a one-shot frame whose precpu_stats DOES
+// carry system usage (some daemons / streaming frames do)
+// with a restarted container total: the stats.cpuPercent
+// path must never yield the ~1e11 wrap either.
+func TestContainerCPURestartBoundaryViaPreCPUFrame(t *testing.T) {
+	pointAtFixtures(t, map[string]string{
+		"stat":    "cpu  100 0 50 150 50 0 0 0 0 0\n",
+		"meminfo": "MemTotal:        8192000 kB\nMemAvailable:    4096000 kB\n",
+	})
+	precpu := func(cpu, sys, preCpu, preSys uint64) []byte {
+		return []byte(`{"id":"hog1","name":"/wp7-hog-383",` +
+			`"precpu_stats":{"cpu_usage":{"total_usage":` + jsonNum(preCpu) + `},"system_cpu_usage":` + jsonNum(preSys) + `},` +
+			`"cpu_stats":{"cpu_usage":{"total_usage":` + jsonNum(cpu) + `},"system_cpu_usage":` + jsonNum(sys) + `,"online_cpus":18},` +
+			`"memory_stats":{"usage":5070848,"limit":33574162432},"networks":{},"blkio_stats":{}}`)
+	}
+	fake := &fake384Docker{frames: [][]byte{
+		precpu(42250992000, 38098309660000000, 41201242000, 38098291320000000), // normal ~103%
+		precpu(500000000, 38098328090000000, 42250992000, 38098309660000000),   // restarted total vs stale precpu
+	}}
+	s := New(nil)
+	store := &fake381Store{}
+	s.Store = store
+	s.newDock = func() (dockerClient, error) { return fake, nil }
+	base := time.Date(2026, 12, 21, 20, 34, 50, 0, time.UTC)
+	for i := 0; i < 2; i++ {
+		s.now = func() time.Time { return base.Add(time.Duration(i) * 5 * time.Second) }
+		s.tick(context.Background())
+	}
+	var flat []statsdb.ContainerSample
+	for _, b := range store.batches {
+		flat = append(flat, b...)
+	}
+	for _, smp := range flat {
+		if smp.CPUPercent > 2000 {
+			t.Fatalf("implausible cpu_percent via precpu path: %v @ %s", smp.CPUPercent, smp.Ts)
+		}
+	}
+}
+
 // Session 381 (WP-7 container stats, ADR-0055): tick
 // collects per-container samples via the docker seam;
 // Docker down leaves the host sample untouched.

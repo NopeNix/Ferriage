@@ -59,6 +59,25 @@ func TestCPUPercent(t *testing.T) {
 	if got := cpuPercent(mk(0, 0, 0, 0, 0, 0)); got != 0 {
 		t.Fatalf("zero sys: got %v", got)
 	}
+	// Session 389: restarted container — total_usage reset
+	// below its precpu while system usage advanced. The
+	// uint64 subtraction wraps (~2^64) and the naive formula
+	// returns ~1e11% (tester-388 axis garbage). Must be 0
+	// (unknown), never the wrap.
+	if got := cpuPercent(mk(500000000, 38098328090000000, 42250992000, 38098309660000000, 0, 0)); got != 0 {
+		t.Fatalf("restarted total vs precpu: got %v want 0", got)
+	}
+	// Idle interval: cpu did not advance, system did — a
+	// legit 0%, must survive the reset guard.
+	if got := cpuPercent(mk(42250992000, 38098309660000000, 42250992000, 38098291320000000, 0, 0)); got != 0 {
+		t.Fatalf("idle interval: got %v want 0", got)
+	}
+	// Non-advancing system usage (stale/duplicate frame):
+	// the old float64(sys-preSys) wrapped to a huge positive
+	// and slipped past the <=0 guard. Must be 0.
+	if got := cpuPercent(mk(43000000000, 38098309660000000, 42250992000, 38098328090000000, 0, 0)); got != 0 {
+		t.Fatalf("system usage went backwards: got %v want 0", got)
+	}
 }
 
 func TestCollectSortsAndWraps(t *testing.T) {

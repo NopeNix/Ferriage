@@ -409,3 +409,102 @@ func TestCompactCoversContainers(t *testing.T) {
 		t.Fatalf("host regression: %v rows=%d", err, len(rows))
 	}
 }
+
+// Session 389 (tester-388 arm 3): stored-history defence.
+// Rows written by the pre-fix sampler carry ~1e11
+// cpu_percent spikes (20:05/20:35Z restart windows).
+// QueryContainers must never surface an implausible
+// percent: the row is DROPPED from the series (a gap is
+// honest; a 0 would fabricate idle, a clamp would
+// fabricate load), while its sane neighbours — and a
+// legit hog at ~102% — pass untouched. No manual DB
+// surgery: the tester re-probe queries the existing
+// window containing the spikes and the axis must be sane.
+func TestQueryContainersDropsStoredGarbageCPU(t *testing.T) {
+	s := mustOpen(t)
+	base := time.Date(2026, 12, 21, 20, 5, 30, 0, time.UTC)
+	rows := []ContainerSample{
+		mkContainer("ferriage-snake-d", base, 1.74),
+		mkContainer("ferriage-snake-d", base.Add(10*time.Second), 0.98),
+		mkContainer("ferriage-snake-d", base.Add(30*time.Second), 16.23),
+		mkContainer("wp7-hog-385", base, 102.69), // proven-legit hog ceiling must survive
+	}
+	if err := s.InsertContainers(rows); err != nil {
+		t.Fatal(err)
+	}
+	// Seed the tester-388 garbage row the way production
+	// history already holds it: directly in the table,
+	// bypassing today's insert refusal (session 389).
+	// This keeps the stored-history leg honest whatever
+	// the insert seam does.
+	if _, err := s.db.Exec(`INSERT INTO container_samples
+	 (container, ts, cpu_percent, mem_bytes, mem_limit, net_rx, net_tx, blkio_read, blkio_write, step_sec)
+	 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		"ferriage-snake-d", base.Add(20*time.Second).Unix(), 195295489437.83,
+		uint64(1000), uint64(8000), uint64(2000), uint64(3000), uint64(0), uint64(0),
+		int64(RawStep/time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	var seedCount int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM container_samples WHERE cpu_percent > 2000`).Scan(&seedCount); err != nil {
+		t.Fatal(err)
+	}
+	if seedCount != 1 {
+		t.Fatalf("seeded garbage rows: got %d want 1", seedCount)
+	}
+	series, err := s.QueryContainers(0, 0, 0, 0, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var snake, hog []api.ContainerStatsSample
+	for _, sr := range series {
+		switch sr.Container {
+		case "ferriage-snake-d":
+			snake = sr.Samples
+		case "wp7-hog-385":
+			hog = sr.Samples
+		}
+	}
+	if len(snake) != 3 {
+		t.Fatalf("snake-d: got %d samples (%+v), want 3 (garbage row dropped)", len(snake), snake)
+	}
+	for _, smp := range snake {
+		if smp.CPUPercent > 2000 {
+			t.Fatalf("garbage cpu_percent surfaced: %v @ %s", smp.CPUPercent, smp.Ts)
+		}
+	}
+	if snake[2].CPUPercent != 16.23 {
+		t.Fatalf("sane neighbour after gap distorted: %+v", snake[2])
+	}
+	if len(hog) != 1 || hog[0].CPUPercent != 102.69 {
+		t.Fatalf("hog must pass untouched: %+v", hog)
+	}
+	// Thinned read path: garbage must not poison a bucket
+	// mean either (same window, step=20).
+	thinned, err := s.QueryContainers(base.Unix(), base.Add(30*time.Second).Unix(), 20, 0, []string{"ferriage-snake-d"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(thinned) != 1 {
+		t.Fatalf("thinned: %+v", thinned)
+	}
+	for _, smp := range thinned[0].Samples {
+		if smp.CPUPercent > 2000 {
+			t.Fatalf("garbage cpu_percent in thinned bucket: %v @ %s", smp.CPUPercent, smp.Ts)
+		}
+	}
+	// Insert path: a fresh implausible batch row is also
+	// refused storage (collector defence-in-depth at the
+	// store seam; the sampler already skips it upstream).
+	late := mkContainer("ferriage-snake-d", base.Add(40*time.Second), 182140092438.99)
+	if err := s.InsertContainers([]ContainerSample{late}); err != nil {
+		t.Fatal(err)
+	}
+	again, err := s.QueryContainers(0, 0, 0, 0, []string{"ferriage-snake-d"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(again[0].Samples) != 3 {
+		t.Fatalf("implausible insert must not be stored: %+v", again[0].Samples)
+	}
+}

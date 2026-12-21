@@ -318,19 +318,55 @@ func (s *Sampler) collectContainers(ctx context.Context, ts string) []statsdb.Co
 		// usage, so snap.CPUPercent is always 0 — delta the
 		// cumulative totals against the previous tick (same
 		// docker-stats formula; first sighting stays 0).
+		//
+		// Session 389 sanity: the deltas are SIGNED here too.
+		// A container restart resets its cumulative cpu
+		// total while the host system counter keeps rising;
+		// the old uint64 subtraction wrapped to ~2^64 and
+		// stored ~1e11% for that one tick (tester-388,
+		// clustered at restart windows). A non-positive cpu
+		// delta (reset/stale boundary) or a percent above
+		// MaxContainerCPUPercent (see statsdb: orders of
+		// magnitude above any legit value — the hog proof
+		// measured 102.69%, hard ceiling is online*100)
+		// SKIPS the sample entirely: a gap is honest, a
+		// fabricated 0/clamp is not. prev is still re-based
+		// below, so the next tick deltas from the restarted
+		// counter and recovers.
 		cpuPct := snap.CPUPercent
 		cur := containerCPUTotals{cpuTotal: snap.CPUTotalUsage, systemUsage: snap.SystemUsage, onlineCPUs: snap.OnlineCPUs}
+		skip := false
 		if prev, ok := s.prevContainerCPU[name]; ok && snap.SystemUsage > prev.systemUsage {
 			online := float64(snap.OnlineCPUs)
 			if online == 0 {
 				online = 1
 			}
-			cpuPct = (float64(snap.CPUTotalUsage-prev.cpuTotal) / float64(snap.SystemUsage-prev.systemUsage)) * online * 100
+			cpuDelta := int64(snap.CPUTotalUsage) - int64(prev.cpuTotal)
+			sysDelta := int64(snap.SystemUsage) - int64(prev.systemUsage)
+			// cpuDelta==0 is a legit idle tick (stored 0s
+			// fill the live series); only NEGATIVE is a
+			// reset. sysDelta must advance to mean anything.
+			if cpuDelta < 0 || sysDelta <= 0 {
+				skip = true
+			} else {
+				cpuPct = (float64(cpuDelta) / float64(sysDelta)) * online * 100
+				if cpuPct > statsdb.MaxContainerCPUPercent {
+					skip = true
+				}
+			}
+		} else if snap.CPUPercent > statsdb.MaxContainerCPUPercent {
+			// Precpu-path frame (stats.cpuPercent already
+			// guards its own deltas; this is belt-and-braces
+			// for any percent the tick did not compute).
+			skip = true
 		}
 		if s.prevContainerCPU == nil {
 			s.prevContainerCPU = map[string]containerCPUTotals{}
 		}
 		s.prevContainerCPU[name] = cur
+		if skip {
+			continue
+		}
 		out = append(out, statsdb.ContainerSample{
 			Container:       name,
 			Ts:              ts,

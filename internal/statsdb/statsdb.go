@@ -169,6 +169,28 @@ type ContainerSample struct {
 // ContainerSeries aliases the wire series (ADR-0055).
 type ContainerSeries = api.ContainerStatsSeries
 
+// MaxContainerCPUPercent is the physical plausibility bound
+// for a stored per-container cpu_percent (session 389).
+// A container's percent here is (cpuDelta/sysDelta) *
+// onlineCPUs * 100, so its hard ceiling is onlineCPUs*100
+// — 1800% on this 18-core dev host, and no real host
+// exceeds a few thousand percent. 2000 sits orders of
+// magnitude above every legit value (the proven hog proof
+// measured 102.69%; a fully saturated container on a
+// 20-core host hits exactly 2000% only in theory) and
+// ~8 orders below the ~1e11 restart-boundary garbage
+// (uint64 wrap of a reset total_usage, tester-388). Rows
+// outside [0, MaxContainerCPUPercent] are implausible by
+// construction: refused at insert, and dropped at query
+// so already-stored garbage never reaches the UI.
+const MaxContainerCPUPercent = 2000.0
+
+// plausibleCPU reports whether a container cpu_percent is
+// a value a real sampler can produce (finite, in range).
+func plausibleCPU(pct float64) bool {
+	return pct == pct && pct >= 0 && pct <= MaxContainerCPUPercent
+}
+
 func sampleUnix(s Sample) int64 {
 	ts, err := time.Parse(time.RFC3339, s.Ts)
 	if err != nil {
@@ -603,6 +625,12 @@ func (s *Store) InsertContainers(batch []ContainerSample) error {
 		if perr != nil || ts.Unix() == 0 {
 			continue
 		}
+		// Session 389: refuse implausible percents at the
+		// store seam (defence-in-depth; the sampler already
+		// skips restart-boundary samples upstream).
+		if !plausibleCPU(c.CPUPercent) {
+			continue
+		}
 		if _, err := stmt.Exec(c.Container, ts.Unix(), c.CPUPercent, c.MemoryBytes, c.MemoryLimit,
 			c.NetRxBytes, c.NetTxBytes, c.BlkioReadBytes, c.BlkioWriteBytes, int64(RawStep/time.Second)); err != nil {
 			_ = stmt.Close()
@@ -702,6 +730,23 @@ func (s *Store) QueryContainers(since, until, stepSec, limit int64, names []stri
 		rows, err := s.queryContainerRaw(name, since, until, limit)
 		if err != nil {
 			return nil, err
+		}
+		// Session 389 stored-history defence: drop any
+		// already-stored implausible percent (pre-fix
+		// restart-boundary garbage) BEFORE thinning, so
+		// it neither reaches the UI nor poisons a bucket
+		// mean. A gap is honest; 0/clamp would fabricate.
+		if len(rows) > 0 {
+			kept := rows[:0]
+			for _, r := range rows {
+				if plausibleCPU(r.CPUPercent) {
+					kept = append(kept, r)
+				}
+			}
+			for i := len(kept); i < len(rows); i++ {
+				rows[i] = api.ContainerStatsSample{}
+			}
+			rows = kept
 		}
 		if stepSec > 0 && len(rows) > 0 {
 			anchor := since

@@ -45,20 +45,40 @@ type Snapshot struct {
 
 // cpuPercent computes CPU% from two consecutive stats readings,
 // per Docker's `docker stats` formula.
+//
+// Session 389 sanity: both deltas are SIGNED. A restarted
+// container resets total_usage below precpu while the host
+// system counter keeps rising — in uint64 that subtraction
+// wraps to ~2^64 and the naive formula returned ~1e11%
+// (tester-388 axis garbage, clustered at restart windows).
+// A non-positive cpu delta (reset/stale boundary) or a
+// non-positive system delta (stale/duplicate frame) means
+// "unknown" -> 0, never the wrap. The remaining bound
+// (cpuDelta must not exceed sysDelta*online — a container
+// cannot burn more CPU than all cores over the interval)
+// catches any residual mismatch the same way; it is orders
+// of magnitude above every legit value (a saturated hog
+// measures ~100-102%) and only ever fires on garbage.
 func cpuPercent(s container.StatsResponse) float64 {
 	if s.PreCPUStats.SystemUsage == 0 || s.CPUStats.SystemUsage == 0 {
 		return 0
 	}
-	cpuDelta := float64(s.CPUStats.CPUUsage.TotalUsage - s.PreCPUStats.CPUUsage.TotalUsage)
-	sysDelta := float64(s.CPUStats.SystemUsage - s.PreCPUStats.SystemUsage)
-	if sysDelta <= 0 {
+	cpuDelta := int64(s.CPUStats.CPUUsage.TotalUsage) - int64(s.PreCPUStats.CPUUsage.TotalUsage)
+	sysDelta := int64(s.CPUStats.SystemUsage) - int64(s.PreCPUStats.SystemUsage)
+	// Negative cpu delta = counter reset (restart); zero is
+	// a legit idle interval (percent 0 computes naturally).
+	if cpuDelta < 0 || sysDelta <= 0 {
 		return 0
 	}
 	online := float64(s.CPUStats.OnlineCPUs)
 	if online == 0 {
 		online = 1
 	}
-	return (cpuDelta / sysDelta) * online * 100
+	pct := (float64(cpuDelta) / float64(sysDelta)) * online * 100
+	if pct > online*100 {
+		return 0
+	}
+	return pct
 }
 
 // blkioBytes sums IoServiceBytesRecursive entries for one op
