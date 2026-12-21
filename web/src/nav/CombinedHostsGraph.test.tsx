@@ -1,7 +1,7 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { PeerStatsSample } from "../api/types";
-import { buildPerHostGraph, CombinedHostsGraph, COMBINED_MAX_POINTS, HOST_COLORS, type PerHostSeries } from "./CombinedHostsGraph";
+import { buildPerHostGraph, CombinedHostsGraph, COMBINED_MAX_POINTS, COMBINED_PANEL_HEIGHT_PX, filterRowsByWindow, formatRate, HostTooltip, HOST_COLORS, LOAD_WINDOW_MINUTES, type PerHostSeries } from "./CombinedHostsGraph";
 
 // Session 359 operator round-8 correction (supersedes 357 small
 // multiples — tester-356 G3: only ai+snake-a colours pixel-visible
@@ -417,5 +417,104 @@ describe("buildPerHostGraph intersection window (session 363 round-10, tester-36
     ]);
     expect(g.hosts.map((h) => h.label)).toEqual(["Recent"]);
     expect(Date.parse(g.windowStart!)).toBe(T0 + 10 * 24 * 3600_000);
+  });
+});
+
+describe("CombinedHostsGraph round-9 polish (session 365 retry-11)", () => {
+  it("panels 20% taller: explicit height 112px x1.2 = 134.4px", () => {
+    expect(COMBINED_PANEL_HEIGHT_PX).toBeCloseTo(112 * 1.2, 6);
+    render(<CombinedHostsGraph peers={fixture10()} />);
+    for (const id of PANELS) {
+      const wrap = panel(id).querySelector('[data-testid="combined-panel-chart"]') as HTMLElement;
+      expect(wrap, id).toBeTruthy();
+      expect(wrap.style.height).toBe(`${COMBINED_PANEL_HEIGHT_PX}px`);
+    }
+  });
+
+  it("LOAD panel bottom full-width, switchable 1m/5m/10m (default 5m), window filter bounded by intersection", () => {
+    expect(LOAD_WINDOW_MINUTES).toEqual([1, 5, 10]);
+    // 20 min of 1-min-spaced samples, load1 ramp 0..19
+    const hist = Array.from({ length: 21 }, (_, i) => mkSample(T0 + i * 60_000, { load1: i }));
+    render(<CombinedHostsGraph peers={[{ key: "self", label: "SelfHost", isSelf: true, history: hist }]} />);
+    const loadPanel = screen.getByTestId("combined-graph-load");
+    expect(loadPanel).toBeTruthy();
+    expect(loadPanel).toHaveTextContent(/LOAD/);
+    // full-width: spans grid col span (class contains col-span-full/span-2/grid-column)
+    expect(loadPanel.className).toMatch(/col-span|span-|w-full|grid-column/);
+    // below 2x2: DOM order after net panel
+    expect(loadPanel.compareDocumentPosition(panel("combined-graph-net")) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
+    const btn5 = screen.getByTestId("combined-load-window-5m");
+    const btn1 = screen.getByTestId("combined-load-window-1m");
+    const btn10 = screen.getByTestId("combined-load-window-10m");
+    expect(btn5).toHaveAttribute("aria-pressed", "true");
+    expect(btn1).toHaveAttribute("aria-pressed", "false");
+    // same right legend governs: legend outside/above load panel intact + hover dim applies to load line too
+    const legend = screen.getByTestId("combined-graph-legend");
+    expect(legend).toBeTruthy();
+    fireEvent.click(btn1);
+    expect(btn1).toHaveAttribute("aria-pressed", "true");
+    expect(btn5).toHaveAttribute("aria-pressed", "false");
+    // 1m window on 20m history: line still rendered (stroke-only host colour)
+    expect(curvePaths(loadPanel).length).toBeGreaterThan(0);
+    fireEvent.click(btn10);
+    expect(btn10).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("filterRowsByWindow: last-N-min from windowEnd, never exceeds intersection, honest shorter span", () => {
+    const g = buildPerHostGraph([{ key: "self", label: "S", isSelf: true, history: Array.from({ length: 21 }, (_, i) => mkSample(T0 + i * 60_000, { load1: i })) }]);
+    const end = Date.parse(g.windowEnd!);
+    const w1 = filterRowsByWindow(g.rows, 1, g.windowSpanMs);
+    expect(w1.length).toBeLessThanOrEqual(10); // bucket width ~7.5s on 20m span -> ~8 buckets/min
+    expect(Date.parse(w1[0]!.ts)).toBeGreaterThan(end - 70_000);
+    expect(Date.parse(w1[w1.length - 1]!.ts)).toBeLessThanOrEqual(end);
+    const w10 = filterRowsByWindow(g.rows, 10, g.windowSpanMs);
+    // 10m window excludes the first ~10min of a 20m span
+    expect(Date.parse(w10[0]!.ts)).toBeGreaterThan(T0);
+    expect(w10.length).toBeLessThan(g.rows.length);
+    // intersection shorter than selected window -> show available span (all rows)
+    const shortG = buildPerHostGraph([{ key: "self", label: "S", isSelf: true, history: [mkSample(T0), mkSample(T0 + 60_000)] }]);
+    const wAvail = filterRowsByWindow(shortG.rows, 10, shortG.windowSpanMs);
+    expect(wAvail.length).toBe(shortG.rows.length);
+  });
+
+  it("buildPerHostGraph carries load1 per host (hN__load rows), decimated", () => {
+    const g = buildPerHostGraph([{ key: "self", label: "S", isSelf: true, history: [mkSample(T0, { load1: 0.25 }), mkSample(T0 + 60_000, { load1: 1.5 })] }]);
+    const last = g.rows[g.rows.length - 1]!;
+    expect(last[`${g.hosts[0]!.id}__load`]).toBe(1.5);
+  });
+
+  it("formatRate: 1000-based SI boundaries", () => {
+    expect(formatRate(0)).toBe("0 B/s");
+    expect(formatRate(999)).toBe("999 B/s");
+    expect(formatRate(1000)).toBe("1 KB/s");
+    expect(formatRate(999949)).toBe("999.9 KB/s");
+    expect(formatRate(1_000_000)).toBe("1 MB/s");
+    expect(formatRate(1_500_000)).toBe("1.5 MB/s");
+    expect(formatRate(940_000)).toBe("940 KB/s");
+    expect(formatRate(1_000_000_000)).toBe("1 GB/s");
+    expect(formatRate(2_500_000_000)).toBe("2.5 GB/s");
+  });
+
+  it("MEM tooltip shows GB additional to %: 2e9/8e9 -> 25% (1.9 GiB)", () => {
+    const hostsByKey = new Map([["h0", { id: "h0", key: "self", label: "SelfHost", isSelf: true, color: HOST_COLORS[0]! }]]);
+    render(<HostTooltip active payload={[{ dataKey: "h0__mem", name: "SelfHost", value: 25, memBytes: 2_000_000_000 }]} label={new Date(T0).toISOString()} hostsByKey={hostsByKey} />);
+    const tip = screen.getByTestId("combined-graph-tooltip");
+    expect(tip).toHaveTextContent(/SelfHost/);
+    expect(tip).toHaveTextContent(/25/);
+    expect(tip.textContent).toMatch(/1\.9\s*GiB|1\.9\s*GB/);
+  });
+
+  it("IO/NET tooltip values use formatRate (no raw 1500000)", () => {
+    const hostsByKey = new Map([["h0", { id: "h0", key: "self", label: "SelfHost", isSelf: true, color: HOST_COLORS[0]! }]]);
+    render(<HostTooltip active payload={[{ dataKey: "h0__io", name: "SelfHost", value: 1_500_000 }]} label={new Date(T0).toISOString()} hostsByKey={hostsByKey} />);
+    const tip = screen.getByTestId("combined-graph-tooltip");
+    expect(tip.textContent).toContain("1.5 MB/s");
+    expect(tip.textContent).not.toContain("1500000");
+  });
+
+  it("row carries hN__memBytes so live MEM tooltip can show GB (2e9 sample)", () => {
+    const g = buildPerHostGraph([{ key: "self", label: "S", isSelf: true, history: [mkSample(T0, { mem_used_bytes: 2_000_000_000 }), mkSample(T0 + 60_000, { mem_used_bytes: 2_000_000_000 })] }]);
+    const last = g.rows[g.rows.length - 1]!;
+    expect(last[`${g.hosts[0]!.id}__memBytes`]).toBe(2_000_000_000);
   });
 });

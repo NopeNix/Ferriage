@@ -63,6 +63,41 @@ import { fmtPct } from "./statsfmt";
 
 export const COMBINED_MAX_POINTS = 160;
 
+/** Session 365 round-9: panels 20% taller (was h-28 = 112px). */
+export const COMBINED_PANEL_HEIGHT_PX = 112 * 1.2;
+
+export const LOAD_WINDOW_MINUTES = [1, 5, 10] as const;
+
+/** 1000-based SI rate, thresholds at 1000^n, 1 decimal trimmed. */
+export function formatRate(bytesPerSec: number): string {
+  const units = ["B/s", "KB/s", "MB/s", "GB/s"];
+  if (!Number.isFinite(bytesPerSec) || bytesPerSec <= 0) return "0 B/s";
+  let v = bytesPerSec;
+  let u = 0;
+  while (v >= 1000 && u < units.length - 1) { v /= 1000; u++; }
+  const r = Math.round(v * 10) / 10;
+  const s = Number.isInteger(r) ? String(r) : r.toFixed(1);
+  return `${s} ${units[u]}`;
+}
+
+export function formatGiB(bytes: number): string {
+  return `${(bytes / 1024 ** 3).toFixed(1)} GiB`;
+}
+
+/** Last windowMinutes of rows ending at the intersection windowEnd.
+ *  If the intersection span is shorter than the window, all rows
+ *  (available span) are returned — load window never exceeds it. */
+export function filterRowsByWindow(rows: PerHostRow[], windowMinutes: number, windowSpanMs?: number): PerHostRow[] {
+  if (rows.length === 0) return rows;
+  const end = Date.parse(rows[rows.length - 1]!.ts);
+  if (!Number.isFinite(end)) return rows;
+  const spanMs = windowMinutes * 60_000;
+  if (windowSpanMs !== undefined && windowSpanMs <= spanMs) return rows;
+  const start = end - spanMs;
+  const out = rows.filter((r) => Date.parse(r.ts) >= start);
+  return out.length > 0 ? out : rows;
+}
+
 export const HOST_COLORS = [
   "#6366f1", "#0ea5e9", "#10b981", "#f59e0b", "#ec4899", "#8b5cf6",
   "#14b8a6", "#f97316", "#84cc16", "#e11d48", "#06b6d4", "#78716c",
@@ -102,7 +137,7 @@ function ratesFor(h: PeerStatsSample[]) {
   });
 }
 
-type Pt = { t: number; cpu: number; mem: number | undefined; io: number | undefined; net: number | undefined };
+type Pt = { t: number; cpu: number; mem: number | undefined; memBytes: number | undefined; load: number | undefined; io: number | undefined; net: number | undefined };
 
 /** Union-grid prep with in-window carry-forward (nearest-previous
  *  within the host's [first,last] window). Decimation (≤160
@@ -135,7 +170,7 @@ export function buildPerHostGraph(peers: PerHostSeries[], maxPoints = COMBINED_M
   for (const { p } of spans) {
     const r = ratesFor(p.history);
     const all = p.history
-      .map((smp, idx) => ({ t: Date.parse(smp.ts), cpu: smp.cpu_percent, mem: fmtPct(smp.mem_used_bytes, smp.mem_total_bytes) ?? undefined, io: r[idx].io, net: r[idx].net }))
+      .map((smp, idx) => ({ t: Date.parse(smp.ts), cpu: smp.cpu_percent, mem: fmtPct(smp.mem_used_bytes, smp.mem_total_bytes) ?? undefined, memBytes: smp.mem_used_bytes, load: smp.load1, io: r[idx].io, net: r[idx].net }))
       .filter((pt) => Number.isFinite(pt.t));
     const ptsIn = all.filter((pt) => pt.t >= winStart && pt.t <= winEnd);
     if (ptsIn.length === 0) continue;
@@ -170,6 +205,8 @@ export function buildPerHostGraph(peers: PerHostSeries[], maxPoints = COMBINED_M
       const row = rows[b];
       row[`${host.id}__cpu`] = pt.cpu;
       if (pt.mem !== undefined) row[`${host.id}__mem`] = pt.mem;
+      if (pt.memBytes !== undefined) row[`${host.id}__memBytes`] = pt.memBytes;
+      if (pt.load !== undefined) row[`${host.id}__load`] = pt.load;
       if (pt.io !== undefined) row[`${host.id}__io`] = pt.io;
       if (pt.net !== undefined) row[`${host.id}__net`] = pt.net;
     }
@@ -197,9 +234,9 @@ const METRICS: Array<{ key: "cpu" | "mem" | "io" | "net"; name: string; testId: 
  *  in-window data), name-first (host label, not the `hN__metric`
  *  dataKey). Hidden (legend-toggled-off) hosts are excluded by
  *  not rendering their Lines. */
-function HostTooltip({ active, payload, label, hostsByKey }: {
+export function HostTooltip({ active, payload, label, hostsByKey }: {
   active?: boolean;
-  payload?: Array<{ dataKey?: string | number; name?: string; value?: number | string; color?: string; stroke?: string }>;
+  payload?: Array<{ dataKey?: string | number; name?: string; value?: number | string; color?: string; stroke?: string; memBytes?: number; payload?: Record<string, number | string | undefined> }>;
   label?: string | number;
   hostsByKey: Map<string, HostMeta>;
 }) {
@@ -207,9 +244,16 @@ function HostTooltip({ active, payload, label, hostsByKey }: {
   const rows = payload
     .map((e) => {
       const key = String(e.dataKey ?? "");
-      const hostId = key.split("__")[0] ?? "";
-      const host = hostsByKey.get(hostId);
-      return { host, name: host ? `${host.label}${host.isSelf ? " · this peer" : ""}` : String(e.name ?? key), value: e.value, color: host?.color ?? e.stroke ?? e.color };
+      const [hostId, metric] = key.split("__");
+      const host = hostsByKey.get(hostId ?? "");
+      const memBytes = e.memBytes ?? (e.payload?.[`${hostId}__memBytes`] as number | undefined);
+      let display: string | number | undefined = e.value;
+      if (typeof e.value === "number") {
+        if (metric === "io" || metric === "net") display = formatRate(e.value);
+        else if (metric === "mem") display = `${Math.round(e.value * 10) / 10}%${memBytes !== undefined ? ` (${formatGiB(memBytes)})` : ""}`;
+        else display = Math.round(e.value * 10) / 10;
+      }
+      return { host, name: host ? `${host.label}${host.isSelf ? " · this peer" : ""}` : String(e.name ?? key), value: display, color: host?.color ?? e.stroke ?? e.color };
     })
     .filter((r) => r.value !== undefined && r.value !== null && r.value !== "");
   if (rows.length === 0) return null;
@@ -246,6 +290,8 @@ export function CombinedHostsGraph({ peers }: { peers: PerHostSeries[] }) {
   const hostsByKey = useMemo(() => new Map(hosts.map((h) => [h.id, h])), [hosts]);
   const [hidden, setHidden] = useState<ReadonlySet<string>>(new Set());
   const [hovered, setHovered] = useState<string | null>(null);
+  const [loadWindow, setLoadWindow] = useState<number>(5);
+  const loadRows = useMemo(() => filterRowsByWindow(rows, loadWindow, windowSpanMs), [rows, loadWindow, windowSpanMs]);
   const drawHosts = useMemo(
     () => [...hosts.filter((h) => h.isSelf), ...hosts.filter((h) => !h.isSelf)].filter((h) => !hidden.has(h.id)),
     [hosts, hidden],
@@ -280,12 +326,12 @@ export function CombinedHostsGraph({ peers }: { peers: PerHostSeries[] }) {
           {METRICS.map((m) => (
             <div key={m.key} data-testid={m.testId} className="rounded-md border p-3">
               <p className="mb-2 text-xs font-medium text-muted-foreground">{m.name}</p>
-              <div className="h-28 w-full">
+              <div data-testid="combined-panel-chart" className="w-full" style={{ height: COMBINED_PANEL_HEIGHT_PX }}>
                 <ResponsiveContainer width="100%" height="100%">
                   <LineChart data={rows} margin={{ top: 4, right: 6, bottom: 0, left: 0 }}>
                     <CartesianGrid stroke="var(--border)" strokeDasharray="3 3" vertical={false} />
                     <XAxis dataKey="ts" tickFormatter={fmtTime} tick={{ fontSize: 10, fill: "var(--muted-foreground)" }} minTickGap={40} />
-                    <YAxis tick={{ fontSize: 10, fill: "var(--muted-foreground)" }} width={44} />
+                    <YAxis tick={{ fontSize: 10, fill: "var(--muted-foreground)" }} width={44} tickFormatter={(m.key === "io" || m.key === "net") ? (v: number) => formatRate(Number(v)) : undefined} />
                     <Tooltip content={<HostTooltip hostsByKey={hostsByKey} />} labelFormatter={(v) => fmtTime(String(v))} />
                     {drawHosts.map((h) => (
                       <Line
@@ -300,6 +346,29 @@ export function CombinedHostsGraph({ peers }: { peers: PerHostSeries[] }) {
               </div>
             </div>
           ))}
+          <div data-testid="combined-graph-load" className="col-span-full w-full rounded-md border p-3 sm:col-span-2">
+            <div className="mb-2 flex items-center justify-between">
+              <p className="text-xs font-medium text-muted-foreground">LOAD (load1, last {loadWindow}m{windowSpanMs !== undefined && windowSpanMs < loadWindow * 60_000 ? ` · available ${fmtSpan(windowSpanMs)}` : ""})</p>
+              <div className="flex gap-1" role="group" aria-label="Load window">
+                {LOAD_WINDOW_MINUTES.map((m) => (
+                  <button key={m} type="button" data-testid={`combined-load-window-${m}m`} aria-pressed={loadWindow === m} onClick={() => setLoadWindow(m)} className={`rounded px-2 py-0.5 text-xs${loadWindow === m ? " bg-accent font-medium" : " text-muted-foreground"}`}>{m}m</button>
+                ))}
+              </div>
+            </div>
+            <div data-testid="combined-panel-chart" className="w-full" style={{ height: COMBINED_PANEL_HEIGHT_PX }}>
+              <ResponsiveContainer width="100%" height="100%">
+                <LineChart data={loadRows} margin={{ top: 4, right: 6, bottom: 0, left: 0 }}>
+                  <CartesianGrid stroke="var(--border)" strokeDasharray="3 3" vertical={false} />
+                  <XAxis dataKey="ts" tickFormatter={fmtTime} tick={{ fontSize: 10, fill: "var(--muted-foreground)" }} minTickGap={40} />
+                  <YAxis tick={{ fontSize: 10, fill: "var(--muted-foreground)" }} width={44} />
+                  <Tooltip content={<HostTooltip hostsByKey={hostsByKey} />} labelFormatter={(v) => fmtTime(String(v))} />
+                  {drawHosts.map((h) => (
+                    <Line key={h.id} type="monotone" dataKey={`${h.id}__load`} name={h.label} stroke={h.color} fill="none" strokeWidth={2} dot={false} isAnimationActive={false} strokeOpacity={hovered === null || hovered === h.id ? 1 : 0.15} connectNulls={false} />
+                  ))}
+                </LineChart>
+              </ResponsiveContainer>
+            </div>
+          </div>
         </div>
         <aside data-testid="combined-graph-legend" aria-label="Hosts in graph" className="w-full shrink-0 rounded-md border p-3 lg:w-48">
           <p className="mb-2 text-xs font-medium text-muted-foreground">Hosts ({hosts.length})</p>
