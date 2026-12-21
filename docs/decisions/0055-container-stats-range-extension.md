@@ -101,3 +101,20 @@ This ADR amends the ADR-0033 range surface additively (the optional
 `containers` request field + `container_series` response field) and
 extends the ADR-0019 store with the container dimension. No other ADR
 is superseded.
+
+## Amendment (session 391, 2026-12-21) — Stacks grouping metadata
+
+The expanded peer view gains a Stacks mode (per-stack aggregated
+CPU/MEM/IO/NET panels, no LOAD) and a `container (stack)` legend
+suffix with group-select. **No wire change**: containers carry no
+stored stack field in `container_samples`, and none is added. The
+grouping is frontend-only, sourced from the already-existing
+discovery surfaces — the peer's own `GET /stacks` (self) or the
+mesh stacks aggregate entry for that peer URL (remote), which group
+containers by the `com.docker.compose.project` label
+(`internal/adopt`). Containers absent from every reported stack
+(or when discovery fails/is pending) render as `(no stack)` —
+including for pre-existing stored series, which is exactly the
+fallback this amendment specifies. Aggregation and suffix
+group-select are computed in the browser from the same
+`container_series` payload; mesh `/peer/mesh` shape is untouched.

@@ -24,6 +24,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"strconv"
@@ -44,6 +45,17 @@ import (
 // TickInterval is the sampling cadence (ADR 0014 constant
 // for v0.1.0).
 const TickInterval = 5 * time.Second
+
+// ContainerTickBudget bounds ONE tick's per-container
+// collection (session 391 A3): collectContainers is a
+// sequential one-shot-stats loop, so against a host with
+// hundreds of containers (or one stuck stats call) an
+// unbounded tick would overrun the 5s cadence forever —
+// the ticker drops ticks and the host sample itself goes
+// stale. At the budget the remainder of THIS tick is
+// skipped honestly (log line; partial batch still stored);
+// the next tick starts from the first container again.
+const ContainerTickBudget = 4 * time.Second
 
 // RingSize is the in-memory history window in samples
 // (≈5 minutes at TickInterval). Durable history lives in
@@ -283,8 +295,18 @@ func (s *Sampler) collectContainers(ctx context.Context, ts string) []statsdb.Co
 	if err != nil {
 		return nil
 	}
+	// Session 391 A3: per-tick deadline (see
+	// ContainerTickBudget). Checked between containers so
+	// one slow stats call cannot be interrupted mid-read,
+	// but the loop always stops at the budget and the
+	// partial batch collected so far is still stored.
+	deadline := s.now().Add(ContainerTickBudget)
 	var out []statsdb.ContainerSample
-	for _, sum := range summaries {
+	for idx, sum := range summaries {
+		if s.now().After(deadline) {
+			log.Printf("peerstats: container collection budget %s exhausted; skipping %d remaining containers this tick (collected %d)", ContainerTickBudget, len(summaries)-idx, len(out))
+			break
+		}
 		name := ""
 		for _, n := range sum.Names {
 			if trimmed := strings.TrimPrefix(n, "/"); trimmed != "" {

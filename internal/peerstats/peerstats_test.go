@@ -681,3 +681,51 @@ func TestRangePostContainersEmptyDiscoversAll(t *testing.T) {
 		t.Fatalf("absent must stay host-only: %s", rec.Body.String())
 	}
 }
+
+// Session 391 A3: collectContainers must stop at the
+// per-tick budget (ContainerTickBudget) instead of running
+// unboundedly against a hundreds-of-containers host. The
+// fake clock jumps past the deadline after the first
+// container; the partial batch is still returned and no
+// further stats calls are made.
+type fake391BudgetDocker struct {
+	frame []byte
+	calls int
+}
+
+func (f *fake391BudgetDocker) Info(context.Context) (system.Info, error) {
+	return system.Info{Containers: 5, Name: "testhost"}, nil
+}
+func (f *fake391BudgetDocker) ContainerList(context.Context, container.ListOptions) ([]container.Summary, error) {
+	out := make([]container.Summary, 0, 5)
+	for i := 0; i < 5; i++ {
+		out = append(out, container.Summary{ID: string(rune('a' + i)), Names: []string{"/c" + string(rune('0'+i))}})
+	}
+	return out, nil
+}
+func (f *fake391BudgetDocker) ContainerStatsOneShot(context.Context, string) (container.StatsResponseReader, error) {
+	f.calls++
+	return container.StatsResponseReader{Body: io.NopCloser(bytes.NewReader(f.frame))}, nil
+}
+
+func TestCollectContainersTickBudgetSkipsRemainder(t *testing.T) {
+	fake := &fake391BudgetDocker{frame: daemonOneShotFrame(41201242000, 38098291320000000, 18)}
+	s := New(nil)
+	s.newDock = func() (dockerClient, error) { return fake, nil }
+	base := time.Date(2026, 12, 21, 22, 0, 0, 0, time.UTC)
+	nowCalls := 0
+	s.now = func() time.Time {
+		nowCalls++
+		if nowCalls <= 2 {
+			return base // deadline computation + first pre-check
+		}
+		return base.Add(ContainerTickBudget + time.Second) // past deadline
+	}
+	out := s.collectContainers(context.Background(), base.Format(time.RFC3339))
+	if len(out) != 1 {
+		t.Fatalf("collected=%d want 1 (partial batch past budget survives)", len(out))
+	}
+	if fake.calls != 1 {
+		t.Fatalf("stats calls=%d want 1 (remainder skipped, no more daemon calls)", fake.calls)
+	}
+}

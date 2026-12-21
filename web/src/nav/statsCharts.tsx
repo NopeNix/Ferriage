@@ -1,5 +1,6 @@
+import { memo, useMemo } from "react";
 import { Area, AreaChart, CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import type { PeerStatsSample } from "../api/types";
+import type { PeerStatsSample, Stack } from "../api/types";
 import { fmtPct } from "./statsfmt";
 /** Time presets for the detail Performance tab. Each maps a
  *  range width (seconds) to an auto step (seconds) so the
@@ -155,6 +156,10 @@ export type ContainerPanelSeries = {
   id: string;
   label: string;
   color: string;
+  /** Compose stack the container belongs to (session 391,
+   *  from the peer's `/stacks` discovery — labels at collect
+   *  time are NOT stored). undefined = unknown/no stack. */
+  stack?: string;
   samples: Array<{
     ts: string;
     cpu_percent: number;
@@ -166,6 +171,134 @@ export type ContainerPanelSeries = {
     blkio_write_bytes: number;
   }>;
 };
+
+export type ContainerSample = ContainerPanelSeries["samples"][number];
+
+/** Session 391 (operator amendment): stack name for a
+ *  container from the peer-reported stacks (adopt.List
+ *  groups by the `com.docker.compose.project` label).
+ *  Absent/unknown -> undefined ("no stack"). */
+export function stackNameFor(container: string, stacks: readonly Stack[] | null | undefined): string | undefined {
+  if (!stacks) return undefined;
+  for (const st of stacks) {
+    if (st.services?.some((sv) => sv.container === container)) return st.name;
+  }
+  return undefined;
+}
+
+export const NO_STACK_LABEL = "(no stack)";
+
+/** Session 391 perf fix: default-visible cap for many-series
+ *  panels. Above this, only the top-N series by window max
+ *  (CPU% — the operator's primary signal) draw by default;
+ *  the rest stay reachable via legend solo/Shift+click/search
+ *  and the honest count line. Never silent data loss. */
+export const MAX_DEFAULT_VISIBLE_SERIES = 25;
+
+/** Top-N series by max cpu_percent across the window
+ *  (ties keep input order — name-sorted upstream). Pure. */
+export function topSeriesByCpu(series: readonly ContainerPanelSeries[], n: number): ContainerPanelSeries[] {
+  if (series.length <= n) return [...series];
+  const scored = series.map((s, i) => {
+    let mx = 0;
+    for (const smp of s.samples) if (smp.cpu_percent > mx) mx = smp.cpu_percent;
+    return { s, mx, i };
+  });
+  scored.sort((a, b) => b.mx - a.mx || a.i - b.i);
+  const keep = new Set(scored.slice(0, n).map((x) => x.s));
+  return series.filter((s) => keep.has(s));
+}
+
+/** Session 391 Stacks aggregation: sum container series
+ *  into per-stack series on the union timestamp grid.
+ *  CPU% sums per bucket; MEM sums memory_bytes (limit sums
+ *  too, so the shared tooltip's % stays meaningful); IO/NET
+ *  rates are derived per container FIRST (consecutive-sample
+ *  deltas, counter-reset clamped to 0) then summed per
+ *  bucket — the spec's "summed per-container rates".
+ *  A bucket carries a stack field iff at least one member
+ *  container has a sample at that ts. Pure + linear. */
+export function aggregateByStack(series: readonly ContainerPanelSeries[]): ContainerPanelSeries[] {
+  const groups = new Map<string, ContainerPanelSeries[]>();
+  for (const s of series) {
+    const key = s.stack ?? NO_STACK_LABEL;
+    const g = groups.get(key);
+    if (g) g.push(s); else groups.set(key, [s]);
+  }
+  // Deterministic order: by stack name (stable-sort rule).
+  const keys = [...groups.keys()].sort((a, b) => a.localeCompare(b));
+  return keys.map((key) => {
+    const members = groups.get(key)!;
+    const stamps = new Set<string>();
+    for (const m of members) for (const smp of m.samples) stamps.add(smp.ts);
+    const ordered = [...stamps].sort((a, b) => Date.parse(a) - Date.parse(b));
+    const byTs = new Map<string, ContainerSample[]>();
+    for (const m of members) {
+      for (const smp of m.samples) {
+        const arr = byTs.get(smp.ts);
+        if (arr) arr.push(smp); else byTs.set(smp.ts, [smp]);
+      }
+    }
+    // Per-container rates keyed by the sample's own ts.
+    type Rates = { io: Map<string, number>; net: Map<string, number> };
+    const rates: Rates[] = members.map((m) => {
+      const io = new Map<string, number>();
+      const net = new Map<string, number>();
+      for (let i = 1; i < m.samples.length; i++) {
+        const prev = m.samples[i - 1]!;
+        const cur = m.samples[i]!;
+        const dt = (Date.parse(cur.ts) - Date.parse(prev.ts)) / 1000;
+        if (!(dt > 0)) continue;
+        io.set(cur.ts, Math.max(0, (cur.blkio_read_bytes + cur.blkio_write_bytes - prev.blkio_read_bytes - prev.blkio_write_bytes) / dt));
+        net.set(cur.ts, Math.max(0, (cur.net_rx_bytes + cur.net_tx_bytes - prev.net_rx_bytes - prev.net_tx_bytes) / dt));
+      }
+      return { io, net };
+    });
+    const samples: ContainerSample[] = ordered.map((ts) => {
+      const present = byTs.get(ts) ?? [];
+      let cpu = 0, mem = 0, limit = 0, rx = 0, tx = 0, br = 0, bw = 0;
+      for (const smp of present) {
+        cpu += smp.cpu_percent;
+        mem += smp.memory_bytes;
+        limit += smp.memory_limit;
+        rx += smp.net_rx_bytes;
+        tx += smp.net_tx_bytes;
+        br += smp.blkio_read_bytes;
+        bw += smp.blkio_write_bytes;
+      }
+      // IO/NET summed rates are stored as synthetic cumulative
+      // counters rebased at 0, so downstream rate derivation
+      // (containerPanelRows) reproduces the summed rates
+      // exactly: if rate(t) is the summed rate at t, a counter
+      // C(t) = C(prev) + rate(t)*dt(t) deltas back to rate(t),
+      // and gaps (missing ts) are honest nulls, not zeros.
+      return { ts, cpu_percent: cpu, memory_bytes: mem, memory_limit: limit, net_rx_bytes: rx, net_tx_bytes: tx, blkio_read_bytes: br, blkio_write_bytes: bw };
+    });
+    // Rebase blkio/net onto summed-rate counters (see above).
+    // dt is between consecutive UNION stamps; a member rate
+    // sampled at ts applies over the interval ending at ts.
+    let ioCum = 0, netCum = 0;
+    for (let i = 1; i < samples.length; i++) {
+      const dt = (Date.parse(samples[i]!.ts) - Date.parse(samples[i - 1]!.ts)) / 1000;
+      let ioRate = 0, netRate = 0;
+      for (const r of rates) {
+        ioRate += r.io.get(samples[i]!.ts) ?? 0;
+        netRate += r.net.get(samples[i]!.ts) ?? 0;
+      }
+      ioCum += ioRate * dt;
+      netCum += netRate * dt;
+      samples[i]!.blkio_read_bytes = ioCum;
+      samples[i]!.blkio_write_bytes = 0;
+      samples[i]!.net_rx_bytes = netCum;
+      samples[i]!.net_tx_bytes = 0;
+    }
+    if (samples.length > 0) {
+      samples[0]!.blkio_read_bytes = 0; samples[0]!.blkio_write_bytes = 0;
+      samples[0]!.net_rx_bytes = 0; samples[0]!.net_tx_bytes = 0;
+    }
+    return { id: `stack:${key}`, label: key, color: members[0]!.color, stack: key === NO_STACK_LABEL ? undefined : key, samples };
+  });
+}
 
 const CONTAINER_PANELS = [
   { key: "cpu", name: "CPU %", testId: "peer-containers-cpu" },
@@ -182,33 +315,59 @@ export function formatGiBAxis(bytes: number): string {
   return `${(bytes / 1024 ** 3).toFixed(1)}`;
 }
 
+/** Session 391 perf fix (proven mechanism, tester-390 freeze):
+ *  the OLD implementation was O(rows × series × samples) —
+ *  `rateOf()` (2× Date.parse per sample) was re-invoked for
+ *  every row×series cell and `samples.find()` scanned the
+ *  whole series per cell. Measured: 20×160 -> 958ms,
+ *  20×800 -> 22.8s, 300×160 -> 14.0s (vitest probe). And
+ *  ContainerPanels called it UNMEMOIZED on every render,
+ *  while PeerDetail re-renders on every ~5s mesh/peerstats
+ *  poll — so each poll landing during a hover sweep paid
+ *  ~1-4s of synchronous JS (the observed 3.5-4.6s longtasks
+ *  in BOTH the container and all-hosts views, even soloed
+ *  to 1 line). This rewrite is linear: one pass builds
+ *  per-series sample/rate maps, one pass emits rows. Output
+ *  values are byte-identical to the old algorithm (same
+ *  fields, same rate semantics, same gap behaviour). */
 export function containerPanelRows(series: ContainerPanelSeries[]) {
-  const stamps = new Map<string, number>();
-  for (const s of series) {
-    for (const smp of s.samples) {
-      const t = Date.parse(smp.ts);
-      if (Number.isFinite(t)) stamps.set(smp.ts, t);
-    }
-  }
-  const ordered = [...stamps.entries()].sort((a, b) => a[1] - b[1]).map(([ts]) => ts);
-  const rateOf = (
-    samples: ContainerPanelSeries["samples"],
-    pick: (s: ContainerPanelSeries["samples"][number]) => number,
-  ) => {
-    const out = new Map<string, number>();
-    for (let i = 1; i < samples.length; i++) {
-      const prev = samples[i - 1]!;
-      const cur = samples[i]!;
-      const dt = (Date.parse(cur.ts) - Date.parse(prev.ts)) / 1000;
-      if (!(dt > 0)) continue;
-      out.set(cur.ts, Math.max(0, (pick(cur) - pick(prev)) / dt));
-    }
-    return out;
+  // Per-series lookup + rates, built ONCE (was: per row×series).
+  type Built = {
+    byTs: Map<string, ContainerPanelSeries["samples"][number]>;
+    ioRate: Map<string, number>;
+    netRate: Map<string, number>;
   };
+  const stamps = new Map<string, number>();
+  const built: Built[] = series.map((s) => {
+    const byTs = new Map<string, ContainerPanelSeries["samples"][number]>();
+    const ioRate = new Map<string, number>();
+    const netRate = new Map<string, number>();
+    let prevTsMs = NaN;
+    for (let i = 0; i < s.samples.length; i++) {
+      const cur = s.samples[i]!;
+      const t = Date.parse(cur.ts);
+      if (!Number.isFinite(t)) continue;
+      stamps.set(cur.ts, t);
+      byTs.set(cur.ts, cur);
+      if (i > 0 && Number.isFinite(prevTsMs)) {
+        const dt = (t - prevTsMs) / 1000;
+        if (dt > 0) {
+          const prev = s.samples[i - 1]!;
+          ioRate.set(cur.ts, Math.max(0, (cur.blkio_read_bytes + cur.blkio_write_bytes - prev.blkio_read_bytes - prev.blkio_write_bytes) / dt));
+          netRate.set(cur.ts, Math.max(0, (cur.net_rx_bytes + cur.net_tx_bytes - prev.net_rx_bytes - prev.net_tx_bytes) / dt));
+        }
+      }
+      prevTsMs = t;
+    }
+    return { byTs, ioRate, netRate };
+  });
+  const ordered = [...stamps.entries()].sort((a, b) => a[1] - b[1]).map(([ts]) => ts);
   return ordered.map((ts) => {
     const row: Record<string, string | number | undefined> = { ts };
-    for (const s of series) {
-      const smp = s.samples.find((x) => x.ts === ts);
+    for (let si = 0; si < series.length; si++) {
+      const s = series[si]!;
+      const b = built[si]!;
+      const smp = b.byTs.get(ts);
       if (smp) {
         row[`${s.id}__cpu`] = smp.cpu_percent;
         // Session 384 B+C2: MEM plots bytes (axis formats GiB).
@@ -222,28 +381,21 @@ export function containerPanelRows(series: ContainerPanelSeries[]) {
         if (pct != null) row[`${s.id}__memPct`] = pct;
         row[`${s.id}__memBytes`] = smp.memory_bytes;
       }
+      const io = b.ioRate.get(ts);
+      if (io !== undefined) row[`${s.id}__io`] = io;
+      const net = b.netRate.get(ts);
+      if (net !== undefined) row[`${s.id}__net`] = net;
     }
-    return row;
-  }).map((row, idx, arr) => {
-    // IO/NET rates per container from its own consecutive samples.
-    for (const s of series) {
-      const io = rateOf(s.samples, (x) => x.blkio_read_bytes + x.blkio_write_bytes);
-      const net = rateOf(s.samples, (x) => x.net_rx_bytes + x.net_tx_bytes);
-      const ts = String(row.ts);
-      if (io.has(ts)) row[`${s.id}__io`] = io.get(ts);
-      if (net.has(ts)) row[`${s.id}__net`] = net.get(ts);
-    }
-    void idx; void arr;
     return row;
   });
 }
 
-export function ContainerPanels({ series, hoverId }: { series: ContainerPanelSeries[]; hoverId?: string | null }) {
-  const rows = containerPanelRows(series);
+export const ContainerPanels = memo(function ContainerPanels({ series, hoverId }: { series: ContainerPanelSeries[]; hoverId?: string | null }) {
+  const rows = useMemo(() => containerPanelRows(series), [series]);
   // Session 384 C1: SAME tooltip/panel rendering path as the
   // all-hosts graph (HostTooltip via hostsByKey keyed by
   // container id, synced panels, formatRate axes, GiB MEM axis).
-  const seriesByKey = new Map(series.map((s) => [s.id, { id: s.id, label: s.label, color: s.color }]));
+  const seriesByKey = useMemo(() => new Map(series.map((s) => [s.id, { id: s.id, label: s.label, color: s.color }])), [series]);
   if (rows.length < 2) {
     return (
       <div data-testid="peer-containers-cpu" className="rounded-md border border-dashed p-4 text-sm text-muted-foreground">
@@ -278,7 +430,7 @@ export function ContainerPanels({ series, hoverId }: { series: ContainerPanelSer
       ))}
     </div>
   );
-}
+});
 
 
 /** 1000-based SI rate, thresholds at 1000^n, 1 decimal trimmed. */

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { AlertTriangle, Check, Loader2, Boxes, ChevronRight, Trash2, X } from "lucide-react";
 import { api } from "../api/client";
-import type { ContainerStatsSeries, PeerMesh, PeerMeshPeer, PeerMeshSelf, PeerStats, PeerStatsSample, RemoveResponse } from "../api/types";
+import type { ContainerStatsSeries, PeerMesh, PeerMeshPeer, PeerMeshSelf, PeerStats, PeerStatsSample, RemoveResponse, Stack } from "../api/types";
 import { useLiveTopic } from "../hooks/useLiveTopic";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
@@ -19,8 +19,8 @@ import {
   type GraphFrame,
   type PerHostSeries,
 } from "./CombinedHostsGraph";
-import { ContainerPanels, CpuChart, DiskChart, LoadChart, MemChart, NetChart, RANGE_PRESETS, presetArgs } from "./statsCharts";
-import { clickSelection, filterByQuery, isAllVisible } from "./selection";
+import { ContainerPanels, CpuChart, DiskChart, LoadChart, MemChart, NetChart, RANGE_PRESETS, presetArgs, aggregateByStack, stackNameFor, topSeriesByCpu, MAX_DEFAULT_VISIBLE_SERIES, NO_STACK_LABEL } from "./statsCharts";
+import { clickSelection, clickGroupSelection, filterByQuery, filterContainersByQuery, isAllVisible } from "./selection";
 import { Input } from "../components/ui/input";
 import { HOST_COLORS } from "./CombinedHostsGraph";
 import { fmtBytes, fmtPct, fmtUptime, healthOf, rates } from "./statsfmt";
@@ -590,6 +590,40 @@ function PeerDetail({ row, syncStatus, meshPeers }: { row: RowModel; syncStatus?
   const [containerVisible, setContainerVisible] = useState<ReadonlySet<string> | null>(null);
   const [containerQuery, setContainerQuery] = useState("");
   const [containerHover, setContainerHover] = useState<string | null>(null);
+  // Session 391 Stacks mode: view switch lives only within
+  // this expansion (no cross-session storage). Separate
+  // selections per mode so switching never loses either.
+  const [viewMode, setViewMode] = useState<"containers" | "stacks">("containers");
+  const [stackVisible, setStackVisible] = useState<ReadonlySet<string> | null>(null);
+  const [stackQuery, setStackQuery] = useState("");
+  const [stackHover, setStackHover] = useState<string | null>(null);
+  // Session 391 grouping: containers have no stored stack
+  // metadata (statsdb keeps name only). Reuse the peer's
+  // existing stacks discovery instead — self: GET /stacks;
+  // remote: mesh stacks for that peer URL. Best-effort:
+  // failure just means "(no stack)" suffixes/absent groups.
+  const [peerStacks, setPeerStacks] = useState<Stack[] | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    const load = async () => {
+      try {
+        if (isSelf) {
+          const res = await api.stacks();
+          if (!cancelled) setPeerStacks(res.stacks ?? []);
+        } else {
+          const url = (raw as PeerMeshPeer).url ?? "";
+          if (!url) return;
+          const res = await api.peerMeshStacks();
+          const entry = res.peers?.find((p) => p.url === url);
+          if (!cancelled) setPeerStacks(entry?.stacks ?? []);
+        }
+      } catch {
+        if (!cancelled) setPeerStacks([]);
+      }
+    };
+    void load();
+    return () => { cancelled = true; };
+  }, [isSelf, raw]);
 
   // The Performance tab charts the SELECTED range, not
   // the row's 60-sample window. Self/remote both go
@@ -633,23 +667,72 @@ function PeerDetail({ row, syncStatus, meshPeers }: { row: RowModel; syncStatus?
       id: s.container,
       label: s.container,
       color: HOST_COLORS[i % HOST_COLORS.length],
+      stack: stackNameFor(s.container, peerStacks),
       samples: s.samples,
     }));
-  }, [containerSeries]);
+  }, [containerSeries, peerStacks]);
   const containerAllIds = useMemo(() => containerRows.map((c) => c.id), [containerRows]);
+  // Session 391 perf: default-visible cap. When the operator
+  // has not explicitly chosen a selection (containerVisible
+  // === null) and there are many series, only the top-N by
+  // window-max CPU draw; the count line says so honestly and
+  // legend clicks/search/show-all still reach every series.
+  const containerDefaultIds = useMemo(
+    () => new Set(topSeriesByCpu(containerRows, MAX_DEFAULT_VISIBLE_SERIES).map((c) => c.id)),
+    [containerRows],
+  );
   const containerVisibleAll = useMemo(
-    () => new Set(containerAllIds.filter((id) => containerVisible === null || containerVisible.has(id))),
-    [containerAllIds, containerVisible],
+    () => new Set(containerAllIds.filter((id) =>
+      containerVisible === null ? containerDefaultIds.has(id) : containerVisible.has(id))),
+    [containerAllIds, containerVisible, containerDefaultIds],
   );
   const containerHasSeries = containerSeries != null && containerSeries.length > 0;
-  const containerDraw = useMemo(
-    () => filterByQuery(containerRows, containerVisibleAll, containerQuery),
-    [containerRows, containerVisibleAll, containerQuery],
-  );
+  const containerCapped = containerVisible === null && containerRows.length > MAX_DEFAULT_VISIBLE_SERIES;
+  const containerDraw = useMemo(() => {
+    const filtered = filterContainersByQuery(containerRows, containerVisibleAll, containerQuery);
+    // Search/solo semantics stay exact: the cap only shapes
+    // the DEFAULT (no explicit selection, no query) view.
+    return filtered;
+  }, [containerRows, containerVisibleAll, containerQuery]);
   const containerLegend = useMemo(
-    () => filterByQuery(containerRows, new Set(containerAllIds), containerQuery),
+    () => filterContainersByQuery(containerRows, new Set(containerAllIds), containerQuery),
     [containerRows, containerAllIds, containerQuery],
   );
+  // Session 391 Stacks mode: aggregated per-stack rows from
+  // the SAME container series (no extra fetch). Same cap
+  // rule: default = top-N by window-max CPU when uncapped
+  // selection is untouched.
+  const stackRows = useMemo(() => aggregateByStack(containerRows), [containerRows]);
+  const stackAllIds = useMemo(() => stackRows.map((c) => c.id), [stackRows]);
+  const stackDefaultIds = useMemo(
+    () => new Set(topSeriesByCpu(stackRows, MAX_DEFAULT_VISIBLE_SERIES).map((c) => c.id)),
+    [stackRows],
+  );
+  const stackVisibleAll = useMemo(
+    () => new Set(stackAllIds.filter((id) =>
+      stackVisible === null ? stackDefaultIds.has(id) : stackVisible.has(id))),
+    [stackAllIds, stackVisible, stackDefaultIds],
+  );
+  const stackCapped = stackVisible === null && stackRows.length > MAX_DEFAULT_VISIBLE_SERIES;
+  const stackDraw = useMemo(
+    () => filterByQuery(stackRows, stackVisibleAll, stackQuery),
+    [stackRows, stackVisibleAll, stackQuery],
+  );
+  const stackLegend = useMemo(
+    () => filterByQuery(stackRows, new Set(stackAllIds), stackQuery),
+    [stackRows, stackAllIds, stackQuery],
+  );
+  // Stack membership (containers of each stack) for the
+  // container-mode suffix group-select buttons.
+  const containersByStack = useMemo(() => {
+    const m = new Map<string, string[]>();
+    for (const c of containerRows) {
+      const key = c.stack ?? NO_STACK_LABEL;
+      const arr = m.get(key);
+      if (arr) arr.push(c.id); else m.set(key, [c.id]);
+    }
+    return m;
+  }, [containerRows]);
 
   // Connectivity: every mesh field we already carry, for
   // this peer (self: sync health + inbound edges from the
@@ -735,10 +818,34 @@ function PeerDetail({ row, syncStatus, meshPeers }: { row: RowModel; syncStatus?
             // Session 384 C5/C1: SAME layout as all-hosts —
             // graphs left, ONE right legend aside (search on
             // the right) sharing hover/selection/tooltip path.
+            // Session 391: Containers <-> Stacks view switch
+            // (stacks = per-stack aggregated panels, NO LOAD).
+            <>
+            <div className="mb-3 inline-flex h-9 items-center gap-1 rounded-lg bg-muted p-1" role="group" aria-label="Container view mode" data-testid="peer-view-mode">
+              <button
+                type="button"
+                data-testid="peer-view-mode-containers"
+                aria-pressed={viewMode === "containers"}
+                onClick={() => setViewMode("containers")}
+                className={`inline-flex h-7 items-center rounded-md px-2.5 text-xs font-medium transition-colors ${viewMode === "containers" ? "bg-background text-foreground shadow" : "text-muted-foreground hover:text-foreground"}`}
+              >
+                Containers
+              </button>
+              <button
+                type="button"
+                data-testid="peer-view-mode-stacks"
+                aria-pressed={viewMode === "stacks"}
+                onClick={() => setViewMode("stacks")}
+                className={`inline-flex h-7 items-center rounded-md px-2.5 text-xs font-medium transition-colors ${viewMode === "stacks" ? "bg-background text-foreground shadow" : "text-muted-foreground hover:text-foreground"}`}
+              >
+                Stacks
+              </button>
+            </div>
+            {viewMode === "containers" ? (
             <div data-testid="peer-containers" className="flex flex-col gap-3 lg:flex-row">
               <div className="min-w-0 flex-1">
                 <ContainerPanels series={containerDraw} hoverId={containerHover} />
-                <p className="mt-1 text-[11px] text-muted-foreground">Click a container to solo it · Shift+click to add/remove</p>
+                <p className="mt-1 text-[11px] text-muted-foreground">Click a container to solo it · Shift+click to add/remove · click a stack name to solo its containers</p>
               </div>
               <aside data-testid="peer-containers-legend" aria-label="Containers in graph" className="w-full shrink-0 rounded-md border p-3 lg:w-48">
                 <p className="mb-2 text-xs font-medium text-muted-foreground">Containers</p>
@@ -765,6 +872,7 @@ function PeerDetail({ row, syncStatus, meshPeers }: { row: RowModel; syncStatus?
                 )}
                 <span className="mb-2 block text-xs text-muted-foreground" data-testid="peer-containers-count">
                   {containerSeries!.length} containers · {containerRows.length} with history
+                  {containerCapped ? ` · showing top ${MAX_DEFAULT_VISIBLE_SERIES} by CPU — solo/search/Show all to see the rest` : ""}
                 </span>
               {containerLegend.length === 0 ? (
                 <p data-testid="peer-containers-empty" className="mb-2 text-xs text-muted-foreground">
@@ -775,15 +883,18 @@ function PeerDetail({ row, syncStatus, meshPeers }: { row: RowModel; syncStatus?
                   {containerLegend.map((c) => {
                     const off = !containerVisibleAll.has(c.id);
                     const solo = containerVisibleAll.size === 1 && containerVisibleAll.has(c.id);
+                    const stackLabel = c.stack ?? NO_STACK_LABEL;
+                    const stackMembers = containersByStack.get(stackLabel) ?? [c.id];
+                    const stackAllOn = stackMembers.every((id) => containerVisibleAll.has(id));
                     return (
-                      <li key={c.id}>
+                      <li key={c.id} className="flex items-center gap-1">
                         <button
                           type="button"
                           data-testid="peer-containers-legend-entry"
                           data-container-id={c.id}
                           aria-pressed={containerVisibleAll.has(c.id)}
-                          aria-label={`${c.label}${solo ? ", solo" : ""}${off ? ", not shown" : ""}`}
-                          className={`flex w-full items-center gap-2 rounded px-1 py-0.5 text-left text-sm hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring${off ? " opacity-40" : ""}${containerHover === c.id ? " bg-accent" : ""}`}
+                          aria-label={`${c.label} (${stackLabel})${solo ? ", solo" : ""}${off ? ", not shown" : ""}`}
+                          className={`flex min-w-0 flex-1 items-center gap-2 rounded px-1 py-0.5 text-left text-sm hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring${off ? " opacity-40" : ""}${containerHover === c.id ? " bg-accent" : ""}`}
                           onMouseEnter={() => setContainerHover(c.id)}
                           onMouseOver={() => setContainerHover(c.id)}
                           onMouseLeave={() => setContainerHover(null)}
@@ -798,6 +909,23 @@ function PeerDetail({ row, syncStatus, meshPeers }: { row: RowModel; syncStatus?
                           <span aria-hidden="true" className="size-2.5 shrink-0 rounded-full" style={{ background: c.color }} />
                           <span className={`truncate${off ? " line-through" : ""}`}>{c.label}{solo ? " · solo" : ""}</span>
                         </button>
+                        <button
+                          type="button"
+                          data-testid="peer-containers-legend-stack"
+                          data-stack-name={stackLabel}
+                          data-container-id={c.id}
+                          aria-pressed={stackAllOn}
+                          aria-label={`${stackLabel}: click to solo all containers of this stack, Shift+click to add/remove them`}
+                          title={`${stackLabel} — click: solo this stack's containers · Shift+click: add/remove`}
+                          className="shrink-0 rounded px-1 py-0.5 text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                          onClick={(e) =>
+                            setContainerVisible((prev) =>
+                              clickGroupSelection(prev ?? new Set(containerAllIds), containerAllIds, stackMembers, e.shiftKey),
+                            )
+                          }
+                        >
+                          {stackLabel === NO_STACK_LABEL ? NO_STACK_LABEL : `(${stackLabel})`}
+                        </button>
                       </li>
                     );
                   })}
@@ -805,6 +933,80 @@ function PeerDetail({ row, syncStatus, meshPeers }: { row: RowModel; syncStatus?
               )}
               </aside>
             </div>
+            ) : (
+            <div data-testid="peer-stacks" className="flex flex-col gap-3 lg:flex-row">
+              <div className="min-w-0 flex-1">
+                <ContainerPanels series={stackDraw} hoverId={stackHover} />
+                <p className="mt-1 text-[11px] text-muted-foreground">Click a stack to solo it · Shift+click to add/remove</p>
+              </div>
+              <aside data-testid="peer-stacks-legend" aria-label="Stacks in graph" className="w-full shrink-0 rounded-md border p-3 lg:w-48">
+                <p className="mb-2 text-xs font-medium text-muted-foreground">Stacks</p>
+                <Input
+                  data-testid="peer-stacks-search"
+                  type="search"
+                  aria-label="Filter stacks by name"
+                  placeholder="Filter stacks…"
+                  className="mb-2 h-8"
+                  value={stackQuery}
+                  onChange={(e) => setStackQuery(e.target.value)}
+                />
+                {!isAllVisible(stackVisibleAll, stackAllIds) && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    data-testid="peer-stacks-show-all"
+                    className="mb-2 w-full"
+                    onClick={() => setStackVisible(new Set(stackAllIds))}
+                  >
+                    Show all
+                  </Button>
+                )}
+                <span className="mb-2 block text-xs text-muted-foreground" data-testid="peer-stacks-count">
+                  {stackRows.length} stacks
+                  {stackCapped ? ` · showing top ${MAX_DEFAULT_VISIBLE_SERIES} by CPU — solo/search/Show all to see the rest` : ""}
+                </span>
+              {stackLegend.length === 0 ? (
+                <p data-testid="peer-stacks-empty" className="mb-2 text-xs text-muted-foreground">
+                  No stacks match ‘{stackQuery.trim()}’
+                </p>
+              ) : (
+                <ul className="space-y-1.5" aria-label="Stacks in graph">
+                  {stackLegend.map((s) => {
+                    const off = !stackVisibleAll.has(s.id);
+                    const solo = stackVisibleAll.size === 1 && stackVisibleAll.has(s.id);
+                    return (
+                      <li key={s.id}>
+                        <button
+                          type="button"
+                          data-testid="peer-stacks-legend-entry"
+                          data-stack-id={s.id}
+                          aria-pressed={stackVisibleAll.has(s.id)}
+                          aria-label={`${s.label}${solo ? ", solo" : ""}${off ? ", not shown" : ""}`}
+                          className={`flex w-full items-center gap-2 rounded px-1 py-0.5 text-left text-sm hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring${off ? " opacity-40" : ""}${stackHover === s.id ? " bg-accent" : ""}`}
+                          onMouseEnter={() => setStackHover(s.id)}
+                          onMouseOver={() => setStackHover(s.id)}
+                          onMouseLeave={() => setStackHover(null)}
+                          onFocus={() => setStackHover(s.id)}
+                          onBlur={() => setStackHover(null)}
+                          onClick={(e) =>
+                            setStackVisible((prev) =>
+                              clickSelection(prev ?? new Set(stackAllIds), stackAllIds, s.id, e.shiftKey),
+                            )
+                          }
+                        >
+                          <span aria-hidden="true" className="size-2.5 shrink-0 rounded-full" style={{ background: s.color }} />
+                          <span className={`truncate${off ? " line-through" : ""}`}>{s.label}{solo ? " · solo" : ""}</span>
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+              </aside>
+            </div>
+            )}
+            </>
           ) : (
             <>
               <p className="mb-2 text-xs text-muted-foreground" data-testid="peer-containers-fallback">

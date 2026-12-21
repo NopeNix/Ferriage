@@ -7,6 +7,8 @@ const setPeerConfigMock = vi.fn();
 const removeHostMock = vi.fn();
 const peerStatsRangeMock = vi.fn();
 const peerStatsRangeProxyMock = vi.fn();
+const stacksMock = vi.fn();
+const peerMeshStacksMock = vi.fn();
 
 vi.mock("../api/client", () => ({
   api: {
@@ -16,6 +18,8 @@ vi.mock("../api/client", () => ({
     removeHost: (req: unknown) => removeHostMock(req),
     peerStatsRange: (...args: unknown[]) => peerStatsRangeMock(...args),
     peerStatsRangeProxy: (...args: unknown[]) => peerStatsRangeProxyMock(...args),
+    stacks: () => stacksMock(),
+    peerMeshStacks: () => peerMeshStacksMock(),
     onboardHost: () => Promise.resolve({ steps: [] }),
   },
 }));
@@ -114,6 +118,10 @@ describe("PeerList", () => {
     peerConfigMock.mockResolvedValue({ sync_peers: [], source: "env" });
     setPeerConfigMock.mockResolvedValue({ sync_peers: [], source: "file" });
     peerStatsRangeMock.mockResolvedValue({ latest: HIST[HIST.length - 1], history: HIST });
+    stacksMock.mockReset();
+    stacksMock.mockResolvedValue({ stacks: [] });
+    peerMeshStacksMock.mockReset();
+    peerMeshStacksMock.mockResolvedValue({ self: { peer_id: "self", stacks: [] }, peers: [] });
   });
 
   it("renders self + reachable + offline rows", async () => {
@@ -1169,4 +1177,166 @@ describe("session 381 container stats in peer expansion (WP-7 spec 2.6)", () => 
     await waitFor(() => expect(screen.getByTestId("peer-containers-fallback")).toBeTruthy());
   });
 });
+
+// Session 391 (operator amendments): Stacks mode + stack
+// suffix group-select + container-mode search-by-stack.
+// Grouping comes from the peer's /stacks discovery
+// (deploy -> web-1/db-1); cache-1 is unstacked.
+describe("session 391 stacks mode in peer expansion", () => {
+  async function renderExpandedSelf() {
+    mockViewportWide(true);
+    peerMeshMock.mockResolvedValue(SELF);
+    stacksMock.mockResolvedValue({
+      stacks: [{
+        name: "deploy", origin: "adopted", compose_file: "/x/compose.yaml", working_dir: "/x",
+        services: [
+          { name: "web", container: "web-1", image: "i", state: "running", running: true },
+          { name: "db", container: "db-1", image: "i", state: "running", running: true },
+        ],
+        running_count: 2, container_count: 2,
+      }],
+    });
+    peerStatsRangeMock.mockImplementation(async (...args: unknown[]) => {
+      if (Array.isArray(args[3])) {
+        return {
+          latest: HIST[HIST.length - 1], history: HIST,
+          container_series: [
+            { container: "web-1", samples: containerSamples("web-1") },
+            { container: "db-1", samples: containerSamples("db-1") },
+            { container: "cache-1", samples: containerSamples("cache-1") },
+          ],
+        };
+      }
+      return { latest: HIST[HIST.length - 1], history: HIST };
+    });
+    render(<PeerList />);
+    await waitForPeerRows(3);
+    fireEvent.click(screen.getAllByTestId("peer-row-open")[0]); // self
+    await waitFor(() => expect(screen.getByTestId("peer-containers-cpu")).toBeTruthy());
+  }
+
+  function entryFor(id: string) {
+    return screen.getAllByTestId("peer-containers-legend-entry").find((e) => e.getAttribute("data-container-id") === id)!;
+  }
+  function suffixFor(id: string) {
+    return screen.getAllByTestId("peer-containers-legend-stack").find((e) => e.getAttribute("data-container-id") === id)!;
+  }
+
+  it("container legend shows `name (stack)` suffix as its OWN button; unstacked shows (no stack)", async () => {
+    await renderExpandedSelf();
+    expect(entryFor("web-1")).toBeTruthy();
+    expect(suffixFor("web-1")).toHaveTextContent(/\(deploy\)/);
+    expect(suffixFor("db-1")).toHaveTextContent(/\(deploy\)/);
+    expect(suffixFor("cache-1")).toHaveTextContent(/\(no stack\)/);
+    // no nested buttons: suffix is a sibling, not inside the entry button
+    expect(entryFor("web-1").contains(suffixFor("web-1"))).toBe(false);
+    // default = Containers mode
+    expect(screen.getByTestId("peer-view-mode-containers")).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByTestId("peer-view-mode-stacks")).toHaveAttribute("aria-pressed", "false");
+  });
+
+  it("plain click on a stack suffix solos ALL containers of that stack", async () => {
+    await renderExpandedSelf();
+    fireEvent.click(suffixFor("web-1"));
+    expect(entryFor("web-1")).toHaveAttribute("aria-pressed", "true");
+    expect(entryFor("db-1")).toHaveAttribute("aria-pressed", "true");
+    expect(entryFor("cache-1")).toHaveAttribute("aria-pressed", "false");
+    // re-click the same suffix resets to all
+    fireEvent.click(suffixFor("db-1"));
+    expect(entryFor("cache-1")).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("Shift+click on a stack suffix adds that stack to the current selection", async () => {
+    await renderExpandedSelf();
+    // solo cache-1 first via its own entry
+    fireEvent.click(entryFor("cache-1"));
+    expect(entryFor("cache-1")).toHaveTextContent(/solo/);
+    fireEvent.click(suffixFor("web-1"), { shiftKey: true });
+    expect(entryFor("web-1")).toHaveAttribute("aria-pressed", "true");
+    expect(entryFor("db-1")).toHaveAttribute("aria-pressed", "true");
+    expect(entryFor("cache-1")).toHaveAttribute("aria-pressed", "true");
+    // Shift+click again removes the stack, leaving cache-1
+    fireEvent.click(suffixFor("web-1"), { shiftKey: true });
+    expect(entryFor("web-1")).toHaveAttribute("aria-pressed", "false");
+    expect(entryFor("cache-1")).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("container-mode search matches stack names (typing a stack lists its containers)", async () => {
+    await renderExpandedSelf();
+    fireEvent.change(screen.getByTestId("peer-containers-search"), { target: { value: "deploy" } });
+    await waitFor(() => expect(screen.getAllByTestId("peer-containers-legend-entry")).toHaveLength(2));
+    fireEvent.change(screen.getByTestId("peer-containers-search"), { target: { value: "cache" } });
+    await waitFor(() => expect(screen.getAllByTestId("peer-containers-legend-entry")).toHaveLength(1));
+    expect(entryFor("cache-1")).toBeTruthy();
+  });
+
+  it("Stacks mode: view switch, per-stack legend (solo/shift/search/show-all), NO LOAD panel", async () => {
+    await renderExpandedSelf();
+    fireEvent.click(screen.getByTestId("peer-view-mode-stacks"));
+    await waitFor(() => expect(screen.getByTestId("peer-stacks")).toBeTruthy());
+    expect(screen.getByTestId("peer-view-mode-stacks")).toHaveAttribute("aria-pressed", "true");
+    // same 4 panels, no LOAD anywhere in the expansion
+    const perf = screen.getByTestId("peer-detail-performance");
+    for (const t of ["peer-containers-cpu", "peer-containers-mem", "peer-containers-io", "peer-containers-net"]) {
+      expect(perf.querySelector(`[data-testid="${t}"]`), t).toBeTruthy();
+    }
+    expect(perf.querySelector('[data-testid="chart-load"]')).toBeNull();
+    // stacks: deploy + (no stack) = 2 legend entries
+    const stackEntries = screen.getAllByTestId("peer-stacks-legend-entry");
+    expect(stackEntries).toHaveLength(2);
+    expect(screen.getByTestId("peer-stacks-count")).toHaveTextContent(/2 stacks/);
+    const deployEntry = stackEntries.find((e) => e.getAttribute("data-stack-id") === "stack:deploy")!;
+    const noStackEntry = stackEntries.find((e) => e.getAttribute("data-stack-id") === "stack:(no stack)")!;
+    expect(deployEntry).toBeTruthy();
+    expect(noStackEntry).toBeTruthy();
+    // solo deploy, then show-all restores (button appears when not all visible)
+    fireEvent.click(deployEntry);
+    expect(deployEntry).toHaveTextContent(/solo/);
+    fireEvent.click(screen.getByTestId("peer-stacks-show-all"));
+    expect(noStackEntry).toHaveAttribute("aria-pressed", "true");
+    // search filters stacks by name
+    fireEvent.change(screen.getByTestId("peer-stacks-search"), { target: { value: "deploy" } });
+    await waitFor(() => expect(screen.getAllByTestId("peer-stacks-legend-entry")).toHaveLength(1));
+    // switch back: Containers mode + its selection untouched by stacks mode
+    fireEvent.click(screen.getByTestId("peer-view-mode-containers"));
+    await waitFor(() => expect(screen.getByTestId("peer-containers")).toBeTruthy());
+    expect(entryFor("web-1")).toHaveAttribute("aria-pressed", "true");
+    expect(entryFor("cache-1")).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("view-mode switch persists only within the expansion (collapse/expand resets to Containers)", async () => {
+    await renderExpandedSelf();
+    fireEvent.click(screen.getByTestId("peer-view-mode-stacks"));
+    await waitFor(() => expect(screen.getByTestId("peer-stacks")).toBeTruthy());
+    // collapse + re-expand the same peer row
+    fireEvent.click(screen.getAllByTestId("peer-row-open")[0]);
+    fireEvent.click(screen.getAllByTestId("peer-row-open")[0]);
+    await waitFor(() => expect(screen.getByTestId("peer-view-mode-containers")).toHaveAttribute("aria-pressed", "true"));
+  });
+
+  it("many containers: default-visible cap line is honest (301 series fixture)", async () => {
+    mockViewportWide(true);
+    peerMeshMock.mockResolvedValue(SELF);
+    stacksMock.mockResolvedValue({ stacks: [] });
+    const many = Array.from({ length: 30 }, (_, i) => ({
+      container: `c${String(i).padStart(2, "0")}`,
+      samples: containerSamples(`c${String(i).padStart(2, "0")}`),
+    }));
+    peerStatsRangeMock.mockImplementation(async (...args: unknown[]) => {
+      if (Array.isArray(args[3])) return { latest: HIST[HIST.length - 1], history: HIST, container_series: many };
+      return { latest: HIST[HIST.length - 1], history: HIST };
+    });
+    render(<PeerList />);
+    await waitForPeerRows(3);
+    fireEvent.click(screen.getAllByTestId("peer-row-open")[0]);
+    await waitFor(() => expect(screen.getByTestId("peer-containers-cpu")).toBeTruthy());
+    // 30 > 25 cap: count line shows the cap honestly; legend still lists all 30
+    expect(screen.getByTestId("peer-containers-count")).toHaveTextContent(/showing top 25 by CPU/);
+    expect(screen.getAllByTestId("peer-containers-legend-entry")).toHaveLength(30);
+    // Show all reveals the rest (button present because capped)
+    fireEvent.click(screen.getByTestId("peer-containers-show-all"));
+    await waitFor(() => expect(screen.getByTestId("peer-containers-count").textContent).not.toMatch(/showing top/));
+  });
+});
+
 
