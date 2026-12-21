@@ -4,7 +4,9 @@ import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YA
 import type { PeerStatsSample } from "../api/types";
 import { fmtPct } from "./statsfmt";
 import { clickSelection, filterByQuery, isAllVisible } from "./selection";
-import { RANGE_PRESETS } from "./statsCharts";
+import { RANGE_PRESETS, HostTooltip, formatRate, formatGiB, type SeriesMeta } from "./statsCharts";
+export { HostTooltip, formatRate, formatGiB };
+export type { SeriesMeta };
 import { Input } from "../components/ui/input";
 import { Button } from "../components/ui/button";
 
@@ -97,22 +99,6 @@ export const COMBINED_PANEL_HEIGHT_PX = 112 * 1.2;
 export const COMBINED_SYNC_ID = "combined-hosts-graph";
 export const COMBINED_SYNC_METHOD: "value" = "value";
 
-
-/** 1000-based SI rate, thresholds at 1000^n, 1 decimal trimmed. */
-export function formatRate(bytesPerSec: number): string {
-  const units = ["B/s", "KB/s", "MB/s", "GB/s"];
-  if (!Number.isFinite(bytesPerSec) || bytesPerSec <= 0) return "0 B/s";
-  let v = bytesPerSec;
-  let u = 0;
-  while (v >= 1000 && u < units.length - 1) { v /= 1000; u++; }
-  const r = Math.round(v * 10) / 10;
-  const s = Number.isInteger(r) ? String(r) : r.toFixed(1);
-  return `${s} ${units[u]}`;
-}
-
-export function formatGiB(bytes: number): string {
-  return `${(bytes / 1024 ** 3).toFixed(1)} GiB`;
-}
 
 export const HOST_COLORS = [
   "#6366f1", "#0ea5e9", "#10b981", "#f59e0b", "#ec4899", "#8b5cf6",
@@ -322,46 +308,6 @@ const METRICS: Array<{ key: "cpu" | "mem" | "io" | "net"; name: string; testId: 
   { key: "io", name: "IO B/s", testId: "combined-graph-io" },
   { key: "net", name: "NET B/s", testId: "combined-graph-net" },
 ];
-
-/** Tooltip lists every visible host present at that x (aligned
- *  in-window data), name-first (host label, not the `hN__metric`
- *  dataKey). Hidden (legend-toggled-off) hosts are excluded by
- *  not rendering their Lines. */
-export function HostTooltip({ active, payload, label, hostsByKey }: {
-  active?: boolean;
-  payload?: Array<{ dataKey?: string | number; name?: string; value?: number | string; color?: string; stroke?: string; memBytes?: number; payload?: Record<string, number | string | undefined> }>;
-  label?: string | number;
-  hostsByKey: Map<string, HostMeta>;
-}) {
-  if (!active || !payload || payload.length === 0) return null;
-  const rows = payload
-    .map((e) => {
-      const key = String(e.dataKey ?? "");
-      const [hostId, metric] = key.split("__");
-      const host = hostsByKey.get(hostId ?? "");
-      const memBytes = e.memBytes ?? (e.payload?.[`${hostId}__memBytes`] as number | undefined);
-      let display: string | number | undefined = e.value;
-      if (typeof e.value === "number") {
-        if (metric === "io" || metric === "net") display = formatRate(e.value);
-        else if (metric === "mem") display = `${Math.round(e.value * 10) / 10}%${memBytes !== undefined ? ` (${formatGiB(memBytes)})` : ""}`;
-        else display = Math.round(e.value * 10) / 10;
-      }
-      return { host, name: host ? `${host.label}${host.isSelf ? " · this peer" : ""}` : String(e.name ?? key), value: display, color: host?.color ?? e.stroke ?? e.color };
-    })
-    .filter((r) => r.value !== undefined && r.value !== null && r.value !== "");
-  if (rows.length === 0) return null;
-  return (
-    <div data-testid="combined-graph-tooltip" className="rounded-md border bg-popover px-2.5 py-2 text-xs shadow">
-      <p className="mb-1 font-medium">{fmtTime(String(label ?? ""))}</p>
-      {rows.map((r, i) => (
-        <p key={i} className="flex items-center gap-1.5">
-          <span aria-hidden="true" className="size-2 shrink-0 rounded-full" style={{ background: r.color ?? "var(--muted-foreground)" }} />
-          <span>{r.name}: {typeof r.value === "number" ? Math.round(r.value * 10) / 10 : r.value}</span>
-        </p>
-      ))}
-    </div>
-  );
-}
 
 /** Per-host combined chart (round-8): 4 panels, one stroke-only
  *  Line per host per panel, same host colour across panels, ONE

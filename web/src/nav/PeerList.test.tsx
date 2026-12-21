@@ -187,7 +187,8 @@ describe("PeerList", () => {
     // Performance tab is default: presets + charts + now-numbers.
     expect(document.body.querySelector('[data-testid="range-presets"]')).toBeTruthy();
     expect(detail.querySelector('[data-testid="chart-cpu"]')).toBeTruthy();
-    expect(detail.querySelector('[data-testid="detail-numbers"]')).toHaveTextContent("56.0%");
+    // Session 384 C3: Now/detail-numbers box removed entirely.
+    expect(detail.querySelector('[data-testid="detail-numbers"]')).toBeNull();
     // Switch tabs (Radix Tabs in jsdom need a keyboard event —
     // fireEvent.click alone doesn't activate, session 031).
     const tabs = detail.querySelectorAll('[role="tab"]');
@@ -531,9 +532,10 @@ describe("PeerList", () => {
     const conn = screen.getByTestId("peer-detail-connectivity");
     // Information-identical contents: today's Performance tab facts…
     expect(perf.querySelector('[data-testid="chart-cpu"]')).toBeTruthy();
-    expect(
-      perf.querySelector('[data-testid="detail-numbers"]'),
-    ).toHaveTextContent("56.0%");
+    // Session 384 C3: detail-numbers removed (latest values
+    // still ride the stat cells above the charts).
+    expect(perf.querySelector('[data-testid="detail-numbers"]')).toBeNull();
+    expect(perf.querySelector('[data-testid="stat-cpu-value"]')).toHaveTextContent("56%");
     expect(perf.querySelector('[data-testid="range-presets"]')).toBeTruthy();
     // …and today's Connectivity tab facts.
     expect(
@@ -552,10 +554,13 @@ describe("PeerList", () => {
     expect(
       perf.compareDocumentPosition(conn) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
-    // Fixed split mirroring StackDetail's DEFAULT_SPLIT_FR 0.6/0.4
-    // (lib/sizes.ts) — NO draggable handle this round.
-    expect(perf.style.flex).toContain("0.6");
-    expect(conn.style.flex).toContain("0.4");
+    // Session 384 C4: connectivity one column, Performance
+    // widened 0.6 -> 0.75 (connectivity 0.25); no drag handle.
+    expect(perf.style.flex).toContain("0.75");
+    expect(conn.style.flex).toContain("0.25");
+    // C4: facts in ONE column (no sm:grid-cols-2).
+    const facts384 = conn.querySelector('[data-testid="detail-facts"]')!;
+    expect(facts384.className).not.toMatch(/grid-cols-2/);
     expect(screen.queryByTestId("peer-detail-split-resize")).toBeNull();
     // Honest a11y shape (mirrors StackDetail wide mode, session 123):
     // NO tablist/tab semantics survive in wide mode — plain sections
@@ -722,12 +727,11 @@ describe("PeerList", () => {
     fireEvent.click(tabs[0]);
     await waitFor(() =>
       expect(
-        detail.querySelector('[data-testid="detail-numbers"]'),
+        detail.querySelector('[data-testid="chart-cpu"]'),
       ).toBeTruthy(),
     );
-    expect(
-      detail.querySelector('[data-testid="detail-numbers"]'),
-    ).toHaveTextContent("56.0%");
+    // Session 384 C3: detail-numbers box gone in both modes.
+    expect(detail.querySelector('[data-testid="detail-numbers"]')).toBeNull();
   });
 
   it("wide expand makes the same number of detail range calls as narrow expand for the same peer (single-fetch parity)", async () => {
@@ -1121,6 +1125,18 @@ describe("session 381 container stats in peer expansion (WP-7 spec 2.6)", () => 
     // (jsdom has no layout, so curve paths may not paint —
     // the solo state on the entry is the honest unit surface;
     // tester CDP is the pixel gate, same as 375.)
+    // Session 384 C5: filter/search sits in the RIGHT legend
+    // aside (same placement as all-hosts combined-legend-search):
+    // DOM order graphs -> aside; search inside peer-containers-legend.
+    const containers384 = screen.getByTestId("peer-containers");
+    const legend384 = screen.getByTestId("peer-containers-legend");
+    expect(containers384.contains(legend384)).toBe(true);
+    expect(legend384.contains(screen.getByTestId("peer-containers-search"))).toBe(true);
+    expect(legend384.compareDocumentPosition(screen.getByTestId("peer-containers-cpu")) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
+    // C3: no Now box in container mode either.
+    expect(perf.querySelector('[data-testid="detail-numbers"]')).toBeNull();
+    // C2: MEM panel header is GiB (not MEM %).
+    expect(screen.getByTestId("peer-containers-mem")).toHaveTextContent(/MEM GiB/);
     const dbEntry = entries.find((e) => e.getAttribute("data-container-id") === "db-1")!;
     fireEvent.click(dbEntry);
     expect(dbEntry).toHaveAttribute("aria-pressed", "true");

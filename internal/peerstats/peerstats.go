@@ -128,6 +128,18 @@ type Sampler struct {
 	Store   Store
 
 	now func() time.Time
+
+	// prevContainerCPU holds each container's previous
+	// one-shot cumulative totals (session 384): one-shot
+	// frames carry no precpu system usage, so per-container
+	// CPU% is deltaed tick-over-tick like the host /proc path.
+	prevContainerCPU map[string]containerCPUTotals
+}
+
+type containerCPUTotals struct {
+	cpuTotal    uint64
+	systemUsage uint64
+	onlineCPUs  uint32
 }
 
 // New builds a sampler publishing peerstats events on the
@@ -302,10 +314,27 @@ func (s *Sampler) collectContainers(ctx context.Context, ts string) []statsdb.Co
 		if name == "" {
 			name = id
 		}
+		// Session 384: one-shot frames have no precpu system
+		// usage, so snap.CPUPercent is always 0 — delta the
+		// cumulative totals against the previous tick (same
+		// docker-stats formula; first sighting stays 0).
+		cpuPct := snap.CPUPercent
+		cur := containerCPUTotals{cpuTotal: snap.CPUTotalUsage, systemUsage: snap.SystemUsage, onlineCPUs: snap.OnlineCPUs}
+		if prev, ok := s.prevContainerCPU[name]; ok && snap.SystemUsage > prev.systemUsage {
+			online := float64(snap.OnlineCPUs)
+			if online == 0 {
+				online = 1
+			}
+			cpuPct = (float64(snap.CPUTotalUsage-prev.cpuTotal) / float64(snap.SystemUsage-prev.systemUsage)) * online * 100
+		}
+		if s.prevContainerCPU == nil {
+			s.prevContainerCPU = map[string]containerCPUTotals{}
+		}
+		s.prevContainerCPU[name] = cur
 		out = append(out, statsdb.ContainerSample{
 			Container:       name,
 			Ts:              ts,
-			CPUPercent:      snap.CPUPercent,
+			CPUPercent:      cpuPct,
 			MemoryBytes:     snap.MemoryBytes,
 			MemoryLimit:     snap.MemoryLimit,
 			NetRxBytes:      snap.NetRxBytes,

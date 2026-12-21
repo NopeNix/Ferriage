@@ -734,14 +734,22 @@ function PeerDetail({ row, syncStatus, meshPeers }: { row: RowModel; syncStatus?
             <StatCells row={row} />
           </div>
           {containerHasSeries ? (
-            <div data-testid="peer-containers">
-              <div className="mb-2 flex flex-wrap items-center gap-2">
+            // Session 384 C5/C1: SAME layout as all-hosts —
+            // graphs left, ONE right legend aside (search on
+            // the right) sharing hover/selection/tooltip path.
+            <div data-testid="peer-containers" className="flex flex-col gap-3 lg:flex-row">
+              <div className="min-w-0 flex-1">
+                <ContainerPanels series={containerDraw} hoverId={containerHover} />
+                <p className="mt-1 text-[11px] text-muted-foreground">Click a container to solo it · Shift+click to add/remove</p>
+              </div>
+              <aside data-testid="peer-containers-legend" aria-label="Containers in graph" className="w-full shrink-0 rounded-md border p-3 lg:w-48">
+                <p className="mb-2 text-xs font-medium text-muted-foreground">Containers</p>
                 <Input
                   data-testid="peer-containers-search"
                   type="search"
                   aria-label="Filter containers by name"
                   placeholder="Filter containers…"
-                  className="h-8 w-48"
+                  className="mb-2 h-8"
                   value={containerQuery}
                   onChange={(e) => setContainerQuery(e.target.value)}
                 />
@@ -751,21 +759,21 @@ function PeerDetail({ row, syncStatus, meshPeers }: { row: RowModel; syncStatus?
                     size="sm"
                     variant="outline"
                     data-testid="peer-containers-show-all"
+                    className="mb-2 w-full"
                     onClick={() => setContainerVisible(new Set(containerAllIds))}
                   >
                     Show all
                   </Button>
                 )}
-                <span className="text-xs text-muted-foreground" data-testid="peer-containers-count">
+                <span className="mb-2 block text-xs text-muted-foreground" data-testid="peer-containers-count">
                   {containerSeries!.length} containers · {containerRows.length} with history
                 </span>
-              </div>
               {containerLegend.length === 0 ? (
                 <p data-testid="peer-containers-empty" className="mb-2 text-xs text-muted-foreground">
                   No containers match ‘{containerQuery.trim()}’
                 </p>
               ) : (
-                <ul className="mb-3 space-y-1.5" aria-label="Containers in graph">
+                <ul className="space-y-1.5" aria-label="Containers in graph">
                   {containerLegend.map((c) => {
                     const off = !containerVisibleAll.has(c.id);
                     const solo = containerVisibleAll.size === 1 && containerVisibleAll.has(c.id);
@@ -797,8 +805,7 @@ function PeerDetail({ row, syncStatus, meshPeers }: { row: RowModel; syncStatus?
                   })}
                 </ul>
               )}
-              <ContainerPanels series={containerDraw} />
-              <p className="mt-1 text-[11px] text-muted-foreground">Click a container to solo it · Shift+click to add/remove</p>
+              </aside>
             </div>
           ) : (
             <>
@@ -816,35 +823,17 @@ function PeerDetail({ row, syncStatus, meshPeers }: { row: RowModel; syncStatus?
               </div>
             </>
           )}
-          <div className="grid gap-3">
-            <div className="rounded-md border p-3 text-sm" data-testid="detail-numbers">
-              <p className="mb-2 text-xs font-medium text-muted-foreground">Now</p>
-              <dl className="grid grid-cols-2 gap-x-4 gap-y-1 tabular-nums">
-                <dt className="text-muted-foreground">CPU</dt>
-                <dd className={pctClass(latest?.cpu_percent)}>{latest ? `${latest.cpu_percent.toFixed(1)}%` : "—"}</dd>
-                <dt className="text-muted-foreground">Mem</dt>
-                <dd>{latest ? `${fmtBytes(latest.mem_used_bytes)} / ${fmtBytes(latest.mem_total_bytes)}` : "—"}</dd>
-                <dt className="text-muted-foreground">Disk</dt>
-                <dd>{latest ? `${fmtBytes(latest.disk_used_bytes)} / ${fmtBytes(latest.disk_total_bytes)}` : "—"}</dd>
-                <dt className="text-muted-foreground">Net ↓ / ↑</dt>
-                <dd>{r.rx} / {r.tx}</dd>
-                <dt className="text-muted-foreground">Disk R / W</dt>
-                <dd>{r.rd} / {r.wr}</dd>
-                <dt className="text-muted-foreground">Containers</dt>
-                <dd>{latest?.containers ?? "—"}</dd>
-                <dt className="text-muted-foreground">Uptime</dt>
-                <dd>{fmtUptime(latest?.uptime_sec)}</dd>
-                <dt className="text-muted-foreground">Docker</dt>
-                <dd className={latest?.docker_ok === false ? "text-destructive" : ""}>{latest ? (latest.docker_ok ? "ok" : "unreachable") : "—"}</dd>
-              </dl>
-            </div>
-          </div>
+          {/* Session 384 C3: the Now/detail-numbers box is
+              removed entirely (operator amendment) — the stat
+              cells above already carry the latest values. */}
         
     </>
   );
   const connectivityPanel = (
     <>
-          <dl className="grid gap-x-6 gap-y-1 text-sm sm:grid-cols-2" data-testid="detail-facts">
+          {/* Session 384 C4: ONE column (was sm:grid-cols-2) so
+              the Performance side gets the freed width. */}
+          <dl className="grid gap-x-6 gap-y-1 text-sm" data-testid="detail-facts">
             {facts.map(([k, v]) => (
               <div key={k} className="flex min-w-0 justify-between gap-4 border-b border-border/50 py-1">
                 <dt className="text-muted-foreground">{k}</dt>
@@ -865,11 +854,13 @@ function PeerDetail({ row, syncStatus, meshPeers }: { row: RowModel; syncStatus?
     <div data-testid="peer-detail" className="flex min-h-0 min-w-0 flex-1 flex-col">
       {wide ? (
         <div data-testid="peer-detail-split" className="flex min-h-0 min-w-0 w-full flex-1 gap-3">
-          <section data-testid="peer-detail-performance" aria-label="Performance" className="flex min-h-0 min-w-0 flex-col overflow-y-auto" style={{ flex: `${DEFAULT_SPLIT_FR} 1 0` }}>
+          {/* Session 384 C4: connectivity is one column now,
+              so Performance takes 0.75 (was DEFAULT_SPLIT_FR 0.6). */}
+          <section data-testid="peer-detail-performance" aria-label="Performance" className="flex min-h-0 min-w-0 flex-col overflow-y-auto" style={{ flex: `0.75 1 0` }}>
             <h4 className="mb-2 text-sm font-medium">Performance</h4>
             {performancePanel}
           </section>
-          <section data-testid="peer-detail-connectivity" aria-label="Connectivity" className="flex min-h-0 min-w-0 flex-col overflow-y-auto" style={{ flex: `${1 - DEFAULT_SPLIT_FR} 1 0` }}>
+          <section data-testid="peer-detail-connectivity" aria-label="Connectivity" className="flex min-h-0 min-w-0 flex-col overflow-y-auto" style={{ flex: `0.25 1 0` }}>
             <h4 className="mb-2 text-sm font-medium">Connectivity</h4>
             {connectivityPanel}
           </section>

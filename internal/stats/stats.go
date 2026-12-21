@@ -34,6 +34,13 @@ type Snapshot struct {
 	NetTxBytes      uint64
 	BlkioReadBytes  uint64
 	BlkioWriteBytes uint64
+	// Raw cumulative CPU counters (session 384): a daemon
+	// one-shot frame's precpu_stats omits system_cpu_usage,
+	// so its CPUPercent is always 0; callers sampling on a
+	// cadence delta these totals tick-over-tick instead.
+	CPUTotalUsage uint64
+	SystemUsage   uint64
+	OnlineCPUs    uint32
 }
 
 // cpuPercent computes CPU% from two consecutive stats readings,
@@ -92,6 +99,9 @@ func snapshotOne(r container.StatsResponseReader) (Snapshot, error) {
 	return Snapshot{
 		Container:       s.Name,
 		CPUPercent:      cpuPercent(s),
+		CPUTotalUsage:   s.CPUStats.CPUUsage.TotalUsage,
+		SystemUsage:     s.CPUStats.SystemUsage,
+		OnlineCPUs:      s.CPUStats.OnlineCPUs,
 		MemoryBytes:     s.MemoryStats.Usage,
 		MemoryLimit:     s.MemoryStats.Limit,
 		MemoryPercent:   memPct,

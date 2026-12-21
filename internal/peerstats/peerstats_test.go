@@ -269,6 +269,92 @@ func TestHandlerRangeQuery(t *testing.T) {
 	}
 }
 
+// Session 384 retry (tester-383 hog arm): REAL daemon one-shot
+// shape. ContainerStatsOneShot (one-shot=1) returns a frame
+// whose precpu_stats carries cpu_usage totals but NO
+// system_cpu_usage (omitted) and NO online_cpus — probed live
+// 2026-12-21 (/tmp/p1.json: precpu_sys=None, cpu=3087031000,
+// system=38109542520000000, online=18; idle sleep container:
+// precpu cpu=0). The old cpuPercent() guard
+// (PreCPUStats.SystemUsage==0) therefore zeroed EVERY
+// container. The tick must instead delta consecutive
+// one-shot cumulative totals (like the host /proc path).
+type fake384Docker struct {
+	frames [][]byte // one raw frame per tick call, in order
+	calls  int
+}
+
+func (f *fake384Docker) Info(context.Context) (system.Info, error) {
+	return system.Info{Containers: 1, Name: "testhost"}, nil
+}
+func (f *fake384Docker) ContainerList(context.Context, container.ListOptions) ([]container.Summary, error) {
+	return []container.Summary{{ID: "hog1", Names: []string{"/wp7-hog-383"}}}, nil
+}
+func (f *fake384Docker) ContainerStatsOneShot(context.Context, string) (container.StatsResponseReader, error) {
+	i := f.calls
+	if i >= len(f.frames) {
+		i = len(f.frames) - 1
+	}
+	f.calls++
+	return container.StatsResponseReader{Body: io.NopCloser(bytes.NewReader(f.frames[i]))}, nil
+}
+
+// daemonOneShotFrame builds one raw one-shot frame exactly as
+// the daemon sends it (precpu without system_cpu_usage).
+func daemonOneShotFrame(cpuTotal, sysTotal uint64, online uint32) []byte {
+	return []byte(`{"id":"hog1","name":"/wp7-hog-383",` +
+		`"precpu_stats":{"cpu_usage":{"total_usage":40151495000,"usage_in_kernelmode":0,"usage_in_usermode":0},"throttling_data":{"periods":0,"throttled_periods":0,"throttled_time":0}},` +
+		`"cpu_stats":{"cpu_usage":{"total_usage":` + jsonNum(cpuTotal) + `,"usage_in_kernelmode":0,"usage_in_usermode":0},"system_cpu_usage":` + jsonNum(sysTotal) + `,"online_cpus":` + jsonNum(uint64(online)) + `,"throttling_data":{"periods":0,"throttled_periods":0,"throttled_time":0}},` +
+		`"memory_stats":{"usage":5070848,"limit":33574162432},` +
+		`"networks":{"eth0":{"rx_bytes":726,"tx_bytes":126}},` +
+		`"blkio_stats":{"io_service_bytes_recursive":[{"major":8,"minor":0,"op":"Read","value":1000}]}}`)
+}
+
+func jsonNum(n uint64) string {
+	b, _ := json.Marshal(n)
+	return string(b)
+}
+
+func TestTickContainerCPUFromOneShotFrames(t *testing.T) {
+	pointAtFixtures(t, map[string]string{
+		"stat":    "cpu  100 0 50 150 50 0 0 0 0 0\n",
+		"meminfo": "MemTotal:        8192000 kB\nMemAvailable:    4096000 kB\n",
+	})
+	// Tick1 frames (tester probe values scaled): cpu delta
+	// 1049747000ns over system delta 18340000000ns on 18 cpus
+	// ~= 103.03%. Tick2: same delta again.
+	fake := &fake384Docker{frames: [][]byte{
+		daemonOneShotFrame(41201242000, 38098291320000000, 18),
+		daemonOneShotFrame(42250992000, 38098309660000000, 18),
+	}}
+	s := New(nil)
+	store := &fake381Store{}
+	s.Store = store
+	s.newDock = func() (dockerClient, error) { return fake, nil }
+	base := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	s.now = func() time.Time { return base }
+	s.tick(context.Background())
+	s.now = func() time.Time { return base.Add(5 * time.Second) }
+	s.tick(context.Background())
+	if len(store.batches) != 2 || len(store.batches[0]) != 1 || len(store.batches[1]) != 1 {
+		t.Fatalf("batches: %+v", store.batches)
+	}
+	first := store.batches[0][0]
+	second := store.batches[1][0]
+	t.Logf("tick1 cpu=%v tick2 cpu=%v", first.CPUPercent, second.CPUPercent)
+	if first.CPUPercent != 0 {
+		t.Fatalf("first tick cpu_percent=%v, want 0 (no previous tick to delta against — honest, like the host path)", first.CPUPercent)
+	}
+	// Expected: (1049747000/18340000000)*18*100 = 103.0286...
+	want := (1049747000.0 / 18340000000.0) * 18 * 100
+	if d := second.CPUPercent - want; d < -0.01 || d > 0.01 {
+		t.Fatalf("second tick cpu=%v want ~%v", second.CPUPercent, want)
+	}
+	if first.MemoryBytes != 5070848 || first.MemoryLimit != 33574162432 {
+		t.Fatalf("mem mapping: %+v", first)
+	}
+}
+
 // Session 381 (WP-7 container stats, ADR-0055): tick
 // collects per-container samples via the docker seam;
 // Docker down leaves the host sample untouched.
