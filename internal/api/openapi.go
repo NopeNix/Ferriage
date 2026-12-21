@@ -2144,7 +2144,8 @@ const Document = `{
         "properties": {
           "since": { "type": "string" },
           "until": { "type": "string" },
-          "step": { "type": "integer" }
+          "step": { "type": "integer" },
+          "containers": { "type": "array", "items": { "type": "string" } }
         }
       },
       "LogsRequest": {
@@ -2312,7 +2313,30 @@ const Document = `{
         "required": ["latest", "history"],
         "properties": {
           "latest": { "$ref": "#/components/schemas/PeerStatsSample" },
-          "history": { "type": "array", "items": { "$ref": "#/components/schemas/PeerStatsSample" } }
+          "history": { "type": "array", "items": { "$ref": "#/components/schemas/PeerStatsSample" } },
+          "container_series": { "type": "array", "items": { "$ref": "#/components/schemas/ContainerStatsSeries" } }
+        }
+      },
+      "ContainerStatsSample": {
+        "type": "object",
+        "required": ["ts", "cpu_percent", "memory_bytes", "memory_limit", "net_rx_bytes", "net_tx_bytes", "blkio_read_bytes", "blkio_write_bytes"],
+        "properties": {
+          "ts": { "type": "string", "format": "date-time" },
+          "cpu_percent": { "type": "number" },
+          "memory_bytes": { "type": "integer", "format": "int64" },
+          "memory_limit": { "type": "integer", "format": "int64" },
+          "net_rx_bytes": { "type": "integer", "format": "int64" },
+          "net_tx_bytes": { "type": "integer", "format": "int64" },
+          "blkio_read_bytes": { "type": "integer", "format": "int64" },
+          "blkio_write_bytes": { "type": "integer", "format": "int64" }
+        }
+      },
+      "ContainerStatsSeries": {
+        "type": "object",
+        "required": ["container", "samples"],
+        "properties": {
+          "container": { "type": "string" },
+          "samples": { "type": "array", "items": { "$ref": "#/components/schemas/ContainerStatsSample" } }
         }
       },
       "PeerStatsSample": {

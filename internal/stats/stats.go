@@ -66,6 +66,13 @@ func blkioBytes(entries []container.BlkioStatEntry, op string) uint64 {
 	return total
 }
 
+// SnapshotOne converts one one-shot stats response.
+// Exported (ADR-0055) so the peerstats tick reuses the
+// exact mapping/formulas instead of forking them.
+func SnapshotOne(r container.StatsResponseReader) (Snapshot, error) {
+	return snapshotOne(r)
+}
+
 // snapshotOne reads one stats response and converts it.
 func snapshotOne(r container.StatsResponseReader) (Snapshot, error) {
 	dec := json.NewDecoder(r.Body)

@@ -105,6 +105,8 @@ func TestSchemasMatchGoStructs(t *testing.T) {
 		{"SyncPeerStatus", reflect.TypeOf(SyncPeerStatus{})},
 		{"PeerStats", reflect.TypeOf(PeerStatsResponse{})},
 		{"PeerStatsSample", reflect.TypeOf(PeerStatsSample{})},
+		{"ContainerStatsSample", reflect.TypeOf(ContainerStatsSample{})},
+		{"ContainerStatsSeries", reflect.TypeOf(ContainerStatsSeries{})},
 		{"PeerConfig", reflect.TypeOf(PeerConfig{})},
 		{"PeerConfigSet", reflect.TypeOf(PeerConfigSet{})},
 		{"RemoveRequest", reflect.TypeOf(RemoveRequest{})},

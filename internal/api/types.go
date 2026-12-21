@@ -629,14 +629,41 @@ type PeerStatsSample struct {
 	Hostname string `json:"hostname,omitempty"`
 }
 
+// ContainerStatsSample is one stored per-container tick
+// (ADR-0055): cumulative counters stored raw; rates are a
+// UI derivation from consecutive samples, exactly like the
+// host IO/NET panels.
+type ContainerStatsSample struct {
+	Ts              string  `json:"ts"`
+	CPUPercent      float64 `json:"cpu_percent"`
+	MemoryBytes     uint64  `json:"memory_bytes"`
+	MemoryLimit     uint64  `json:"memory_limit"`
+	NetRxBytes      uint64  `json:"net_rx_bytes"`
+	NetTxBytes      uint64  `json:"net_tx_bytes"`
+	BlkioReadBytes  uint64  `json:"blkio_read_bytes"`
+	BlkioWriteBytes uint64  `json:"blkio_write_bytes"`
+}
+
+// ContainerStatsSeries is one container's stored history
+// (ADR-0055), oldest first. An unknown container name
+// yields an empty Samples slice, never an error.
+type ContainerStatsSeries struct {
+	Container string                 `json:"container"`
+	Samples   []ContainerStatsSample `json:"samples"`
+}
+
 // PeerStatsResponse is the body of GET /peer/stats (ADR
 // 0014): the newest sample plus the ring-buffer history,
 // oldest first. History warms up over ~5 minutes after
 // (re)start; an empty history is a warming-up peer, not an
-// error.
+// error. ContainerSeries (ADR-0055) is additive: present
+// only when a range request names containers; omitted
+// entirely otherwise, so absent-param responses are
+// byte-identical to the pre-0055 shape.
 type PeerStatsResponse struct {
-	Latest  PeerStatsSample   `json:"latest"`
-	History []PeerStatsSample `json:"history"`
+	Latest          PeerStatsSample        `json:"latest"`
+	History         []PeerStatsSample      `json:"history"`
+	ContainerSeries []ContainerStatsSeries `json:"container_series,omitempty"`
 }
 
 // PeerStatsRangeRequest is the body of POST
@@ -644,11 +671,14 @@ type PeerStatsResponse struct {
 // filter travels in the request BODY, not the query
 // string. Since/Until accept RFC 3339 or unix seconds;
 // empty means unbounded. Step is the minimum resolution
-// in seconds.
+// in seconds. Containers (ADR-0055) optionally names the
+// containers whose stored history rides along; absent or
+// empty = host-only response.
 type PeerStatsRangeRequest struct {
-	Since string `json:"since,omitempty"`
-	Until string `json:"until,omitempty"`
-	Step  int64  `json:"step,omitempty"`
+	Since      string   `json:"since,omitempty"`
+	Until      string   `json:"until,omitempty"`
+	Step       int64    `json:"step,omitempty"`
+	Containers []string `json:"containers,omitempty"`
 }
 
 // LogsRequest is the body of POST

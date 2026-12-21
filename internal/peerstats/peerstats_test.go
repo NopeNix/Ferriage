@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,6 +15,8 @@ import (
 	"time"
 
 	"github.com/NopeNix/Ferriage/internal/api"
+	"github.com/NopeNix/Ferriage/internal/statsdb"
+	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/system"
 )
 
@@ -23,6 +27,17 @@ type fakeDocker struct {
 
 func (f *fakeDocker) Info(context.Context) (system.Info, error) {
 	return f.info, f.err
+}
+
+func (f *fakeDocker) ContainerList(context.Context, container.ListOptions) ([]container.Summary, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	return nil, nil
+}
+
+func (f *fakeDocker) ContainerStatsOneShot(context.Context, string) (container.StatsResponseReader, error) {
+	return container.StatsResponseReader{}, errors.New("fakeDocker: no per-container stats")
 }
 
 func writeFixture(t *testing.T, name, body string) string {
@@ -251,5 +266,164 @@ func TestHandlerRangeQuery(t *testing.T) {
 	mux.ServeHTTP(rec, httptest.NewRequest("POST", "/peer/stats/range", strings.NewReader(`not json`)))
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("POST bad json: code %d, want 400", rec.Code)
+	}
+}
+
+// Session 381 (WP-7 container stats, ADR-0055): tick
+// collects per-container samples via the docker seam;
+// Docker down leaves the host sample untouched.
+type fake381Docker struct {
+	summary []dockContainerSummary
+	failIDs map[string]bool
+	infoErr error
+}
+
+type dockContainerSummary struct {
+	ID    string
+	Names []string
+}
+
+func (f *fake381Docker) Info(context.Context) (system.Info, error) {
+	if f.infoErr != nil {
+		return system.Info{}, f.infoErr
+	}
+	return system.Info{Containers: len(f.summary), Name: "testhost"}, nil
+}
+
+func (f *fake381Docker) ContainerList(context.Context, container.ListOptions) ([]container.Summary, error) {
+	if f.infoErr != nil {
+		return nil, f.infoErr
+	}
+	out := make([]container.Summary, 0, len(f.summary))
+	for _, s := range f.summary {
+		out = append(out, container.Summary{ID: s.ID, Names: s.Names})
+	}
+	return out, nil
+}
+
+func (f *fake381Docker) ContainerStatsOneShot(_ context.Context, id string) (container.StatsResponseReader, error) {
+	if f.failIDs[id] {
+		return container.StatsResponseReader{}, errors.New("stats failed")
+	}
+	resp := container.StatsResponse{}
+	resp.Name = "/" + strings.TrimPrefix(id, "id-")
+	resp.CPUStats.CPUUsage.TotalUsage = 150
+	resp.CPUStats.SystemUsage = 300
+	resp.PreCPUStats.CPUUsage.TotalUsage = 100
+	resp.PreCPUStats.SystemUsage = 200
+	resp.CPUStats.OnlineCPUs = 1
+	resp.MemoryStats.Usage = 100
+	resp.MemoryStats.Limit = 200
+	resp.Networks = map[string]container.NetworkStats{"eth0": {RxBytes: 10, TxBytes: 20}}
+	b, _ := json.Marshal(resp)
+	return container.StatsResponseReader{Body: io.NopCloser(strings.NewReader(string(b)))}, nil
+}
+
+type fake381Store struct {
+	host    []api.PeerStatsSample
+	batches [][]statsdb.ContainerSample
+	series  []api.ContainerStatsSeries
+}
+
+func (f *fake381Store) Insert(s api.PeerStatsSample) error {
+	f.host = append(f.host, s)
+	return nil
+}
+func (f *fake381Store) Query(since, until, stepSec, limit int64) ([]api.PeerStatsSample, error) {
+	return f.host, nil
+}
+func (f *fake381Store) InsertContainers(b []statsdb.ContainerSample) error {
+	f.batches = append(f.batches, b)
+	return nil
+}
+func (f *fake381Store) QueryContainers(since, until, stepSec, limit int64, names []string) ([]api.ContainerStatsSeries, error) {
+	return f.series, nil
+}
+
+func TestTickStoresHostAndContainers(t *testing.T) {
+	pointAtFixtures(t, map[string]string{
+		"stat":    "cpu  100 0 50 150 50 0 0 0 0 0\n",
+		"meminfo": "MemTotal:        8192000 kB\nMemAvailable:    4096000 kB\n",
+	})
+	s := New(nil)
+	store := &fake381Store{}
+	s.Store = store
+	s.newDock = func() (dockerClient, error) {
+		return &fake381Docker{summary: []dockContainerSummary{
+			{ID: "id-good", Names: []string{"/web-1"}},
+			{ID: "id-bad", Names: []string{"/db-1"}},
+		}, failIDs: map[string]bool{"id-bad": true}}, nil
+	}
+	s.now = func() time.Time { return time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC) }
+	s.tick(context.Background())
+	if len(store.host) != 1 {
+		t.Fatalf("host samples: %d", len(store.host))
+	}
+	if len(store.batches) != 1 || len(store.batches[0]) != 1 {
+		t.Fatalf("container batches: %+v", store.batches)
+	}
+	got := store.batches[0][0]
+	if got.Container != "web-1" || got.Ts != "2026-12-21T12:00:00Z" {
+		t.Fatalf("container sample: %+v", got)
+	}
+	// Docker down: host-only, no container batch.
+	s2 := New(nil)
+	store2 := &fake381Store{}
+	s2.Store = store2
+	s2.newDock = func() (dockerClient, error) {
+		return &fake381Docker{infoErr: errors.New("daemon down")}, nil
+	}
+	s2.now = s.now
+	s2.tick(context.Background())
+	if len(store2.host) != 1 {
+		t.Fatalf("docker-down host samples: %d", len(store2.host))
+	}
+	for _, b := range store2.batches {
+		if len(b) != 0 {
+			t.Fatalf("docker-down must store no containers: %+v", b)
+		}
+	}
+}
+
+func TestRangePostContainersAdditive(t *testing.T) {
+	s := New(nil)
+	store := &fake381Store{series: []api.ContainerStatsSeries{
+		{Container: "web-1", Samples: []api.ContainerStatsSample{{Ts: "2026-12-21T12:00:00Z", CPUPercent: 42}}},
+		{Container: "ghost", Samples: []api.ContainerStatsSample{}},
+	}}
+	s.Store = store
+	s.push(api.PeerStatsSample{Ts: "2026-12-21T12:00:00Z", CPUPercent: 5})
+	h := &Handler{Sampler: s}
+	// Absent containers: host-only, no container_series key.
+	rec := httptest.NewRecorder()
+	payload, _ := json.Marshal(api.PeerStatsRangeRequest{})
+	req := httptest.NewRequest(http.MethodPost, "/peer/stats/range", bytes.NewReader(payload))
+	h.ServeRangePost(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("absent: %d", rec.Code)
+	}
+	if strings.Contains(rec.Body.String(), "container_series") {
+		t.Fatalf("absent param must be byte-identical host-only: %s", rec.Body.String())
+	}
+	// Present containers: series ride along, host intact.
+	rec = httptest.NewRecorder()
+	payload, _ = json.Marshal(api.PeerStatsRangeRequest{Containers: []string{"web-1", "ghost"}})
+	req = httptest.NewRequest(http.MethodPost, "/peer/stats/range", bytes.NewReader(payload))
+	h.ServeRangePost(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("present: %d", rec.Code)
+	}
+	var body api.PeerStatsResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body.ContainerSeries) != 2 || body.ContainerSeries[0].Container != "web-1" || len(body.ContainerSeries[0].Samples) != 1 {
+		t.Fatalf("series: %+v", body.ContainerSeries)
+	}
+	if body.ContainerSeries[1].Container != "ghost" || len(body.ContainerSeries[1].Samples) != 0 {
+		t.Fatalf("unknown name empty series: %+v", body.ContainerSeries[1])
+	}
+	if len(body.History) != 1 || body.History[0].CPUPercent != 5 {
+		t.Fatalf("host series intact: %+v", body.History)
 	}
 }

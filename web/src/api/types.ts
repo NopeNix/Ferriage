@@ -280,6 +280,22 @@ export interface ContainerStats {
   blkio_write_bytes: number;
 }
 
+export interface ContainerStatsSample {
+  ts: string;
+  cpu_percent: number;
+  memory_bytes: number;
+  memory_limit: number;
+  net_rx_bytes: number;
+  net_tx_bytes: number;
+  blkio_read_bytes: number;
+  blkio_write_bytes: number;
+}
+
+export interface ContainerStatsSeries {
+  container: string;
+  samples: ContainerStatsSample[];
+}
+
 export interface DeployJobPullProgress {
   image: string;
   status?: string;
@@ -635,12 +651,14 @@ export interface PeerMeshStacks {
 export interface PeerStats {
   latest: PeerStatsSample;
   history: PeerStatsSample[];
+  container_series?: ContainerStatsSeries[];
 }
 
 export interface PeerStatsRangeRequest {
   since?: string;
   until?: string;
   step?: number;
+  containers?: string[];
 }
 
 export interface RemoveRequest {

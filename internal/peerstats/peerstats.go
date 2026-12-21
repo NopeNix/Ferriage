@@ -34,6 +34,9 @@ import (
 	"github.com/NopeNix/Ferriage/internal/adopt"
 	"github.com/NopeNix/Ferriage/internal/api"
 	"github.com/NopeNix/Ferriage/internal/events"
+	"github.com/NopeNix/Ferriage/internal/stats"
+	"github.com/NopeNix/Ferriage/internal/statsdb"
+	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/system"
 	"golang.org/x/sys/unix"
 )
@@ -70,9 +73,12 @@ var Host = struct {
 }
 
 // dockerClient is the slice of the Docker client the
-// sampler needs.
+// sampler needs. List + one-shot stats (ADR-0055) feed
+// the per-container dimension on the same 5s tick.
 type dockerClient interface {
 	Info(ctx context.Context) (system.Info, error)
+	ContainerList(ctx context.Context, options container.ListOptions) ([]container.Summary, error)
+	ContainerStatsOneShot(ctx context.Context, containerID string) (container.StatsResponseReader, error)
 }
 
 // cpuTimes are the raw counters the CPU% delta needs.
@@ -103,9 +109,12 @@ type hostReading struct {
 // every tick is appended; range queries read from it.
 // A nil Store disables persistence; *statsdb.Store
 // methods are nil-safe so the sampler works unchanged.
+// The container pair (ADR-0055) is the same seam extended.
 type Store interface {
 	Insert(api.PeerStatsSample) error
 	Query(since, until, stepSec, limit int64) ([]api.PeerStatsSample, error)
+	InsertContainers(batch []statsdb.ContainerSample) error
+	QueryContainers(since, until, stepSec, limit int64, names []string) ([]api.ContainerStatsSeries, error)
 }
 
 // Sampler holds the ring buffer and the background loop.
@@ -235,6 +244,77 @@ func (s *Sampler) tick(ctx context.Context) {
 	prev := r.cpu
 	s.prev = &prev
 	s.push(sample)
+	// ADR-0055: same tick, same cadence — per-container
+	// one-shot stats appended as one batch. Best-effort
+	// like the host insert: failures never affect the
+	// host sample above.
+	if s.Store != nil {
+		_ = s.Store.InsertContainers(s.collectContainers(ctx, sample.Ts))
+	}
+}
+
+// collectContainers lists containers and takes one-shot
+// stats per container, reusing the internal/stats
+// mapping/formulas. A failing container is skipped,
+// others still stored; Docker down yields an empty
+// batch. Names come from the list summary ("/" trimmed)
+// so series keys are stable human names.
+func (s *Sampler) collectContainers(ctx context.Context, ts string) []statsdb.ContainerSample {
+	c, err := s.newDock()
+	if err != nil {
+		return nil
+	}
+	if closer, ok := any(c).(interface{ Close() error }); ok {
+		defer func() { _ = closer.Close() }()
+	}
+	summaries, err := c.ContainerList(ctx, container.ListOptions{})
+	if err != nil {
+		return nil
+	}
+	var out []statsdb.ContainerSample
+	for _, sum := range summaries {
+		name := ""
+		for _, n := range sum.Names {
+			if trimmed := strings.TrimPrefix(n, "/"); trimmed != "" {
+				name = trimmed
+				break
+			}
+		}
+		id := sum.ID
+		if id == "" {
+			id = name
+		}
+		if id == "" {
+			continue
+		}
+		reader, err := c.ContainerStatsOneShot(ctx, id)
+		if err != nil {
+			continue
+		}
+		snap, serr := stats.SnapshotOne(reader)
+		_ = reader.Body.Close()
+		if serr != nil {
+			continue
+		}
+		if name == "" {
+			name = strings.TrimPrefix(snap.Container, "/")
+		}
+		if name == "" {
+			name = id
+		}
+		out = append(out, statsdb.ContainerSample{
+			Container:       name,
+			Ts:              ts,
+			CPUPercent:      snap.CPUPercent,
+			MemoryBytes:     snap.MemoryBytes,
+			MemoryLimit:     snap.MemoryLimit,
+			NetRxBytes:      snap.NetRxBytes,
+			NetTxBytes:      snap.NetTxBytes,
+			BlkioReadBytes:  snap.BlkioReadBytes,
+			BlkioWriteBytes: snap.BlkioWriteBytes,
+		})
+	}
+	return out
 }
 
 // Loop ticks until ctx is cancelled. Production entry
@@ -490,7 +570,7 @@ func (h *Handler) ServeRange(w http.ResponseWriter, r *http.Request) {
 	h.writeRange(w, since, until, step)
 }
 
-func (h *Handler) writeRange(w http.ResponseWriter, since, until, step int64) {
+func (h *Handler) writeRange(w http.ResponseWriter, since, until, step int64, containers ...[]string) {
 	rows, err := h.Sampler.Range(since, until, step, 0)
 	if err != nil {
 		rows, _ = h.Sampler.Range(0, 0, 0, 0)
@@ -498,6 +578,29 @@ func (h *Handler) writeRange(w http.ResponseWriter, since, until, step int64) {
 	resp := api.PeerStatsResponse{History: rows}
 	if len(rows) > 0 {
 		resp.Latest = rows[len(rows)-1]
+	}
+	// ADR-0055 additive arm: only a non-empty containers
+	// list attaches container_series. Absent/empty leaves
+	// the response byte-identical to today (omitempty
+	// drops the field entirely).
+	var names []string
+	if len(containers) > 0 {
+		names = containers[0]
+	}
+	if len(names) > 0 && h.Sampler != nil && h.Sampler.Store != nil {
+		if series, serr := h.Sampler.Store.QueryContainers(since, until, step, 0, names); serr == nil {
+			resp.ContainerSeries = series
+		}
+	} else if len(names) > 0 {
+		// Storeless peer: requested containers still get
+		// honest empty series (never an error).
+		resp.ContainerSeries = make([]api.ContainerStatsSeries, 0, len(names))
+		for _, name := range names {
+			resp.ContainerSeries = append(resp.ContainerSeries, api.ContainerStatsSeries{
+				Container: name,
+				Samples:   []api.ContainerStatsSample{},
+			})
+		}
 	}
 	_ = json.NewEncoder(w).Encode(resp)
 }
@@ -518,7 +621,7 @@ func (h *Handler) ServeRangePost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	h.writeRange(w, parseUnix(req.Since), parseUnix(req.Until), req.Step)
+	h.writeRange(w, parseUnix(req.Since), parseUnix(req.Until), req.Step, req.Containers)
 }
 
 func (h *Handler) serve(w http.ResponseWriter, r *http.Request) {

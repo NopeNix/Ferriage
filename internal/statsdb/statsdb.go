@@ -130,11 +130,44 @@ CREATE TABLE IF NOT EXISTS samples (
   step_sec        INTEGER NOT NULL DEFAULT 5
 );
 CREATE INDEX IF NOT EXISTS idx_samples_ts ON samples(ts);
+CREATE TABLE IF NOT EXISTS container_samples (
+  container        TEXT    NOT NULL,
+  ts               INTEGER NOT NULL,
+  cpu_percent      REAL    NOT NULL,
+  mem_bytes        INTEGER NOT NULL,
+  mem_limit        INTEGER NOT NULL,
+  net_rx           INTEGER NOT NULL,
+  net_tx           INTEGER NOT NULL,
+  blkio_read       INTEGER NOT NULL,
+  blkio_write      INTEGER NOT NULL,
+  step_sec         INTEGER NOT NULL DEFAULT 5,
+  UNIQUE(container, ts)
+);
+CREATE INDEX IF NOT EXISTS idx_container_samples ON container_samples(container, ts);
 `
 
 // Sample aliases the wire sample: statsdb stores exactly
 // what GET /peer/stats serves.
 type Sample = api.PeerStatsSample
+
+// ContainerSample is one stored per-container tick
+// (ADR-0055). It carries the container name beside the
+// wire sample fields so a tick batch is self-describing;
+// the wire shape stays api.ContainerStatsSample.
+type ContainerSample struct {
+	Container       string
+	Ts              string
+	CPUPercent      float64
+	MemoryBytes     uint64
+	MemoryLimit     uint64
+	NetRxBytes      uint64
+	NetTxBytes      uint64
+	BlkioReadBytes  uint64
+	BlkioWriteBytes uint64
+}
+
+// ContainerSeries aliases the wire series (ADR-0055).
+type ContainerSeries = api.ContainerStatsSeries
 
 func sampleUnix(s Sample) int64 {
 	ts, err := time.Parse(time.RFC3339, s.Ts)
@@ -409,6 +442,11 @@ func (s *Store) Compact() error {
 	if _, err := s.db.Exec(`DELETE FROM samples WHERE ts < ?`, now-int64(Retention/time.Second)); err != nil {
 		return err
 	}
+	// ADR-0055: same retention path covers the container
+	// dimension (prune + tier thinning, per container).
+	if err := s.compactContainersLocked(now); err != nil {
+		return err
+	}
 	// Oldest tier first: aggregate everything older than
 	// the tier age into the tier step, replacing the raw
 	// rows with bucket rows.
@@ -505,6 +543,317 @@ func (s *Store) queryLocked(since, until, limit int64) ([]Sample, error) {
 		out = append(out, smp)
 	}
 	return out, rows.Err()
+}
+
+// InsertContainers appends one tick's per-container batch
+// in a single transaction (ADR-0055). Best-effort like
+// Insert: duplicates (same container+ts) are ignored,
+// unparseable ts rows are skipped, an empty batch is a
+// no-op (Docker down still records the host sample).
+func (s *Store) InsertContainers(batch []ContainerSample) error {
+	if s == nil || s.db == nil || len(batch) == 0 {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	stmt, err := tx.Prepare(`INSERT OR IGNORE INTO container_samples
+ (container, ts, cpu_percent, mem_bytes, mem_limit, net_rx, net_tx, blkio_read, blkio_write, step_sec)
+ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+	if err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	for _, c := range batch {
+		ts, perr := time.Parse(time.RFC3339, c.Ts)
+		if perr != nil || ts.Unix() == 0 {
+			continue
+		}
+		if _, err := stmt.Exec(c.Container, ts.Unix(), c.CPUPercent, c.MemoryBytes, c.MemoryLimit,
+			c.NetRxBytes, c.NetTxBytes, c.BlkioReadBytes, c.BlkioWriteBytes, int64(RawStep/time.Second)); err != nil {
+			_ = stmt.Close()
+			_ = tx.Rollback()
+			return err
+		}
+	}
+	_ = stmt.Close()
+	return tx.Commit()
+}
+
+// thinContainers aggregates one container's rows into
+// stepSec buckets aligned to the unix epoch: cpu/mem
+// gauges mean, cumulative counters re-stamp to the last
+// row in the bucket. Same shape as thin for host rows.
+func thinContainers(rows []api.ContainerStatsSample, stepSec int64) []api.ContainerStatsSample {
+	if stepSec <= 0 {
+		return rows
+	}
+	var out []api.ContainerStatsSample
+	var cur *api.ContainerStatsSample
+	var curBucket int64
+	var n int
+	flush := func() {
+		if cur == nil {
+			return
+		}
+		cur.CPUPercent /= float64(n)
+		cur.MemoryBytes = uint64(float64(cur.MemoryBytes) / float64(n))
+		cur.MemoryLimit = uint64(float64(cur.MemoryLimit) / float64(n))
+		out = append(out, *cur)
+		cur = nil
+		n = 0
+	}
+	for _, r := range rows {
+		ts, err := time.Parse(time.RFC3339, r.Ts)
+		if err != nil {
+			continue
+		}
+		b := ts.Unix() / stepSec
+		if cur == nil || b != curBucket {
+			flush()
+			c := r
+			c.Ts = time.Unix(b*stepSec, 0).UTC().Format(time.RFC3339)
+			cur = &c
+			curBucket = b
+			n = 1
+			continue
+		}
+		cur.CPUPercent += r.CPUPercent
+		cur.MemoryBytes += r.MemoryBytes
+		cur.MemoryLimit += r.MemoryLimit
+		cur.NetRxBytes = r.NetRxBytes
+		cur.NetTxBytes = r.NetTxBytes
+		cur.BlkioReadBytes = r.BlkioReadBytes
+		cur.BlkioWriteBytes = r.BlkioWriteBytes
+		n++
+	}
+	flush()
+	return out
+}
+
+// QueryContainers returns per-container series in
+// [since, until] (unix seconds; 0 = open), thinned like
+// Query. With names nil/empty it discovers the containers
+// that have samples in-window (sorted by name); with
+// names given it returns exactly those series in request
+// order — an unknown name gets an empty series. A nil
+// store returns (nil, nil).
+func (s *Store) QueryContainers(since, until, stepSec, limit int64, names []string) ([]ContainerSeries, error) {
+	if s == nil || s.db == nil {
+		return nil, nil
+	}
+	if limit <= 0 {
+		limit = DefaultLimit
+	}
+	if limit > MaxLimit {
+		limit = MaxLimit
+	}
+	want := names
+	if len(want) == 0 {
+		found, err := s.containerNames(since, until, limit)
+		if err != nil {
+			return nil, err
+		}
+		want = found
+	}
+	out := make([]ContainerSeries, 0, len(want))
+	for _, name := range want {
+		rows, err := s.queryContainerRaw(name, since, until, limit)
+		if err != nil {
+			return nil, err
+		}
+		if stepSec > 0 && len(rows) > 0 {
+			rows = thinContainers(rows, stepSec)
+			if int64(len(rows)) > limit {
+				rows = rows[:limit]
+			}
+		}
+		if rows == nil {
+			rows = []api.ContainerStatsSample{}
+		}
+		out = append(out, ContainerSeries{Container: name, Samples: rows})
+	}
+	return out, nil
+}
+
+func (s *Store) containerNames(since, until, limit int64) ([]string, error) {
+	q := `SELECT DISTINCT container FROM container_samples WHERE 1=1`
+	var args []any
+	if since > 0 {
+		q += ` AND ts >= ?`
+		args = append(args, since)
+	}
+	if until > 0 {
+		q += ` AND ts <= ?`
+		args = append(args, until)
+	}
+	q += ` ORDER BY container ASC LIMIT ?`
+	args = append(args, limit)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rows, err := s.db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		out = append(out, name)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) queryContainerRaw(container string, since, until, limit int64) ([]api.ContainerStatsSample, error) {
+	q := `SELECT ts, cpu_percent, mem_bytes, mem_limit, net_rx, net_tx, blkio_read, blkio_write
+ FROM container_samples WHERE container = ?`
+	args := []any{container}
+	if since > 0 {
+		q += ` AND ts >= ?`
+		args = append(args, since)
+	}
+	if until > 0 {
+		q += ` AND ts <= ?`
+		args = append(args, until)
+	}
+	q += ` ORDER BY ts ASC LIMIT ?`
+	args = append(args, limit)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rows, err := s.db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []api.ContainerStatsSample
+	for rows.Next() {
+		var smp api.ContainerStatsSample
+		var ts int64
+		if err := rows.Scan(&ts, &smp.CPUPercent, &smp.MemoryBytes, &smp.MemoryLimit,
+			&smp.NetRxBytes, &smp.NetTxBytes, &smp.BlkioReadBytes, &smp.BlkioWriteBytes); err != nil {
+			return nil, err
+		}
+		smp.Ts = time.Unix(ts, 0).UTC().Format(time.RFC3339)
+		out = append(out, smp)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) queryContainerLocked(container string, since, until, limit int64) ([]api.ContainerStatsSample, error) {
+	q := `SELECT ts, cpu_percent, mem_bytes, mem_limit, net_rx, net_tx, blkio_read, blkio_write
+ FROM container_samples WHERE container = ?`
+	args := []any{container}
+	if since > 0 {
+		q += ` AND ts >= ?`
+		args = append(args, since)
+	}
+	if until > 0 {
+		q += ` AND ts <= ?`
+		args = append(args, until)
+	}
+	q += ` ORDER BY ts ASC LIMIT ?`
+	args = append(args, limit)
+	rows, err := s.db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []api.ContainerStatsSample
+	for rows.Next() {
+		var smp api.ContainerStatsSample
+		var ts int64
+		if err := rows.Scan(&ts, &smp.CPUPercent, &smp.MemoryBytes, &smp.MemoryLimit,
+			&smp.NetRxBytes, &smp.NetTxBytes, &smp.BlkioReadBytes, &smp.BlkioWriteBytes); err != nil {
+			return nil, err
+		}
+		smp.Ts = time.Unix(ts, 0).UTC().Format(time.RFC3339)
+		out = append(out, smp)
+	}
+	return out, rows.Err()
+}
+
+func containerSampleUnix(c api.ContainerStatsSample) int64 {
+	ts, err := time.Parse(time.RFC3339, c.Ts)
+	if err != nil {
+		return 0
+	}
+	return ts.Unix()
+}
+
+func (s *Store) compactContainersLocked(now int64) error {
+	if _, err := s.db.Exec(`DELETE FROM container_samples WHERE ts < ?`, now-int64(Retention/time.Second)); err != nil {
+		return err
+	}
+	names, err := func() ([]string, error) {
+		rows, err := s.db.Query(`SELECT DISTINCT container FROM container_samples ORDER BY container ASC LIMIT ?`, MaxLimit)
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = rows.Close() }()
+		var out []string
+		for rows.Next() {
+			var name string
+			if err := rows.Scan(&name); err != nil {
+				return nil, err
+			}
+			out = append(out, name)
+		}
+		return out, rows.Err()
+	}()
+	if err != nil {
+		return err
+	}
+	for _, t := range Tiers {
+		cutoff := now - int64(t.Age/time.Second)
+		stepSec := int64(t.Step / time.Second)
+		for _, name := range names {
+			rows, err := s.queryContainerLocked(name, 0, cutoff, 0)
+			if err != nil {
+				return err
+			}
+			if len(rows) == 0 {
+				continue
+			}
+			thinned := thinContainers(rows, stepSec)
+			tx, err := s.db.Begin()
+			if err != nil {
+				return err
+			}
+			// Mirror the host compaction deletes: drop the
+			// thinned range, then every finer-step row below
+			// the cutoff; re-insert bucket rows.
+			if _, err := tx.Exec(`DELETE FROM container_samples WHERE container = ? AND ts >= ? AND ts <= ?`, name, containerSampleUnix(thinned[0]), containerSampleUnix(thinned[len(thinned)-1])); err != nil {
+				_ = tx.Rollback()
+				return err
+			}
+			if _, err := tx.Exec(`DELETE FROM container_samples WHERE container = ? AND ts < ? AND step_sec < ?`, name, cutoff+1, stepSec); err != nil {
+				_ = tx.Rollback()
+				return err
+			}
+			stmt, err := tx.Prepare(`INSERT OR REPLACE INTO container_samples
+ (container, ts, cpu_percent, mem_bytes, mem_limit, net_rx, net_tx, blkio_read, blkio_write, step_sec)
+ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+			if err != nil {
+				_ = tx.Rollback()
+				return err
+			}
+			for _, r := range thinned {
+				_, _ = stmt.Exec(name, containerSampleUnix(r), r.CPUPercent, r.MemoryBytes, r.MemoryLimit,
+					r.NetRxBytes, r.NetTxBytes, r.BlkioReadBytes, r.BlkioWriteBytes, stepSec)
+			}
+			_ = stmt.Close()
+			if err := tx.Commit(); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // Loop compacts hourly until ctx is done. Best-effort:

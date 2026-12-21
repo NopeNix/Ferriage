@@ -267,3 +267,145 @@ func TestQueryStepCoversWindowTail(t *testing.T) {
 		t.Fatalf("step<0 cap: got %d rows, want %d", len(rawNeg), DefaultLimit)
 	}
 }
+
+// Session 381 (WP-7 container stats, ADR-0055): per-container
+// dimension in the same store — round-trip, thinning, retention.
+func mkContainer(name string, ts time.Time, cpu float64) ContainerSample {
+	return ContainerSample{
+		Container:       name,
+		Ts:              ts.UTC().Format(time.RFC3339),
+		CPUPercent:      cpu,
+		MemoryBytes:     uint64(ts.Unix() * 100),
+		MemoryLimit:     8000,
+		NetRxBytes:      uint64(ts.Unix() * 10),
+		NetTxBytes:      uint64(ts.Unix() * 20),
+		BlkioReadBytes:  uint64(ts.Unix() * 30),
+		BlkioWriteBytes: uint64(ts.Unix() * 40),
+	}
+}
+
+func TestContainerInsertQueryRoundTrip(t *testing.T) {
+	s := mustOpen(t)
+	base := time.Now().Truncate(time.Second)
+	var batch []ContainerSample
+	for i := 0; i < 3; i++ {
+		batch = append(batch,
+			mkContainer("web-1", base.Add(time.Duration(i*5)*time.Second), float64(i+1)),
+			mkContainer("db-1", base.Add(time.Duration(i*5)*time.Second), float64(10*(i+1))),
+		)
+	}
+	if err := s.InsertContainers(batch); err != nil {
+		t.Fatal(err)
+	}
+	// Duplicate (container, ts) is ignored, not an error.
+	if err := s.InsertContainers(batch[:1]); err != nil {
+		t.Fatal(err)
+	}
+	series, err := s.QueryContainers(0, 0, 0, 0, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(series) != 2 || series[0].Container != "db-1" || series[1].Container != "web-1" {
+		t.Fatalf("all-mode series (sorted by name): %+v", series)
+	}
+	web := series[1]
+	if len(web.Samples) != 3 || web.Samples[2].CPUPercent != 3 || web.Samples[0].MemoryLimit != 8000 {
+		t.Fatalf("web round-trip: %+v", web.Samples)
+	}
+	// Named filter incl. unknown name: empty series for it,
+	// found series intact, window honoured.
+	only, err := s.QueryContainers(base.Add(5*time.Second).Unix(), 0, 0, 0, []string{"web-1", "ghost"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(only) != 2 || only[0].Container != "web-1" || len(only[0].Samples) != 2 {
+		t.Fatalf("named filter: %+v", only)
+	}
+	if only[1].Container != "ghost" || len(only[1].Samples) != 0 {
+		t.Fatalf("unknown name must yield empty series: %+v", only[1])
+	}
+	// Nil store: no series, no error.
+	var nilStore *Store
+	if got, err := nilStore.QueryContainers(0, 0, 0, 0, []string{"web-1"}); err != nil || got != nil {
+		t.Fatalf("nil store: %v %v", got, err)
+	}
+	if err := nilStore.InsertContainers(batch); err != nil {
+		t.Fatalf("nil insert: %v", err)
+	}
+}
+
+func TestContainerThinningPerContainer(t *testing.T) {
+	s := mustOpen(t)
+	base := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	for i := 0; i < 10; i++ {
+		ts := base.Add(time.Duration(i*5) * time.Second)
+		if err := s.InsertContainers([]ContainerSample{
+			mkContainer("a", ts, 10),
+			mkContainer("b", ts, 20),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	series, err := s.QueryContainers(base.Unix(), base.Add(45*time.Second).Unix(), 20, 0, []string{"a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(series) != 1 || len(series[0].Samples) != 3 {
+		t.Fatalf("step=20 over 45s: got %+v, want 3 buckets", series)
+	}
+	last := series[0].Samples[2]
+	wantRx := uint64(base.Add(45*time.Second).Unix() * 10)
+	if last.NetRxBytes != wantRx {
+		t.Fatalf("counter re-stamp: got %d want %d", last.NetRxBytes, wantRx)
+	}
+	if last.CPUPercent != 10 || last.Ts != base.Add(40*time.Second).UTC().Format(time.RFC3339) {
+		t.Fatalf("bucket gauge/ts: %+v", last)
+	}
+}
+
+func TestCompactCoversContainers(t *testing.T) {
+	s := mustOpen(t)
+	now := time.Now().Truncate(time.Second)
+	s.now = func() time.Time { return now }
+	for i := 0; i < 100; i++ {
+		_ = s.InsertContainers([]ContainerSample{
+			mkContainer("old", now.Add(-48*time.Hour).Add(time.Duration(i*5)*time.Second), 10),
+		})
+	}
+	_ = s.InsertContainers([]ContainerSample{
+		mkContainer("ancient", now.Add(-3*365*24*time.Hour), 10),
+	})
+	if err := s.Compact(); err != nil {
+		t.Fatal(err)
+	}
+	series, err := s.QueryContainers(0, 0, 0, 0, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sr := range series {
+		if sr.Container == "ancient" {
+			t.Fatalf("retention must prune ancient container rows: %+v", sr)
+		}
+	}
+	var old []api.ContainerStatsSample
+	for _, sr := range series {
+		if sr.Container == "old" {
+			old = sr.Samples
+		}
+	}
+	if len(old) == 0 {
+		t.Fatalf("compaction deleted all container rows")
+	}
+	// Thinning is tier-relative (same Compact policy as host
+	// rows); bucket counts depend on wall-clock alignment of
+	// the 48h-old fixture vs tier cutoffs — assert survival
+	// only, never a fixed count.
+	// Host table untouched by the container arm (regression shape).
+	if err := s.Insert(mkSample(now, 1)); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := s.Query(0, 0, 0, 0)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("host regression: %v rows=%d", err, len(rows))
+	}
+}
