@@ -449,8 +449,10 @@ describe("PeerList", () => {
     expect(document.body.querySelector('[data-testid="detail-facts"]')).toHaveTextContent("peer-c:8080");
   });
 
-  // Session 349 operator round-4: per-host combined graph above table.
-  it("per-host graph renders above table with shared right legend from mesh history, no extra per-peer fetches", async () => {
+  // Session 349 round-4 per-host graph; session 357 round-7 REWRITE:
+  // shared overlay+legend superseded by per-host small-multiple blocks
+  // above the table (one block per host WITH history, 4 minis each).
+  it("per-host mini-graph blocks render above table from mesh history, no extra per-peer fetches", async () => {
     peerMeshMock.mockResolvedValue(SELF);
     render(<PeerList />);
     await waitFor(() => expect(screen.getByTestId("peer-list")).toBeInTheDocument());
@@ -458,27 +460,25 @@ describe("PeerList", () => {
     expect(graph).toBeInTheDocument();
     const table = screen.getByTestId("peers-table");
     expect(graph.compareDocumentPosition(table) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    for (const id of ["combined-graph-cpu", "combined-graph-mem", "combined-graph-io", "combined-graph-net"]) {
-      expect(screen.getByTestId(id)).toBeInTheDocument();
-    }
-    expect(graph).toHaveTextContent(/one line per host/);
+    expect(graph).toHaveTextContent(/one mini-graph set per host/);
     expect(graph).toHaveTextContent(/gaps skipped/);
-    // Shared legend (right side of graph block): only hosts WITH series data.
-    // SELF fixture: self (peerStatsRange history) + peer-b (stats_history);
-    // offline peer-c has no history and must be omitted.
-    const legend = screen.getByTestId("combined-graph-legend");
-    expect(graph.contains(legend)).toBe(true);
-    const entries = screen.getAllByTestId("combined-legend-host");
-    expect(entries).toHaveLength(2);
-    // Session 351 round-5 REWRITE (name-first legend): labels are
-    // row titles — hostname when name absent. SELF fixture stats
-    // hostname is "nbg-edge-01" (self + peer-b share that fixture
-    // hostname), so both entries lead with it; ids no longer lead.
-    expect(entries[0]).toHaveTextContent("nbg-edge-01");
-    expect(entries[0]).toHaveTextContent(/this peer/);
-    expect(entries[1]).toHaveTextContent("nbg-edge-01");
-    expect(entries[1]).not.toHaveTextContent("peerb1234567");
-    expect(legend).not.toHaveTextContent("peer-c");
+    // One block per host WITH series data; offline peer-c (no history)
+    // omitted and counted in the header. Labels are row titles —
+    // hostname when name absent (SELF fixture stats hostname is
+    // "nbg-edge-01" for self + peer-b), ids no longer lead.
+    const blocks = screen.getAllByTestId("combined-host-block");
+    expect(blocks).toHaveLength(2);
+    expect(graph).toHaveTextContent(/1 host\(s\) without history omitted/);
+    expect(blocks[0]).toHaveTextContent("nbg-edge-01");
+    expect(blocks[0]).toHaveTextContent(/this peer/);
+    expect(blocks[1]).toHaveTextContent("nbg-edge-01");
+    expect(blocks[1]).not.toHaveTextContent("peerb1234567");
+    expect(graph).not.toHaveTextContent("peer-c");
+    for (const m of ["cpu", "mem", "io", "net"]) {
+      expect(blocks[0].querySelector(`[data-testid="host-mini-${m}"]`)).toBeTruthy();
+      expect(blocks[1].querySelector(`[data-testid="host-mini-${m}"]`)).toBeTruthy();
+    }
+    expect(screen.queryByTestId("combined-graph-legend")).toBeNull();
     expect(peerStatsRangeProxyMock).not.toHaveBeenCalled();
   });
 
@@ -748,12 +748,11 @@ describe("PeerList", () => {
     expect(narrowCalls).toBe(1);
   });
 
-  // Session 351 round-5 addendum (name-first legend): legend labels
-  // come from the SAME row title source as the table Host cell —
-  // name, else hostname (live fleet: name absent, hostname present
-  // on PeerMeshPeer + stats samples), else short-id. RED-first:
-  // pre-addendum title ignores hostname, so legend showed ids.
-  it("graph legend is name-first: hostname labels when name absent, not bare ids (round-5)", async () => {
+  // Session 351 round-5 addendum (name-first labels); session 357
+  // round-7 REWRITE: the shared legend is gone — block titles carry
+  // the same name-first row-title labels (name, else hostname on
+  // PeerMeshPeer + stats samples, else short-id).
+  it("graph block titles are name-first: hostname labels when name absent, not bare ids (round-5)", async () => {
     const namedHist = HIST.map((s) => ({ ...s, hostname: "nbg-edge-01" }));
     peerMeshMock.mockResolvedValue({
       self: { peer_id: "selfpeer1234567890abcdef", version: "v0.1.0", commit: "abc123", sync_peers: ["http://peer-b:8080"] },
@@ -765,12 +764,12 @@ describe("PeerList", () => {
     });
     render(<PeerList />);
     await waitForPeerRows(2);
-    const entries = screen.getAllByTestId("combined-legend-host");
-    expect(entries).toHaveLength(2);
-    // peer-b entry NAME-first (hostname), colour chip + this-peer marks intact elsewhere.
-    expect(entries[1]).toHaveTextContent("nbg-edge-01");
-    expect(entries[1]).not.toHaveTextContent("peerb1234567");
-    expect(entries[0]).toHaveTextContent(/this peer/);
+    const blocks = screen.getAllByTestId("combined-host-block");
+    expect(blocks).toHaveLength(2);
+    // peer-b block NAME-first (hostname), colour chip + this-peer marks intact elsewhere.
+    expect(blocks[1]).toHaveTextContent("nbg-edge-01");
+    expect(blocks[1]).not.toHaveTextContent("peerb1234567");
+    expect(blocks[0]).toHaveTextContent(/this peer/);
   });
 
   it("combined graph degrades gracefully with no history (empty state, table still renders)", async () => {
