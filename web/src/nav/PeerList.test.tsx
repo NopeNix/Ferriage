@@ -578,7 +578,7 @@ describe("PeerList", () => {
   it("wide layout (round-5): expanding fetches the detail range exactly once (no duplicate stats/range fetch for two panels)", async () => {
     mockViewportWide(true);
     peerMeshMock.mockResolvedValue(SELF);
-    const rangeMock = vi.fn(async () => ({
+    const rangeMock = vi.fn(async (..._args: unknown[]) => ({
       latest: HIST[HIST.length - 1],
       history: HIST,
     }));
