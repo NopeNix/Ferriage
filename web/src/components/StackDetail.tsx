@@ -224,8 +224,8 @@ export function StackDetail({ stack, onBack, onChanged, host, peerUrl, fill }: S
             )}
             <span data-testid="adopted-note" className="text-xs text-muted-foreground">
               {adopted
-                ? "External stack — runs under Docker labels, no Ferriage state dir. Edit writes the checkout file on this host only (ADR 0045); Adopt promotes it to full parity (sync, backup)."
-                : "Managed stack — state is Ferriage's compose files."}
+                ? 'External stack — your own docker compose stack, found by its Docker labels; Ferriage has no copy in its own state here, so nothing syncs. Start/stop, logs and stats still work, and export works when Ferriage can read your file. Editing (when this peer can write it) changes your original file on this host only, and "Import into Ferriage" copies it into Ferriage state — after that it syncs and backs up like a managed stack. If you see "adopted only", Ferriage can\'t reach your compose file from here.'
+                : "Managed stack — Ferriage owns this one: the compose file lives in Ferriage's state on this peer, syncs to other peers, and can be edited, deployed, exported, backed up and migrated from here."}
             </span>
           </div>
         </CardHeader>

@@ -144,6 +144,42 @@ describe("AppSidebar", () => {
     expect(expandedLeaf("mesh-peers")).toHaveAttribute("data-active", "true");
   });
 
+  // Session 420 (WP-7 keyboard fix): the expanded leaf
+  // rendered as a href-less <a> (no tabindex) -> absent from
+  // Tab order, .focus() no-op, Enter/Space dead (finisher 418
+  // live). It must be keyboard-operable like the collapsed
+  // <button> leaf: focusable and Enter/Space activate onSelect.
+  // jsdom does not synthesise native <button> activation from
+  // key events, so after dispatching the real keydown/keyup we
+  // dispatch the click a browser would fire for a BUTTON leaf;
+  // a manual-handler (anchor) leaf must already have fired.
+  it("expanded leaf is focusable and Enter/Space activate onSelect", () => {
+    const onSelect = vi.fn();
+    render(
+      <AppSidebar active="stacks-list" onSelect={onSelect} header={<p>header</p>}>
+        <p>child</p>
+      </AppSidebar>,
+    );
+    const leaf = expandedLeaf("stacks-list");
+    // Focusable: a real <button>, or any element with tabIndex >= 0.
+    expect(leaf.tagName === "BUTTON" || leaf.tabIndex >= 0).toBe(true);
+    leaf.focus();
+    expect(document.activeElement).toBe(leaf);
+
+    const press = (key: string, code: string) => {
+      fireEvent.keyDown(leaf, { key, code });
+      fireEvent.keyUp(leaf, { key, code });
+      // Browser activation for a native button (jsdom skips it).
+      if (leaf.tagName === "BUTTON") leaf.click();
+    };
+    press("Enter", "Enter");
+    expect(onSelect).toHaveBeenCalledWith("stacks-list");
+    expect(onSelect).toHaveBeenCalledTimes(1);
+    press(" ", "Space");
+    expect(onSelect).toHaveBeenCalledWith("stacks-list");
+    expect(onSelect).toHaveBeenCalledTimes(2);
+  });
+
   it("folds and unfolds a section via its toggle", () => {
     render(
       <AppSidebar active="stacks-list" onSelect={() => {}} header={<p>header</p>}>

@@ -112,6 +112,60 @@ describe("App", () => {
     unmount();
   });
 
+  // WP-7 (408): T1 — clicking the Stacks leaf from a stack
+  // detail returns to the all-stacks overview. RED on pre-fix
+  // code (select() exempted stacks-list from clearing selected).
+  it("clicking the Stacks leaf from a stack detail returns to the all-stacks overview (WP-7 T1)", async () => {
+    mockFetch((url) => (url.includes("/peer/mesh/stacks") ? MESH_STACKS : url.includes("/stacks") ? STACKS : PEER));
+    const { unmount } = render(<App />);
+    await waitFor(() => expect(screen.getByTestId("stacks-rows")).toBeInTheDocument());
+    fireEvent.click(screen.getAllByTestId("stack-name")[0]);
+    await waitFor(() => expect(screen.getByTestId("detail-name")).toBeInTheDocument());
+    fireEvent.click(expandedLeaf("stacks-list"));
+    await waitFor(() => expect(screen.getByTestId("stacks-rows")).toBeInTheDocument());
+    expect(screen.queryByTestId("detail-name")).toBeNull();
+    // Session 110 (above): hash mirror is best-effort in
+    // jsdom — the stored leaf is the restore truth.
+    expect(window.localStorage.getItem("ferriage:nav:leaf")).toBe("stacks-list");
+    expect(expandedLeaf("stacks-list")).toHaveAttribute("data-active", "true");
+    unmount();
+  });
+
+  // WP-7 (408): T2 — re-clicking the Stacks leaf on the
+  // overview stays on the overview (refresh semantics kept).
+  it("re-clicking the Stacks leaf on the overview stays on the overview (WP-7 T2)", async () => {
+    mockFetch((url) => (url.includes("/peer/mesh/stacks") ? MESH_STACKS : url.includes("/stacks") ? STACKS : PEER));
+    const { unmount } = render(<App />);
+    await waitFor(() => expect(screen.getByTestId("stacks-rows")).toBeInTheDocument());
+    fireEvent.click(expandedLeaf("stacks-list"));
+    await waitFor(() => expect(screen.getByTestId("stacks-rows")).toBeInTheDocument());
+    expect(screen.getByTestId("stack-name")).toHaveTextContent("demo");
+    expect(screen.queryByTestId("detail-name")).toBeNull();
+    unmount();
+  });
+
+  // WP-7 (408): T5 — keyboard/aria role assertion. Spec §4.1
+  // says button/getByRole("button"); originally measured as
+  // <a> with no href, but session 420 changed
+  // SidebarMenuSubButton (ui/sidebar.tsx) to render a real
+  // <button> when no href (finisher 418 evidence: <a> no-href
+  // is unfocusable — no Tab stop, .focus() no-op, Enter/Space
+  // dead; button = native focus + Enter/Space). So now assert
+  // BUTTON, keeping the accessible-name checks below.
+  it("stacks leaf is an interactive element with accessible name Stacks (WP-7 T5)", async () => {
+    mockFetch((url) => (url.includes("/peer/mesh/stacks") ? MESH_STACKS : url.includes("/stacks") ? STACKS : PEER));
+    const { unmount } = render(<App />);
+    await waitFor(() => expect(screen.getByTestId("stacks-rows")).toBeInTheDocument());
+    const leaf = expandedLeaf("stacks-list");
+    expect(leaf.tagName).toBe("BUTTON");
+    // app-nav also carries the "Stacks" section label, so the
+    // accessible-name check is on the leaf element itself.
+    expect(leaf.getAttribute("data-testid")).toBe("nav-leaf-stacks-list");
+    expect(leaf.textContent?.trim()).toBe("Stacks");
+    expect(leaf.querySelector("span")?.textContent?.trim()).toBe("Stacks");
+    unmount();
+  });
+
   it("shows the empty state when there are no stacks", async () => {
     mockFetch((url) => (url.includes("/peer/mesh/stacks") ? { self: { peer_id: "abcdef1234567890", stacks: [] }, peers: [] } : url.includes("/stacks") ? { stacks: [] } : PEER));
     const { unmount } = render(<App />);
@@ -201,11 +255,13 @@ describe("App", () => {
     fireEvent.click(expandedLeaf("settings-audit"));
     await waitFor(() => expect(screen.getByTestId("audit-log")).toBeInTheDocument());
     expect(window.localStorage.getItem("ferriage:nav:leaf")).toBe("settings-audit");
-    // Session 110: hash mirror is best-effort in jsdom
-    // (pushState history.length state depends on test
-    // order); the stored leaf is the restore source of
-    // truth, asserted by the remount below.
-    expect(window.location.hash).toBe("");
+    // Session 110/420: hash mirror is best-effort in jsdom
+    // and async button activation can race the immediate
+    // read; the stored leaf is the restore source of truth
+    // (asserted above and by the remount below). Wait
+    // (bounded) for the exact expected hash rather than
+    // asserting "" immediately or accepting any hash.
+    await waitFor(() => expect(window.location.hash).toBe("#/settings-audit"));
     unmount();
 
     // Refresh: a fresh mount with the same storage lands on the

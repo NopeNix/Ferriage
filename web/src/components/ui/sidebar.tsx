@@ -685,13 +685,20 @@ function SidebarMenuSubButton({
   size = "md",
   isActive = false,
   className,
+  href,
   ...props
 }: React.ComponentProps<"a"> & {
   asChild?: boolean
   size?: "sm" | "md"
   isActive?: boolean
 }) {
-  const Comp = asChild ? Slot.Root : "a"
+  // Session 420: a href-less <a> is not focusable (no Tab
+  // stop, .focus() no-op, Enter/Space dead — finisher 418
+  // live), so without href render a real <button> like
+  // SidebarMenuButton and the collapsed lane: native focus
+  // plus Enter/Space activation. With href keep anchor link
+  // semantics; asChild (Slot) is unchanged in both cases.
+  const Comp = (asChild ? Slot.Root : href ? "a" : "button") as React.ElementType
 
   return (
     <Comp
@@ -699,6 +706,7 @@ function SidebarMenuSubButton({
       data-sidebar="menu-sub-button"
       data-size={size}
       data-active={isActive}
+      {...(href ? { href } : {})}
       className={cn(
         "flex h-7 min-w-0 -translate-x-px items-center gap-2 overflow-hidden rounded-md px-2 text-sidebar-foreground ring-sidebar-ring outline-hidden hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-2 active:bg-sidebar-accent active:text-sidebar-accent-foreground disabled:pointer-events-none disabled:opacity-50 aria-disabled:pointer-events-none aria-disabled:opacity-50 [&>span:last-child]:truncate [&>svg]:size-4 [&>svg]:shrink-0 [&>svg]:text-sidebar-accent-foreground",
         "data-[active=true]:bg-sidebar-accent data-[active=true]:text-sidebar-accent-foreground",

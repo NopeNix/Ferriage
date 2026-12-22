@@ -483,6 +483,39 @@ describe("StackDetail", () => {
     unmount();
   });
 
+  // WP-7 (408): T3 — managed help copy verbatim (§2.2).
+  it("managed stack help copy is the WP-7 verbatim line (T3)", async () => {
+    mockFetch((url) => {
+      if (url.includes("/compose")) return { ok: true, status: 200, statusText: "OK", json: async () => ({ name: "demo", file: "compose.yaml", content: "services: {}\n", source: "state" }) };
+      if (url.includes("/services") && !url.includes("/services/")) return { ok: true, status: 200, statusText: "OK", json: async () => ({ services: [] }) };
+      return { ok: true, status: 200, statusText: "OK", json: async () => ({}) };
+    });
+    const { unmount } = render(<StackDetail stack={STACK} onBack={() => {}} onChanged={() => {}} />);
+    await waitFor(() => expect(screen.getByTestId("detail-name")).toHaveTextContent("demo"));
+    expect(screen.getByTestId("adopted-note").textContent).toBe(
+      "Managed stack — Ferriage owns this one: the compose file lives in Ferriage's state on this peer, syncs to other peers, and can be edited, deployed, exported, backed up and migrated from here.",
+    );
+    expect(screen.queryByTestId("adopted-badge")).toBeNull();
+    unmount();
+  });
+
+  // WP-7 (408): T4 — external help copy verbatim (§2.2), badge exact.
+  it("external stack help copy is the WP-7 verbatim line (T4)", async () => {
+    mockFetch((url) => {
+      if (url.includes("/compose")) return { ok: true, status: 200, statusText: "OK", json: async () => ({ name: "labelonly", file: "docker-compose.yml", content: "services: {}\n", source: "adopted" }) };
+      if (url.includes("/services") && !url.includes("/services/")) return { ok: true, status: 200, statusText: "OK", json: async () => ({ services: [] }) };
+      return { ok: true, status: 200, statusText: "OK", json: async () => ({}) };
+    });
+    const adopted: Stack = { ...STACK, name: "labelonly", origin: "adopted" };
+    const { unmount } = render(<StackDetail stack={adopted} onBack={() => {}} onChanged={() => {}} />);
+    await waitFor(() => expect(screen.getByTestId("detail-name")).toHaveTextContent("labelonly"));
+    expect(screen.getByTestId("adopted-note").textContent).toBe(
+      'External stack — your own docker compose stack, found by its Docker labels; Ferriage has no copy in its own state here, so nothing syncs. Start/stop, logs and stats still work, and export works when Ferriage can read your file. Editing (when this peer can write it) changes your original file on this host only, and "Import into Ferriage" copies it into Ferriage state — after that it syncs and backs up like a managed stack. If you see "adopted only", Ferriage can\'t reach your compose file from here.',
+    );
+    expect(screen.getByTestId("adopted-badge").textContent).toBe("external");
+    unmount();
+  });
+
   it("back button is inline with the stack name (117)", async () => {
     mockFetch(() => ({ ok: true, status: 200, statusText: "OK", json: async () => ({ services: [] }) }));
     const onBack = vi.fn();

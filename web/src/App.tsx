@@ -106,7 +106,9 @@ export default function App() {
       // lands back here. The selected stack detail deliberately
       // does NOT persist — it is in-session context, not a page.
       persistLeaf(id);
-      if (id !== "stacks-list") setSelected(null);
+      // WP-7: selecting any leaf clears the stack detail, so
+      // the Stacks leaf always lands on the overview.
+      setSelected(null);
       // Re-clicking the page you're already on refreshes it
       // (session 104 #5): remount + resolve with real data.
       if (same) {
