@@ -1,11 +1,11 @@
 import {
   ArrowRight,
-  Boxes,
   CircleDot,
   Container,
   History,
   Layers,
   ListTree,
+  MonitorActivity,
   Network,
   Settings,
   Workflow,
@@ -51,7 +51,7 @@ export const NAV: NavSection[] = [
     icon: Network,
     children: [
       { id: "mesh-map", label: "Mesh Map", icon: Workflow, hint: "Visual peer graph: nodes, links, sync freshness, per-peer tolerance (ADR 0012).", wired: true },
-      { id: "mesh-peers", label: "Peers", icon: Boxes, hint: "All peers (UI and normal) with live CPU / mem / disk / IO sparklines, sampled on the peer (GET /peer/mesh + GET /peer/stats, ADR 0019). Click a peer for connectivity, stacks, and history.", wired: true },
+      { id: "mesh-peers", label: "Peers & Performance", icon: MonitorActivity, hint: "All peers (UI and normal) with live CPU / mem / disk / IO sparklines, sampled on the peer (GET /peer/mesh + GET /peer/stats, ADR 0019). Click a peer for connectivity, stacks, and history.", wired: true },
     ],
   },
   {
