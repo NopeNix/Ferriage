@@ -38,6 +38,11 @@ import (
 	"github.com/NopeNix/Ferriage/internal/identity"
 )
 
+// errInvalidCompose marks a compose-override render failure
+// (WP-7 slice 409a): the handler maps it to 400 with the
+// render text and creates no job.
+var errInvalidCompose = fmt.Errorf("invalid compose")
+
 // Job and per-stack statuses.
 const (
 	StatusQueued      = "queued"
@@ -121,6 +126,15 @@ type Item struct {
 	// captured by the UI from the mesh row; the orchestrator
 	// re-checks it against the source peer's /stacks.
 	Origin string `json:"origin,omitempty"`
+	// ComposeOverride (WP-7 slice 409a) replaces the deployed
+	// stack/compose.yaml bytes byte-for-byte when non-empty.
+	// Empty/absent = today's verbatim copy. The override is
+	// request data only: it is NEVER persisted into
+	// migrations.jsonl (only its sha256 is, on StackResult).
+	// Old peers ignore the unknown field (plain json.Decode)
+	// and migrate verbatim \u2014 the preview gate is what stops
+	// the UI flow on old reporting peers (spec \u00a75).
+	ComposeOverride string `json:"compose_override,omitempty"`
 }
 
 // Step is one recorded orchestration step.
@@ -152,6 +166,17 @@ type StackResult struct {
 	Stack  string `json:"stack"`
 	Status string `json:"status"`
 	Steps  []Step `json:"steps,omitempty"`
+	// ComposeOverrideSHA256 is the hex sha256 of the applied
+	// compose override (WP-7 slice 409a), persisted so the
+	// Migrations detail can show the compose was edited. The
+	// override text itself is never written to the journal.
+	ComposeOverrideSHA256 string `json:"compose_override_sha256,omitempty"`
+	// ComposeOverrideText carries the override bytes in-memory
+	// only (json:"-"): the job's StackNames encoding
+	// (peer\x00name) cannot carry it, and persisting the text
+	// would bloat migrations.jsonl. Set at job start from the
+	// request items, consumed by the transfer arms.
+	ComposeOverrideText string `json:"-"`
 }
 
 // Job is one migration's full record. The migrations.jsonl

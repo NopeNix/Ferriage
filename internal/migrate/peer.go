@@ -64,6 +64,12 @@ type PeerClient struct {
 	// BlobVia mirrors CarrierPeerClient.BlobVia on
 	// the URL arm (orchestrator-push restore).
 	BlobVia bool
+	// BlobPush (WP-7 slice 409a) arms the push header for
+	// an override-carrying import whose manifest was rewritten
+	// with a fresh blob_hash the source store cannot serve;
+	// the override bytes ride inline. Set by the orchestrator
+	// only when a compose_override is in flight.
+	BlobPush bool
 }
 
 type peerError struct {
@@ -286,6 +292,55 @@ func (c *PeerClient) FindStack(ctx context.Context, name string) (*api.Stack, bo
 
 // Compose reads one stack's compose file (GET .../compose).
 // Works for adopted stacks too (ADR 0022 label read).
+// PlanSource reads the source migration plan (GET
+// /stacks/{name}/migration-plan, WP-7 slice 409a): file
+// NAMES + volume descs + skipped volumes, computed on the
+// source peer without capturing volume bytes. An old peer
+// answers 404 \u2014 the caller falls back to a compose-only
+// plan (files=[compose.yaml], volumes empty) rather than
+// failing the preview.
+func (c *PeerClient) PlanSource(ctx context.Context, name string) (*api.MigrationPlan, error) {
+	status, data, err := c.do(ctx, http.MethodGet, "/stacks/"+name+"/migration-plan", nil, ShortTimeout)
+	if err != nil {
+		return nil, err
+	}
+	if status != http.StatusOK {
+		return nil, &peerError{Status: status, Msg: errBody(data)}
+	}
+	var resp api.MigrationPlan
+	if err := json.Unmarshal(data, &resp); err != nil {
+		return nil, fmt.Errorf("decode migration plan: %w", err)
+	}
+	return &resp, nil
+}
+
+// VolumeExists probes one daemon volume on this peer (GET
+// /volumes/{name}, WP-7 slice 409a). A peer too old to serve
+// the route reports exists=false without error \u2014 the preview
+// then honestly says "create" and the executor's own volume
+// conflict check remains the backstop.
+func (c *PeerClient) VolumeExists(ctx context.Context, name string) (bool, error) {
+	status, data, err := c.do(ctx, http.MethodGet, "/volumes/"+name, nil, ShortTimeout)
+	if err != nil {
+		return false, err
+	}
+	if status == http.StatusNotFound {
+		// Both "no such route" (old peer) and a 404-shaped
+		// absent-volume answer land here; the route we ship
+		// answers 200 + exists:false, so either way the honest
+		// preview verdict is "not present".
+		return false, nil
+	}
+	if status != http.StatusOK {
+		return false, &peerError{Status: status, Msg: errBody(data)}
+	}
+	var resp api.VolumeExistsResponse
+	if err := json.Unmarshal(data, &resp); err != nil {
+		return false, fmt.Errorf("decode volume exists: %w", err)
+	}
+	return resp.Exists, nil
+}
+
 func (c *PeerClient) Compose(ctx context.Context, name string) (string, int, error) {
 	status, data, err := c.do(ctx, http.MethodGet, "/stacks/"+name+"/compose", nil, ShortTimeout)
 	if err != nil {
@@ -754,7 +809,7 @@ func (c *PeerClient) importManifestFrom(ctx context.Context, name string, r io.R
 	if fromPeerID != "" {
 		req.Header.Set("X-Ferriage-Blob-Source", fromPeerID)
 	}
-	if c.BlobVia && fromPeerID != "" {
+	if (c.BlobVia || c.BlobPush) && fromPeerID != "" {
 		req.Header.Set("X-Ferriage-Blob-Push", "1")
 	}
 	client := &http.Client{Transport: transferTransport()}
@@ -803,7 +858,7 @@ func (c *PeerClient) importStreamRouted(ctx context.Context, path string, r io.R
 	if fromPeerID != "" {
 		hdr.Set("X-Ferriage-Blob-Source", fromPeerID)
 	}
-	if c.BlobVia && fromPeerID != "" {
+	if (c.BlobVia || c.BlobPush) && fromPeerID != "" {
 		hdr.Set("X-Ferriage-Blob-Push", "1")
 	}
 	hdr.Set("X-Ferriage-Stream", "1")
@@ -849,7 +904,7 @@ func (c *PeerClient) importRouted(ctx context.Context, path string, r io.Reader,
 	if fromPeerID != "" {
 		hdr.Set("X-Ferriage-Blob-Source", fromPeerID)
 	}
-	if c.BlobVia && fromPeerID != "" {
+	if (c.BlobVia || c.BlobPush) && fromPeerID != "" {
 		hdr.Set("X-Ferriage-Blob-Push", "1")
 	}
 	var bodyBytes []byte
@@ -1147,6 +1202,10 @@ type PeerOps interface {
 	Stacks(ctx context.Context) ([]api.Stack, error)
 	FindStack(ctx context.Context, name string) (*api.Stack, bool, error)
 	Compose(ctx context.Context, name string) (string, int, error)
+	// PlanSource + VolumeExists (WP-7 slice 409a): the
+	// preview's source-plan read and target volume probe.
+	PlanSource(ctx context.Context, name string) (*api.MigrationPlan, error)
+	VolumeExists(ctx context.Context, name string) (bool, error)
 	Export(ctx context.Context, name string) (io.ReadCloser, int64, error)
 	// ExportTar is Export with the legacy tar
 	// format forced (Accept: application/tar) —

@@ -239,6 +239,30 @@ type BlobFile struct {
 	Size     int64  `json:"size"`
 }
 
+// MigrationPlan is the source-plan read behind the migrate
+// preview (WP-7 slice 409a): what a migration from this peer
+// WOULD move for one stack \u2014 file names only (never contents),
+// volume descs, skipped volumes \u2014 computed without capturing
+// any volume bytes. Served by GET /stacks/{name}/migration-plan
+// on the snapshot handler (see internal/snapshot).
+type MigrationPlan struct {
+	Stack          string              `json:"stack"`
+	Origin         string              `json:"origin"`
+	Files          []string            `json:"files"`
+	Volumes        []VolumeDesc        `json:"volumes"`
+	SkippedVolumes []SkippedVolumeDesc `json:"skipped_volumes"`
+}
+
+// VolumeExistsResponse is the body of GET /volumes/{name}
+// (WP-7 slice 409a): one daemon-volume existence probe. The
+// snapshot handler owns it (it owns every other volume op);
+// the migrate preview asks the target through it to compute
+// per-volume create/overwrite/skip-conflict actions.
+type VolumeExistsResponse struct {
+	Name   string `json:"name"`
+	Exists bool   `json:"exists"`
+}
+
 // ErrorResponse is the uniform error body.
 type ErrorResponse struct {
 	Error string `json:"error"`
@@ -1006,6 +1030,12 @@ type MigrationStack struct {
 	Peer   string          `json:"peer,omitempty"`
 	Status string          `json:"status"`
 	Steps  []MigrationStep `json:"steps,omitempty"`
+	// ComposeOverrideSHA256 is the hex sha256 of the compose
+	// override deployed for this stack (WP-7 slice 409a), when
+	// the request carried one. The override text itself is
+	// never persisted in the job record \u2014 only its hash, so
+	// the Migrations detail can show "compose was edited".
+	ComposeOverrideSHA256 string `json:"compose_override_sha256,omitempty"`
 }
 
 // Migration is one async migration job (ADR 0025).

@@ -153,6 +153,19 @@ func (o *Orchestrator) Run(ctx context.Context, job Job) error {
 	o.publish()
 
 	items := parseJobItems(job)
+	// Compose overrides ride in-memory on the seeded
+	// StackResults (WP-7 slice 409a \u2014 never persisted as
+	// text): reattach them to the parsed items so runStack
+	// sees the edited bytes. The persisted sha256 alone
+	// cannot reconstruct the text.
+	for i := range items {
+		for _, seeded := range job.Results {
+			if seeded.Stack == items[i].Stack && seeded.ComposeOverrideText != "" {
+				items[i].ComposeOverride = seeded.ComposeOverrideText
+				break
+			}
+		}
+	}
 	results := make([]StackResult, 0, len(items))
 	for _, item := range items {
 		// save persists the job with the in-progress
@@ -264,6 +277,10 @@ func humanBytes(n int64) string {
 
 func (o *Orchestrator) runStack(ctx context.Context, job Job, item Item, save func(StackResult)) StackResult {
 	res := StackResult{Stack: item.Stack, Status: StatusQueued}
+	if item.ComposeOverride != "" {
+		res.ComposeOverrideSHA256 = sha256Hex([]byte(item.ComposeOverride))
+		res.ComposeOverrideText = item.ComposeOverride
+	}
 	step := func(name string, ok bool, detail string) {
 		res.Steps = append(res.Steps, Step{Name: name, OK: ok, Detail: detail, At: Now()})
 		if save != nil {
@@ -314,10 +331,9 @@ func (o *Orchestrator) runStack(ctx context.Context, job Job, item Item, save fu
 		return fail(err.Error())
 	}
 	if !found {
-		msg := "not found on source"
+		msg := sourceNotFoundMessage(item.Peer)
 		failMsg := "stack not found on source"
 		if item.Peer == "" || item.Peer == "self" {
-			msg = fmt.Sprintf("not found on %s — source peer omitted, so %s was searched by default; specify \"peer\" to migrate from another peer", displayPeer(item.Peer), displayPeer(item.Peer))
 			failMsg = msg
 		}
 		step("resolve-source", false, msg)
@@ -425,7 +441,7 @@ func (o *Orchestrator) runStack(ctx context.Context, job Job, item Item, save fu
 	// still tick (min-interval or the final step).
 	var lastTick time.Time
 	var lastPct int
-	manifest, tr, err := o.transfer(ctx, src, tgt, item.Stack, origin, job.Settings.IncludeVolumes, job.Settings.OverwriteVolumes, func(got, total int64) {
+	manifest, tr, err := o.transfer(ctx, src, tgt, item.Stack, origin, job.Settings.IncludeVolumes, job.Settings.OverwriteVolumes, []byte(item.ComposeOverride), func(got, total int64) {
 		// Progress tick: update the running step in
 		// place (never append duplicates) and persist,
 		// throttled.
@@ -638,6 +654,19 @@ func setPushBuffered(ops PeerOps) {
 // never fetches. Set by transferBlobSet only when
 // BlobViaWired. Non-migrate clients are untouched
 // (no-op).
+// setBlobPush arms the override inline-push header on a
+// target client (WP-7 slice 409a): a v2 manifest rewritten
+// with a fresh compose blob_hash cannot be fetched from
+// the source store, so the override bytes ride inline.
+func setBlobPush(ops PeerOps) {
+	switch v := ops.(type) {
+	case *PeerClient:
+		v.BlobPush = true
+	case *carrierPeerOps:
+		v.BlobPush = true
+	}
+}
+
 func setBlobVia(ops PeerOps) {
 	switch v := ops.(type) {
 	case *PeerClient:
@@ -824,11 +853,11 @@ type transferProgress struct {
 // onProgress, when non-nil, is called with (entry payload
 // bytes seen so far, manifest total) as the snapshot
 // streams — and once at the end with the final counts.
-func (o *Orchestrator) transfer(ctx context.Context, src, tgt PeerOps, name, origin string, includeVolumes, overwriteVolumes bool, onProgress func(got, total int64)) (*api.SnapshotManifest, *transferProgress, error) {
+func (o *Orchestrator) transfer(ctx context.Context, src, tgt PeerOps, name, origin string, includeVolumes, overwriteVolumes bool, override []byte, onProgress func(got, total int64)) (*api.SnapshotManifest, *transferProgress, error) {
 	// Adopted stacks cannot be exported (409) — build the
 	// snapshot from the labelled compose + volumes instead.
 	if origin == "adopted" {
-		m, err := o.transferAdopted(ctx, src, tgt, name, includeVolumes, overwriteVolumes)
+		m, err := o.transferAdopted(ctx, src, tgt, name, includeVolumes, overwriteVolumes, override)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -849,7 +878,7 @@ func (o *Orchestrator) transfer(ctx context.Context, src, tgt PeerOps, name, ori
 	srcV2, _ := src.SnapshotV2(ctx)
 	tgtV2, _ := tgt.SnapshotV2(ctx)
 	if srcV2 && tgtV2 {
-		return o.transferBlobSet(ctx, src, tgt, name, includeVolumes, overwriteVolumes, onProgress)
+		return o.transferBlobSet(ctx, src, tgt, name, includeVolumes, overwriteVolumes, override, onProgress)
 	}
 	body, total, err := src.Export(ctx, name)
 	if err != nil {
@@ -860,6 +889,20 @@ func (o *Orchestrator) transfer(ctx context.Context, src, tgt PeerOps, name, ori
 	// manifest total measures exactly that unit.
 	counted, closer := countEntryPayload(body, total, onProgress)
 	var stream io.Reader = counted
+	// Compose override (WP-7 slice 409a): replace-then-strip
+	// \u2014 the override swaps the compose entry bytes, then the
+	// volume strip recomputes totals over the new sizes. With
+	// no override the stream is untouched (byte-identical).
+	if len(override) > 0 {
+		replaced, rerr := replaceComposeEntry(counted, override)
+		if rerr != nil {
+			_ = closer.Close()
+			return nil, nil, rerr
+		}
+		if replaced != nil {
+			stream = replaced
+		}
+	}
 	if !includeVolumes {
 		filtered, err := stripVolumes(counted)
 		if err != nil {
@@ -884,7 +927,7 @@ func (o *Orchestrator) transfer(ctx context.Context, src, tgt PeerOps, name, ori
 // (named in X-Ferriage-Blob-Source). The manifest
 // is tiny (manifest.json only), so it is buffered
 // once and replayed into the import.
-func (o *Orchestrator) transferBlobSet(ctx context.Context, src, tgt PeerOps, name string, includeVolumes, overwriteVolumes bool, onProgress func(got, total int64)) (*api.SnapshotManifest, *transferProgress, error) {
+func (o *Orchestrator) transferBlobSet(ctx context.Context, src, tgt PeerOps, name string, includeVolumes, overwriteVolumes bool, override []byte, onProgress func(got, total int64)) (*api.SnapshotManifest, *transferProgress, error) {
 	srcPeerID := peerBaseOf(src)
 	// Self source (base "") is the reporting peer
 	// itself: its peer_id is o.PeerID (set from the
@@ -937,7 +980,7 @@ func (o *Orchestrator) transferBlobSet(ctx context.Context, src, tgt PeerOps, na
 			// hop) falls back to the tar arm
 			// below — the stated D4(c) trigger,
 			// never partial.
-			m, prog, ferr := o.handleRoutedBlobSet(ctx, src, tgt, name, srcPeerID, includeVolumes, overwriteVolumes, onProgress)
+			m, prog, ferr := o.handleRoutedBlobSet(ctx, src, tgt, name, srcPeerID, includeVolumes, overwriteVolumes, override, onProgress)
 			if ferr == nil {
 				return m, prog, nil
 			}
@@ -957,6 +1000,12 @@ func (o *Orchestrator) transferBlobSet(ctx context.Context, src, tgt PeerOps, na
 		archive, err := readBufferedCap(body, 64<<20)
 		if err != nil {
 			return nil, nil, err
+		}
+		if len(override) > 0 {
+			archive, err = overrideTarArchive(archive, override, includeVolumes)
+			if err != nil {
+				return nil, nil, err
+			}
 		}
 		setPushBuffered(tgt)
 		m, err := tgt.ImportManifest(ctx, name, bytes.NewReader(archive), overwriteVolumes)
@@ -978,7 +1027,17 @@ func (o *Orchestrator) transferBlobSet(ctx context.Context, src, tgt PeerOps, na
 		defer func() { _ = body.Close() }()
 		counted, closer := countEntryPayload(body, total, onProgress)
 		defer func() { _ = closer.Close() }()
-		m, err := tgt.ImportManifest(ctx, name, counted, overwriteVolumes)
+		var tarStream io.Reader = counted
+		if len(override) > 0 {
+			replaced, rerr := replaceComposeEntry(counted, override)
+			if rerr != nil {
+				return nil, nil, rerr
+			}
+			if replaced != nil {
+				tarStream = replaced
+			}
+		}
+		m, err := tgt.ImportManifest(ctx, name, tarStream, overwriteVolumes)
 		prog := &transferProgress{TotalBytes: total, ProgressBytes: counted.seen()}
 		if err != nil {
 			return nil, prog, err
@@ -1002,11 +1061,9 @@ func (o *Orchestrator) transferBlobSet(ctx context.Context, src, tgt PeerOps, na
 	// entries from the manifest before replaying — the v2
 	// manifest is buffered anyway, so this is a pure
 	// rewrite, and no volume blob is ever fetched.
-	if !includeVolumes {
-		archive, err = stripBlobSetVolumes(archive)
-		if err != nil {
-			return nil, nil, err
-		}
+	archive, err = applyOverrideToBlobSetArchive(archive, override, includeVolumes)
+	if err != nil {
+		return nil, nil, err
 	}
 	// Orchestrator-push (F2-C re-slice Option B):
 	// a routed TARGET takes the same push arm as
@@ -1021,7 +1078,7 @@ func (o *Orchestrator) transferBlobSet(ctx context.Context, src, tgt PeerOps, na
 		tgtPeerID = "" // self target: direct by definition
 	}
 	if o.BlobViaWired && o.Relay != nil && o.isRouted(tgtPeerID) {
-		m, prog, ferr := o.handleRoutedBlobSet(ctx, src, tgt, name, srcPeerID, includeVolumes, overwriteVolumes, onProgress)
+		m, prog, ferr := o.handleRoutedBlobSet(ctx, src, tgt, name, srcPeerID, includeVolumes, overwriteVolumes, override, onProgress)
 		if ferr == nil {
 			return m, prog, nil
 		}
@@ -1037,6 +1094,12 @@ func (o *Orchestrator) transferBlobSet(ctx context.Context, src, tgt PeerOps, na
 		if rerr != nil {
 			return nil, nil, rerr
 		}
+		if len(override) > 0 {
+			archive2, rerr = overrideTarArchive(archive2, override, includeVolumes)
+			if rerr != nil {
+				return nil, nil, rerr
+			}
+		}
 		setPushBuffered(tgt)
 		m2, err := tgt.ImportManifest(ctx, name, bytes.NewReader(archive2), overwriteVolumes)
 		prog2 := &transferProgress{TotalBytes: total2, ProgressBytes: totalFromArchive(bytes.NewReader(archive2))}
@@ -1044,6 +1107,9 @@ func (o *Orchestrator) transferBlobSet(ctx context.Context, src, tgt PeerOps, na
 			return nil, prog2, err
 		}
 		return m2, prog2, nil
+	}
+	if len(override) > 0 {
+		setBlobPush(tgt)
 	}
 	m, err := tgt.ImportManifestFrom(ctx, name, bytes.NewReader(archive), srcPeerID, overwriteVolumes)
 	prog := &transferProgress{TotalBytes: total, ProgressBytes: manifest.TotalBytes}
@@ -1079,7 +1145,7 @@ func isBlobViaFallback(err error) bool {
 // (oversize / unreachable) returns *blobViaFallback
 // so the caller takes the D4(c) tar arm — which is
 // the same push with blobs inline.
-func (o *Orchestrator) handleRoutedBlobSet(ctx context.Context, src, tgt PeerOps, name, srcPeerID string, includeVolumes, overwriteVolumes bool, onProgress func(got, total int64)) (*api.SnapshotManifest, *transferProgress, error) {
+func (o *Orchestrator) handleRoutedBlobSet(ctx context.Context, src, tgt PeerOps, name, srcPeerID string, includeVolumes, overwriteVolumes bool, override []byte, onProgress func(got, total int64)) (*api.SnapshotManifest, *transferProgress, error) {
 	body, total, err := src.Export(ctx, name)
 	if err != nil {
 		return nil, nil, err
@@ -1089,19 +1155,13 @@ func (o *Orchestrator) handleRoutedBlobSet(ctx context.Context, src, tgt PeerOps
 	if err != nil {
 		return nil, nil, err
 	}
-	manifest, err := peekBlobSetManifest(bytes.NewReader(archive))
+	archive, err = applyOverrideToBlobSetArchive(archive, override, includeVolumes)
 	if err != nil {
 		return nil, nil, err
 	}
-	if !includeVolumes {
-		archive, err = stripBlobSetVolumes(archive)
-		if err != nil {
-			return nil, nil, err
-		}
-		manifest, err = peekBlobSetManifest(bytes.NewReader(archive))
-		if err != nil {
-			return nil, nil, err
-		}
+	manifest, err := peekBlobSetManifest(bytes.NewReader(archive))
+	if err != nil {
+		return nil, nil, err
 	}
 	// The push carries blobs inline under the
 	// buffered cap. A manifest whose total already
@@ -1120,6 +1180,15 @@ func (o *Orchestrator) handleRoutedBlobSet(ctx context.Context, src, tgt PeerOps
 	var inline [][]byte
 	var inlineNames []string
 	for _, bf := range manifest.BlobFiles {
+		if len(override) > 0 && bf.Path == composeEntryPath {
+			// The override bytes ride inline under the new
+			// blob_hash; the source store has no such blob to
+			// serve (and the dedup probe is meaningless for a
+			// hash minted here). Push the override itself.
+			inline = append(inline, append([]byte(nil), override...))
+			inlineNames = append(inlineNames, bf.Path)
+			continue
+		}
 		if hc, ok := tgt.(blobHasClient); ok {
 			has, herr := hc.BlobHas(ctx, bf.BlobHash)
 			if herr != nil {
@@ -1284,6 +1353,33 @@ func stripBlobSetVolumes(archive []byte) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
+// overrideTarArchive applies a compose override to a
+// buffered v1 tar archive (the D4(c) fallbacks hold the
+// whole archive): replace the compose entry, then strip
+// volumes when excluded \u2014 the buffered twin of the v1
+// streaming arm's replace-then-strip.
+func overrideTarArchive(archive []byte, override []byte, includeVolumes bool) ([]byte, error) {
+	replaced, err := replaceComposeEntry(bytes.NewReader(archive), override)
+	if err != nil {
+		return nil, err
+	}
+	if replaced == nil {
+		return archive, nil
+	}
+	out, err := io.ReadAll(replaced)
+	if err != nil {
+		return nil, err
+	}
+	if includeVolumes {
+		return out, nil
+	}
+	stripped, err := stripVolumes(bytes.NewReader(out))
+	if err != nil {
+		return nil, err
+	}
+	return io.ReadAll(stripped)
+}
+
 // unmarshalBlobSetManifest decodes the manifest.json entry
 // of a buffered v2 archive into v.
 func unmarshalBlobSetManifest(archive []byte, v any) error {
@@ -1427,13 +1523,18 @@ func countEntryPayload(r io.Reader, total int64, cb func(got, total int64)) (*en
 // labelled compose as stack/compose.yaml plus volumes
 // resolved from the daemon (label/prefix). Volumes stream
 // through the same helper-container mechanism as Export.
-func (o *Orchestrator) transferAdopted(ctx context.Context, src, tgt PeerOps, name string, includeVolumes, overwriteVolumes bool) (*api.SnapshotManifest, error) {
+func (o *Orchestrator) transferAdopted(ctx context.Context, src, tgt PeerOps, name string, includeVolumes, overwriteVolumes bool, override []byte) (*api.SnapshotManifest, error) {
 	content, status, err := src.Compose(ctx, name)
 	if err != nil {
 		if status == 409 {
 			return nil, fmt.Errorf("adopted stack %q: compose unreadable on source (%s)", name, err)
 		}
 		return nil, fmt.Errorf("adopted stack %q: %w", name, err)
+	}
+	// Compose override (WP-7 slice 409a): the deployed compose
+	// is the override when set, else the labelled content.
+	if len(override) > 0 {
+		content = string(override)
 	}
 	// Local capture of volumes needs a daemon backend; for
 	// remote sources the labelled compose is all we can

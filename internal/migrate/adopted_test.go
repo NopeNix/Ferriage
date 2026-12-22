@@ -39,6 +39,12 @@ func (p *recordingPeer) Stacks(ctx context.Context) ([]api.Stack, error)  { retu
 func (p *recordingPeer) FindStack(ctx context.Context, name string) (*api.Stack, bool, error) {
 	return nil, false, nil
 }
+func (p *recordingPeer) PlanSource(ctx context.Context, name string) (*api.MigrationPlan, error) {
+	return nil, nil
+}
+func (p *recordingPeer) VolumeExists(ctx context.Context, name string) (bool, error) {
+	return false, nil
+}
 func (p *recordingPeer) Compose(ctx context.Context, name string) (string, int, error) {
 	return "", 0, nil
 }

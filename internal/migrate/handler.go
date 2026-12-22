@@ -3,17 +3,21 @@ package migrate
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/NopeNix/Ferriage/internal/api"
 	"github.com/NopeNix/Ferriage/internal/audit"
+	"github.com/NopeNix/Ferriage/internal/compose"
 	"github.com/NopeNix/Ferriage/internal/meshread"
 )
 
 // Handler serves the migration endpoints (ADR 0025):
 //
 //	POST /peer/mesh/migrate            start a job (202)
+//	POST /peer/mesh/migrate/preview    read-only plan (WP-7 409a)
 //	GET  /peer/mesh/migrations         list jobs, newest first
 //	GET  /peer/mesh/migrations/{id}    one job
 //
@@ -35,11 +39,16 @@ type Handler struct {
 	SelfURL string
 	SelfID  string
 	Bus     interface{ Publish(string) }
+	// ValidateCompose overrides the override render check
+	// (tests). Nil = compose.ValidateComposeContent (the
+	// scratch-dir docker compose config render servePut uses).
+	ValidateCompose func(ctx context.Context, name, content string) error
 }
 
 // Register wires the migration routes onto the peer mux.
 func Register(mux *http.ServeMux, h *Handler) {
 	mux.HandleFunc("POST /peer/mesh/migrate", h.start)
+	mux.HandleFunc("POST /peer/mesh/migrate/preview", h.preview)
 	mux.HandleFunc("GET /peer/mesh/migrations", h.list)
 	mux.HandleFunc("GET /peer/mesh/migrations/summary", h.summary)
 	mux.HandleFunc("GET /peer/mesh/migrations/{id}", h.get)
@@ -59,6 +68,91 @@ type Accepted struct {
 	ID string `json:"id"`
 }
 
+// MaxMigrateBodyBytes caps one migrate request body (WP-7
+// slice 409a): one 4MiB compose override (compose.MaxBytes)
+// plus JSON/item overhead, still bounded. Raised from the
+// old 1MiB so the override can ride; multi-item jobs cap
+// each override individually at compose.MaxBytes.
+const MaxMigrateBodyBytes = 8 << 20
+
+// validateRequest is the shared start/preview gate
+// (WP-7 slice 409a): ValidateResolved + the target==every-
+// source refusal, behaviour identical on both paths.
+func (h *Handler) validateRequest(items []Item, target string) error {
+	peers := h.peerList()
+	if err := ValidateResolved(items, target, peers, h.SelfURL, h.ResolveTarget, h.SelfID); err != nil {
+		return err
+	}
+	if target != "" && target != "self" {
+		allSelf := true
+		for _, it := range items {
+			if it.Peer != target {
+				allSelf = false
+				break
+			}
+		}
+		if allSelf {
+			return fmt.Errorf("target is the same as every source peer")
+		}
+	}
+	return nil
+}
+
+// validateComposeOverride checks one item's override
+// (WP-7 slice 409a \u00a72.4): per-item cap at compose.MaxBytes
+// (400, mirroring compose.go's wording family \u2014 the migrate
+// handler stays inside its own {error} shape at 400), valid
+// UTF-8, then the shared scratch-render. A failure creates
+// no job.
+func (h *Handler) validateComposeOverride(ctx context.Context, it Item) error {
+	override := it.ComposeOverride
+	if override == "" {
+		return nil
+	}
+	if len(override) > compose.MaxBytes {
+		return fmt.Errorf("compose file too large")
+	}
+	if !utf8.ValidString(override) {
+		return fmt.Errorf("invalid compose: not valid UTF-8")
+	}
+	validate := h.ValidateCompose
+	if validate == nil {
+		validate = compose.ValidateComposeContent
+	}
+	if err := validate(ctx, it.Stack, override); err != nil {
+		return err
+	}
+	return nil
+}
+
+// preview serves POST /peer/mesh/migrate/preview (WP-7
+// slice 409a, ADR 0033 POST-read): per-item plans, never a
+// whole-preview failure for one bad item; unknown peers
+// still 400 through the shared gate. Audit-exempt beside
+// /update/check (see internal/audit classify).
+func (h *Handler) preview(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req PreviewRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, MaxMigrateBodyBytes)).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "bad migrate preview request")
+		return
+	}
+	if err := h.validateRequest(req.Items, req.Target); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	resp, err := h.Orchestrator.Preview(r.Context(), req)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(resp)
+}
+
 // start validates, persists the queued job, and launches
 // the orchestrator in a goroutine. The request context is
 // deliberately NOT passed to the worker: closing the
@@ -70,7 +164,7 @@ func (h *Handler) start(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req MigrateRequest
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, MaxMigrateBodyBytes)).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, "bad migrate request")
 		return
 	}
@@ -97,25 +191,30 @@ func (h *Handler) start(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "bad start_mode")
 		return
 	}
-	peers := h.peerList()
-	if err := ValidateResolved(req.Items, req.Target, peers, h.SelfURL, h.ResolveTarget, h.SelfID); err != nil {
+	if err := h.validateRequest(req.Items, req.Target); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	// Target == source for every item is a no-op copy onto
-	// itself; refuse early (the job would 409 every stack).
-	if req.Target != "" && req.Target != "self" {
-		allSelf := true
-		for _, it := range req.Items {
-			if it.Peer != req.Target {
-				allSelf = false
-				break
-			}
-		}
-		if allSelf {
-			writeErr(w, http.StatusBadRequest, "target is the same as every source peer")
+	// Compose overrides (WP-7 slice 409a): caps + render
+	// validation before any job exists \u2014 a bad override is a
+	// 400 with no job persisted, mirroring servePut.
+	for _, it := range req.Items {
+		if err := h.validateComposeOverride(r.Context(), it); err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
 			return
 		}
+	}
+	// Per-item override text rides in-memory on the
+	// results (json:"-"); only its sha256 persists
+	// (compose_override_sha256, WP-7 slice 409a).
+	seedResults := make([]StackResult, 0, len(req.Items))
+	for _, it := range req.Items {
+		sr := StackResult{Stack: it.Stack, Status: StatusQueued}
+		if it.ComposeOverride != "" {
+			sr.ComposeOverrideText = it.ComposeOverride
+			sr.ComposeOverrideSHA256 = sha256Hex([]byte(it.ComposeOverride))
+		}
+		seedResults = append(seedResults, sr)
 	}
 	job := Job{
 		ID:         NewID(),
@@ -124,6 +223,7 @@ func (h *Handler) start(w http.ResponseWriter, r *http.Request) {
 		Target:     req.Target,
 		Settings:   req.Settings,
 		StackNames: encodeItems(req.Items),
+		Results:    seedResults,
 		Status:     StatusQueued,
 	}
 	// Source is a single peer in the common case; "mixed"
@@ -281,6 +381,7 @@ func toAPIStacks(j Job) []api.MigrationStack {
 	for _, it := range items {
 		ms := api.MigrationStack{Stack: it.Stack, Peer: it.Peer, Status: StatusQueued}
 		if r, ok := byName[it.Stack]; ok {
+			ms.ComposeOverrideSHA256 = r.ComposeOverrideSHA256
 			ms.Status = r.Status
 			for _, s := range r.Steps {
 				ms.Steps = append(ms.Steps, api.MigrationStep{

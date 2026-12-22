@@ -401,15 +401,17 @@ func TestMigrateStackBuildsMigrateRequest(t *testing.T) {
 		"stack": "web", "target": "http://peer:9443",
 		"source_peer": "http://src:9443", "source_action": "copy",
 		"start_mode": "never", "include_volumes": false,
-		"overwrite_stack": true, "overwrite_volumes": true,
+		"compose_override": "services:\n  web:\n    image: nginx:1.27\n",
+		"overwrite_stack":  true, "overwrite_volumes": true,
 	})
 	if err != nil {
 		t.Fatalf("build override: %v", err)
 	}
 	var req2 struct {
 		Items []struct {
-			Stack string `json:"stack"`
-			Peer  string `json:"peer"`
+			Stack           string `json:"stack"`
+			Peer            string `json:"peer"`
+			ComposeOverride string `json:"compose_override"`
 		} `json:"items"`
 		Target string `json:"target"`
 		Set    struct {
@@ -422,6 +424,9 @@ func TestMigrateStackBuildsMigrateRequest(t *testing.T) {
 	}
 	if err := json.Unmarshal(body, &req2); err != nil {
 		t.Fatalf("body override: %v (%s)", err, body)
+		if len(req2.Items) == 1 && req2.Items[0].ComposeOverride != "services:\n  web:\n    image: nginx:1.27\n" {
+			t.Errorf("compose_override = %q, want edited text", req2.Items[0].ComposeOverride)
+		}
 	}
 	if len(req2.Items) != 1 || req2.Items[0].Peer != "http://src:9443" || req2.Target != "http://peer:9443" {
 		t.Errorf("items/target = %+v/%q, want source peer + target URL", req2.Items, req2.Target)

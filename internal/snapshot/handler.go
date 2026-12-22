@@ -57,6 +57,8 @@ func RegisterWith(mux *http.ServeMux, stateDir, peerID string, bus interface{ Pu
 	mux.HandleFunc("POST /stacks/{name}/export", h.export)
 	mux.HandleFunc("POST /stacks/{name}/import", h.importSnapshot)
 	mux.HandleFunc("POST "+BlobServePath, h.serveBlob)
+	mux.HandleFunc("GET /stacks/{name}/migration-plan", h.migrationPlan)
+	mux.HandleFunc("GET /volumes/{name}", h.volumeExists)
 }
 
 // RegisterWithBlobs wires snapshot with a blobs store
@@ -71,6 +73,8 @@ func RegisterWithBlobs(mux *http.ServeMux, stateDir, peerID string, bus interfac
 	mux.HandleFunc("POST /stacks/{name}/import", h.importSnapshot)
 	mux.HandleFunc("POST "+BlobServePath, h.serveBlob)
 	mux.HandleFunc("POST "+BlobHasPath, h.hasBlob)
+	mux.HandleFunc("GET /stacks/{name}/migration-plan", h.migrationPlan)
+	mux.HandleFunc("GET /volumes/{name}", h.volumeExists)
 }
 
 // adoptedMaxBytes caps the labelled-compose read on the

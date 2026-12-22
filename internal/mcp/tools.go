@@ -627,6 +627,7 @@ var tools = []tool{
 			"include_volumes":   map[string]any{"type": "boolean", "description": "Include the stack's named volumes (default true, the modal default in migrate.DefaultSettings)"},
 			"overwrite_stack":   map[string]any{"type": "boolean", "description": "Overwrite/merge an existing same-name stack on the target (default false)"},
 			"overwrite_volumes": map[string]any{"type": "boolean", "description": "Replace existing target volumes of the same name (default false)"},
+			"compose_override":  map[string]any{"type": "string", "description": "Edited compose deployed byte-for-byte instead of the source compose (WP-7 slice 409a; absent = verbatim copy)"},
 		},
 		Required: []string{"stack", "target"},
 		build: func(args map[string]any) (string, string, []byte, error) {
@@ -686,6 +687,9 @@ var tools = []tool{
 			item := map[string]any{"stack": stack}
 			if src := stringArg(args, "source_peer"); src != "" {
 				item["peer"] = src
+			}
+			if ov := stringArg(args, "compose_override"); ov != "" {
+				item["compose_override"] = ov
 			}
 			body := map[string]any{
 				"items":    []any{item},

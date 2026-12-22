@@ -53,6 +53,7 @@
 //	POST /backup/forget              retention pruning
 //	GET  /events                     SSE invalidation signals (internal/events, ADR 0013)
 //	POST /peer/mesh/migrate          start an async stack migration (internal/migrate, ADR 0025)
+//	POST /peer/mesh/migrate/preview  read-only migration plan (WP-7 slice 409a, ADR 0033)
 //	GET  /peer/mesh/migrations       list migration jobs (internal/migrate, ADR 0025)
 //	GET  /peer/mesh/migrations/{id}  one migration job (internal/migrate, ADR 0025)
 package api
@@ -176,6 +177,31 @@ const Document = `{
             "content": {
               "application/json": {
                 "schema": { "$ref": "#/components/schemas/MigrateAccepted" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" }
+        }
+      }
+    },
+    "/peer/mesh/migrate/preview": {
+      "post": {
+        "operationId": "previewMigration",
+        "summary": "Read-only migration plan (WP-7 slice 409a, ADR 0033 POST-read): per item, the exact compose that would deploy (shared transform), file names only, volume actions vs the target, target existence; per-item errors ride in the item, never a whole-preview failure. Audit-exempt beside /update/check. Unknown peers 400 through the shared ValidateResolved gate; routed peers resolve via clientFor exactly like start.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/MigratePreviewRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Per-item migration plans",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/MigratePreviewResponse" }
               }
             }
           },
@@ -570,6 +596,47 @@ const Document = `{
           "200": { "description": "Removed", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ServiceAction" } } } },
           "404": { "$ref": "#/components/responses/NotFound" },
           "409": { "$ref": "#/components/responses/Conflict" },
+          "502": { "$ref": "#/components/responses/UpstreamError" }
+        }
+      }
+    },
+    "/stacks/{name}/migration-plan": {
+      "get": {
+        "operationId": "getMigrationPlan",
+        "summary": "Source migration plan (WP-7 slice 409a): file names + volume descs + skipped volumes for one stack, computed without capturing volume bytes (walkFiles + resolveVolumes minus VolumeCopyOut). Adopted stacks answer compose-only (files=[compose.yaml], volumes empty).",
+        "parameters": [{ "$ref": "#/components/parameters/StackName" }],
+        "responses": {
+          "200": {
+            "description": "Migration plan",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/MigrationPlan" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" }
+        }
+      }
+    },
+    "/volumes/{name}": {
+      "get": {
+        "operationId": "getVolumeExists",
+        "summary": "One daemon-volume existence probe (WP-7 slice 409a; the snapshot handler owns it). 200 with exists:false is the absent answer.",
+        "parameters": [
+          { "name": "name", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "Volume existence",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/VolumeExistsResponse" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "502": { "$ref": "#/components/responses/UpstreamError" }
         }
       }
@@ -2375,7 +2442,73 @@ const Document = `{
         "properties": {
           "stack": { "type": "string" },
           "peer": { "type": "string" },
-          "origin": { "type": "string" }
+          "origin": { "type": "string" },
+          "compose_override": { "type": "string", "description": "Edited compose deployed byte-for-byte instead of the source compose (WP-7 slice 409a). Absent/empty = verbatim copy. Capped at compose.MaxBytes (4MiB), render-validated before any job; never persisted (only its sha256)." }
+        }
+      },
+      "MigratePreviewRequest": {
+        "type": "object",
+        "required": ["items"],
+        "properties": {
+          "items": { "type": "array", "items": { "$ref": "#/components/schemas/MigrateItem" } },
+          "target": { "type": "string" },
+          "include_volumes": { "type": "boolean" },
+          "overwrite_volumes": { "type": "boolean" }
+        }
+      },
+      "MigratePreviewVolume": {
+        "type": "object",
+        "required": ["name", "bytes", "action"],
+        "properties": {
+          "name": { "type": "string" },
+          "full": { "type": "string" },
+          "bytes": { "type": "integer", "format": "int64", "description": "Source volume size when cheaply known, else 0 = unknown (never fabricated)" },
+          "action": { "type": "string", "enum": ["create", "overwrite", "skip-conflict", "skip-excluded"] }
+        }
+      },
+      "MigratePreviewItem": {
+        "type": "object",
+        "required": ["stack", "running_count", "container_count", "target_exists", "compose", "compose_sha256", "files", "volumes", "skipped_volumes"],
+        "properties": {
+          "stack": { "type": "string" },
+          "peer": { "type": "string" },
+          "origin": { "type": "string" },
+          "running_count": { "type": "integer" },
+          "container_count": { "type": "integer" },
+          "target_exists": { "type": "boolean" },
+          "compose": { "type": "string", "description": "Exact compose text that would deploy (shared transform; verbatim today)" },
+          "compose_sha256": { "type": "string" },
+          "files": { "type": "array", "items": { "type": "string" }, "description": "Stack-dir relative FILE NAMES only (never contents)" },
+          "volumes": { "type": "array", "items": { "$ref": "#/components/schemas/MigratePreviewVolume" } },
+          "skipped_volumes": { "type": "array", "items": { "$ref": "#/components/schemas/SkippedVolumeDesc" } },
+          "notes": { "type": "array", "items": { "type": "string" } },
+          "error": { "type": "string" }
+        }
+      },
+      "MigratePreviewResponse": {
+        "type": "object",
+        "required": ["items"],
+        "properties": {
+          "items": { "type": "array", "items": { "$ref": "#/components/schemas/MigratePreviewItem" } }
+        }
+      },
+      "MigrationPlan": {
+        "type": "object",
+        "required": ["stack", "origin", "files", "volumes", "skipped_volumes"],
+        "properties": {
+          "stack": { "type": "string" },
+          "origin": { "type": "string" },
+          "files": { "type": "array", "items": { "type": "string" } },
+          "volumes": { "type": "array", "items": { "$ref": "#/components/schemas/VolumeDesc" } },
+          "skipped_volumes": { "type": "array", "items": { "$ref": "#/components/schemas/SkippedVolumeDesc" } }
+        }
+      },
+      "VolumeExistsResponse": {
+        "type": "object",
+        "required": ["name", "exists"],
+        "properties": {
+          "name": { "type": "string" },
+          "exists": { "type": "boolean" }
         }
       },
       "MigrateAccepted": {
@@ -2423,7 +2556,8 @@ const Document = `{
           "stack": { "type": "string" },
           "peer": { "type": "string" },
           "status": { "type": "string" },
-          "steps": { "type": "array", "items": { "$ref": "#/components/schemas/MigrationStep" } }
+          "steps": { "type": "array", "items": { "$ref": "#/components/schemas/MigrationStep" } },
+          "compose_override_sha256": { "type": "string", "description": "Hex sha256 of the deployed compose override (WP-7 slice 409a); text never persisted" }
         }
       },
       "Migration": {

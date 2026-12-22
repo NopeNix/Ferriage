@@ -135,6 +135,15 @@ func classify(r *http.Request) (Action, string, bool) {
 		// /update/{name}/check exemption below).
 		return "", "", false
 	}
+	if p == "/peer/mesh/migrate/preview" {
+		// Read-only migration preview (WP-7 slice 409a,
+		// ADR 0033): POST in form, GET in nature \u2014 it
+		// computes a plan and mutates nothing, so it is not
+		// audited (same category as /update/check and
+		// /peer/mesh/expand below). The actual migrate
+		// start stays ActionMigrate-audited.
+		return "", "", false
+	}
 	if p == "/peer/blob/serve" {
 		// ADR 0051 D4(b): read-only blob serve
 		// with the hash in the request body

@@ -68,6 +68,8 @@ type CarrierPeerClient struct {
 	// wired end to end; otherwise the D4(c) tar
 	// arm owns the transfer and this stays false.
 	BlobVia bool
+	// BlobPush (WP-7 slice 409a): see PeerClient.BlobPush.
+	BlobPush bool
 }
 
 func (c *CarrierPeerClient) do(ctx context.Context, method, path string, body io.Reader, applyTimeout time.Duration) (int, []byte, error) {
@@ -218,6 +220,43 @@ func (c *CarrierPeerClient) FindStack(ctx context.Context, name string) (*api.St
 		}
 	}
 	return nil, false, nil
+}
+
+// PlanSource reads the source migration plan over the
+// carrier (WP-7 slice 409a twin of PeerClient.PlanSource).
+func (c *CarrierPeerClient) PlanSource(ctx context.Context, name string) (*api.MigrationPlan, error) {
+	status, data, err := c.do(ctx, http.MethodGet, "/stacks/"+name+"/migration-plan", nil, ShortTimeout)
+	if err != nil {
+		return nil, err
+	}
+	if status != http.StatusOK {
+		return nil, &peerError{Status: status, Msg: errBody(data)}
+	}
+	var resp api.MigrationPlan
+	if err := json.Unmarshal(data, &resp); err != nil {
+		return nil, fmt.Errorf("decode migration plan: %w", err)
+	}
+	return &resp, nil
+}
+
+// VolumeExists probes one daemon volume over the carrier
+// (WP-7 slice 409a twin of PeerClient.VolumeExists).
+func (c *CarrierPeerClient) VolumeExists(ctx context.Context, name string) (bool, error) {
+	status, data, err := c.do(ctx, http.MethodGet, "/volumes/"+name, nil, ShortTimeout)
+	if err != nil {
+		return false, err
+	}
+	if status == http.StatusNotFound {
+		return false, nil
+	}
+	if status != http.StatusOK {
+		return false, &peerError{Status: status, Msg: errBody(data)}
+	}
+	var resp api.VolumeExistsResponse
+	if err := json.Unmarshal(data, &resp); err != nil {
+		return false, fmt.Errorf("decode volume exists: %w", err)
+	}
+	return resp.Exists, nil
 }
 
 func (c *CarrierPeerClient) Compose(ctx context.Context, name string) (string, int, error) {
@@ -438,7 +477,7 @@ func (c *CarrierPeerClient) importManifestRemote(ctx context.Context, name strin
 	if fromPeerID != "" {
 		headers["X-Ferriage-Blob-Source"] = []string{fromPeerID}
 	}
-	if c.BlobVia && fromPeerID != "" {
+	if (c.BlobVia || c.BlobPush) && fromPeerID != "" {
 		headers["X-Ferriage-Blob-Push"] = []string{"1"}
 	}
 	// Known-length shortcut: a *bytes.Reader knows its

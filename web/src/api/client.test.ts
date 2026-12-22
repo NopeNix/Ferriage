@@ -55,3 +55,62 @@ describe("api sync execution bodies (D3)", () => {
     await expect(api.stackAction("web", "stop")).rejects.toThrow("cannot stop");
   });
 });
+
+describe("api migrate preview + override (WP-7 409a)", () => {
+  beforeEach(() => resetSession());
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    resetSession();
+  });
+
+  it("migratePreview posts plan inputs in the body (ADR 0033)", async () => {
+    let seenBody = "";
+    let seenPath = "";
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: URL | Request | string, init?: RequestInit) => {
+        const u = String(url);
+        if (u.includes("/auth/me")) {
+          return { ok: true, status: 200, statusText: "OK", json: async () => ({ sub: "dev@example.com", csrf: "tok" }) };
+        }
+        seenPath = u;
+        seenBody = String(init?.body ?? "");
+        return {
+          ok: true,
+          status: 200,
+          statusText: "OK",
+          json: async () => ({ items: [{ stack: "web", error: "not found on source" }] }),
+        };
+      }),
+    );
+    const resp = await api.migratePreview([{ stack: "web" }], "http://peer:9443");
+    expect(resp.items[0]?.error).toBe("not found on source");
+    expect(seenPath).toContain("/api/peer/mesh/migrate/preview");
+    const parsed = JSON.parse(seenBody) as Body;
+    expect(parsed.target).toBe("http://peer:9443");
+    expect(parsed.include_volumes).toBe(true);
+    expect(parsed.overwrite_volumes).toBe(false);
+  });
+
+  it("startMigration carries compose_override per item when given", async () => {
+    let seenBody = "";
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: URL | Request | string, init?: RequestInit) => {
+        const u = String(url);
+        if (u.includes("/auth/me")) {
+          return { ok: true, status: 200, statusText: "OK", json: async () => ({ sub: "dev@example.com", csrf: "tok" }) };
+        }
+        seenBody = String(init?.body ?? "");
+        return { ok: true, status: 202, statusText: "Accepted", json: async () => ({ id: "abc" }) };
+      }),
+    );
+    await api.startMigration(
+      [{ stack: "web", peer: "", origin: "state", compose_override: "services:\n  web:\n    image: nginx:1.27\n" }],
+      "self",
+      {} as never,
+    );
+    const parsed = JSON.parse(seenBody) as { items: { compose_override?: string }[] };
+    expect(parsed.items[0]?.compose_override).toContain("nginx:1.27");
+  });
+});

@@ -470,3 +470,17 @@ func TestClassifyExecJobs(t *testing.T) {
 		}
 	}
 }
+
+// WP-7 slice 409a: the migrate preview is an audit-exempt
+// POST-read beside /update/check; the migrate start stays
+// audited.
+func TestClassifyMigratePreviewExempt(t *testing.T) {
+	req := httptest.NewRequest(http.MethodPost, "/peer/mesh/migrate/preview", nil)
+	if _, _, audited := classify(req); audited {
+		t.Error("preview classified audited, want exempt")
+	}
+	req2 := httptest.NewRequest(http.MethodPost, "/peer/mesh/migrate", nil)
+	if _, _, audited := classify(req2); !audited {
+		t.Error("migrate start classified exempt, want audited")
+	}
+}

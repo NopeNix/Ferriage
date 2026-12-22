@@ -626,7 +626,7 @@ func TestF2CoordinatorPushBufferedDG11(t *testing.T) {
 	src := o.clientFor(routedSrc, "op")
 	tgt := o.clientFor(directTgt, "op")
 
-	m, prog, err := o.transferBlobSet(context.Background(), src, tgt, "f2a-l1", false, false, nil)
+	m, prog, err := o.transferBlobSet(context.Background(), src, tgt, "f2a-l1", false, false, nil, nil)
 	if err != nil {
 		t.Fatalf("transferBlobSet DG-11: %v", err)
 	}
@@ -699,7 +699,7 @@ func TestF2CoordinatorPushBufferedOverflowHonest(t *testing.T) {
 	}
 	src := o.clientFor(routedSrc, "op")
 	tgt := o.clientFor(directTgt, "op")
-	_, _, err := o.transferBlobSet(context.Background(), src, tgt, "f2a-l1", false, false, nil)
+	_, _, err := o.transferBlobSet(context.Background(), src, tgt, "f2a-l1", false, false, nil, nil)
 	if err == nil {
 		t.Fatal("overflow DG-11 transfer must fail honestly")
 	}

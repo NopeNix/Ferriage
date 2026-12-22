@@ -575,6 +575,18 @@ func fileExists(path string) bool {
 // dev host without docker can still store bytes. The
 // scratch dir is removed on return; nothing is
 // deployed or pulled.
+// ValidateComposeContent renders content with
+// `docker compose config` in a scratch dir (WP-7 slice
+// 409a): the ONE validation the migrate override reuses,
+// so an edited compose is refused with the same render
+// error the compose editor shows. Only a proven render
+// failure is an error; an unavailable docker CLI yields
+// nil (same honesty rule as servePut). The scratch dir is
+// removed on return; nothing is deployed or pulled.
+func ValidateComposeContent(ctx context.Context, name, content string) error {
+	return (&Handler{}).validate(ctx, name, content)
+}
+
 func (h *Handler) validate(ctx context.Context, name, content string) error {
 	if h.Validate != nil {
 		return h.Validate(ctx, content)

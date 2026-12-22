@@ -164,7 +164,7 @@ func TestF2CRoutedBlobSetProxied(t *testing.T) {
 	// with the manifest answer).
 	src = o.clientFor(routedSrc, "op")
 	tgt = o.clientFor(directTgt, "op")
-	m, prog, err := o.transferBlobSet(context.Background(), src, tgt, "f2c-vol", true, false, nil)
+	m, prog, err := o.transferBlobSet(context.Background(), src, tgt, "f2c-vol", true, false, nil, nil)
 	if err != nil {
 		t.Fatalf("transferBlobSet proxied: %v", err)
 	}
@@ -277,7 +277,7 @@ func TestF2CRoutedBlobSetTarFallback(t *testing.T) {
 	agg.SetCarrier(o.Carrier)
 	src := o.clientFor(routedSrc, "op")
 	tgt := o.clientFor(directTgt, "op")
-	m, _, err := o.transferBlobSet(context.Background(), src, tgt, "f2c-tar", false, false, nil)
+	m, _, err := o.transferBlobSet(context.Background(), src, tgt, "f2c-tar", false, false, nil, nil)
 	if err != nil {
 		t.Fatalf("transferBlobSet tar fallback: %v", err)
 	}
@@ -339,7 +339,7 @@ func TestF2COversizeFallsBackToTar(t *testing.T) {
 	agg.SetCarrier(o.Carrier)
 	src := o.clientFor(routedSrc, "op")
 	tgt := o.clientFor(directTgt, "op")
-	m, _, err := o.transferBlobSet(context.Background(), src, tgt, "f2c-big", true, false, nil)
+	m, _, err := o.transferBlobSet(context.Background(), src, tgt, "f2c-big", true, false, nil, nil)
 	if err != nil {
 		t.Fatalf("oversize transfer: %v", err)
 	}
@@ -606,7 +606,7 @@ func TestF2COrchestratorPushColdTarget(t *testing.T) {
 	}))
 	defer tgtSrv.Close()
 	tgt := &PeerClient{Base: tgtSrv.URL, Actor: "op", Migrate: true}
-	m, prog, err := o.transferBlobSet(context.Background(), src, tgt, "cold-stack", true, false, nil)
+	m, prog, err := o.transferBlobSet(context.Background(), src, tgt, "cold-stack", true, false, nil, nil)
 	if err != nil {
 		t.Fatalf("cold-target push: %v", err)
 	}

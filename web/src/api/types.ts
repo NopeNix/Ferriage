@@ -455,6 +455,41 @@ export interface MigrateItem {
   stack: string;
   peer?: string;
   origin?: string;
+  compose_override?: string;
+}
+
+export interface MigratePreviewVolume {
+  name: string;
+  full?: string;
+  bytes: number;
+  action: string;
+}
+
+export interface MigratePreviewItem {
+  stack: string;
+  peer?: string;
+  origin?: string;
+  running_count: number;
+  container_count: number;
+  target_exists: boolean;
+  compose: string;
+  compose_sha256: string;
+  files: string[];
+  volumes: MigratePreviewVolume[];
+  skipped_volumes: SkippedVolumeDesc[];
+  notes?: string[];
+  error?: string;
+}
+
+export interface MigratePreviewRequest {
+  items: MigrateItem[];
+  target?: string;
+  include_volumes?: boolean;
+  overwrite_volumes?: boolean;
+}
+
+export interface MigratePreviewResponse {
+  items: MigratePreviewItem[];
 }
 
 export interface MigrationSettings {
@@ -493,6 +528,7 @@ export interface MigrationStack {
   peer?: string;
   status: string;
   steps?: MigrationStep[];
+  compose_override_sha256?: string;
 }
 
 export interface Migration {
@@ -510,6 +546,14 @@ export interface Migration {
 
 export interface MigrationList {
   migrations: Migration[];
+}
+
+export interface MigrationPlan {
+  stack: string;
+  origin: string;
+  files: string[];
+  volumes: VolumeDesc[];
+  skipped_volumes: SkippedVolumeDesc[];
 }
 
 export interface MigrationSummaryStack {
@@ -765,4 +809,9 @@ export interface UpdatePolicyResponse {
   policy: string;
   interval: string;
   stateful: boolean;
+}
+
+export interface VolumeExistsResponse {
+  name: string;
+  exists: boolean;
 }

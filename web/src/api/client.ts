@@ -1,4 +1,4 @@
-import type { AdoptPlan, AdoptStateResponse, Audit, AuditSearchResponse, BackupList, BackupResult, ComposeFile, DeployJob, DeployJobAccepted, DeployJobCancel, DeployResult, Error as ApiError, ExecResult, KnownHostsResponse, Logs, MigrateAccepted, Migration, MigrationList, MigrationSettings, MigrationSummaryList, NotifyStatus, NotifyTest, OnboardResponse, Peer, PeerConfig, PeerMesh, PeerMeshStacks, PeerStats, RemoveResponse, ServiceAction, ServiceDetails, SnapshotManifest, Stacks, Stats, UpdateList, UpdatePolicyResponse, UpdateRun, UpdateStatus } from "./types";
+import type { AdoptPlan, AdoptStateResponse, Audit, AuditSearchResponse, BackupList, BackupResult, ComposeFile, DeployJob, DeployJobAccepted, DeployJobCancel, DeployResult, Error as ApiError, ExecResult, KnownHostsResponse, Logs, MigrateAccepted, MigratePreviewResponse, Migration, MigrationList, MigrationPlan, MigrationSettings, MigrationSummaryList, NotifyStatus, NotifyTest, OnboardResponse, Peer, PeerConfig, PeerMesh, PeerMeshStacks, PeerStats, RemoveResponse, ServiceAction, ServiceDetails, SnapshotManifest, Stacks, Stats, UpdateList, UpdatePolicyResponse, UpdateRun, UpdateStatus } from "./types";
 
 // The UI talks to the BFF at /api/*, which proxies to the peer.
 // The peer API is typed by the OpenAPI contract served at
@@ -132,8 +132,44 @@ export const api = {
   // detail sheet fetches the full record via `migration`.
   migrationsSummary: () => request<MigrationSummaryList>("GET", "/peer/mesh/migrations/summary"),
   migration: (id: string) => request<Migration>("GET", `/peer/mesh/migrations/${encodeURIComponent(id)}`),
+  // Read-only migration preview (WP-7 slice 409a): POST
+  // carries the plan inputs in the body (ADR 0033). Per-item
+  // errors ride in the response; only gate failures throw.
+  migratePreview: async (
+    items: { stack: string; peer?: string; origin?: string }[],
+    target: string,
+    opts: { includeVolumes?: boolean; overwriteVolumes?: boolean } = {},
+  ): Promise<MigratePreviewResponse> => {
+    const session = await getSession();
+    if (!session) throw new Error(`/peer/mesh/migrate/preview: 401 Unauthorized`);
+    const res = await fetch(`/api/peer/mesh/migrate/preview`, {
+      method: "POST",
+      headers: { "x-csrf-token": session.csrf, "content-type": "application/json" },
+      body: JSON.stringify({
+        items,
+        target,
+        include_volumes: opts.includeVolumes ?? true,
+        overwrite_volumes: opts.overwriteVolumes ?? false,
+      }),
+    });
+    if (!res.ok) {
+      const body = (await res.json().catch(() => null)) as ApiError | null;
+      throw new Error(`/peer/mesh/migrate/preview: ${res.status} ${body?.error ?? res.statusText}`);
+    }
+    return (await res.json()) as MigratePreviewResponse;
+  },
+  // Source migration plan (WP-7 slice 409a): file names +
+  // volumes for one stack on its owning peer, via the mesh
+  // stack proxy when a peer is named.
+  migrationPlan: (stack: string, peer?: string) =>
+    request<MigrationPlan>(
+      "GET",
+      peer
+        ? `/peer/mesh/stacks/${encodeURIComponent(stack)}/migration-plan?peer=${encodeURIComponent(peer)}`
+        : `/stacks/${encodeURIComponent(stack)}/migration-plan`,
+    ),
   startMigration: async (
-    items: { stack: string; peer: string; origin: string }[],
+    items: { stack: string; peer: string; origin: string; compose_override?: string }[],
     target: string,
     settings: MigrationSettings,
   ): Promise<MigrateAccepted> => {
