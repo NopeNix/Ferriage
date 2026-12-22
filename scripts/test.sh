@@ -113,6 +113,11 @@ if [ -f web/package.json ]; then
     else
         bad "web lint (see /tmp/ferriage_npm_lint.log)"
     fi
+    if (cd web && ./node_modules/.bin/tsc -b >/tmp/ferriage_tsc.log 2>&1); then
+        ok "web typecheck"
+    else
+        bad "web typecheck (see /tmp/ferriage_tsc.log)"; cat /tmp/ferriage_tsc.log
+    fi
     if (cd web && npm test --silent >/tmp/ferriage_npm_test.log 2>&1); then
         ok "web test"
     else
