@@ -3036,11 +3036,20 @@ func TestF2CBlobRelayColdRoutesRideNextHop(t *testing.T) {
 	// (the learned next hop), never the far peer.
 	var hopVia, hopPeer, hopPath string
 	agg.NextHop = func(ctx context.Context, via, peer, method, path string, body []byte, headers http.Header, timeout time.Duration) (*http.Response, error) {
-		hopVia, hopPeer, hopPath = via, peer, path
-		if got := headers.Get(RouteViaHeader); got != peer {
-			t.Errorf("RouteVia = %q, want far peer %q", got, peer)
+		// Session 395: record only the blob path.
+		// A refresh walk's depth-≥2 relayed expand
+		// fetch (Fix A) also rides NextHop through
+		// the head and would race these last-write
+		// recorders; the blob assertions below are
+		// about the blob relay, intent unchanged.
+		if path == "/peer/blob/serve" {
+			hopVia, hopPeer, hopPath = via, peer, path
+			if got := headers.Get(RouteViaHeader); got != peer {
+				t.Errorf("RouteVia = %q, want far peer %q", got, peer)
+			}
+			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/octet-stream"}}, Body: io.NopCloser(strings.NewReader("blob-bytes"))}, nil
 		}
-		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/octet-stream"}}, Body: io.NopCloser(strings.NewReader("blob-bytes"))}, nil
+		return &http.Response{StatusCode: 404, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"error":"mesh route target unknown"}`))}, nil
 	}
 
 	// Sanity: cold — B is unknown in the dial set.
@@ -3905,5 +3914,359 @@ func TestRangeHandlerRoutedBudgetSurvivesDirectDoesNot(t *testing.T) {
 	mux2.ServeHTTP(rec2, httptest.NewRequest("POST", "/peer/stats/range?peer="+slow.URL, strings.NewReader(`{}`)))
 	if rec2.Code != http.StatusBadGateway {
 		t.Fatalf("direct slow range: got %d want 502 body=%s", rec2.Code, rec2.Body.String())
+	}
+}
+
+// ---- Session 395 (WP-7 snake-d stats502, spec §3.1/§5.1) ----
+// RED-first depth-2 fixture, live-shaped (spec §1.5/§1.2):
+// chain A(head) -> B -> C -> D. A dials ONLY B (bare
+// peer_id, carrier-reachable). B dials A and C; C dials
+// B and D; D dials C. Far rows travel peer_id-only (no
+// http base — the live fleet's form, F3-187). C is NOT
+// direct-configured on A, so hearing D from A requires a
+// RELAYED frontier fetch to C through B: a direct carrier
+// dial to C's peer_id from A has no addressing and fails
+// ("No addressing information available" — reproduced,
+// not canned success). Spec §5.1:
+const (
+	depth2PeerA = "1111111111111111111111111111111111111111111111111111111111111111"
+	depth2PeerB = "2222222222222222222222222222222222222222222222222222222222222222"
+	depth2PeerC = "3333333333333333333333333333333333333333333333333333333333333333"
+	depth2PeerD = "4444444444444444444444444444444444444444444444444444444444444444"
+	depth2PeerX = "9999999999999999999999999999999999999999999999999999999999999999"
+)
+
+// depth2Carrier is a CarrierFetch over the in-memory
+// chain: a peer answers only peers in its dial set;
+// anything else fails exactly like the live sidecar
+// ("No addressing information available"). It also
+// records every direct dial attempt so the test can
+// prove the depth-2 frontier was never direct-dialed.
+type depth2Carrier struct {
+	mu     sync.Mutex
+	dialed []string
+	dial   map[string][]string // peer -> dialable ids
+	views  map[string]*api.PeerMeshResponse
+}
+
+func (c *depth2Carrier) answers(from, to string) bool {
+	for _, id := range c.dial[from] {
+		if id == to {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *depth2Carrier) roundTrip(from, to, path string, body []byte) (*http.Response, error) {
+	c.mu.Lock()
+	c.dialed = append(c.dialed, from+"->"+to+" "+path)
+	c.mu.Unlock()
+	if !c.answers(from, to) {
+		return nil, fmt.Errorf("carrier: dial %s: connect: No addressing information available", to)
+	}
+	if path != "/peer/mesh/expand" {
+		return nil, fmt.Errorf("unexpected carrier path %q", path)
+	}
+	var req api.PeerMeshExpandRequest
+	if len(body) > 0 {
+		if err := json.Unmarshal(body, &req); err != nil {
+			return nil, err
+		}
+	}
+	view := c.views[to]
+	if view == nil {
+		return nil, fmt.Errorf("no view for %s", to)
+	}
+	// Faithful to serveExpand: a peer always returns
+	// its DIRECT rows; the known set only bounds the
+	// BFS merge of transitive rows on the reporting
+	// peer, never its direct dial set. All rows in
+	// this fixture's views are direct neighbors of
+	// the reporter, so they return unfiltered (this
+	// is what lets a relayed fetch re-report D to A
+	// with a learnable attribution).
+	_ = req.Known
+	out := *view
+	out.Peers = append([]api.PeerMeshPeer{}, view.Peers...)
+	b, err := json.Marshal(&out)
+	if err != nil {
+		return nil, err
+	}
+	return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(bytes.NewReader(b)), ContentLength: int64(len(b))}, nil
+}
+
+func (c *depth2Carrier) GetPeer(ctx context.Context, base string) (*api.PeerResponse, error) {
+	// A's carrier probe of its direct peer B (row
+	// reachability). Addressable only where dialable.
+	c.mu.Lock()
+	c.dialed = append(c.dialed, depth2PeerA+"->"+base+" /peer")
+	c.mu.Unlock()
+	if !c.answers(depth2PeerA, base) {
+		return nil, fmt.Errorf("carrier: dial %s: connect: No addressing information available", base)
+	}
+	view, ok := c.views[base]
+	if !ok {
+		return nil, fmt.Errorf("no view for %s", base)
+	}
+	return &api.PeerResponse{PeerID: base, Version: "v1", Commit: "abc", SyncPeers: append([]string{}, view.Self.SyncPeers...)}, nil
+}
+func (c *depth2Carrier) GetManifest(ctx context.Context, base string) (*manifest, error) {
+	return nil, fmt.Errorf("depth2Carrier: GetManifest unused")
+}
+func (c *depth2Carrier) GetMesh(ctx context.Context, base string, depth int, known []string) (*api.PeerMeshResponse, error) {
+	// CarrierFetcher calls arrive without a from-server
+	// identity; the head (depth2PeerA) is the only
+	// aggregator whose carrier dials in this fixture.
+	payload, _ := json.Marshal(api.PeerMeshExpandRequest{Depth: depth, Known: known})
+	resp, err := c.roundTrip(depth2PeerA, base, "/peer/mesh/expand", payload)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("mesh %s: %s", base, resp.Status)
+	}
+	var m api.PeerMeshResponse
+	if err := json.NewDecoder(io.LimitReader(resp.Body, MeshExpandDecodeLimit)).Decode(&m); err != nil {
+		return nil, err
+	}
+	return &m, nil
+}
+func (c *depth2Carrier) GetStats(ctx context.Context, base string) (*api.PeerStatsResponse, error) {
+	return nil, fmt.Errorf("depth2Carrier: GetStats unused")
+}
+func (c *depth2Carrier) GetStacks(ctx context.Context, base string) (*api.StacksResponse, error) {
+	return nil, fmt.Errorf("depth2Carrier: GetStacks unused")
+}
+
+func (c *depth2Carrier) dialSnapshot() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]string(nil), c.dialed...)
+}
+
+// depth2Views builds the live-shaped expand views:
+// B reports C (direct neighbor, Via="") and D (two hops
+// beyond B, carrying B's upstream Via=A — the F3-187
+// skip-route shape); C reports D (direct neighbor,
+// Via=""). A reports B (direct, Via="").
+func depth2Views() map[string]*api.PeerMeshResponse {
+	row := func(id, host, via string) api.PeerMeshPeer {
+		return api.PeerMeshPeer{URL: id, PeerID: id, Hostname: host, Reachable: true, Via: via, SyncPeers: []string{}}
+	}
+	return map[string]*api.PeerMeshResponse{
+		depth2PeerA: {Self: api.PeerMeshSelf{PeerID: depth2PeerA}, Peers: []api.PeerMeshPeer{
+			row(depth2PeerB, "h-b", ""),
+		}},
+		depth2PeerB: {Self: api.PeerMeshSelf{PeerID: depth2PeerB}, Peers: []api.PeerMeshPeer{
+			row(depth2PeerA, "h-a", ""),
+			row(depth2PeerC, "h-c", ""),
+			row(depth2PeerD, "h-d", depth2PeerA),
+		}},
+		depth2PeerC: {Self: api.PeerMeshSelf{PeerID: depth2PeerC}, Peers: []api.PeerMeshPeer{
+			row(depth2PeerB, "h-b", ""),
+			row(depth2PeerD, "h-d", ""),
+		}},
+		depth2PeerD: {Self: api.PeerMeshSelf{PeerID: depth2PeerD}, Peers: []api.PeerMeshPeer{
+			row(depth2PeerC, "h-c", ""),
+		}},
+	}
+}
+
+// depth2Fetcher serves A's direct probe of B (peer_id
+// base) and B's expand via the carrier view; the
+// depth-≥2 frontier fetch to C must NOT come here as a
+// direct dial (fakeFetcher has no C entry — direct
+// dials fail, reproducing the live no-addressing
+// failure). GetMesh answers only B, from the carrier
+// view, with the known-set filter applied.
+type depth2Fetcher struct {
+	fake *fakeFetcher
+	car  *depth2Carrier
+}
+
+func (f *depth2Fetcher) GetPeer(ctx context.Context, base string) (*api.PeerResponse, error) {
+	return f.fake.GetPeer(ctx, base)
+}
+func (f *depth2Fetcher) GetManifest(ctx context.Context, base string) (*manifest, error) {
+	return f.fake.GetManifest(ctx, base)
+}
+func (f *depth2Fetcher) GetStats(ctx context.Context, base string) (*api.PeerStatsResponse, error) {
+	return f.fake.GetStats(ctx, base)
+}
+func (f *depth2Fetcher) GetStacks(ctx context.Context, base string) (*api.StacksResponse, error) {
+	return f.fake.GetStacks(ctx, base)
+}
+func (f *depth2Fetcher) GetMesh(ctx context.Context, base string, depth int, known []string) (*api.PeerMeshResponse, error) {
+	if base != depth2PeerB {
+		return nil, fmt.Errorf("carrier: dial %s: connect: No addressing information available", base)
+	}
+	payload, _ := json.Marshal(api.PeerMeshExpandRequest{Depth: depth, Known: known})
+	resp, err := f.car.roundTrip(depth2PeerA, base, "/peer/mesh/expand", payload)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	var m api.PeerMeshResponse
+	if err := json.NewDecoder(io.LimitReader(resp.Body, MeshExpandDecodeLimit)).Decode(&m); err != nil {
+		return nil, err
+	}
+	return &m, nil
+}
+
+// depth2Hop is A's NextHop over the carrier chain: the
+// via hop must be dialable from A (B only), the request
+// carries RouteVia=<peer>; B relays to C, C to D and
+// the owner answers. Expand requests are answered from
+// the target's view (known-filtered); range requests
+// answer 200 only at D.
+func depth2Hop(car *depth2Carrier) func(ctx context.Context, via, peer, method, path string, body []byte, headers http.Header, timeout time.Duration) (*http.Response, error) {
+	return func(ctx context.Context, via, peer, method, path string, body []byte, headers http.Header, timeout time.Duration) (*http.Response, error) {
+		if via != depth2PeerB {
+			return nil, fmt.Errorf("hop via %q: A cannot dial it (want %q)", via, depth2PeerB)
+		}
+		if headers.Get(RouteViaHeader) != peer {
+			return nil, fmt.Errorf("hop missing RouteVia for %q", peer)
+		}
+		var from string
+		switch peer {
+		case depth2PeerC:
+			from = depth2PeerB
+			if !car.answers(from, peer) {
+				return nil, fmt.Errorf("B cannot reach C")
+			}
+		case depth2PeerD:
+			from = depth2PeerC
+			if !car.answers(depth2PeerB, depth2PeerC) || !car.answers(from, peer) {
+				return nil, fmt.Errorf("relay chain B->C->D broken")
+			}
+		default:
+			return nil, fmt.Errorf("hop peer %q unexpected", peer)
+		}
+		_ = from
+		if strings.HasSuffix(path, "/peer/mesh/expand") {
+			resp, err := car.roundTrip(from, peer, "/peer/mesh/expand", body)
+			if err != nil {
+				return nil, err
+			}
+			return resp, nil
+		}
+		if (strings.HasSuffix(path, "/peer/stats/range") || strings.HasPrefix(path, "/peer/stats?")) && peer == depth2PeerD {
+			return &http.Response{StatusCode: 200, Status: "200 OK", Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"latest":{},"history":[{"ts":"2026-11-23T01:00:00Z"}]}`))}, nil
+		}
+		return &http.Response{StatusCode: 404, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"error":"mesh route target unknown"}`))}, nil
+	}
+}
+
+func depth2Agg(t *testing.T) (*Aggregator, *depth2Carrier) {
+	t.Helper()
+	car := &depth2Carrier{
+		dial: map[string][]string{
+			depth2PeerA: {depth2PeerB},
+			depth2PeerB: {depth2PeerA, depth2PeerC},
+			depth2PeerC: {depth2PeerB, depth2PeerD},
+			depth2PeerD: {depth2PeerC},
+		},
+		views: depth2Views(),
+	}
+	fake := &fakeFetcher{peers: map[string]*fakePeer{
+		depth2PeerB: {peerID: depth2PeerB, version: "v1", commit: "abc", hostname: "h-b", syncPeers: []string{depth2PeerA, depth2PeerC}},
+	}}
+	agg := &Aggregator{
+		Self:         Self{PeerID: depth2PeerA},
+		Peers:        []string{depth2PeerB},
+		Fetch:        &depth2Fetcher{fake: fake, car: car},
+		CarrierFetch: car,
+		SelfURL:      "http://a:8080",
+		Timeout:      2 * time.Second,
+	}
+	agg.NextHop = depth2Hop(car)
+	return agg, car
+}
+
+// TestDepth2FrontierFetchViaNextHop is the spec §5.1
+// RED-first fixture: on today's code the depth-2
+// frontier fetch to C carrier-dials C's peer_id from A
+// (no addressing -> nil mesh), the skip-route row for D
+// (Via=A, reporting upstream) writes no route, and
+// Routes[D] stays absent, so the routed range POST 404s
+// at A's guard after refresh. GREEN requires Fix A
+// (relayed frontier fetch through the recorded next
+// hop B); Fix B only if this fixture proves A alone
+// insufficient (spec §3.2).
+func TestDepth2FrontierFetchViaNextHop(t *testing.T) {
+	agg, car := depth2Agg(t)
+	if _, _, ok := agg.ResolveTarget(depth2PeerD); ok {
+		t.Fatal("cold: D must not resolve before the walk")
+	}
+	// One long-lived walk (the refreshRoutesUncached
+	// arm) must learn Routes[D]=B (via is B, dialable
+	// from A; A->B->C->D relay answers at the last hop).
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	agg.refreshRoutesForTarget(ctx, depth2PeerD)
+	direct, via, ok := agg.ResolveTarget(depth2PeerD)
+	if !ok {
+		t.Fatalf("D still unknown after walk: Routes[D] absent (depth-2 frontier fetch direct-dial failed); dialed=%v", car.dialSnapshot())
+	}
+	if direct != "" || via != depth2PeerB {
+		t.Fatalf("Routes[D]: direct=%q via=%q, want via=%q (the dialable relay hop)", direct, via, depth2PeerB)
+	}
+	// No direct carrier dial to C or D from A ever.
+	for _, d := range car.dialSnapshot() {
+		if strings.HasPrefix(d, depth2PeerA+"->"+depth2PeerC+" ") || strings.HasPrefix(d, depth2PeerA+"->"+depth2PeerD+" ") {
+			t.Fatalf("A direct-dialed a depth-2 peer: %q (all: %v)", d, car.dialSnapshot())
+		}
+	}
+	// Self-route never learned (F3-186 guard): Routes
+	// never points at A itself for any peer.
+	if _, viaSelf, okSelf := agg.ResolveTarget(depth2PeerA); okSelf && viaSelf == depth2PeerA {
+		t.Fatal("self-route learned for A")
+	}
+	// End-to-end routed range POST through two relays
+	// (A -> via B -> C -> D): 200 with D's body.
+	h := &RangeHandler{Aggregator: agg}
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /peer/stats/range", h.servePost)
+	mux.HandleFunc("GET /peer/stats/range", h.serve)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("POST", "/peer/stats/range?peer="+depth2PeerD, strings.NewReader(`{"since":"2026-11-23T00:00:00Z","step":300}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("depth-2 routed POST range: got %d want 200 body=%s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "2026-11-23T01:00:00Z") {
+		t.Fatalf("depth-2 routed POST range body = %s, want D's history row", rec.Body.String())
+	}
+	// GET parity on a second cold aggregator.
+	agg2, _ := depth2Agg(t)
+	h2 := &RangeHandler{Aggregator: agg2}
+	mux2 := http.NewServeMux()
+	mux2.HandleFunc("GET /peer/stats/range", h2.serve)
+	rec2 := httptest.NewRecorder()
+	mux2.ServeHTTP(rec2, httptest.NewRequest("GET", "/peer/stats/range?peer="+depth2PeerD+"&since=2026-11-23T00:00:00Z", nil))
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("depth-2 GET range parity: got %d want 200 body=%s", rec2.Code, rec2.Body.String())
+	}
+}
+
+// TestDepth2UnknownPeerStill404s pins the SSRF guard on
+// the depth-2 fixture: a peer nobody reports still 404s
+// after the refresh walk, never dialed (spec §3.1/§5.1
+// guards intact; mirrors the :3848 assertions).
+func TestDepth2UnknownPeerStill404s(t *testing.T) {
+	agg, car := depth2Agg(t)
+	h := &RangeHandler{Aggregator: agg}
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /peer/stats/range", h.servePost)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("POST", "/peer/stats/range?peer="+depth2PeerX, strings.NewReader(`{}`)))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("unknown depth-2 peer: got %d want 404 body=%s (SSRF guard)", rec.Code, rec.Body.String())
+	}
+	for _, d := range car.dialSnapshot() {
+		if strings.Contains(d, depth2PeerX) {
+			t.Fatalf("unknown peer was dialed: %q (all: %v)", d, car.dialSnapshot())
+		}
 	}
 }

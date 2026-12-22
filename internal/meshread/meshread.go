@@ -1363,9 +1363,21 @@ func (a *Aggregator) aggregate(ctx context.Context) api.PeerMeshResponse {
 		}
 	}
 	frontier := []string{}
+	// frontierVia[i] is the dial hop for frontier[i]
+	// (session 395, WP-7 snake-d spec §3.1 Fix A): a
+	// direct peer dials itself; a merged peer_id-only
+	// row dials through the hop that reported it
+	// (inherited below), because a bare peer_id two
+	// genuine hops away has no addressing on this
+	// caller — a direct carrier dial fails with "No
+	// addressing information available" and the level
+	// merges nothing. Empty = degrade to today's
+	// direct dial (honest nil, never an arbitrary hop).
+	frontierVia := []string{}
 	for _, p := range out.Peers {
 		if p.Reachable {
 			frontier = append(frontier, p.URL)
+			frontierVia = append(frontierVia, p.URL)
 		}
 	}
 	for _, k := range boundedKnown(a.Known) {
@@ -1418,6 +1430,59 @@ func (a *Aggregator) aggregate(ctx context.Context) api.PeerMeshResponse {
 					walkLog("level depth=%d peer=%s cause=walk-deadline", depth+1, url)
 					return
 				}
+				// Fix A (session 395): a depth-≥2
+				// frontier whose bare peer_id is not
+				// direct-configured here is fetched
+				// RELAYED through its recorded next hop
+				// (frontierVia, inherited at merge time)
+				// instead of direct-carrier-dialed. The
+				// relay's RouteViaGate expands the
+				// genuine frontier and relays rows
+				// back; peerCall's Via trail + hop cap
+				// + loop guards apply unchanged, and an
+				// empty/unresolvable hop degrades to
+				// today's direct dial (nil on failure).
+				// Direct frontiers keep the direct dial
+				// byte-for-byte.
+				viaHop := ""
+				if i < len(frontierVia) {
+					viaHop = frontierVia[i]
+				}
+				directFrontier := false
+				for _, u := range a.PeerListURLs() {
+					if u == url {
+						directFrontier = true
+						break
+					}
+				}
+				// Spec §3.1: a bare peer_id that is NOT
+				// direct-configured here fetches RELAYED
+				// through its recorded next hop instead
+				// of direct-dialed (a direct carrier
+				// dial has no addressing two hops out).
+				// Empty/unresolvable hop degrades to
+				// today's direct dial below; a relayed
+				// failure degrades the same way, so the
+				// honest nil is today's nil. Direct
+				// frontiers keep the direct dial only.
+				if carrier.IsPeerID(url) && !directFrontier && viaHop != "" && viaHop != url && viaHop != a.Self.PeerID && viaHop != a.SelfURL && a.NextHop != nil {
+					// Normalize the recorded hop: a
+					// Routes-learned hop resolves to
+					// its own next hop; a direct hop
+					// stays itself. A hop resolving
+					// back to the frontier itself is
+					// a cycle — degrade direct.
+					if _, hop, resolves := a.ResolveTarget(viaHop); resolves && hop != "" && hop != url {
+						viaHop = hop
+					}
+					if viaHop != url {
+						rf := &relayedMeshFetcher{agg: a, via: viaHop, def: fetch, timeout: timeout}
+						results[i] = fetchMesh(ctx, rf, url, timeout, 1, append([]string{}, known...))
+						if results[i] != nil {
+							return
+						}
+					}
+				}
 				results[i] = fetchMesh(ctx, a.fetcherFor(url, fetch), url, timeout, 1, append([]string{}, known...))
 			}(i, url)
 		}
@@ -1429,6 +1494,7 @@ func (a *Aggregator) aggregate(ctx context.Context) api.PeerMeshResponse {
 		}
 		walkLog("level depth=%d frontier=%d delivered=%d elapsed=%s budget=%s cause=%s", depth+1, len(frontier), len(out.Peers), levelElapsed, levelBudget, levelCause)
 		var nextFrontier []string
+		var nextFrontierVia []string
 		newInLevel := false
 		for i, remoteMesh := range results {
 			if totalPeers >= maxPeers {
@@ -1438,6 +1504,17 @@ func (a *Aggregator) aggregate(ctx context.Context) api.PeerMeshResponse {
 				continue // peer may not support transitive yet; keep row as-is
 			}
 			via := frontier[i]
+			// Dial hop (session 395): the hop this
+			// caller dials to reach the frontier —
+			// itself when direct, its recorded relay
+			// hop when depth-≥2. Routes writes and the
+			// next level's frontier fetches use it, so
+			// a depth-2 route names the dialable relay
+			// (B), never the undialable frontier (C).
+			viaDial := via
+			if i < len(frontierVia) && frontierVia[i] != "" {
+				viaDial = frontierVia[i]
+			}
 			// ADR 0046: merge the remote peer's rows
 			// verbatim (reachable + offline, hostname/
 			// stats/sync_peers included) instead of
@@ -1499,7 +1576,7 @@ func (a *Aggregator) aggregate(ctx context.Context) api.PeerMeshResponse {
 							if a.Routes == nil {
 								a.Routes = map[string]string{}
 							}
-							a.Routes[rp.PeerID] = via
+							a.Routes[rp.PeerID] = viaDial
 							a.routesLock().Unlock()
 						}
 					}
@@ -1590,10 +1667,10 @@ func (a *Aggregator) aggregate(ctx context.Context) api.PeerMeshResponse {
 						a.Routes = map[string]string{}
 					}
 					if rp.PeerID != "" {
-						a.Routes[rp.PeerID] = rowVia
+						a.Routes[rp.PeerID] = viaDial
 					}
 					if rp.URL != "" {
-						a.Routes[rp.URL] = rowVia
+						a.Routes[rp.URL] = viaDial
 					}
 					a.routesLock().Unlock()
 				}
@@ -1662,6 +1739,20 @@ func (a *Aggregator) aggregate(ctx context.Context) api.PeerMeshResponse {
 				// peer as the next frontier so the BFS
 				// walks the whole chain.
 				nextFrontier = append(nextFrontier, cand)
+				// Fix A (session 395): the dial hop
+				// for this frontier entry next level
+				// is the reporting frontier's OWN dial
+				// hop (viaDial) — the first hop this
+				// caller can actually dial. A merged
+				// peer_id row is not direct-configured
+				// here, so its next-level fetch relays
+				// through viaDial (B), never direct-
+				// dials the undialable peer_id; a
+				// merged URL row keeps today's direct
+				// dial (the relay branch requires a
+				// bare peer_id). Depth-3+ inherits the
+				// same first dialable hop.
+				nextFrontierVia = append(nextFrontierVia, viaDial)
 				// Merged rows carry Via but recurse
 				// through the next-hop expand chain
 				// (nextFrontier above) — we never dial a
@@ -1671,6 +1762,7 @@ func (a *Aggregator) aggregate(ctx context.Context) api.PeerMeshResponse {
 			}
 		}
 		frontier = nextFrontier
+		frontierVia = nextFrontierVia
 		if !newInLevel {
 			break // nothing genuinely new this level —
 			// deeper levels can only rediscover it
@@ -2094,6 +2186,78 @@ func (f *nextHopFetcher) GetMesh(ctx context.Context, base string, depth int, kn
 }
 
 func (f *nextHopFetcher) GetManifest(ctx context.Context, base string) (*manifest, error) {
+	return f.agg.fetcherFor(base, f.def).GetManifest(ctx, base)
+}
+
+// relayedMeshFetcher is Fix A's frontier-fetch seam
+// (session 395, WP-7 snake-d spec §3.1): one depth-≥2
+// expand fetch relayed through the frontier's recorded
+// next hop instead of direct-dialed. It deliberately
+// does NOT ride peerCall: peerCall's unknown-target
+// arm runs a refresh walk (refreshRoutesForTarget),
+// which from inside aggregate() would re-enter the
+// walk and recurse. The hop + loop guards still apply
+// in peerCall's routed arm on every relay hop after
+// this one, and this fetcher replays the same contract
+// locally: Via trail seeded with self, RouteVia=base,
+// hop cap + loop check via the shared helpers, then
+// one NextHop call. Only GetMesh is relayed; every
+// other method delegates to fetcherFor byte-identically
+// (probe() never calls them relayed). The expand body
+// is the ADR 0033 POST shape today's direct fetchers
+// send. Any failure is an ordinary GetMesh error —
+// fetchMesh degrades it to nil, exactly as a failed
+// direct dial.
+type relayedMeshFetcher struct {
+	agg     *Aggregator
+	via     string
+	def     Fetcher
+	timeout time.Duration
+}
+
+func (f *relayedMeshFetcher) GetMesh(ctx context.Context, base string, depth int, known []string) (*api.PeerMeshResponse, error) {
+	a := f.agg
+	if a == nil || a.NextHop == nil || f.via == "" || f.via == base {
+		return f.agg.fetcherFor(base, f.def).GetMesh(ctx, base, depth, known)
+	}
+	headers := http.Header{}
+	trail := viaTrail(headers)
+	if len(trail) >= MaxRouteHops {
+		return nil, &loopError{msg: fmt.Sprintf("mesh route to %s exceeded %d hops", base, MaxRouteHops)}
+	}
+	for _, t := range trail {
+		if t == f.via || t == base {
+			return nil, &loopError{msg: fmt.Sprintf("mesh route loop at %s (via %s)", base, f.via)}
+		}
+	}
+	payload, _ := json.Marshal(api.PeerMeshExpandRequest{Depth: depth, Known: known})
+	headers.Set(ViaHeader, viaAppend(headers, a.Self.PeerID))
+	headers.Set(RouteViaHeader, base)
+	resp, err := a.NextHop(ctx, f.via, base, http.MethodPost, "/peer/mesh/expand", payload, headers, fetchTimeout(f.timeout))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("mesh %s: %s", base, resp.Status)
+	}
+	var m api.PeerMeshResponse
+	if err := json.NewDecoder(io.LimitReader(resp.Body, MeshExpandDecodeLimit)).Decode(&m); err != nil {
+		return nil, fmt.Errorf("mesh %s: decode: %w", base, err)
+	}
+	return &m, nil
+}
+
+func (f *relayedMeshFetcher) GetPeer(ctx context.Context, base string) (*api.PeerResponse, error) {
+	return f.agg.fetcherFor(base, f.def).GetPeer(ctx, base)
+}
+func (f *relayedMeshFetcher) GetStats(ctx context.Context, base string) (*api.PeerStatsResponse, error) {
+	return f.agg.fetcherFor(base, f.def).GetStats(ctx, base)
+}
+func (f *relayedMeshFetcher) GetStacks(ctx context.Context, base string) (*api.StacksResponse, error) {
+	return f.agg.fetcherFor(base, f.def).GetStacks(ctx, base)
+}
+func (f *relayedMeshFetcher) GetManifest(ctx context.Context, base string) (*manifest, error) {
 	return f.agg.fetcherFor(base, f.def).GetManifest(ctx, base)
 }
 
