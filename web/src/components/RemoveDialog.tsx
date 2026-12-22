@@ -5,6 +5,7 @@ import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { Checkbox } from "./ui/checkbox";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "./ui/dialog";
+import { ConfirmDestructive } from "./ConfirmDestructive";
 import type { MeshStackRow } from "./StacksTable";
 
 export function RemoveDialog({
@@ -23,14 +24,31 @@ export function RemoveDialog({
   // Session 107 #3: removing a stack that is still running
   // needs the per-container confirm below (volumes-style).
   const [confirmRunning, setConfirmRunning] = useState(false);
+  // Session 430: which destructive-confirm modal is open over this dialog.
+  // Volumes confirm opens when its checkbox is ticked ON (cancel reverts
+  // the toggle); running confirm opens via its Review chip and must be
+  // confirmed before Remove enables.
+  const [pending, setPending] = useState<null | "running" | "volumes">(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [failures, setFailures] = useState<string[]>([]);
 
   const runningRows = rows.filter((r) => r.stack.running_count > 0);
   const runningContainers = runningRows.reduce((n, r) => n + r.stack.running_count, 0);
+  const runningNames = runningRows.map((r) => `${r.stack.name} (${r.host})`).join(", ");
+  const allNames = rows.map((r) => `${r.stack.name} (${r.host})`).join(", ");
 
-  const canSubmit = !busy && (!volumes || confirmVolumes) && (runningRows.length === 0 || confirmRunning);
+  const canSubmit = !busy && (!volumes || confirmVolumes) && (runningRows.length === 0 || confirmRunning) && pending === null;
+
+  const confirmPending = () => {
+    if (pending === "running") setConfirmRunning(true);
+    else if (pending === "volumes") { setVolumes(true); setConfirmVolumes(true); }
+    setPending(null);
+  };
+  const cancelPending = () => {
+    if (pending === "volumes") { setVolumes(false); setConfirmVolumes(false); }
+    setPending(null);
+  };
 
   const submit = async () => {
     setBusy(true);
@@ -89,8 +107,8 @@ export function RemoveDialog({
             <Checkbox
               checked={volumes}
               onCheckedChange={(v) => {
-                setVolumes(v === true);
-                if (v !== true) setConfirmVolumes(false);
+                if (v === true) setPending("volumes");
+                else { setVolumes(false); setConfirmVolumes(false); }
               }}
               data-testid="remove-volumes"
               className="mt-0.5"
@@ -105,36 +123,26 @@ export function RemoveDialog({
           </label>
         </div>
 
-        {runningRows.length > 0 && (
-          <div className="grid gap-2 rounded-md border border-destructive/50 p-3" data-testid="remove-running-confirm">
-            <p className="text-sm text-destructive">
-              {runningRows.length} of these stack{runningRows.length === 1 ? " is" : "s are"} still running (
-              {runningContainers} container{runningContainers === 1 ? "" : "s"}). Removing a running stack stops and
-              deletes its containers — the data in them is gone with the stack.
+        {/* 430: compact red summary chips replace the inline boxes. Clicking
+            Review re-opens the modal; the modal itself carries the
+            acknowledgement checkbox + destructive button. */}
+        {runningRows.length > 0 && !confirmRunning && pending !== "running" && (
+          <div className="flex flex-wrap items-center gap-2 rounded-md border border-destructive/50 bg-destructive/5 p-3" data-testid="remove-running-unconfirmed">
+            <p className="flex-1 text-sm text-destructive">
+              {runningRows.length} stack{runningRows.length === 1 ? "" : "s"} still running ({runningContainers} container{runningContainers === 1 ? "" : "s"}) — confirm to enable Remove.
             </p>
-            <label className="flex items-start gap-2.5 text-sm">
-              <Checkbox
-                checked={confirmRunning}
-                onCheckedChange={(v) => setConfirmRunning(v === true)}
-                data-testid="remove-confirm-running"
-                className="mt-0.5"
-              />
-              <span className="font-medium">I understand the running containers will be stopped and deleted</span>
-            </label>
+            <Button size="sm" variant="destructive" onClick={() => setPending("running")} data-testid="remove-running-reopen">Review</Button>
           </div>
         )}
-
-        {volumes && (
-          <div className="grid gap-2 rounded-md border border-destructive/50 p-3" data-testid="remove-volumes-confirm">
-            <p className="text-sm text-destructive">
-              This deletes the <strong>volume data</strong> of {rows.length} stack{rows.length === 1 ? "" : "s"}. The
-              deleted data cannot be recovered. This cannot be undone.
-            </p>
-            <label className="flex items-start gap-2.5 text-sm">
-              <Checkbox checked={confirmVolumes} onCheckedChange={(v) => setConfirmVolumes(v === true)} data-testid="remove-confirm-volumes" className="mt-0.5" />
-              <span className="font-medium">I understand the volume data will be deleted</span>
-            </label>
-          </div>
+        {runningRows.length > 0 && confirmRunning && (
+          <p className="rounded-md border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive" data-testid="remove-running-confirmed">
+            Running containers confirmed — {runningNames} will be stopped and deleted with the stack.
+          </p>
+        )}
+        {volumes && confirmVolumes && (
+          <p className="rounded-md border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive" data-testid="remove-volumes-confirmed">
+            Volume deletion confirmed — volume data of {rows.length} stack{rows.length === 1 ? "" : "s"} ({allNames}) will be deleted.
+          </p>
         )}
 
         {error && (
@@ -167,6 +175,43 @@ export function RemoveDialog({
           </Button>
         </DialogFooter>
       </DialogContent>
+
+      {/* 430: shared destructive-confirm modals over the remove dialog.
+          Legacy remove-*-confirm testids live on the modal roots;
+          acknowledge boxes keep remove-confirm-* ids; buttons are *-btn. */}
+      <ConfirmDestructive
+        open={pending === "running"}
+        testId="remove-running-confirm"
+        title={`Stop and delete running containers?`}
+        consequences={[
+          `${runningNames} ${runningRows.length === 1 ? "is" : "are"} still running (${runningContainers} container${runningContainers === 1 ? "" : "s"}).`,
+          `Removing ${runningRows.length === 1 ? "it" : "them"} stops and deletes the containers — any data inside them is gone with the stack.`,
+          `Stacks removed: ${allNames}.`,
+        ]}
+        irreversible="This cannot be undone — the data in the running containers cannot be recovered."
+        acknowledgeLabel="I understand the running containers will be stopped and deleted"
+        acknowledgeTestId="remove-confirm-running"
+        confirmLabel="Stop and delete containers"
+        confirmTestId="remove-confirm-running-btn"
+        onConfirm={confirmPending}
+        onCancel={cancelPending}
+      />
+      <ConfirmDestructive
+        open={pending === "volumes"}
+        testId="remove-volumes-confirm"
+        title={`Also delete the volume data?`}
+        consequences={[
+          `This deletes the volume data of ${rows.length} stack${rows.length === 1 ? "" : "s"}: ${allNames}.`,
+          `Runs down -v for each stack — named volumes are removed along with the containers.`,
+        ]}
+        irreversible="This cannot be undone — the deleted volume data cannot be recovered."
+        acknowledgeLabel="I understand the volume data will be deleted"
+        acknowledgeTestId="remove-confirm-volumes"
+        confirmLabel="Delete volume data"
+        confirmTestId="remove-confirm-volumes-btn"
+        onConfirm={confirmPending}
+        onCancel={cancelPending}
+      />
     </Dialog>
   );
 }

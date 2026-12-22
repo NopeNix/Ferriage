@@ -208,6 +208,12 @@ describe("AddStackDialog", () => {
     fireEvent.click(screen.getByTestId("add-stack-submit"));
     await waitFor(() => expect(screen.getByTestId("add-stack-purge-self")).toBeInTheDocument());
     fireEvent.click(screen.getByTestId("add-stack-purge-self"));
+    // 430: purge now routes through the shared destructive-confirm modal;
+    // the acknowledge checkbox gates its button.
+    await waitFor(() => expect(screen.getByTestId("add-stack-purge-confirm")).toBeInTheDocument());
+    expect(screen.getByTestId("add-stack-purge-confirm-btn")).toBeDisabled();
+    fireEvent.click(screen.getByTestId("add-stack-purge-acknowledge"));
+    fireEvent.click(screen.getByTestId("add-stack-purge-confirm-btn"));
     await waitFor(() => expect(screen.getByTestId("add-stack-result-self")).toHaveTextContent("created + deployed"));
     expect(removeStackMock).toHaveBeenCalledTimes(1);
     expect(removeStackMock).toHaveBeenCalledWith("watchtower", false, undefined);

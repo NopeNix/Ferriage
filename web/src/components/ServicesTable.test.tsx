@@ -354,9 +354,11 @@ describe("ServicesTable", () => {
     // Cancel hides it, still no call.
     fireEvent.click(screen.getByTestId("services-remove-cancel-btn"));
     expect(urls.some((u) => u.includes("/down-v"))).toBe(false);
-    // Confirm removes the selected service.
+    // Confirm (430 modal: acknowledge checkbox gates the button) removes it.
     fireEvent.click(screen.getByTestId("services-bulk-remove"));
     await waitFor(() => expect(screen.getByTestId("services-remove-confirm")).toBeInTheDocument());
+    expect(screen.getByTestId("services-remove-confirm-btn")).toBeDisabled();
+    fireEvent.click(screen.getByTestId("services-remove-acknowledge"));
     fireEvent.click(screen.getByTestId("services-remove-confirm-btn"));
     await waitFor(() => expect(urls.some((u) => u.includes("/services/app/down-v"))).toBe(true));
   });

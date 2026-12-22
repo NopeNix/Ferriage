@@ -10,6 +10,7 @@ import { Button } from "./ui/button";
 import { Checkbox } from "./ui/checkbox";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "./ui/dialog";
 import { Input } from "./ui/input";
+import { ConfirmDestructive } from "./ConfirmDestructive";
 
 export interface AddStackHost {
   // "" = this peer (self); otherwise the peer's configured URL.
@@ -107,6 +108,10 @@ export function AddStackDialog({
   const [busy, setBusy] = useState(false);
   const [results, setResults] = useState<HostResult[]>([]);
   const [error, setError] = useState<string | null>(null);
+  // 430: purge is destructive (removes the host's existing stack) — route
+  // it through the shared ConfirmDestructive modal like every other
+  // destructive confirmation. `pendingPurge` holds the conflict row.
+  const [pendingPurge, setPendingPurge] = useState<HostResult | null>(null);
 
   const nameValid = validStackName(name.trim());
   const noHost = selected.size === 0;
@@ -370,7 +375,7 @@ export function AddStackDialog({
                       <Button size="sm" variant="outline" onClick={() => void resolve(r, "overwrite")} data-testid={`add-stack-overwrite-${r.host || "self"}`} title="Replace this host's compose file with the new one">
                         Overwrite
                       </Button>
-                      <Button size="sm" variant="destructive" onClick={() => void resolve(r, "purge")} data-testid={`add-stack-purge-${r.host || "self"}`} title="Remove this host's existing stack (volumes kept), then create fresh">
+                      <Button size="sm" variant="destructive" onClick={() => setPendingPurge(r)} data-testid={`add-stack-purge-${r.host || "self"}`} title="Remove this host's existing stack (volumes kept), then create fresh">
                         Purge + recreate
                       </Button>
                     </span>
@@ -385,6 +390,27 @@ export function AddStackDialog({
             </p>
           )}
         </div>
+
+      <ConfirmDestructive
+        open={pendingPurge !== null}
+        testId="add-stack-purge-confirm"
+        title={`Purge “${name.trim()}” on ${pendingPurge?.label ?? "this host"}?`}
+        consequences={[
+          `Removes the existing stack “${name.trim()}” on ${pendingPurge?.label ?? "this host"} first, then creates it fresh from the compose in this dialog.`,
+          `Named volumes are kept — the old stack's data survives. Its containers and compose file do not.`,
+        ]}
+        irreversible="This cannot be undone — the removed containers and compose cannot be recovered."
+        acknowledgeLabel={`I understand the existing “${name.trim()}” stack on ${pendingPurge?.label ?? "this host"} will be removed and recreated`}
+        acknowledgeTestId="add-stack-purge-acknowledge"
+        confirmLabel="Purge and recreate"
+        confirmTestId="add-stack-purge-confirm-btn"
+        onConfirm={() => {
+          const target = pendingPurge;
+          setPendingPurge(null);
+          if (target) void resolve(target, "purge");
+        }}
+        onCancel={() => setPendingPurge(null)}
+      />
 
         <DialogFooter>
           <Button variant="ghost" onClick={onClose} disabled={busy} data-testid="add-stack-cancel">

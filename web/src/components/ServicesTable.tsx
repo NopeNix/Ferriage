@@ -9,6 +9,7 @@ import { ServiceTools, type Tool } from "./ServiceTools";
 import { StatCell, fmtRateCell } from "./StatCell";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
+import { ConfirmDestructive } from "./ConfirmDestructive";
 import { Checkbox } from "./ui/checkbox";
 import { TableCell, TableRow } from "./ui/table";
 import { DataTable } from "./DataTable";
@@ -385,22 +386,28 @@ export function ServicesTable({
           )}
         </div>
       )}
-      {selected.size > 0 && confirmRemove && (
-        <div data-testid="services-remove-confirm" className="flex flex-wrap items-center gap-2 rounded-md border border-destructive/50 p-3 text-sm">
-          <span>
-            Remove {selectedRows.length} selected container{selectedRows.length === 1 ? "" : "s"}?
-            Each container is stopped and removed, with its volumes.
-          </span>
-          <span className="ml-auto flex gap-2">
-            <Button size="sm" variant="destructive" onClick={() => void runBulkRemove()} disabled={removing} data-testid="services-remove-confirm-btn">
-              Remove {selectedRows.length}
-            </Button>
-            <Button size="sm" variant="ghost" onClick={() => setConfirmRemove(false)} data-testid="services-remove-cancel-btn">
-              Cancel
-            </Button>
-          </span>
-        </div>
-      )}
+      {/* 430: bulk-remove confirm is the shared modal now (legacy
+          services-remove-confirm testid on the modal root,
+          services-remove-confirm-btn on the destructive button,
+          services-remove-cancel-btn on cancel). The modal's own
+          acknowledgement checkbox gates the button. */}
+      <ConfirmDestructive
+        open={confirmRemove && selected.size > 0}
+        testId="services-remove-confirm"
+        title={`Remove ${selectedRows.length} selected service${selectedRows.length === 1 ? "" : "s"} from “${stack}”?`}
+        consequences={[
+          `Each container is stopped and removed, with its volumes: ${selectedRows.map((s) => s.name).join(", ")}.`,
+          `This runs down -v per service — container data and volumes are deleted.`,
+        ]}
+        irreversible="This cannot be undone — the removed containers and volumes cannot be recovered."
+        acknowledgeLabel={`I understand ${selectedRows.length} container${selectedRows.length === 1 ? "" : "s"} and their volumes will be deleted`}
+        acknowledgeTestId="services-remove-acknowledge"
+        confirmLabel={`Remove ${selectedRows.length}`}
+        confirmTestId="services-remove-confirm-btn"
+        cancelTestId="services-remove-cancel-btn"
+        onConfirm={() => void runBulkRemove()}
+        onCancel={() => setConfirmRemove(false)}
+      />
       {emptyState ?? (
       <DataTable<ServiceDetail>
         testId="services-table"

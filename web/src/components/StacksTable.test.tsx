@@ -9,6 +9,7 @@ const stackActionMock = vi.fn();
 const removeStackMock = vi.fn();
 const saveComposeMock = vi.fn();
 const deployMock = vi.fn();
+const migratePreviewMock = vi.fn();
 
 vi.mock("../api/client", () => ({
   api: {
@@ -20,8 +21,39 @@ vi.mock("../api/client", () => ({
     removeStack: (...args: unknown[]) => removeStackMock(...args),
     saveCompose: (...args: unknown[]) => saveComposeMock(...args),
     deploy: (...args: unknown[]) => deployMock(...args),
+    migratePreview: (...args: unknown[]) => migratePreviewMock(...args),
   },
 }));
+
+// §2.2-shaped preview fixture (slice 409a): one item per stack the
+// dialog may open with; compose/files/volumes/actions present so the
+// two-pane preview renders and submit arms.
+function migratePreviewFixture(...args: unknown[]) {
+  const items = (args[0] as { stack: string; peer?: string; origin?: string }[] | undefined) ?? [];
+  return Promise.resolve({
+    items: items.map((item) => ({
+      stack: item.stack,
+      peer: item.peer ?? "",
+      origin: item.origin ?? "adopted",
+      running_count: 1,
+      container_count: 1,
+      target_exists: false,
+      compose: "services:\n  db:\n    image: postgres:16\n",
+      compose_sha256: "abc123",
+      files: ["compose.yaml"],
+      volumes: [{ name: "data", full: `${item.stack}_data`, bytes: 10, action: "create" }],
+      skipped_volumes: [] as { name: string; reason: string }[],
+      notes: [] as string[],
+    })),
+  });
+}
+
+// Monaco stubbed as in MigrateDialog.test.tsx (the dialog mounts an
+// editor once preview resolves; real Monaco cannot run in jsdom).
+vi.mock("@monaco-editor/react", () => ({
+  default: (props: { value?: string }) => <div data-testid="compose-monaco-stub">{props.value}</div>,
+}));
+vi.mock("../lib/composeMonaco", () => ({ beforeMountComposeMonaco: () => {} }));
 
 import { StacksTable, actionableRow, flattenMeshStacks, isRunning, isStopped, migratingIndex, originLabel, removableRow } from "./StacksTable";
 
@@ -129,6 +161,8 @@ describe("StacksTable", () => {
     migrationsSummaryMock.mockReset();
     migrationsSummaryMock.mockResolvedValue({ migrations: [] });
     startMigrationMock.mockReset();
+    migratePreviewMock.mockReset();
+    migratePreviewMock.mockImplementation(migratePreviewFixture);
   });
 
   it("opens the add-stack dialog from the Add stack button", async () => {
@@ -244,12 +278,13 @@ describe("StacksTable", () => {
     await waitFor(() => expect(screen.getByTestId("migrate-dialog")).toBeInTheDocument());
     expect(screen.getByTestId("migrate-rows")).toHaveTextContent("db");
 
-    // Move (full) needs the extra confirm before submit enables.
+    // Move (full) needs the extra modal confirm before submit enables (430).
     fireEvent.click(screen.getByTestId("migrate-source-move-full"));
     expect(screen.getByTestId("migrate-full-confirm")).toBeInTheDocument();
     expect(screen.getByTestId("migrate-submit")).toBeDisabled();
     fireEvent.click(screen.getByTestId("migrate-confirm-full"));
-    expect(screen.getByTestId("migrate-submit")).not.toBeDisabled();
+    fireEvent.click(screen.getByTestId("migrate-confirm-full-btn"));
+    await waitFor(() => expect(screen.getByTestId("migrate-submit")).not.toBeDisabled());
 
     fireEvent.click(screen.getByTestId("migrate-target-self"));
     fireEvent.click(screen.getByTestId("migrate-submit"));
@@ -276,14 +311,16 @@ describe("StacksTable", () => {
     expect(overwrite).toHaveAttribute("aria-checked", "false");
     expect(screen.queryByTestId("migrate-overwrite-confirm")).toBeNull();
 
-    // Checking it reveals the destructive confirm and blocks submit.
+    // Checking it opens the destructive-confirm modal and blocks submit (430).
     fireEvent.click(overwrite);
     expect(screen.getByTestId("migrate-overwrite-confirm")).toBeInTheDocument();
     expect(screen.getByTestId("migrate-submit")).toBeDisabled();
 
-    // Confirming unblocks submit and the flag rides along.
+    // Confirming (acknowledge + button) unblocks submit and the flag rides along.
     fireEvent.click(screen.getByTestId("migrate-confirm-overwrite"));
-    expect(screen.getByTestId("migrate-submit")).not.toBeDisabled();
+    fireEvent.click(screen.getByTestId("migrate-confirm-overwrite-btn"));
+    await waitFor(() => expect(screen.queryByTestId("migrate-overwrite-confirm")).toBeNull());
+    await waitFor(() => expect(screen.getByTestId("migrate-submit")).not.toBeDisabled());
     fireEvent.click(screen.getByTestId("migrate-target-self"));
     fireEvent.click(screen.getByTestId("migrate-submit"));
     await waitFor(() => expect(startMigrationMock).toHaveBeenCalledTimes(1));
@@ -471,16 +508,22 @@ describe("StacksTable", () => {
       expect(screen.getByTestId("remove-rows")).not.toHaveTextContent("web");
       expect(screen.queryByTestId("remove-volumes-confirm")).toBeNull();
 
-      // Volumes on → second confirm gates the submit.
+      // Volumes on → second modal confirm gates the submit.
       // Plex is running — the running-confirm gates too
-      // (session 107 #3, container-base confirm).
+      // (session 107 #3, container-base confirm; 430 modal form).
+      expect(screen.getByTestId("remove-running-unconfirmed")).toBeInTheDocument();
+      fireEvent.click(screen.getByTestId("remove-running-reopen"));
       expect(screen.getByTestId("remove-running-confirm")).toBeInTheDocument();
+      expect(screen.getByTestId("remove-confirm-running-btn")).toBeDisabled();
+      fireEvent.click(screen.getByTestId("remove-confirm-running"));
+      fireEvent.click(screen.getByTestId("remove-confirm-running-btn"));
+      await waitFor(() => expect(screen.queryByTestId("remove-running-confirm")).toBeNull());
       fireEvent.click(screen.getByTestId("remove-volumes"));
       expect(screen.getByTestId("remove-volumes-confirm")).toBeInTheDocument();
       expect(screen.getByTestId("remove-submit")).toBeDisabled();
       fireEvent.click(screen.getByTestId("remove-confirm-volumes"));
-      expect(screen.getByTestId("remove-submit")).toBeDisabled();
-      fireEvent.click(screen.getByTestId("remove-confirm-running"));
+      fireEvent.click(screen.getByTestId("remove-confirm-volumes-btn"));
+      await waitFor(() => expect(screen.queryByTestId("remove-volumes-confirm")).toBeNull());
       expect(screen.getByTestId("remove-submit")).not.toBeDisabled();
 
       fireEvent.click(screen.getByTestId("remove-submit"));
