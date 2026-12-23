@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ArrowDownToLine, Pin, PinOff, RotateCw, X } from "lucide-react";
+import { ArrowDownToLine, Maximize, Minimize, Pin, PinOff, RotateCw, X } from "lucide-react";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { FitAddon } from "@xterm/addon-fit";
@@ -306,6 +306,104 @@ export function ServiceTools({ stack, service, peer, tool, onChange, onClose, pi
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQ, setSearchQ] = useState("");
   const [searchIdx, setSearchIdx] = useState(0);
+  // 449: true fullscreen for the tools panel (logs/console).
+  // Primary path is Element.requestFullscreen() on the panel
+  // root (Esc exits natively); promise rejection or a missing
+  // API (iframe/permissions/jsdom) falls back to a fixed
+  // inset-0 app-fullscreen class on the same element, toggled
+  // by the same button. fullscreenchange is the source of
+  // truth for the native path; the console refits on every
+  // transition (its ResizeObserver also fires, this covers
+  // the case where the host size did not change in layout).
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const [fsNative, setFsNative] = useState(false);
+  const [fsFallback, setFsFallback] = useState(false);
+  const isFs = fsNative || fsFallback;
+  // 451: Radix portals to document.body by default, which native
+  // fullscreen does not composite — the tail menu opened but was
+  // invisible/un-clickable inside FS (finisher450). Portal into
+  // this panel root while in FS (native or fallback); body
+  // otherwise.
+  const portalContainer = isFs ? (rootRef.current ?? undefined) : undefined;
+  const refitConsole = useCallback(() => {
+    requestAnimationFrame(() => {
+      try {
+        fitRef.current?.fit();
+        const term = termRef.current;
+        const ws = wsRef.current;
+        if (term && ws?.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: "resize", width: term.cols, height: term.rows }));
+        }
+      } catch {
+        /* terminal not mounted (logs/exec tool) — nothing to refit */
+      }
+    });
+  }, []);
+  useEffect(() => {
+    const onFsChange = () => {
+      const native = !!document.fullscreenElement;
+      setFsNative(native);
+      if (!native) setFsFallback(false);
+      // 449: resize scroll ticks from the layout jump must
+      // not detach a live follow (desktop FS enter measured
+      // "Scrolled up" with gap 1233px) — re-land if following.
+      if (followingRef.current) landAtLatest();
+      refitConsole();
+    };
+    document.addEventListener("fullscreenchange", onFsChange);
+    return () => document.removeEventListener("fullscreenchange", onFsChange);
+  }, [refitConsole]);
+  useEffect(() => {
+    if (!fsFallback) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setFsFallback(false);
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [fsFallback]);
+  const toggleFullscreen = useCallback(async () => {
+    if (fsNative) {
+      try {
+        await document.exitFullscreen();
+      } catch {
+        /* already exited — fullscreenchange reconciles state */
+      }
+      setFsNative(false);
+      refitConsole();
+      return;
+    }
+    if (fsFallback) {
+      setFsFallback(false);
+      refitConsole();
+      return;
+    }
+    const el = rootRef.current;
+    if (!el || typeof el.requestFullscreen !== "function") {
+      setFsFallback(true);
+      refitConsole();
+      return;
+    }
+    try {
+      const p = el.requestFullscreen() as unknown as Promise<void> | undefined;
+      if (p && typeof p.then === "function") await p;
+      setFsNative(true);
+    } catch {
+      setFsFallback(true);
+    }
+    refitConsole();
+  }, [fsNative, fsFallback, refitConsole]);
+  const handleClose = useCallback(() => {
+    if (fsNative) {
+      try {
+        void document.exitFullscreen();
+      } catch {
+        /* noop — unmount reconciles */
+      }
+    }
+    setFsNative(false);
+    setFsFallback(false);
+    onClose();
+  }, [fsNative, onClose]);
   // Session 120, fix 3: pin lifecycle is a small FSM.
   // The pin id is persisted per (stack, peer, service)
   // in localStorage (lib/pins) — NOT React state. If it
@@ -475,14 +573,19 @@ export function ServiceTools({ stack, service, peer, tool, onChange, onClose, pi
 
   return (
     <div
-      className="flex h-full min-h-0 flex-col border-t bg-background"
+      ref={rootRef}
+      className={cn(
+        "flex h-full min-h-0 flex-col border-t bg-background max-md:rounded-t-2xl",
+        fsFallback && "fixed inset-0 z-50 h-dvh w-dvw bg-background max-md:rounded-none",
+        fsNative && "h-full w-full bg-background",
+      )}
       data-testid="service-tools"
     >
-      <div className="flex shrink-0 flex-wrap items-center gap-1 p-1.5">
-        <span className="mr-1 text-sm font-medium">
+      <div className="sticky top-0 z-10 flex shrink-0 flex-wrap items-center gap-1 bg-background p-1.5 max-md:rounded-t-2xl max-md:px-2">
+        <span className="mr-1 min-w-0 truncate text-sm font-medium">
           {service}
         </span>
-        <div role="tablist" aria-label="Tools" className="flex items-center gap-1">
+        <div role="tablist" aria-label="Tools" className="order-2 flex items-center gap-1">
           {(TOOLS as readonly Tool[]).map((t) => (
             <Button
               key={t}
@@ -490,6 +593,7 @@ export function ServiceTools({ stack, service, peer, tool, onChange, onClose, pi
               variant={tool === t ? "default" : "ghost"}
               onClick={() => onChange(t)}
               data-testid={`tool-${t}-btn`}
+              className="h-10 shrink-0 px-2.5 max-sm:px-1.5 [@media(pointer:coarse)]:h-10"
               aria-label={`${t[0].toUpperCase()}${t.slice(1)} ${service}`}
               title={`${t[0].toUpperCase()}${t.slice(1)} ${service}`}
             >
@@ -497,7 +601,7 @@ export function ServiceTools({ stack, service, peer, tool, onChange, onClose, pi
             </Button>
           ))}
         </div>
-        <span className="ml-auto flex items-center gap-1">
+        <span className="order-4 flex min-w-0 flex-wrap items-center gap-1 max-sm:basis-full md:order-3 md:flex-1">
           {tool === "console" && pinned && (
             <Badge variant="default" data-testid="console-pin-badge">
               pinned
@@ -507,8 +611,9 @@ export function ServiceTools({ stack, service, peer, tool, onChange, onClose, pi
             <>
               <span
                 data-testid="logs-mode-status"
+                title={logStatus}
                 className={cn(
-                  "hidden items-center gap-1.5 text-xs tabular-nums sm:inline-flex",
+                  "inline-flex min-w-0 items-center gap-1.5 text-xs tabular-nums",
                   following ? "text-muted-foreground" : "font-medium text-foreground",
                 )}
               >
@@ -519,19 +624,19 @@ export function ServiceTools({ stack, service, peer, tool, onChange, onClose, pi
                     following ? "bg-emerald-500" : "bg-amber-500",
                   )}
                 />
-                {logStatus}
+                <span className="min-w-0 truncate">{logStatus}</span>
               </span>
-              <span className="hidden items-center gap-1.5 sm:inline-flex">
-                <span className="text-xs text-muted-foreground">Show</span>
+              <span className="inline-flex shrink-0 items-center gap-1.5">
+                <span className="text-xs text-muted-foreground max-sm:hidden">Show</span>
                 <Select value={String(tail)} onValueChange={onTailChange}>
                   <SelectTrigger
                     data-testid="logs-tail-select"
                     aria-label="Lines to show"
-                    className="h-8 px-2.5 text-xs tabular-nums"
+                    className="h-8 px-2.5 text-xs tabular-nums max-md:h-10 [@media(pointer:coarse)]:h-10"
                   >
                     <SelectValue />
                   </SelectTrigger>
-                  <SelectContent>
+                  <SelectContent container={portalContainer}>
                     {LOG_TAILS.map((t) => (
                       <SelectItem key={t} value={String(t)} className="tabular-nums">
                         {t}
@@ -539,30 +644,33 @@ export function ServiceTools({ stack, service, peer, tool, onChange, onClose, pi
                     ))}
                   </SelectContent>
                 </Select>
-                <span className="text-xs text-muted-foreground">lines</span>
+                <span className="text-xs text-muted-foreground max-sm:hidden">lines</span>
               </span>
               {!following && (
                 <Button
                   size="sm"
                   variant="secondary"
                   onClick={jumpToBottom}
+                  className="shrink-0 max-md:h-10 [@media(pointer:coarse)]:h-10"
                   data-testid="logs-jump-bottom"
                   aria-label="Jump to latest"
                 >
-                  <ArrowDownToLine className="size-4" />
-                  Jump to latest{newBelow > 0 ? ` (${newBelow} new below)` : ""}
+                  <ArrowDownToLine className="size-4 shrink-0" />
+                  <span className="sm:hidden">Jump{newBelow > 0 ? ` (${newBelow})` : ""}</span>
+                  <span className="hidden sm:inline">Jump to latest{newBelow > 0 ? ` (${newBelow} new below)` : ""}</span>
                 </Button>
               )}
               <Button
                 size="sm"
                 variant="ghost"
                 onClick={() => void loadLogs()}
+                className="shrink-0 max-md:h-10 max-md:min-w-10 max-md:px-2 [@media(pointer:coarse)]:h-10 [@media(pointer:coarse)]:min-w-10"
                 data-testid="logs-reload"
                 aria-label="Reload logs"
                 title="Reload logs"
               >
-                <RotateCw className="size-3.5" />
-                Reload now
+                <RotateCw className="size-3.5 shrink-0" />
+                <span className="max-sm:hidden">Reload now</span>
               </Button>
             </>
           )}
@@ -585,7 +693,8 @@ export function ServiceTools({ stack, service, peer, tool, onChange, onClose, pi
           <Button
             size="sm"
             variant="ghost"
-            onClick={onClose}
+            onClick={handleClose}
+            className="ml-auto shrink-0 max-md:h-10 max-md:min-w-10 [@media(pointer:coarse)]:h-10 [@media(pointer:coarse)]:min-w-10"
             data-testid="tools-close"
             aria-label={`Close ${service} tools`}
             title={`Close ${service} tools`}
@@ -593,6 +702,28 @@ export function ServiceTools({ stack, service, peer, tool, onChange, onClose, pi
             <X className="size-4" />
           </Button>
         </span>
+        {/* 451: fullscreen at the very right of the Logs/Exec/Console
+            menu line (operator spec), same 40px height as the tabs.
+            Mobile: order-3 puts it on the tabs row (toolbar wraps
+            below via max-sm:basis-full); desktop: order-4 makes it
+            the last header item, after Close, at the panel's right
+            edge. ml-auto pushes it there on the wrapped
+            mobile line; on desktop the flex-1 toolbar
+            group (order-3) absorbs the free space. */}
+        {(tool === "logs" || tool === "console") && active !== false && (
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => void toggleFullscreen()}
+            className="order-3 ml-auto h-10 min-w-10 shrink-0 px-2 max-md:h-10 max-md:min-w-10 md:order-4 [@media(pointer:coarse)]:h-10 [@media(pointer:coarse)]:min-w-10"
+            data-testid="tools-fullscreen-btn"
+            aria-label="Fullscreen"
+            aria-pressed={isFs}
+            title={isFs ? "Exit fullscreen" : "Fullscreen"}
+          >
+            {isFs ? <Minimize className="size-4" /> : <Maximize className="size-4" />}
+          </Button>
+        )}
       </div>
 
       {tool === "logs" && (

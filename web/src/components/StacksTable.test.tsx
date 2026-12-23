@@ -600,3 +600,54 @@ describe("StacksTable", () => {
     expect(screen.queryByTestId(/migrating-badge/)).toBeNull();
   });
 });
+
+
+describe("StacksTable responsive phone layout (442)", () => {
+  it("selection bar wraps so no button is pushed offscreen at 412px", async () => {
+    peerMeshStacksMock.mockResolvedValue(MESH);
+    migrationsSummaryMock.mockResolvedValue({ migrations: [] });
+    render(<StacksTable onOpen={() => {}} />);
+    fireEvent.click(await screen.findByTestId("stack-select-self:db"));
+    await waitFor(() => expect(screen.getByTestId("stacks-selection-bar")).toBeInTheDocument());
+    expect(screen.getByTestId("stacks-selection-bar").className).toContain("flex-wrap");
+  });
+  it("444 selection bar buttons are >=40px on coarse/small screens", async () => {
+    // Gated fixture (session 102 predicates): db is partial
+    // (running 1/2) so it feeds Stop only; web is running 1/1
+    // Stop only too — Start needs a stopped stack, so the
+    // lifecycle buttons are asserted across two selections.
+    const assertH40 = (tid: string) => {
+      const b = screen.getByTestId(tid);
+      expect(b.className, tid).toContain("max-md:h-10");
+      expect(b.className, tid).toContain("[@media(pointer:coarse)]:h-10");
+    };
+    const stoppedMesh = {
+      self: { peer_id: "self", stacks: [{ name: "idle", origin: "adopted", services: [svc("app", false)], running_count: 0, container_count: 1 }] },
+      peers: [],
+    };
+    peerMeshStacksMock.mockResolvedValue(stoppedMesh);
+    migrationsSummaryMock.mockResolvedValue({ migrations: [] });
+    const first = render(<StacksTable onOpen={() => {}} />);
+    fireEvent.click(await screen.findByTestId("stack-select-self:idle"));
+    await waitFor(() => expect(screen.getByTestId("stacks-selection-bar")).toBeInTheDocument());
+    for (const tid of ["migrate-open-btn", "stack-start-btn", "stack-remove-btn", "migrate-clear-btn"]) assertH40(tid);
+    first.unmount();
+    peerMeshStacksMock.mockResolvedValue(MESH);
+    render(<StacksTable onOpen={() => {}} />);
+    fireEvent.click(await screen.findByTestId("stack-select-self:db"));
+    await waitFor(() => expect(screen.getByTestId("stacks-selection-bar")).toBeInTheDocument());
+    assertH40("stack-stop-btn");
+  });
+  it("Images/Host columns are hidden below md and Origin below 400px (cells mirror headers)", async () => {
+    peerMeshStacksMock.mockResolvedValue(MESH);
+    migrationsSummaryMock.mockResolvedValue({ migrations: [] });
+    render(<StacksTable onOpen={() => {}} />);
+    await screen.findByTestId("stacks-rows");
+    expect(screen.getByTestId("stacks-rows-sort-images").closest("th")!.className).toContain("hidden");
+    expect(screen.getByTestId("stacks-rows-sort-host").closest("th")!.className).toContain("md:table-cell");
+    expect(screen.getByTestId("stacks-rows-sort-origin").closest("th")!.className).toContain("min-[400px]:table-cell");
+    // Rendered row cells carry the same hides (host text still in DOM for filters/tests).
+    expect(screen.getByText("edge-01").closest("td")!.className).toContain("md:table-cell");
+    expect(screen.getByText("edge-01")).toBeInTheDocument();
+  });
+});

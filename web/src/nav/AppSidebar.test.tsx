@@ -36,6 +36,8 @@ describe("AppSidebar", () => {
     expect(screen.getByTestId("app-shell")).toBeInTheDocument();
     expect(screen.getByTestId("app-nav")).toBeInTheDocument();
     expect(screen.getByTestId("app-content")).toHaveTextContent("child");
+    // 447 mobile full-bleed: no page padding below md, desktop px-4 restored at md.
+    expect(screen.getByTestId("app-content")).toHaveClass("px-0", "md:px-4");
   });
 
   it("reveals every leaf once its section is unfolded", () => {
@@ -54,6 +56,21 @@ describe("AppSidebar", () => {
     for (const leaf of ALL_LEAVES) {
       expect(expandedLeaf(leaf.id)).toBeInTheDocument();
     }
+  });
+
+  it("444 mobile menu trigger lives in the header area (>=40px, md:hidden) and exists in AppSidebar render", () => {
+    render(
+      <AppSidebar active="stacks-list" onSelect={() => {}} header={<p data-testid="hdr">header</p>}>
+        <p>child</p>
+      </AppSidebar>,
+    );
+    const t = screen.getByTestId("app-menu-trigger");
+    expect(t).toBeInTheDocument();
+    expect(t).toHaveAttribute("aria-label", "Menu");
+    expect(t.className).toContain("size-10");
+    expect(t.className).toContain("md:hidden");
+    // Sits beside (not inside) the sidebar sheet content: header sibling.
+    expect(screen.getByTestId("hdr")).toBeInTheDocument();
   });
 
   it("calls onSelect with the leaf id when clicked", () => {

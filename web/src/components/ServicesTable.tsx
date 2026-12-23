@@ -352,7 +352,7 @@ export function ServicesTable({
           selection includes a container it applies to
           (same gating as Start/Stop). */}
       {selected.size > 0 && (
-        <div className="flex flex-wrap items-center gap-2" data-testid="services-selection-bar">
+        <div className="flex flex-wrap items-center gap-2 max-md:px-3" data-testid="services-selection-bar">
           <Badge variant="default" data-testid="services-selected-count">
             {selected.size} selected
           </Badge>
@@ -411,6 +411,7 @@ export function ServicesTable({
       {emptyState ?? (
       <DataTable<ServiceDetail>
         testId="services-table"
+        hidePagerBelowMd={panelSvc !== null}
         onFilteredRows={onFilteredRows}
         columns={[
           { id: "select", header: (    <Checkbox
@@ -421,17 +422,17 @@ export function ServicesTable({
             />), text: () => "", noFilter: true, sortable: false, className: "w-[36px]", headClassName: "px-1.5! [&>button]:px-0.5" },
           { id: "state", header: "State", text: (s) => s.state || "—", values: [...new Set((services ?? []).map((s) => s.state || "—"))], className: "w-[76px]", headClassName: "px-1.5! [&>button]:px-0.5" },
           { id: "name", header: "Service", text: (s) => s.name, className: "w-[88px]", headClassName: "px-1.5! [&>button]:px-0.5" },
-          { id: "image", header: "Image", text: (s) => shortImage(s.image), className: "w-[72px]", headClassName: "px-1.5! [&>button]:px-0.5" },
-          { id: "health", header: "Health", text: (s) => (s.has_healthcheck ? (s.health || "unknown") : "—"), values: [...new Set((services ?? []).map((s) => (s.has_healthcheck ? (s.health || "unknown") : "—")))], className: "w-[84px]", headClassName: "px-1.5! [&>button]:px-0.5" },
+          { id: "image", header: "Image", text: (s) => shortImage(s.image), hideBelowMd: true, className: "w-[72px]", headClassName: "px-1.5! [&>button]:px-0.5" },
+          { id: "health", header: "Health", text: (s) => (s.has_healthcheck ? (s.health || "unknown") : "—"), hideBelowMd: true, values: [...new Set((services ?? []).map((s) => (s.has_healthcheck ? (s.health || "unknown") : "—")))], className: "w-[84px]", headClassName: "px-1.5! [&>button]:px-0.5" },
           ...(!statsHidden
             ? [
-                { id: "cpu", header: "CPU", text: (s: ServiceDetail) => { const st = byContainer.get(normContainer(s.container)); return st ? `${st.cpu_percent.toFixed(1)}%` : "—"; }, sortable: false, noFilter: true, className: "w-[84px]", headClassName: "px-1.5!" },
-                { id: "mem", header: "Memory", text: (s: ServiceDetail) => { const st = byContainer.get(normContainer(s.container)); return st ? st.memory_percent.toFixed(0) : "—"; }, sortable: false, noFilter: true, className: "w-[96px]", headClassName: "px-1.5!" },
-                { id: "io", header: "IO", text: (s: ServiceDetail) => { const h = history.get(normContainer(s.container)); return h ? `${fmtRateCell(rate(h, "blkioRead"))} ${fmtRateCell(rate(h, "blkioWrite"))}` : "—"; }, sortable: false, noFilter: true, className: "w-[64px]", headClassName: "px-1.5!" },
-                { id: "net", header: "Network", text: (s: ServiceDetail) => { const h = history.get(normContainer(s.container)); return h ? `${fmtRateCell(rate(h, "netRx"))} ${fmtRateCell(rate(h, "netTx"))}` : "—"; }, sortable: false, noFilter: true, className: "w-[96px]", headClassName: "px-1.5!" },
+                { id: "cpu", header: "CPU", text: (s: ServiceDetail) => { const st = byContainer.get(normContainer(s.container)); return st ? `${st.cpu_percent.toFixed(1)}%` : "—"; }, sortable: false, noFilter: true, hideBelowMd: true, className: "w-[84px]", headClassName: "px-1.5!" },
+                { id: "mem", header: "Memory", text: (s: ServiceDetail) => { const st = byContainer.get(normContainer(s.container)); return st ? st.memory_percent.toFixed(0) : "—"; }, sortable: false, noFilter: true, hideBelowMd: true, className: "w-[96px]", headClassName: "px-1.5!" },
+                { id: "io", header: "IO", text: (s: ServiceDetail) => { const h = history.get(normContainer(s.container)); return h ? `${fmtRateCell(rate(h, "blkioRead"))} ${fmtRateCell(rate(h, "blkioWrite"))}` : "—"; }, sortable: false, noFilter: true, hideBelowMd: true, className: "w-[64px]", headClassName: "px-1.5!" },
+                { id: "net", header: "Network", text: (s: ServiceDetail) => { const h = history.get(normContainer(s.container)); return h ? `${fmtRateCell(rate(h, "netRx"))} ${fmtRateCell(rate(h, "netTx"))}` : "—"; }, sortable: false, noFilter: true, hideBelowMd: true, className: "w-[96px]", headClassName: "px-1.5!" },
               ]
             : []),
-          { id: "uptime", header: "Uptime", text: (s) => uptime(s.started_at), sortable: false, noFilter: true, className: "w-[52px]", headClassName: "px-1.5!" },
+          { id: "uptime", header: "Uptime", text: (s) => uptime(s.started_at), sortable: false, noFilter: true, hideBelowMd: true, className: "w-[52px]", headClassName: "px-1.5!" },
           { id: "actions", header: "Actions", text: () => "", noFilter: true, sortable: false, className: "w-[208px]", headClassName: "px-1.5!" },
         ]}
         rows={services ?? []}
@@ -444,21 +445,21 @@ export function ServicesTable({
           const memH = h ? [...h].reverse().map((x) => x.memPct) : [];
           const ioRx = h ? [...h].reverse().map((x) => x.blkioRead) : [];
           const netRx = h ? [...h].reverse().map((x) => x.netRx) : [];
-          const iconBtn = "size-8 [&_svg]:size-3.5";
+          const iconBtn = "size-8 [&_svg]:size-3.5 max-md:size-8 [@media(pointer:coarse)]:size-8";
           const pad = "px-1.5!";
           return (
-          <TableRow key={`${s.name}-${s.container}`} data-testid="service-row">
-            <TableCell onClick={(e) => e.stopPropagation()} className={pad}><Checkbox checked={selected.has(s.name)} onCheckedChange={(v) => toggleSelected(s.name, v === true)} data-testid={`service-select-${s.name}`} aria-label={`Select service ${s.name}`} /></TableCell>
-            <TableCell className={pad}><span className="flex items-center gap-1.5"><span className={`inline-block size-2 rounded-full ${s.state === "running" ? "bg-emerald-500" : "bg-destructive"}`} /><span>{s.state === "running" ? "running" : s.state || "—"}</span></span></TableCell>
-            <TableCell className={`font-medium ${pad}`} data-testid="service-name" title={`${s.container} · ${portsLabel(s.ports)}`}>{s.name}</TableCell>
-            <TableCell className={`max-w-36 truncate ${pad}`} title={s.image}>{shortImage(s.image)}</TableCell>
-            <TableCell className={pad}>{s.has_healthcheck ? (<Badge variant={s.health === "healthy" ? "default" : "destructive"}>{s.health || "unknown"}</Badge>) : (<span className="text-muted-foreground">—</span>)}</TableCell>
-            {!statsHidden && (<TableCell className={pad}>{st ? (<StatCell testId={`stat-cpu-${s.name}`} values={cpuH} max={100} label={`${st.cpu_percent.toFixed(1)}%`} labelClass={pctClass(st.cpu_percent)} />) : (<span className="text-muted-foreground">—</span>)}</TableCell>)}
-            {!statsHidden && (<TableCell className={pad}>{st ? (<StatCell testId={`stat-mem-${s.name}`} values={memH} max={100} label={`${st.memory_percent.toFixed(0)}%`} sub={`${fmtBytes(st.memory_bytes)} / ${fmtBytes(st.memory_limit)}`} labelClass={pctClass(st.memory_percent)} />) : (<span className="text-muted-foreground">—</span>)}</TableCell>)}
-            {!statsHidden && (<TableCell className={pad}>{h ? (<StatCell testId={`stat-io-${s.name}`} values={ioRx} label={`↓${fmtRateCell(rate(h, "blkioRead"))}`} sub={`↑${fmtRateCell(rate(h, "blkioWrite"))}`} />) : (<span className="text-muted-foreground">—</span>)}</TableCell>)}
-            {!statsHidden && (<TableCell className={pad}>{h ? (<StatCell testId={`stat-net-${s.name}`} values={netRx} label={`↓${fmtRateCell(rate(h, "netRx"))}`} sub={`↑${fmtRateCell(rate(h, "netTx"))}`} />) : (<span className="text-muted-foreground">—</span>)}</TableCell>)}
-            <TableCell className={pad}>{uptime(s.started_at)}</TableCell>
-            <TableCell><div className="flex items-center gap-0.5">{(["start", "stop", "restart"] as const).map((a) => { const Icon = ACTION_ICONS[a]; return (<Tooltip key={a}><TooltipTrigger asChild><Button size="icon" variant="ghost" className={iconBtn} disabled={busySvc !== null} onClick={() => void runAction(s.name, a)} data-testid={`row-${a}-${s.name}`} aria-label={`${a[0].toUpperCase()}${a.slice(1)} ${s.name}`} title={`${a[0].toUpperCase()}${a.slice(1)} ${s.name}`}><Icon /></Button></TooltipTrigger><TooltipContent><p>{a[0].toUpperCase()}{a.slice(1)} {s.name}</p></TooltipContent></Tooltip>); })}<span className="mx-1 h-4 w-px bg-border" />{onUpdate && (<Tooltip><TooltipTrigger asChild><Button size="icon" variant="ghost" className={iconBtn} disabled={busySvc !== null} onClick={() => onUpdate([s.name])} data-testid={`row-update-${s.name}`} aria-label={`Update ${s.name}`} title={`Update ${s.name}`}><RefreshCw /></Button></TooltipTrigger><TooltipContent><p>Update {s.name}</p></TooltipContent></Tooltip>)}<span className="mx-1 h-4 w-px bg-border" />{(["logs", "exec", "console"] as const).map((tool) => { const Icon = TOOL_ICONS[tool]; return (<Tooltip key={tool}><TooltipTrigger asChild><Button size="icon" variant={panelSvc === s.name && panelTool === tool ? "secondary" : "ghost"} className={iconBtn} onClick={() => openPanel(s.name, tool)} data-testid={`row-${tool}-${s.name}`} aria-label={`${tool[0].toUpperCase()}${tool.slice(1)} ${s.name}`} title={`${tool[0].toUpperCase()}${tool.slice(1)} ${s.name}`}><Icon /></Button></TooltipTrigger><TooltipContent><p>{tool[0].toUpperCase()}{tool.slice(1)} {s.name}</p></TooltipContent></Tooltip>); })}</div></TableCell>
+          <TableRow key={`${s.name}-${s.container}`} data-testid="service-row" className="max-md:h-12">
+            <TableCell onClick={(e) => e.stopPropagation()} className={`${pad} max-md:min-w-11 max-md:pl-2.5`}><Checkbox checked={selected.has(s.name)} onCheckedChange={(v) => toggleSelected(s.name, v === true)} data-testid={`service-select-${s.name}`} aria-label={`Select service ${s.name}`} /></TableCell>
+            <TableCell className={pad}><span className="flex min-w-0 items-center gap-1.5"><span className={`inline-block size-2 shrink-0 rounded-full ${s.state === "running" ? "bg-emerald-500" : "bg-destructive"}`} /><span>{s.state === "running" ? "running" : s.state || "—"}</span></span></TableCell>
+            <TableCell className={`min-w-0 font-medium ${pad}`} data-testid="service-name" title={`${s.container} · ${portsLabel(s.ports)}`}>{s.name}</TableCell>
+            <TableCell className={`hidden max-w-36 truncate md:table-cell ${pad}`} title={s.image}>{shortImage(s.image)}</TableCell>
+            <TableCell className={`hidden md:table-cell ${pad}`}>{s.has_healthcheck ? (<Badge variant={s.health === "healthy" ? "default" : "destructive"}>{s.health || "unknown"}</Badge>) : (<span className="text-muted-foreground">—</span>)}</TableCell>
+            {!statsHidden && (<TableCell className={`hidden md:table-cell ${pad}`}>{st ? (<StatCell testId={`stat-cpu-${s.name}`} values={cpuH} max={100} label={`${st.cpu_percent.toFixed(1)}%`} labelClass={pctClass(st.cpu_percent)} />) : (<span className="text-muted-foreground">—</span>)}</TableCell>)}
+            {!statsHidden && (<TableCell className={`hidden md:table-cell ${pad}`}>{st ? (<StatCell testId={`stat-mem-${s.name}`} values={memH} max={100} label={`${st.memory_percent.toFixed(0)}%`} sub={`${fmtBytes(st.memory_bytes)} / ${fmtBytes(st.memory_limit)}`} labelClass={pctClass(st.memory_percent)} />) : (<span className="text-muted-foreground">—</span>)}</TableCell>)}
+            {!statsHidden && (<TableCell className={`hidden md:table-cell ${pad}`}>{h ? (<StatCell testId={`stat-io-${s.name}`} values={ioRx} label={`↓${fmtRateCell(rate(h, "blkioRead"))}`} sub={`↑${fmtRateCell(rate(h, "blkioWrite"))}`} />) : (<span className="text-muted-foreground">—</span>)}</TableCell>)}
+            {!statsHidden && (<TableCell className={`hidden md:table-cell ${pad}`}>{h ? (<StatCell testId={`stat-net-${s.name}`} values={netRx} label={`↓${fmtRateCell(rate(h, "netRx"))}`} sub={`↑${fmtRateCell(rate(h, "netTx"))}`} />) : (<span className="text-muted-foreground">—</span>)}</TableCell>)}
+            <TableCell className={`hidden md:table-cell ${pad}`}>{uptime(s.started_at)}</TableCell>
+            <TableCell><div className="flex items-center gap-0.5 max-md:flex-wrap max-md:justify-end">{(["start", "stop", "restart"] as const).map((a) => { const Icon = ACTION_ICONS[a]; return (<Tooltip key={a}><TooltipTrigger asChild><Button size="icon" variant="ghost" className={iconBtn} disabled={busySvc !== null} onClick={() => void runAction(s.name, a)} data-testid={`row-${a}-${s.name}`} aria-label={`${a[0].toUpperCase()}${a.slice(1)} ${s.name}`} title={`${a[0].toUpperCase()}${a.slice(1)} ${s.name}`}><Icon /></Button></TooltipTrigger><TooltipContent><p>{a[0].toUpperCase()}{a.slice(1)} {s.name}</p></TooltipContent></Tooltip>); })}<span className="mx-1 h-4 w-px bg-border" />{onUpdate && (<Tooltip><TooltipTrigger asChild><Button size="icon" variant="ghost" className={iconBtn} disabled={busySvc !== null} onClick={() => onUpdate([s.name])} data-testid={`row-update-${s.name}`} aria-label={`Update ${s.name}`} title={`Update ${s.name}`}><RefreshCw /></Button></TooltipTrigger><TooltipContent><p>Update {s.name}</p></TooltipContent></Tooltip>)}<span className="mx-1 h-4 w-px bg-border" />{(["logs", "exec", "console"] as const).map((tool) => { const Icon = TOOL_ICONS[tool]; return (<Tooltip key={tool}><TooltipTrigger asChild><Button size="icon" variant={panelSvc === s.name && panelTool === tool ? "secondary" : "ghost"} className={iconBtn} onClick={() => openPanel(s.name, tool)} data-testid={`row-${tool}-${s.name}`} aria-label={`${tool[0].toUpperCase()}${tool.slice(1)} ${s.name}`} title={`${tool[0].toUpperCase()}${tool.slice(1)} ${s.name}`}><Icon /></Button></TooltipTrigger><TooltipContent><p>{tool[0].toUpperCase()}{tool.slice(1)} {s.name}</p></TooltipContent></Tooltip>); })}</div></TableCell>
           </TableRow>
           );
         }}
@@ -480,7 +481,7 @@ export function ServicesTable({
           shell, everything else `display: none` but
           mounted. */}
       {panelSvc && (
-        <div data-testid="service-tools-host" className="flex shrink-0 flex-col" style={{ height: drawerHeight }}>
+        <div data-testid="service-tools-host" className="relative z-20 flex shrink-0 flex-col bg-background shadow-md max-md:h-[min(75dvh,calc(100dvh-280px))]! max-md:rounded-t-2xl max-md:border-t max-md:pt-1" style={{ height: drawerHeight }}>
           <ResizableHandle
             testId="drawer-resize"
             orientation="horizontal"

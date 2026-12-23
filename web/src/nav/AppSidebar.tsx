@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useState } from "react";
-import { ChevronRight, Ship } from "lucide-react";
+import { ChevronRight, Menu, Ship } from "lucide-react";
 import {
   Sidebar,
   SidebarContent,
@@ -14,6 +14,7 @@ import {
   SidebarProvider,
   SidebarSeparator,
   SidebarTrigger,
+  useSidebar,
 } from "../components/ui/sidebar";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "../components/ui/collapsible";
 import { ResizableHandle } from "../components/ResizableHandle";
@@ -36,6 +37,45 @@ import {
  *    are just headlines, never pages). The Ferriage logo
  *    alone rides in the head — no peer/build info.
  */
+/** Mobile menu trigger for the main header (session 444):
+ *  the SidebarTrigger in the footer lives inside <Sidebar>,
+ *  which renders as a closed Sheet on mobile — unreachable.
+ *  This button sits in the main-area header (outside the
+ *  sidebar), visible below md only, >=40px, and toggles the
+ *  mobile sheet via the provider's toggleSidebar (isMobile
+ *  branch flips openMobile). Desktop keeps the footer Collapse. */
+function MobileMenuTrigger() {
+  const { toggleSidebar } = useSidebar();
+  return (
+    <button
+      type="button"
+      data-testid="app-menu-trigger"
+      aria-label="Menu"
+      onClick={toggleSidebar}
+      className="ml-2 mt-1 inline-flex size-10 shrink-0 items-center justify-center rounded-md hover:bg-accent md:hidden"
+    >
+      <Menu className="size-5" />
+    </button>
+  );
+}
+
+/** Closes the mobile sheet when a nav leaf is tapped
+ *  (bubble phase, after the leaf handler,
+ *  leaf testids only — section toggles stay open).
+ *  No-op on desktop (isMobile false). */
+function MobileCloseOnNav({ children }: { children: React.ReactNode }) {
+  const { isMobile, setOpenMobile } = useSidebar();
+  return (
+    <div
+      onClick={(e) => {
+        if (isMobile && (e.target as HTMLElement).closest('[data-testid^="nav-leaf-"]')) setOpenMobile(false);
+      }}
+    >
+      {children}
+    </div>
+  );
+}
+
 export function AppSidebar({
   active,
   onSelect,
@@ -107,15 +147,17 @@ export function AppSidebar({
   // the handle itself). Overflow-hidden so its 8px
   // strip doesn't push the main area.
   const widthHandle = sidebarOpen ? (
-    <ResizableHandle
-      testId="sidebar-resize"
-      orientation="vertical"
-      ariaLabel="Resize sidebar width"
-      value={sidebarWidth}
-      onChange={onSidebarWidth}
-      min={SIDEBAR_MIN}
-      max={SIDEBAR_MAX}
-    />
+    <span className="hidden md:contents">
+      <ResizableHandle
+        testId="sidebar-resize"
+        orientation="vertical"
+        ariaLabel="Resize sidebar width"
+        value={sidebarWidth}
+        onChange={onSidebarWidth}
+        min={SIDEBAR_MIN}
+        max={SIDEBAR_MAX}
+      />
+    </span>
   ) : null;
 
   return (
@@ -158,7 +200,7 @@ export function AppSidebar({
                 rows), so the collapsed lane is exactly one
                 <hr> (the head's) plus the page group <hr>s,
                 and the icons are horizontally centred. */}
-            <nav data-testid="app-nav" aria-label="Sections" className="group-data-[collapsible=icon]:hidden">
+            <MobileCloseOnNav><nav data-testid="app-nav" aria-label="Sections" className="group-data-[collapsible=icon]:hidden">
               <SidebarMenu>
                 {NAV.map((s, si) => {
                   const SIcon = s.icon;
@@ -214,7 +256,7 @@ export function AppSidebar({
                   );
                 })}
               </SidebarMenu>
-            </nav>
+            </nav></MobileCloseOnNav>
             {/* Collapsed pages: one icon button per real
                 page, in section order across the <hr>s.
                 The expanded subtree above hides these via
@@ -223,7 +265,7 @@ export function AppSidebar({
                 built-in icon-mode sizing.
                 Session 112: icons are horizontally centred
                 in the 48px lane (mx-auto per item). */}
-            <nav data-testid="app-nav-pages" aria-label="Pages" className="hidden group-data-[collapsible=icon]:block">
+            <MobileCloseOnNav><nav data-testid="app-nav-pages" aria-label="Pages" className="hidden group-data-[collapsible=icon]:block">
               <SidebarMenu>
                 {NAV.map((s, si) => (
                   <Fragment key={s.id}>
@@ -249,7 +291,7 @@ export function AppSidebar({
                   </Fragment>
                 ))}
               </SidebarMenu>
-            </nav>
+            </nav></MobileCloseOnNav>
           </SidebarContent>
           {/* Collapse control at the very bottom of the
               menu band (session 104 #4). Session 107 #2:
@@ -268,8 +310,11 @@ export function AppSidebar({
         </Sidebar>
         {widthHandle}
         <div className="flex h-screen min-w-0 flex-1 flex-col">
-          {header}
-          <main className="flex min-h-0 flex-1 flex-col px-4 pb-6" data-testid="app-content">
+          <div className="flex items-start">
+            <MobileMenuTrigger />
+            <div className="min-w-0 flex-1">{header}</div>
+          </div>
+          <main className="flex min-h-0 flex-1 flex-col px-0 pb-6 md:px-4" data-testid="app-content">
             {children}
           </main>
         </div>

@@ -306,7 +306,7 @@ export function Migrations({ initialSelected, initialTab }: { initialSelected?: 
 
   return (
     <div data-testid="migrations" className="flex min-h-0 flex-1 flex-col gap-4">
-      <div className="flex flex-wrap items-center gap-3">
+      <div className="flex flex-wrap items-center gap-3 max-md:px-3">
         {/* Session 108: the page headline lives in ShellHeader
             above the <hr>; this line only carries badges/controls. */}
         <Badge variant="secondary" data-testid="migration-count">
@@ -323,11 +323,11 @@ export function Migrations({ initialSelected, initialTab }: { initialSelected?: 
           No migrations yet. Select stacks on the Stacks page and choose <strong>Migrate</strong>.
         </p>
       ) : (
-        <Card className="flex min-h-0 flex-1 flex-col">
-          <CardHeader className="shrink-0">
+        <Card className="flex min-h-0 flex-1 flex-col max-md:rounded-none max-md:border-x-0 max-md:shadow-none">
+          <CardHeader className="shrink-0 max-md:px-3">
             <CardTitle>Migrations</CardTitle>
           </CardHeader>
-          <CardContent className="flex min-h-0 flex-1 flex-col">
+          <CardContent className="flex min-h-0 flex-1 flex-col max-md:px-0">
             <DataTable<MigrationSummary>
               testId="migrations-rows"
               columns={[

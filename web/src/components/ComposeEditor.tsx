@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Editor from "@monaco-editor/react";
-import { FileCode2, Rocket, Save, X } from "lucide-react";
+import { FileCode2, Maximize, Minimize, Rocket, Save, X } from "lucide-react";
 import { api } from "../api/client";
 import { useTheme } from "../hooks/useTheme";
 import { beforeMountComposeMonaco } from "../lib/composeMonaco";
@@ -40,7 +40,82 @@ export function ComposeEditor({ stack, peer, onSaved, fill, onDeploy, deploying 
   const [saving, setSaving] = useState(false);
   const [savedAt, setSavedAt] = useState<string | null>(null);
   const [dirty, setDirty] = useState(false);
-  const editorRef = useRef<{ setValue: (v: string) => void } | null>(null);
+  const editorRef = useRef<{ setValue: (v: string) => void; layout?: () => void } | null>(null);
+  const monacoWrapRef = useRef<HTMLDivElement | null>(null);
+  // 449: editor fullscreen — same native-then-fallback pattern
+  // as ServiceTools. Monaco is laid out off its wrapper div,
+  // so every fullscreen transition (and wrapper resize) calls
+  // editor.layout(); fullscreenchange is the native source
+  // of truth (Esc exits), the fixed class is the fallback.
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const [fsNative, setFsNative] = useState(false);
+  const [fsFallback, setFsFallback] = useState(false);
+  const isFs = fsNative || fsFallback;
+  const layoutEditor = useCallback(() => {
+    requestAnimationFrame(() => {
+      try {
+        editorRef.current?.layout?.();
+      } catch {
+        /* editor not mounted yet */
+      }
+    });
+  }, []);
+  useEffect(() => {
+    const wrap = monacoWrapRef.current;
+    if (!wrap || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => layoutEditor());
+    ro.observe(wrap);
+    return () => ro.disconnect();
+  }, [content, layoutEditor]);
+  useEffect(() => {
+    const onFsChange = () => {
+      const native = !!document.fullscreenElement;
+      setFsNative(native);
+      if (!native) setFsFallback(false);
+      layoutEditor();
+    };
+    document.addEventListener("fullscreenchange", onFsChange);
+    return () => document.removeEventListener("fullscreenchange", onFsChange);
+  }, [layoutEditor]);
+  useEffect(() => {
+    if (!fsFallback) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setFsFallback(false);
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [fsFallback]);
+  const toggleFullscreen = useCallback(async () => {
+    if (fsNative) {
+      try {
+        await document.exitFullscreen();
+      } catch {
+        /* already exited — fullscreenchange reconciles */
+      }
+      setFsNative(false);
+      layoutEditor();
+      return;
+    }
+    if (fsFallback) {
+      setFsFallback(false);
+      layoutEditor();
+      return;
+    }
+    const el = containerRef.current;
+    if (!el || typeof el.requestFullscreen !== "function") {
+      setFsFallback(true);
+      layoutEditor();
+      return;
+    }
+    try {
+      const p = el.requestFullscreen() as unknown as Promise<void> | undefined;
+      if (p && typeof p.then === "function") await p;
+      setFsNative(true);
+    } catch {
+      setFsFallback(true);
+    }
+    layoutEditor();
+  }, [fsNative, fsFallback, layoutEditor]);
   const { resolved: theme } = useTheme();
 
   useEffect(() => {
@@ -158,8 +233,12 @@ export function ComposeEditor({ stack, peer, onSaved, fill, onDeploy, deploying 
   };
 
   return (
-    <div className={fill ? "flex min-h-0 flex-1 flex-col" : "mt-4 border-t pt-4"} data-testid="compose-editor">
-      <div className="flex flex-wrap items-center gap-2">
+    <div
+      ref={containerRef}
+      className={`${fill ? "flex min-h-0 flex-1 flex-col max-md:min-h-[60dvh]" : "mt-4 border-t pt-4"}${fsFallback ? " fixed inset-0 z-50 h-dvh w-dvw overflow-auto bg-background p-2" : ""}${fsNative ? " bg-background" : ""}`}
+      data-testid="compose-editor"
+    >
+      <div className="flex flex-wrap items-center gap-2 max-md:px-3">
         <span className="flex items-center gap-1.5 text-sm font-medium">
           <FileCode2 className="size-4" /> compose.yaml
         </span>
@@ -183,23 +262,31 @@ export function ComposeEditor({ stack, peer, onSaved, fill, onDeploy, deploying 
         )}
         <span className="ml-auto flex gap-2">
           {readOnly ? (
-            <Button size="sm" onClick={() => void save()} disabled data-testid="compose-save">
-              <Save className="size-4" /> Save
-            </Button>
+            <>
+              <Button size="sm" className="max-md:h-10 [@media(pointer:coarse)]:h-10" onClick={() => void save()} disabled data-testid="compose-save">
+                <Save className="size-4" /> Save
+              </Button>
+              <Button size="sm" variant="ghost" className="h-10 min-w-10 max-md:h-10 [@media(pointer:coarse)]:h-10" onClick={() => void toggleFullscreen()} data-testid="compose-fullscreen-btn" aria-label="Fullscreen" aria-pressed={isFs} title={isFs ? "Exit fullscreen" : "Fullscreen"}>
+                {isFs ? <Minimize className="size-4" /> : <Maximize className="size-4" />}
+              </Button>
+            </>
           ) : (
             <>
-              <Button size="sm" variant="outline" onClick={() => void save()} disabled={saving || content === null || !dirty} data-testid="compose-save">
+              <Button size="sm" variant="outline" className="max-md:h-10 [@media(pointer:coarse)]:h-10" onClick={() => void save()} disabled={saving || content === null || !dirty} data-testid="compose-save">
                 <Save className="size-4" /> {saving ? "Saving…" : "Save"}
               </Button>
               {/* Session 119: the Save & Deploy button
                   is the highlighted one (operator — the
                   primary action was incorrectly on plain
                   Save). Order unchanged. */}
-              <Button size="sm" onClick={() => void saveDeploy()} disabled={saving || content === null || !dirty} data-testid="compose-save-deploy" title="Save, then deploy (pull + recreate + health gate)">
+              <Button size="sm" className="max-md:h-10 [@media(pointer:coarse)]:h-10" onClick={() => void saveDeploy()} disabled={saving || content === null || !dirty} data-testid="compose-save-deploy" title="Save, then deploy (pull + recreate + health gate)">
                 <Save className="size-4" /> {saving ? "Working…" : "Save & Deploy"}
               </Button>
-              <Button size="sm" variant="outline" onClick={() => dirty ? setConfirmDeploy(true) : void deployOnly()} disabled={saving || busy || content === null} data-testid="compose-deploy" title="Deploy the last saved compose (pull + recreate + health gate)">
+              <Button size="sm" variant="outline" className="max-md:h-10 [@media(pointer:coarse)]:h-10" onClick={() => dirty ? setConfirmDeploy(true) : void deployOnly()} disabled={saving || busy || content === null} data-testid="compose-deploy" title="Deploy the last saved compose (pull + recreate + health gate)">
                 <Rocket className="size-4" /> {busy ? "Deploying…" : "Deploy"}
+              </Button>
+              <Button size="sm" variant="ghost" className="h-10 min-w-10 max-md:h-10 [@media(pointer:coarse)]:h-10" onClick={() => void toggleFullscreen()} data-testid="compose-fullscreen-btn" aria-label="Fullscreen" aria-pressed={isFs} title={isFs ? "Exit fullscreen" : "Fullscreen"}>
+                {isFs ? <Minimize className="size-4" /> : <Maximize className="size-4" />}
               </Button>
             </>
           )}
@@ -235,7 +322,7 @@ export function ComposeEditor({ stack, peer, onSaved, fill, onDeploy, deploying 
       )}
       {content === null && !error && unavailablePath === null && <p className="mt-3 text-sm text-muted-foreground">Loading compose file…</p>}
       {content !== null && (
-        <div className={fill ? "mt-3 min-h-0 flex-1 overflow-hidden rounded-md border" : "mt-3 overflow-hidden rounded-md border"} data-testid="compose-monaco">
+        <div ref={monacoWrapRef} className={fill ? "mt-3 min-h-0 flex-1 overflow-hidden rounded-md border max-md:mt-2 max-md:min-h-[60dvh] max-md:rounded-none max-md:border-x-0" : "mt-3 overflow-hidden rounded-md border"} data-testid="compose-monaco">
           <Editor
             height={fill ? "100%" : "420px"}
             language="yaml"
@@ -262,12 +349,12 @@ export function ComposeEditor({ stack, peer, onSaved, fill, onDeploy, deploying 
           />
         </div>
       )}
-      <p className="mt-2 text-xs text-muted-foreground">
+      <p className={isFs ? "hidden" : "mt-2 text-xs text-muted-foreground max-md:hidden max-md:px-3"}>
         Schema-backed autocomplete + diagnostics (monaco-yaml). Save atomically replaces the
         state file; deploy to apply. State stays a file (CONCEPT req. 6).
       </p>
       {external && !readOnly && (
-        <p className="mt-1 text-xs text-muted-foreground" data-testid="compose-external-note">
+        <p className={isFs ? "hidden" : "mt-1 text-xs text-muted-foreground"} data-testid="compose-external-note">
           External stack (ADR 0045): Save writes the checkout file on this host only — the
           original is kept as <code className="font-mono">&lt;file&gt;.ferriage-bak</code> in the
           same directory, nothing syncs to other peers, and only this compose file is edited
@@ -276,7 +363,7 @@ export function ComposeEditor({ stack, peer, onSaved, fill, onDeploy, deploying 
         </p>
       )}
       {readOnly && (
-        <p className="mt-1 text-xs text-muted-foreground" data-testid="compose-readonly-note">
+        <p className={isFs ? "hidden" : "mt-1 text-xs text-muted-foreground"} data-testid="compose-readonly-note">
           Read-only: this peer cannot write the checkout file (mounted read-only or visible
           only via the Docker daemon). Deploy, logs, console, and export still work. Adopt
           the stack to make it fully manageable.

@@ -71,7 +71,7 @@ export function ConfirmDestructive({
     >
       <DialogContent
         data-testid={testId}
-        className="max-w-[500px] gap-0 overflow-hidden p-0 shadow-2xl"
+        className="max-w-[500px] gap-0 overflow-hidden p-0 shadow-2xl [&>button]:-m-3 [&>button]:p-3"
         onOpenAutoFocus={(e) => {
           e.preventDefault();
           cancelRef.current?.focus();
@@ -110,14 +110,14 @@ export function ConfirmDestructive({
             {irreversible}
           </p>
 
-          <label className="mt-4 flex cursor-pointer items-start gap-2.5 text-sm">
+          <label className="mt-4 flex min-h-10 cursor-pointer items-center gap-2.5 rounded-md px-2 py-2 text-sm max-md:min-h-11 [@media(pointer:coarse)]:min-h-11" data-testid={`${testId}-ack-label`}>
             <Checkbox checked={ack} onCheckedChange={(v) => setAck(v === true)} data-testid={acknowledgeTestId} className="mt-0.5" />
             <span className="font-medium leading-snug">{acknowledgeLabel}</span>
           </label>
         </div>
 
         <div className="flex items-center justify-end gap-2 border-t bg-muted/40 px-5 py-3">
-          <Button ref={cancelRef} type="button" variant="ghost" onClick={onCancel} data-testid={cancelTestId ?? `${testId}-cancel`} className="h-9 px-4">
+          <Button ref={cancelRef} type="button" variant="ghost" onClick={onCancel} data-testid={cancelTestId ?? `${testId}-cancel`} className="h-9 px-4 max-md:h-11 [@media(pointer:coarse)]:h-11">
             Cancel
           </Button>
           <Button
@@ -128,7 +128,7 @@ export function ConfirmDestructive({
               if (ack) onConfirm();
             }}
             data-testid={confirmTestId}
-            className="h-9 px-4"
+            className="h-9 px-4 max-md:h-11 [@media(pointer:coarse)]:h-11"
           >
             {confirmLabel}
           </Button>

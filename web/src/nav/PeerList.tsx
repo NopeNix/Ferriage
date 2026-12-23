@@ -1377,7 +1377,7 @@ export function PeerList() {
   const singlePeer = mesh.peers.length === 0;
 
   return (
-    <div data-testid="peer-list" className="min-h-0 flex-1 space-y-4 overflow-y-auto pb-2 pr-1">
+    <div data-testid="peer-list" className="min-h-0 flex-1 space-y-4 overflow-y-auto pb-2 pr-1 max-md:space-y-3">
       <div className="flex flex-wrap items-center gap-3">
         {/* Session 108: the page headline lives in ShellHeader
             above the <hr>; this line only carries badges/controls. */}
@@ -1424,8 +1424,8 @@ export function PeerList() {
         }}
       />
 
-      <Card>
-        <CardHeader>
+      <Card className="max-md:rounded-none max-md:border-x-0 max-md:shadow-none">
+        <CardHeader className="max-md:px-3">
           <CardTitle>Peers</CardTitle>
           <CardDescription>
             This peer (self) plus one row per configured sync peer, live from <code className="font-mono">GET /peer/mesh</code> with stored history from

@@ -270,7 +270,7 @@ export function StacksTable({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-4" data-testid="stacks-table">
-      <div className="flex flex-wrap items-center gap-3">
+      <div className="flex flex-wrap items-center gap-3 max-md:px-3">
         {/* Session 107 #1: the module headline lives in the
             main-area top bar (above the <hr>) — no second
             "Stacks" here. */}
@@ -286,16 +286,17 @@ export function StacksTable({
           <Plus className="size-4" /> Add stack
         </Button>
         {selected.size > 0 && (
-          <div className="ml-auto flex items-center gap-2" data-testid="stacks-selection-bar">
+          <div className="ml-auto flex flex-wrap items-center gap-2" data-testid="stacks-selection-bar">
             <Badge variant="default" data-testid="stacks-selected-count">
               {selected.size} selected
             </Badge>
-            <Button size="sm" onClick={() => setMigrateOpen(true)} data-testid="migrate-open-btn">
+            <Button size="sm" className="max-md:h-10 [@media(pointer:coarse)]:h-10" onClick={() => setMigrateOpen(true)} data-testid="migrate-open-btn">
               <ArrowRight className="size-4" /> Migrate
             </Button>
             {startableRows.length > 0 && (
               <Button
                 size="sm"
+                className="max-md:h-10 [@media(pointer:coarse)]:h-10"
                 onClick={() => void runLifecycle("start", startableRows)}
                 disabled={lifecycleBusy !== null}
                 data-testid="stack-start-btn"
@@ -307,6 +308,7 @@ export function StacksTable({
             {stoppableRows.length > 0 && (
               <Button
                 size="sm"
+                className="max-md:h-10 [@media(pointer:coarse)]:h-10"
                 variant="outline"
                 onClick={() => void runLifecycle("stop", stoppableRows)}
                 disabled={lifecycleBusy !== null}
@@ -319,6 +321,7 @@ export function StacksTable({
             {removableRows.length > 0 && (
               <Button
                 size="sm"
+                className="max-md:h-10 [@media(pointer:coarse)]:h-10"
                 variant="destructive"
                 onClick={() => setRemoveOpen(true)}
                 data-testid="stack-remove-btn"
@@ -327,7 +330,7 @@ export function StacksTable({
                 <Trash2 className="size-4" /> Remove
               </Button>
             )}
-            <Button size="sm" variant="ghost" onClick={() => setSelected(new Set())} data-testid="migrate-clear-btn" aria-label="Clear selection">
+            <Button size="sm" className="max-md:h-10 [@media(pointer:coarse)]:h-10" variant="ghost" onClick={() => setSelected(new Set())} data-testid="migrate-clear-btn" aria-label="Clear selection">
               <X className="size-4" />
             </Button>
           </div>
@@ -338,7 +341,7 @@ export function StacksTable({
           </p>
         )}
       </div>
-      <CardDescription>
+      <CardDescription className="max-md:order-last max-md:px-3 max-md:text-xs">
         Every adopted stack in the mesh — this peer plus one row per peer stack, live from{" "}
         <code className="font-mono">GET /peer/mesh/stacks</code> (ADR 0021). A down peer degrades its own rows to
         “offline” on the Peers page, never this table.
@@ -386,24 +389,24 @@ export function StacksTable({
                   const mig = migrating.get(`${r.peerUrl ?? "self"}|${r.stack.name}`);
                   return (<><span data-testid="stack-name">{r.stack.name}</span>{mig && (<button type="button" className="ml-2 inline-flex items-center gap-1 align-middle" onClick={(e) => { e.stopPropagation(); onOpenMigration?.(mig.id); }} data-testid={`migrating-badge-${r.key}`} title={`Migration ${mig.id.slice(0, 8)}… is ${mig.status} — open its steps`}><Badge variant="secondary" className="animate-pulse"><Loader2 className="size-3 animate-spin" /> migrating…</Badge></button>)}</>);
                 }},
-                { id: "origin", header: "Origin", text: (r) => originLabel(r.stack.origin), values: ["external", "managed"], cell: (r) => <OriginBadge origin={r.stack.origin} /> },
-                { id: "health", header: "Health", text: (r) => HEALTHY(r.stack) ? "healthy" : "degraded", values: ["healthy", "degraded"], cell: (r) => (<Badge variant={HEALTHY(r.stack) ? "default" : "secondary"}>{r.stack.running_count}/{r.stack.container_count} running</Badge>) },
+                { id: "origin", header: "Origin", text: (r) => originLabel(r.stack.origin), values: ["external", "managed"], hideBelow400: true, cell: (r) => <OriginBadge origin={r.stack.origin} /> },
+                { id: "health", header: "Health", text: (r) => HEALTHY(r.stack) ? "healthy" : "degraded", values: ["healthy", "degraded"], cell: (r) => (<Badge variant={HEALTHY(r.stack) ? "default" : "secondary"} className="max-md:px-1.5 max-md:text-[11px]">{r.stack.running_count}/{r.stack.container_count}<span className="max-md:hidden"> running</span></Badge>) },
                 { id: "services", header: "Services", text: (r) => String(r.stack.services.length), sortable: false, noFilter: true, cell: (r) => (<span className="flex items-center gap-1.5">{r.stack.services.map((s) => (<span key={`${s.name}-${s.container}`} title={`${s.name}: ${s.state}`} className={`inline-block size-2 rounded-full ${s.running ? "bg-emerald-500" : "bg-destructive"}`} />))}<span className="text-muted-foreground">{r.stack.services.length}</span></span>) },
-                { id: "images", header: "Images", text: (r) => imagesOf(r.stack), cell: (r) => (<span className="max-w-48 truncate text-muted-foreground" title={imagesOf(r.stack)}>{imagesOf(r.stack)}</span>) },
-                { id: "host", header: "Host", text: (r) => r.host, cell: (r) => (<>{r.host}{r.self && <Badge variant="secondary" className="ml-2">self</Badge>}</>) },
+                { id: "images", header: "Images", text: (r) => imagesOf(r.stack), hideBelowMd: true, cell: (r) => (<span className="max-w-48 truncate text-muted-foreground" title={imagesOf(r.stack)}>{imagesOf(r.stack)}</span>) },
+                { id: "host", header: "Host", text: (r) => r.host, hideBelowMd: true, cell: (r) => (<>{r.host}{r.self && <Badge variant="secondary" className="ml-2">self</Badge>}</>) },
               ]}
               rows={visible}
               onFilteredRows={onFilteredRows}
               rowKey={(r) => r.key}
               renderRow={(row) => (
-                <TableRow key={row.key} className="cursor-pointer" onClick={() => onOpen(row)}>
-                  <TableCell onClick={(e) => e.stopPropagation()} className="px-1.5!"><Checkbox checked={selected.has(row.key)} onCheckedChange={(v) => toggleSelected(row.key, v === true)} data-testid={`stack-select-${row.key}`} aria-label={`Select stack ${row.stack.name}`} /></TableCell>
-                  <TableCell className="font-medium">{(()=>{ const mig = migrating.get(`${row.peerUrl ?? "self"}|${row.stack.name}`); return (<><span data-testid="stack-name">{row.stack.name}</span>{mig && (<button type="button" className="ml-2 inline-flex items-center gap-1 align-middle" onClick={(e) => { e.stopPropagation(); onOpenMigration?.(mig.id); }} data-testid={`migrating-badge-${row.key}`} title={`Migration ${mig.id.slice(0, 8)}… is ${mig.status} — open its steps`}><Badge variant="secondary" className="animate-pulse"><Loader2 className="size-3 animate-spin" /> migrating…</Badge></button>)}</>); })()}</TableCell>
-                  <TableCell><OriginBadge origin={row.stack.origin} /></TableCell>
-                  <TableCell><Badge variant={HEALTHY(row.stack) ? "default" : "secondary"}>{row.stack.running_count}/{row.stack.container_count} running</Badge></TableCell>
+                <TableRow key={row.key} className="cursor-pointer max-md:h-12" onClick={() => onOpen(row)}>
+                  <TableCell onClick={(e) => e.stopPropagation()} className="px-1.5! max-md:min-w-11 max-md:pl-3"><Checkbox checked={selected.has(row.key)} onCheckedChange={(v) => toggleSelected(row.key, v === true)} data-testid={`stack-select-${row.key}`} aria-label={`Select stack ${row.stack.name}`} /></TableCell>
+                  <TableCell className="min-w-0 font-medium">{(()=>{ const mig = migrating.get(`${row.peerUrl ?? "self"}|${row.stack.name}`); return (<><span data-testid="stack-name">{row.stack.name}</span>{mig && (<button type="button" className="ml-2 inline-flex items-center gap-1 align-middle" onClick={(e) => { e.stopPropagation(); onOpenMigration?.(mig.id); }} data-testid={`migrating-badge-${row.key}`} title={`Migration ${mig.id.slice(0, 8)}… is ${mig.status} — open its steps`}><Badge variant="secondary" className="animate-pulse"><Loader2 className="size-3 animate-spin" /> migrating…</Badge></button>)}</>); })()}</TableCell>
+                  <TableCell className="hidden min-[400px]:table-cell"><OriginBadge origin={row.stack.origin} /></TableCell>
+                  <TableCell><Badge variant={HEALTHY(row.stack) ? "default" : "secondary"} className="max-md:px-1.5 max-md:text-[11px]">{row.stack.running_count}/{row.stack.container_count}<span className="max-md:hidden"> running</span></Badge></TableCell>
                   <TableCell><span className="flex items-center gap-1.5">{row.stack.services.map((s) => (<span key={`${s.name}-${s.container}`} title={`${s.name}: ${s.state}`} className={`inline-block size-2 rounded-full ${s.running ? "bg-emerald-500" : "bg-destructive"}`} />))}<span className="text-muted-foreground">{row.stack.services.length}</span></span></TableCell>
-                  <TableCell className="max-w-48 truncate text-muted-foreground" title={imagesOf(row.stack)}>{imagesOf(row.stack)}</TableCell>
-                  <TableCell>{row.host}{row.self && <Badge variant="secondary" className="ml-2">self</Badge>}</TableCell>
+                  <TableCell className="hidden max-w-48 truncate text-muted-foreground md:table-cell" title={imagesOf(row.stack)}>{imagesOf(row.stack)}</TableCell>
+                  <TableCell className="hidden md:table-cell">{row.host}{row.self && <Badge variant="secondary" className="ml-2">self</Badge>}</TableCell>
                 </TableRow>
               )}
             />

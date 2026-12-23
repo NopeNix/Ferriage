@@ -54,6 +54,15 @@ export interface ColumnDef<T> {
   sortable?: boolean;
   className?: string;
   headClassName?: string;
+  /** Hide this column below the md breakpoint (phone layouts,
+   *  session 442): col, header, filter cell and rendered row
+   *  cells all drop out; the column stays in `columns` so
+   *  filters/sort state and tests keep working, and its filter
+   *  control renders hidden but functional. */
+  hideBelowMd?: boolean;
+  /** Hide below ~400px (Tailwind `min-[400px]`): used for the
+   *  Origin badge column on very narrow phones (442). */
+  hideBelow400?: boolean;
 }
 
 export interface DataTableProps<T> {
@@ -78,6 +87,13 @@ export interface DataTableProps<T> {
    * "everything the filter shows", never the unfiltered set.
    */
   onFilteredRows?: (rows: T[]) => void;
+  /**
+   * 446: hide the pager below md (~phone) while `true` — the
+   * services tools drawer opening squeezes this table to ~4px
+   * and `shrink-0` pager bars then overflow unattended into
+   * the drawer zone. Desktop (md+) always shows the pager.
+   */
+  hidePagerBelowMd?: boolean;
 }
 
 const DEFAULT_PAGE_SIZE = 100;
@@ -126,6 +142,7 @@ export function DataTable<T>({
   emptyLabel = "No rows match the current filters.",
   onRowClick,
   onFilteredRows,
+  hidePagerBelowMd,
 }: DataTableProps<T>) {
   void onRowClick;
   void _rowKey;
@@ -282,12 +299,12 @@ export function DataTable<T>({
   const filterRow = (
     <TableRow className="hover:bg-transparent">
       {columns.map((col) => {
-        if (col.noFilter) return <TableCell key={col.id} className="p-1" />;
+        if (col.noFilter) return <TableCell key={col.id} className={cn("p-1", col.hideBelow400 && "hidden min-[400px]:table-cell", col.hideBelowMd && "hidden md:table-cell")} />;
         if (col.values) {
           const selected = multiFilters[col.id] ?? new Set<string>();
           const isOpen = openFilter === col.id;
           return (
-            <TableCell key={col.id} className="relative p-1">
+            <TableCell key={col.id} className={cn("relative p-1", col.hideBelow400 && "hidden min-[400px]:table-cell", col.hideBelowMd && "hidden md:table-cell")}>
               <button
                 type="button"
                 data-testid={`${testId}-filter-${col.id}`}
@@ -347,7 +364,7 @@ export function DataTable<T>({
           );
         }
         return (
-          <TableCell key={col.id} className="p-1">
+          <TableCell key={col.id} className={cn("p-1", col.hideBelow400 && "hidden min-[400px]:table-cell", col.hideBelowMd && "hidden md:table-cell")}>
             <Input
               className={cn("h-7 px-2 text-xs", filterActive(col) && "border-primary bg-primary/10")}
               placeholder={`Filter ${String(col.header)}…`}
@@ -444,7 +461,7 @@ export function DataTable<T>({
         ref={scrollRef}
         data-testid={`${testId}-scroll`}
         className={cn(
-          "relative w-full overflow-auto rounded-md border",
+          "relative w-full overflow-auto rounded-md border max-md:rounded-none max-md:border-x-0",
           "min-h-0 flex-1",
         )}
       >
@@ -456,13 +473,13 @@ export function DataTable<T>({
         <Table data-testid={testId} className="table-fixed">
           <colgroup>
             {columns.map((col) => (
-              <col key={col.id} className={col.className} />
+              <col key={col.id} className={cn(col.className, col.hideBelow400 && "hidden min-[400px]:table-column", col.hideBelowMd && "hidden md:table-column")} />
             ))}
           </colgroup>
           <TableHeader>
             <TableRow>
               {columns.map((col) => (
-                <TableHead key={col.id} className={col.headClassName}>
+                <TableHead key={col.id} className={cn(col.headClassName, col.hideBelow400 && "hidden min-[400px]:table-cell", col.hideBelowMd && "hidden md:table-cell")}>
                   {col.sortable === false ? (
                     col.header
                   ) : (
@@ -487,7 +504,7 @@ export function DataTable<T>({
           </TableBody>
         </Table>
       </div>
-      <div className="shrink-0 pt-2">{pager}</div>
+      <div className={cn("shrink-0 pt-2", hidePagerBelowMd && "max-md:hidden")}>{pager}</div>
     </>
   );
 

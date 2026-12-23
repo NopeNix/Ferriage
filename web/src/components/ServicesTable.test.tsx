@@ -103,6 +103,22 @@ describe("ServicesTable", () => {
     expect(screen.getByTestId("row-start-app").querySelector("svg")).toBeTruthy();
   });
 
+  it("444 secondary columns hide below md (headers + cells) so Actions is one swipe away", async () => {
+    mockFetch();
+    render(<ServicesTable stack="web" onChanged={() => {}} containerCount={2} />);
+    await waitFor(() => expect(screen.getByTestId("services-table")).toBeInTheDocument());
+    const heads = [...document.querySelectorAll('[data-testid="services-table"] thead th')];
+    const headByText = (t: string) => heads.find((h) => (h.textContent ?? "").trim().startsWith(t));
+    for (const t of ["Image", "Health", "CPU", "Memory", "IO", "Network", "Uptime"]) {
+      expect(headByText(t)?.className ?? "", t).toContain("md:table-cell");
+    }
+    expect(headByText("Actions")?.className ?? "").not.toContain("hidden");
+    // row cells mirror the hides; content still in DOM for filters/tests
+    expect(screen.getByText("nginx").closest("td")!.className).toContain("md:table-cell");
+    expect(screen.getByText("nginx")).toBeInTheDocument();
+    expect(screen.getByTestId("row-start-app")).toBeInTheDocument();
+  });
+
   it("renders inline CPU/mem/IO/net stat cells joined by container name", async () => {
     mockFetch((url) => {
       if (url.includes("/services") && !url.includes("/services/")) {
@@ -433,5 +449,35 @@ describe("ServicesTable", () => {
     // The shell carries the drawer height; the slot does not.
     expect(screen.getByTestId("service-tools-host").style.height).toMatch(/\d+px/);
     expect(screen.getByTestId("service-tools-slot-app").style.height).toBe("");
+  });
+
+  it("tools drawer is opaque + above table and pager hides below md while open (446)", async () => {
+    mockFetch((url) => {
+      if (url.includes("/services") && !url.includes("/services/")) {
+        return { ok: true, status: 200, json: async () => SERVICES };
+      }
+      if (url.includes("/logs")) {
+        return { ok: true, status: 200, json: async () => ({ container: "cid", lines: [], truncated: false }) };
+      }
+      return { ok: true, status: 200, json: async () => ({}) };
+    });
+    render(<ServicesTable stack="web" onChanged={() => {}} />);
+    await waitFor(() => expect(screen.getByTestId("services-table")).toBeInTheDocument());
+    // Drawer closed: pager wrapper is not md-hidden.
+    expect(screen.getByTestId("services-table-pager").parentElement).not.toHaveClass("max-md:hidden");
+    fireEvent.click(screen.getByTestId("row-logs-app"));
+    await waitFor(() => expect(screen.getByTestId("service-tools-host")).toBeInTheDocument());
+    // 446 bleed fix: host itself is the opaque, elevated layer —
+    // solid bg + stacking above the table so nothing paints through.
+    expect(screen.getByTestId("service-tools-host")).toHaveClass("relative", "z-20", "bg-background", "shadow-md");
+    // 447: mobile bottom-sheet (75dvh capped to visible area, rounded top) — desktop keeps inline drawerHeight.
+    expect(screen.getByTestId("service-tools-host").className).toMatch(/max-md:h-\[min\(75dvh/);
+    expect(screen.getByTestId("service-tools-host")).toHaveClass("max-md:rounded-t-2xl");
+    // Phone-only pager suppression while drawer open (md+ keeps pager).
+    expect(screen.getByTestId("services-table-pager").parentElement).toHaveClass("max-md:hidden");
+    // Drawer close restores the pager wrapper (no behavior change closed).
+    fireEvent.click(screen.getByTestId("tools-close"));
+    await waitFor(() => expect(screen.queryByTestId("service-tools-host")).toBeNull());
+    expect(screen.getByTestId("services-table-pager").parentElement).not.toHaveClass("max-md:hidden");
   });
 });

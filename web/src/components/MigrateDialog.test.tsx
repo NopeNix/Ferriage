@@ -25,7 +25,7 @@ vi.mock("@monaco-editor/react", () => ({
 }));
 vi.mock("../lib/composeMonaco", () => ({ beforeMountComposeMonaco: () => {} }));
 
-import { MigrateDialog } from "./MigrateDialog";
+import { MigrateDialog, shortPeerLabel } from "./MigrateDialog";
 import type { MeshStackRow } from "./StacksTable";
 
 const COMPOSE = "services:\n  webd:\n    image: nginx:alpine\n";
@@ -152,6 +152,10 @@ describe("MigrateDialog wide preview (WP-7 409b)", () => {
     expect(dialog.className).toMatch(/max-w-\[1400px\]/);
     expect(dialog.className).toMatch(/h-\[94dvh\]/);
     expect(dialog.className).toMatch(/w-\[96vw\]/);
+    // 447: full-viewport sheet on mobile.
+    expect(dialog.className).toMatch(/max-md:w-\[100dvw\]/);
+    expect(dialog.className).toMatch(/max-md:h-\[100dvh\]/);
+    expect(dialog.className).toMatch(/max-md:rounded-none/);
     expect(dialog.className).toMatch(/overflow-hidden/);
     // Volume action badges + compose sha render in the comparison columns.
     expect(target.getByTestId("migrate-target-volume-web_data")).toHaveTextContent(/create/);
@@ -331,5 +335,49 @@ describe("MigrateDialog wide preview (WP-7 409b)", () => {
     fireEvent.click(screen.getByRole("button", { name: /cancel/i }));
     expect(onClose).toHaveBeenCalled();
     expect(startMigrationMock).not.toHaveBeenCalled();
+  });
+});
+
+
+describe("shortPeerLabel (442 phone overflow)", () => {
+  it("collapses 64-hex peer ids and id-host URLs to first-8 + ellipsis", () => {
+    expect(shortPeerLabel("62da33ad8251e0eeaf0fe2481cdcd0a4643deadbeefcafe")).toBe("62da33ad…");
+    expect(shortPeerLabel("c3e3070125b56c4bc80cdd0f1c13abcd")).toBe("c3e30701…");
+    expect(shortPeerLabel("http://62da33ad8251e0eeaf0fe2481cdcd0a4643deadbeef:8080")).toBe("62da33ad…");
+  });
+  it("passes short hostnames and self label through untouched", () => {
+    expect(shortPeerLabel("edge-01")).toBe("edge-01");
+    expect(shortPeerLabel("this peer")).toBe("this peer");
+    expect(shortPeerLabel("test-p1")).toBe("test-p1");
+  });
+});
+
+describe("MigrateDialog phone tap targets (442)", () => {
+  beforeEach(() => { migratePreviewMock.mockReset(); });
+  it("setting chips carry the >=40px phone/coarse min-height and label-click toggles", async () => {
+    migratePreviewMock.mockImplementation(() => Promise.resolve(previewItem()));
+    render(<MigrateDialog open rows={[ROW]} mesh={MESH as never} onClose={() => {}} onStarted={() => {}} />);
+    const chip = screen.getByTestId("migrate-include-volumes");
+    // The 40px classes live on the wrapping label (the tap target),
+    // while the 14px Radix checkbox itself stays small by design.
+    const chipLabel = chip.closest("label")!;
+    expect(chipLabel.className).toContain("max-md:min-h-10");
+    expect(chipLabel.className).toContain("[@media(pointer:coarse)]:min-h-10");
+    // The wrapping label is the tap target: clicking its text toggles the Radix checkbox.
+    const label = chip.closest("label");
+    expect(label).not.toBeNull();
+    fireEvent.click(label!);
+    await waitFor(() => expect(chip).toHaveAttribute("aria-checked", "false"));
+  });
+  it("shows short peer ids on target chips with the full id in title", async () => {
+    const longId = "62da33ad8251e0eeaf0fe2481cdcd0a4643deadbeefcafe1234";
+    const mesh = { self: { peer_id: "self", stacks: [] }, peers: [{ url: `http://${longId}:8080`, reachable: true, hostname: longId, stacks: [] }] };
+    migratePreviewMock.mockImplementation(() => Promise.resolve(previewItem()));
+    render(<MigrateDialog open rows={[ROW]} mesh={mesh as never} onClose={() => {}} onStarted={() => {}} />);
+    const chip = screen.getByTestId(`migrate-target-http://${longId}:8080`);
+    const label = chip.closest("label")!;
+    expect(label).toHaveAttribute("title", longId);
+    expect(label.textContent).toContain("62da33ad…");
+    expect(label.textContent).not.toContain(longId.slice(8));
   });
 });

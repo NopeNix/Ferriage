@@ -1,5 +1,5 @@
 import { render, screen, waitFor, fireEvent, act } from "@testing-library/react";
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { ServiceTools } from "./ServiceTools";
 
 // xterm needs canvas/DOM xterm cannot provide in jsdom —
@@ -282,6 +282,38 @@ describe("ServiceTools", () => {
     expect(screen.queryByTestId("logs-jump-bottom")).toBeNull();
   });
 
+  it("444 responsive toolbar: truncating status, compact jump label, full-width <sm group, >=40px tap targets", async () => {
+    const src = mkLines(60).map((l, i) => ({ ...l, ts: `t${i}` })); const srcRef = { v: src };
+    mockLogs(() => srcRef.v);
+    const { container } = render(<ServiceTools stack="demo" service="app" tool="logs" onChange={() => {}} onClose={() => {}} />);
+    await waitFor(() => expect(screen.getByTestId("logs-mode-status")).toHaveTextContent("60 lines"));
+    const status = screen.getByTestId("logs-mode-status");
+    expect(status.className).toContain("min-w-0");
+    expect(status.querySelector("span:last-child")!.className).toContain("truncate");
+    expect(status).toHaveAttribute("title", expect.stringContaining("Following latest"));
+    const group = status.parentElement!;
+    expect(group.className).toContain("flex-wrap");
+    expect(group.className).toContain("max-sm:basis-full");
+    expect(group.className).toContain("min-w-0");
+    const reload = screen.getByTestId("logs-reload");
+    expect(reload.className).toContain("max-md:h-10");
+    expect(reload.className).toContain("max-md:min-w-10");
+    const close = screen.getByTestId("tools-close");
+    expect(close.className).toContain("max-md:h-10");
+    expect(close.className).toContain("max-md:min-w-10");
+    expect(close.className).toContain("ml-auto");
+    expect(screen.getByTestId("logs-tail-select").className).toContain("max-md:h-10");
+    // held state: compact <sm label + full >=sm label coexist, count in both
+    fireScroll(0, 60, true); fireScroll(10, 60);
+    await waitFor(() => expect(screen.getByTestId("logs-jump-bottom")).toBeInTheDocument());
+    const jump = screen.getByTestId("logs-jump-bottom");
+    expect(jump.className).toContain("max-md:h-10");
+    expect(jump.className).toContain("shrink-0");
+    expect(jump.textContent).toContain("Jump");
+    expect(jump.querySelector(".sm\\:hidden")).not.toBeNull();
+    expect(container.querySelector('[data-testid="logs-jump-bottom"]')).not.toBeNull();
+  });
+
   it("S4 Jump button visible only when detached; click re-follows", async () => {
     const src = mkLines(60);
     mockLogs(() => src);
@@ -412,3 +444,86 @@ describe("ServiceTools", () => {
     expect(lazyLogProps.current.onScroll).toBeTypeOf("function");
   });
 });
+
+describe("ServiceTools fullscreen (449)", () => {
+  beforeEach(() => { vi.unstubAllGlobals(); appendCalls.length = 0; clearState.count = 0; window.localStorage.clear(); });
+  afterEach(() => { delete (Element.prototype as unknown as { requestFullscreen?: unknown }).requestFullscreen; });
+
+  it("451 fullscreen button sits in the tabs row, right of the tab buttons, fallback when requestFullscreen rejects", async () => {
+    mockFetch();
+    (Element.prototype as unknown as { requestFullscreen: unknown }).requestFullscreen = vi.fn(() => Promise.reject(new Error("denied")));
+    render(<ServiceTools stack="demo" service="app" tool="logs" onChange={() => {}} onClose={() => {}} />);
+    const btn = await screen.findByTestId("tools-fullscreen-btn");
+    expect(btn).toHaveAttribute("aria-label", "Fullscreen");
+    expect(btn.className).toContain("h-10");
+    expect(btn.className).toContain("ml-auto");
+    // In the tabs row: direct header child after the tablist
+    // (order-3 on the wrapped mobile line, order-4/last on
+    // desktop), NOT inside the toolbar group — the wrapping
+    // second row finisher450 flagged. Live rects prove the
+    // same-row placement; jsdom proves the structure.
+    const tablist = screen.getByRole("tablist", { name: "Tools" });
+    expect(tablist.className).toContain("order-2");
+    expect(btn.className).toContain("order-3");
+    expect(btn.className).toContain("md:order-4");
+    expect(btn.parentElement).toBe(tablist.parentElement);
+    expect(screen.getByTestId("tool-logs-btn").parentElement).toBe(tablist);
+    expect(screen.getByTestId("tool-console-btn").parentElement).toBe(tablist);
+    expect(screen.getByTestId("logs-mode-status").parentElement).not.toBe(btn.parentElement);
+    // Tabs are shrink-0 40px with tighter <sm padding — the row
+    // must not overflow at 412/360 (live rects carry that proof;
+    // jsdom has no layout).
+    for (const id of ["tool-logs-btn", "tool-exec-btn", "tool-console-btn"]) {
+      expect(screen.getByTestId(id).className).toContain("h-10");
+      expect(screen.getByTestId(id).className).toContain("shrink-0");
+      expect(screen.getByTestId(id).className).toContain("max-sm:px-1.5");
+    }
+    fireEvent.click(btn);
+    await waitFor(() => expect(screen.getByTestId("service-tools").className).toContain("fixed"));
+    expect(screen.getByTestId("service-tools").className).toContain("inset-0");
+    expect(btn).toHaveAttribute("aria-pressed", "true");
+    // Fallback FS still renders the button in the tabs row, and the
+    // tail Select portals into the panel root (not document.body),
+    // so the menu is composited inside fullscreen.
+    expect(btn.parentElement).toBe(tablist.parentElement);
+    fireEvent.click(screen.getByTestId("logs-tail-select"));
+    const opt200 = await screen.findByRole("option", { name: "200" });
+    expect(screen.getByTestId("service-tools").contains(opt200)).toBe(true);
+    fireEvent.click(opt200);
+    await waitFor(() => expect(screen.getByTestId("logs-tail-select")).toHaveTextContent("200"));
+    fireEvent.click(btn);
+    await waitFor(() => expect(screen.getByTestId("service-tools").className).not.toContain("inset-0"));
+  });
+
+  it("451 tail select change works in the drawer (non-FS regression)", async () => {
+    const src = mkLines(220);
+    mockLogs(() => src);
+    render(<ServiceTools stack="demo" service="app" tool="logs" onChange={() => {}} onClose={() => {}} />);
+    await waitFor(() => expect(screen.getByTestId("logs-mode-status")).toHaveTextContent("220 lines"));
+    fireEvent.click(screen.getByTestId("logs-tail-select"));
+    const opt = await screen.findByRole("option", { name: "200" });
+    // Non-FS: portal stays on document.body (outside the panel).
+    expect(screen.getByTestId("service-tools").contains(opt)).toBe(false);
+    fireEvent.click(opt);
+    await waitFor(() => expect(screen.getByTestId("logs-tail-select")).toHaveTextContent("200"));
+    await waitFor(() =>
+      expect(JSON.parse(window.localStorage.getItem("ferriage:logs-tail") ?? "{}")).toEqual(
+        expect.objectContaining({ "local::demo::app": 200 }),
+      ),
+    );
+  });
+
+  it("no fullscreen button on exec tool", async () => {
+    mockFetch();
+    render(<ServiceTools stack="demo" service="app" tool="exec" onChange={() => {}} onClose={() => {}} />);
+    await waitFor(() => expect(screen.getByTestId("exec-panel")).toBeInTheDocument());
+    expect(screen.queryByTestId("tools-fullscreen-btn")).toBeNull();
+  });
+
+  it("fullscreen button present on console too (single serving button)", async () => {
+    mockFetch();
+    render(<ServiceTools stack="demo" service="app" tool="console" onChange={() => {}} onClose={() => {}} />);
+    expect(await screen.findByTestId("tools-fullscreen-btn")).toBeInTheDocument();
+  });
+});
+

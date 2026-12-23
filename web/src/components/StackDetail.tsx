@@ -182,10 +182,10 @@ export function StackDetail({ stack, onBack, onChanged, host, peerUrl, fill }: S
 
   return (
     <div data-testid="stack-detail-root" className={fill ? "flex min-h-0 flex-1 flex-col" : undefined}>
-      <Card className={fill ? "mt-2 flex min-h-0 flex-1 flex-col" : "mt-2"}>
-        <CardHeader className="gap-1 px-4 pt-4 pb-2">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex min-w-0 items-center gap-2">
+      <Card className={fill ? "mt-2 flex min-h-0 flex-1 flex-col max-md:mt-0 max-md:rounded-none max-md:border-x-0 max-md:shadow-none" : "mt-2 flex flex-col max-md:rounded-none max-md:border-x-0 max-md:shadow-none"}>
+        <CardHeader className="gap-1 px-4 pt-4 pb-1 max-md:px-3 max-md:pt-3 max-md:pb-1">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
               <Button variant="ghost" size="icon" onClick={onBack} data-testid="detail-back" className="shrink-0" aria-label="Back to all stacks" title="All stacks">
                 <ArrowLeft className="size-4" />
               </Button>
@@ -206,30 +206,34 @@ export function StackDetail({ stack, onBack, onChanged, host, peerUrl, fill }: S
               {stack.running_count}/{stack.container_count} running
             </Badge>
           </div>
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
-            {stack.working_dir && (
-              <span className="truncate">
+        </CardHeader>
+          {/* 449: on <md only workdir + compose path lines survive
+              (one truncated line each, full path in title); the
+              paragraph + badge stay mounted but CSS-hidden so
+              desktop copy/tests are untouched and the reclaimed
+              height flows to the tabs content below. */}
+          <div data-testid="detail-meta" className="flex flex-wrap items-center gap-x-3 gap-y-0.5 px-4 pb-2 text-xs text-muted-foreground max-md:order-last max-md:mx-3 max-md:border-t max-md:px-0 max-md:pt-2 max-md:pb-3">{stack.working_dir && (
+              <span className="min-w-0 truncate max-md:basis-full" data-testid="detail-workdir" title={stack.working_dir}>
                 workdir: <code className="font-mono">{stack.working_dir}</code>
               </span>
             )}
             {stack.compose_file && (
-              <span className="truncate">
+              <span className="min-w-0 truncate max-md:basis-full" data-testid="detail-compose-path" title={stack.compose_file}>
                 compose: <code className="font-mono">{stack.compose_file}</code>
               </span>
             )}
             {adopted && (
-              <Badge variant="secondary" data-testid="adopted-badge">
+              <Badge variant="secondary" data-testid="adopted-badge" className="max-md:hidden">
                 external
               </Badge>
             )}
-            <span data-testid="adopted-note" className="text-xs text-muted-foreground">
+            <span data-testid="adopted-note" className="text-xs text-muted-foreground max-md:hidden">
               {adopted
                 ? 'External stack — your own docker compose stack, found by its Docker labels; Ferriage has no copy in its own state here, so nothing syncs. Start/stop, logs and stats still work, and export works when Ferriage can read your file. Editing (when this peer can write it) changes your original file on this host only, and "Import into Ferriage" copies it into Ferriage state — after that it syncs and backs up like a managed stack. If you see "adopted only", Ferriage can\'t reach your compose file from here.'
                 : "Managed stack — Ferriage owns this one: the compose file lives in Ferriage's state on this peer, syncs to other peers, and can be edited, deployed, exported, backed up and migrated from here."}
             </span>
           </div>
-        </CardHeader>
-        <CardContent className={fill ? "flex min-h-0 flex-1 flex-col gap-2 px-4 pt-0 pb-4 overflow-hidden" : "space-y-4 px-4 pt-0 pb-4"}>
+        <CardContent className={fill ? "flex min-h-0 flex-1 flex-col gap-2 px-4 pt-0 pb-4 overflow-hidden max-md:px-0 max-md:pb-2" : "space-y-4 px-4 pt-0 pb-4 max-md:px-3"}>
           <DeployStatusBar
             job={deployJob.job}
             error={deployJob.error}
@@ -299,8 +303,8 @@ export function StackDetail({ stack, onBack, onChanged, host, peerUrl, fill }: S
             </div>
           ) : (
             <Tabs value={tab} onValueChange={(v) => setTab(v as "services" | "compose")} data-testid="detail-tabs" className={fill ? "flex min-h-0 flex-1 flex-col overflow-hidden" : undefined}>
-              <div className="flex items-center gap-2">
-                <TabsList className="self-start shrink-0">
+              <div className="flex flex-wrap items-center gap-2 max-md:px-3">
+                <TabsList className="max-w-full self-start shrink-0">
                   <TabsTrigger value="services" data-testid="tab-services">
                     Services
                   </TabsTrigger>
@@ -340,10 +344,10 @@ export function StackDetail({ stack, onBack, onChanged, host, peerUrl, fill }: S
                   <X className="mt-0.5 size-4" /> {ioError}
                 </p>
               ) : null}
-              <TabsContent value="services" data-testid="tab-content-services" forceMount className={fill ? "mt-0 flex min-h-0 flex-1 flex-col overflow-hidden" : undefined}>
+              <TabsContent value="services" data-testid="tab-content-services" forceMount className={fill ? "mt-0 flex min-h-0 flex-1 flex-col overflow-hidden data-[state=inactive]:hidden" : undefined}>
                 {services}
               </TabsContent>
-              <TabsContent value="compose" data-testid="tab-content-compose" forceMount className={fill ? "mt-0 flex min-h-0 flex-1 flex-col overflow-hidden" : undefined}>
+              <TabsContent value="compose" data-testid="tab-content-compose" forceMount className={fill ? "mt-0 flex min-h-0 flex-1 flex-col overflow-hidden data-[state=inactive]:hidden" : undefined}>
                 {compose}
               </TabsContent>
             </Tabs>

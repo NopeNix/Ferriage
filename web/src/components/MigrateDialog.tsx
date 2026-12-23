@@ -41,6 +41,23 @@ export interface MigrateTarget {
   reachable: boolean;
 }
 
+/** Display-short peer label (session 442): full 64-hex peer ids /
+ *  peer URLs overflow the 412px dialog (441: scrollW 500 > 394).
+ *  Anything URL-ish or longer than 16 chars collapses to its first
+ *  8 chars + ellipsis; short hostnames pass through untouched.
+ *  Wire values (target `value`) never change — display only, and
+ *  callers keep the full label in `title`. */
+export function shortPeerLabel(label: string): string {
+  if (/^[0-9a-f]{16,}$/i.test(label)) return `${label.slice(0, 8)}…`;
+  try {
+    const u = new URL(label);
+    const host = u.hostname || label;
+    return /^[0-9a-f]{16,}$/i.test(host) ? `${host.slice(0, 8)}…` : host;
+  } catch {
+    return label.length > 16 ? `${label.slice(0, 8)}…` : label;
+  }
+}
+
 export function migrateTargets(mesh: PeerMeshStacks): MigrateTarget[] {
   const targets: MigrateTarget[] = [{ value: "", label: "this peer (self)", reachable: true }];
   for (const peer of mesh.peers) {
@@ -73,7 +90,7 @@ function Chip({ label, title, checked, onChange, testId, danger }: { label: stri
     <label
       title={title}
       className={cn(
-        "inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs leading-none transition-colors",
+        "inline-flex min-h-6 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs leading-none transition-colors max-md:min-h-10 max-md:py-2 [@media(pointer:coarse)]:min-h-10",
         danger ? "border-amber-500/60 bg-amber-500/10 font-medium text-amber-900 dark:text-amber-200" : "border-border bg-background text-foreground hover:bg-accent",
         !checked && "text-muted-foreground",
       )}
@@ -105,7 +122,7 @@ function SegGroup<T extends string>({ legend, options, value, onChange, name, te
               key={v}
               title={full}
               className={cn(
-                "cursor-pointer rounded-full px-2.5 py-1 text-xs leading-none transition-colors",
+                "inline-flex min-h-6 cursor-pointer items-center rounded-full px-2.5 py-1 text-xs leading-none transition-colors max-md:min-h-10 [@media(pointer:coarse)]:min-h-10",
                 active ? cn("bg-background font-medium shadow-sm", activeClass) : "text-muted-foreground hover:text-foreground",
               )}
             >
@@ -170,7 +187,7 @@ function StackSections({ item, row, side, editorDirty }: { item: MigratePreviewI
         <PackageOpen className="size-3.5 shrink-0" aria-hidden />
         <span className="truncate">{row.stack.name}</span>
         {origin === "adopted" ? <Badge variant="secondary" className="px-1.5 py-0 text-[10px]">external</Badge> : <Badge variant="outline" className="px-1.5 py-0 text-[10px]">managed</Badge>}
-        <span className="ml-auto shrink-0 font-normal text-muted-foreground">{row.host}</span>
+        <span className="ml-auto min-w-0 truncate font-normal text-muted-foreground" title={row.host}>{shortPeerLabel(row.host)}</span>
       </p>
       {item?.error ? (
         isTarget ? <p className="px-2.5 py-1.5 text-xs text-muted-foreground">—</p> : <p data-testid="migrate-item-error" className="m-2 rounded-md border border-destructive/50 bg-destructive/5 p-2 text-xs text-destructive">{item.error}</p>
@@ -304,6 +321,8 @@ export function MigrateDialog({ open, rows, mesh, onClose, onStarted }: { open: 
 
   const targetLabel = targets.find((t) => t.value === target)?.label ?? "target";
   const sourceLabel = rows[0]?.host ?? "source";
+  const shortTargetLabel = shortPeerLabel(targetLabel);
+  const shortSourceLabel = shortPeerLabel(sourceLabel);
   const stackNames = rows.map((r) => r.stack.name).join(", ");
 
   // 430 modal open/confirm/cancel plumbing. The setting is applied only on
@@ -357,10 +376,10 @@ export function MigrateDialog({ open, rows, mesh, onClose, onStarted }: { open: 
     <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
       <DialogContent
         data-testid="migrate-dialog"
-        className="flex h-[94dvh] max-h-[94dvh] w-[96vw] max-w-[1400px] flex-col gap-0 overflow-hidden rounded-xl p-0 shadow-2xl lg:overflow-hidden"
+        className="flex h-[94dvh] max-h-[94dvh] w-[96vw] max-w-[1400px] flex-col gap-0 overflow-hidden rounded-xl p-0 shadow-2xl max-md:h-[100dvh] max-md:max-h-[100dvh] max-md:w-[100dvw] max-md:max-w-[100dvw] max-md:rounded-none lg:overflow-hidden"
       >
         {/* Header: title, route strip, target picker */}
-        <div className="shrink-0 border-b px-5 pb-3 pt-4">
+        <div className="shrink-0 border-b px-5 pb-3 pt-4 max-md:px-3">
           <div className="flex flex-wrap items-start gap-x-4 gap-y-2">
             <div className="min-w-0">
               <DialogTitle className="text-base">Migrate stack{rows.length === 1 ? "" : "s"}</DialogTitle>
@@ -368,10 +387,10 @@ export function MigrateDialog({ open, rows, mesh, onClose, onStarted }: { open: 
               <DialogDescription className="text-xs">Runs on this peer, peer-to-peer — closing this tab does not stop it. Progress lands on <strong>Stacks → Migrations</strong>.</DialogDescription>
             </div>
             <div className="ml-auto flex min-w-0 flex-wrap items-center gap-2" data-testid="migrate-targets">
-              <span className="hidden items-center gap-1.5 text-xs text-muted-foreground sm:flex">
-                <Server className="size-3.5" aria-hidden /> {sourceLabel}
-                <ArrowRight className="size-3.5" aria-hidden />
-                <span className="font-medium text-foreground">{targetLabel}</span>
+              <span className="hidden min-w-0 items-center gap-1.5 text-xs text-muted-foreground sm:flex" title={`${sourceLabel} → ${targetLabel}`}>
+                <Server className="size-3.5 shrink-0" aria-hidden /> <span className="truncate">{shortSourceLabel}</span>
+                <ArrowRight className="size-3.5 shrink-0" aria-hidden />
+                <span className="truncate font-medium text-foreground">{shortTargetLabel}</span>
               </span>
               <span className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Target host</span>
               <div className="inline-flex max-w-full flex-wrap items-center gap-1">
@@ -379,14 +398,14 @@ export function MigrateDialog({ open, rows, mesh, onClose, onStarted }: { open: 
                   <label
                     key={t.value || "self"}
                     className={cn(
-                      "inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs leading-none transition-colors",
+                      "inline-flex min-h-6 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs leading-none transition-colors max-md:min-h-10 max-md:py-2 [@media(pointer:coarse)]:min-h-10",
                       target === t.value ? "border-primary bg-primary font-medium text-primary-foreground" : "border-border bg-background hover:bg-accent",
                       !t.reachable && "cursor-not-allowed opacity-50",
                     )}
-                    title={!t.reachable ? "offline" : t.label}
+                    title={!t.reachable ? `offline — ${t.label}` : t.label}
                   >
                     <input type="radio" name="migrate-target" value={t.value} checked={target === t.value} disabled={!t.reachable} onChange={() => setTarget(t.value)} data-testid={`migrate-target-${t.value || "self"}`} className="sr-only" />
-                    <span>{t.label}</span>
+                    <span className="truncate">{t.value === "self" ? t.label : shortPeerLabel(t.label)}</span>
                     {!t.reachable && <Badge variant="destructive" className="px-1 py-0 text-[10px]">offline</Badge>}
                   </label>
                 ))}
@@ -401,7 +420,7 @@ export function MigrateDialog({ open, rows, mesh, onClose, onStarted }: { open: 
           <>
             {/* Scrollable middle only below lg / on short viewports; at lg+ the
                 fixed-height flex column pins every zone in view. */}
-            <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-5 py-3 lg:overflow-hidden">
+            <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-5 py-3 max-md:px-3 lg:overflow-hidden">
               {previewLoading && <p className="flex shrink-0 items-center gap-2 text-xs text-muted-foreground" data-testid="migrate-preview-loading"><Loader2 className="size-3.5 animate-spin" /> Loading plan from peers…</p>}
               {previewError && (
                 <div data-testid="migrate-preview-error" className="flex shrink-0 flex-wrap items-center gap-2 rounded-lg border border-destructive/50 bg-destructive/5 px-3 py-2 text-xs text-destructive">
@@ -413,11 +432,11 @@ export function MigrateDialog({ open, rows, mesh, onClose, onStarted }: { open: 
               {/* Comparison: two mirrored columns */}
               <div className="grid shrink-0 gap-3 lg:grid-cols-2">
                 <section aria-label={`Current stack on ${sourceLabel}`} data-testid="migrate-current" className="grid content-start gap-2">
-                  <h3 className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground"><Server className="size-3.5" aria-hidden /> Current — {sourceLabel}</h3>
+                  <h3 className="flex min-w-0 items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground" title={sourceLabel}><Server className="size-3.5 shrink-0" aria-hidden /> <span className="truncate">Current — {shortSourceLabel}</span></h3>
                   {rows.map((r) => <StackSections key={r.key} item={previewByStack.get(r.stack.name)} row={r} side="current" editorDirty={false} />)}
                 </section>
                 <section aria-label={`Target stack on ${targetLabel}`} data-testid="migrate-target" className="grid content-start gap-2">
-                  <h3 className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-primary"><Server className="size-3.5" aria-hidden /> Target — {targetLabel}</h3>
+                  <h3 className="flex min-w-0 items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-primary" title={targetLabel}><Server className="size-3.5 shrink-0" aria-hidden /> <span className="truncate">Target — {shortTargetLabel}</span></h3>
                   {rows.map((r) => <StackSections key={r.key} item={previewByStack.get(r.stack.name)} row={r} side="target" editorDirty={edits[r.stack.name] !== undefined && edits[r.stack.name] !== (previewByStack.get(r.stack.name)?.compose ?? "")} />)}
                   <p className="flex items-center gap-1.5 px-0.5 text-[11px] text-muted-foreground"><Ban className="size-3 shrink-0" aria-hidden /> Networks and secrets objects are not migrated — they stay as compose text only.</p>
                 </section>
@@ -495,7 +514,7 @@ export function MigrateDialog({ open, rows, mesh, onClose, onStarted }: { open: 
                 <Chip label="Verify render" title="Check the compose file renders on the target. Renders only; catches bad YAML / env / extends. Starts nothing." checked={settings.verify_render === true} onChange={(v) => set({ verify_render: v })} testId="migrate-verify-render" />
                 <Chip label="Pull images" title="Pull images on the target. Downloads every image; catches missing/private images. Starts nothing." checked={settings.pull_images} onChange={(v) => set({ pull_images: v })} testId="migrate-pull-images" />
                 <Chip label="Backup source" title="Snapshot backup of source before migrating. Kept on this peer under .ferriage/snapshots/ as a rollback net." checked={settings.backup_source_first} onChange={(v) => set({ backup_source_first: v })} testId="migrate-backup-first" />
-                <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-muted-foreground" title="Notify on completion">
+                <label className="inline-flex min-h-6 cursor-pointer items-center gap-1.5 text-xs text-muted-foreground max-md:min-h-10 [@media(pointer:coarse)]:min-h-10" title="Notify on completion">
                   <Bell className="size-3.5" aria-hidden />
                   <Checkbox checked={settings.notify} onCheckedChange={(v) => set({ notify: v === true })} data-testid="migrate-notify" className="size-3.5" />
                   <span>Notify</span>

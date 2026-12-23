@@ -1,5 +1,5 @@
 import { render, screen, waitFor, fireEvent } from "@testing-library/react";
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { ComposeEditor } from "./ComposeEditor";
 
 // Monaco doesn't run in jsdom — stub it (same pattern as
@@ -184,3 +184,23 @@ describe("ComposeEditor", () => {
     fireEvent.click(screen.getByTestId("compose-save"));
   });
 });
+
+describe("ComposeEditor fullscreen (449)", () => {
+  beforeEach(() => vi.unstubAllGlobals());
+  afterEach(() => { delete (Element.prototype as unknown as { requestFullscreen?: unknown }).requestFullscreen; });
+
+  it("fullscreen button on toolbar toggles fallback class when API unavailable", async () => {
+    mockFetch();
+    render(<ComposeEditor stack="demo" />);
+    await waitFor(() => expect(screen.getByTestId("compose-monaco")).toBeInTheDocument());
+    const btn = screen.getByTestId("compose-fullscreen-btn");
+    expect(btn).toHaveAttribute("aria-label", "Fullscreen");
+    expect(btn.className).toContain("h-10");
+    fireEvent.click(btn);
+    await waitFor(() => expect(screen.getByTestId("compose-editor").className).toContain("fixed"));
+    expect(screen.getByTestId("compose-editor").className).toContain("inset-0");
+    fireEvent.click(btn);
+    await waitFor(() => expect(screen.getByTestId("compose-editor").className).not.toContain("inset-0"));
+  });
+});
+

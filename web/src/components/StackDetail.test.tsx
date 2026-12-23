@@ -492,6 +492,9 @@ describe("StackDetail", () => {
     });
     const { unmount } = render(<StackDetail stack={STACK} onBack={() => {}} onChanged={() => {}} />);
     await waitFor(() => expect(screen.getByTestId("detail-name")).toHaveTextContent("demo"));
+    // 447: help/meta block sits below the working area on mobile (order-last within the card flex column); desktop keeps header-adjacent position (md:order-none via sibling placement after header — class pins the mobile intent).
+    expect(screen.getByTestId("detail-meta")).toHaveClass("max-md:order-last");
+    expect(screen.getByTestId("detail-meta")).toContainElement(screen.getByTestId("adopted-note"));
     expect(screen.getByTestId("adopted-note").textContent).toBe(
       "Managed stack — Ferriage owns this one: the compose file lives in Ferriage's state on this peer, syncs to other peers, and can be edited, deployed, exported, backed up and migrated from here.",
     );
@@ -532,3 +535,28 @@ describe("StackDetail", () => {
     unmount();
   });
 });
+
+describe("StackDetail slim mobile meta (449)", () => {
+  it("paragraph+badge hidden on mobile (CSS), paths single-line truncated with title", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (url: URL | Request | string) => {
+      const u = String(url);
+      if (u.includes("/auth/me")) return { ok: true, status: 200, statusText: "OK", json: async () => ({ sub: "dev@example.com", csrf: "tok" }) };
+      if (u.includes("/compose")) return { ok: true, status: 200, statusText: "OK", json: async () => ({ name: "demo", file: "compose.yaml", content: "services: {}\n", source: "state" }) };
+      if (String(url).includes("/services")) return { ok: true, status: 200, statusText: "OK", json: async () => ({ services: [] }) };
+      return { ok: true, status: 200, statusText: "OK", json: async () => ({}) };
+    }));
+    const st: Stack = { ...STACK, working_dir: "/home/user/Ferriage/stacks/demo" };
+    const { unmount } = render(<StackDetail stack={st} onBack={() => {}} onChanged={() => {}} />);
+    await waitFor(() => expect(screen.getByTestId("detail-name")).toHaveTextContent("demo"));
+    // CSS-hidden on mobile, still mounted (desktop DOM unchanged)
+    expect(screen.getByTestId("adopted-note")).toHaveClass("max-md:hidden");
+    const wd = screen.getByTestId("detail-workdir");
+    expect(wd).toHaveClass("truncate"); expect(wd).toHaveClass("max-md:basis-full");
+    expect(wd).toHaveAttribute("title", "/home/user/Ferriage/stacks/demo");
+    const cp = screen.getByTestId("detail-compose-path");
+    expect(cp).toHaveClass("truncate"); expect(cp).toHaveClass("max-md:basis-full");
+    expect(cp).toHaveAttribute("title", "/stacks/demo/compose.yaml");
+    unmount();
+  });
+});
+
