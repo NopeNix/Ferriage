@@ -472,6 +472,14 @@ describe("ServicesTable", () => {
     expect(screen.getByTestId("service-tools-host")).toHaveClass("relative", "z-20", "bg-background", "shadow-md");
     // 447: mobile bottom-sheet (75dvh capped to visible area, rounded top) — desktop keeps inline drawerHeight.
     expect(screen.getByTestId("service-tools-host").className).toMatch(/max-md:h-\[min\(75dvh/);
+    // 466 (retry2): short viewports (landscape phones) lift the drawer
+    // out of the flex flow as a fixed bottom sheet — the in-flow
+    // drawer already overflowed a 412px viewport at the 224px default,
+    // and the inline persisted height stays untouched for tall
+    // viewports (desktop invariant). CSS-only: jsdom has no media
+    // queries, so this asserts the class contract, not layout.
+    expect(screen.getByTestId("service-tools-host").className).toMatch(/\[@media\(max-height:500px\)\]:fixed/);
+    expect(screen.getByTestId("service-tools-host").className).toMatch(/\[@media\(max-height:500px\)\]:h-\[min\(309px,78dvh\)\]/);
     expect(screen.getByTestId("service-tools-host")).toHaveClass("max-md:rounded-t-2xl");
     // Phone-only pager suppression while drawer open (md+ keeps pager).
     expect(screen.getByTestId("services-table-pager").parentElement).toHaveClass("max-md:hidden");

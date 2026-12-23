@@ -27,19 +27,20 @@ vi.mock("@xterm/addon-fit", () => ({
     dispose() {}
   },
 }));
+const { searchSpies } = vi.hoisted(() => ({
+  searchSpies: { findNext: 0, findPrevious: 0, clear: 0, instances: [] as {label:string}[] },
+}));
 vi.mock("@xterm/addon-search", () => ({
   SearchAddon: class {
-    findNext() {
-      return true;
-    }
-    findPrevious() {
-      return true;
-    }
-    clearDecorations() {}
+    label = "";
+    findNext() { searchSpies.findNext++; return true; }
+    findPrevious() { searchSpies.findPrevious++; return true; }
+    clearDecorations() { searchSpies.clear++; }
     clearActiveDecoration() {}
     dispose() {}
   },
 }));
+
 vi.mock("@xterm/xterm/css/xterm.css", () => ({}));
 // WP-7 standard (§3.1): stub LazyLog records props and exposes
 // appendLines/clear spies via a forwarded ref; ScrollFollow is
@@ -99,6 +100,56 @@ function mockFetch() {
   );
 }
 
+
+// WP-7 slice 2 (spec 3.7): recording WS stub + kill-capable fetch.
+type RecWS = { url: string; protocol: string | undefined; sent: string[]; closes: number; readyState: number };
+const wsInstances: RecWS[] = [];
+function stubWS() {
+  class RecWebSocket {
+    static OPEN = 1;
+    static CONNECTING = 0; static CLOSING = 2; static CLOSED = 3;
+    readyState = 1;
+    binaryType = "";
+    onopen: (() => void) | null = null;
+    onmessage: ((ev: { data: string }) => void) | null = null;
+    onerror: (() => void) | null = null;
+    onclose: (() => void) | null = null;
+    sent: string[] = [];
+    closes = 0;
+    rec: RecWS;
+    constructor(url: string, protocol?: string) {
+      this.rec = { url: String(url), protocol, sent: this.sent, closes: 0, readyState: 1 };
+      wsInstances.push(this.rec);
+    }
+    send(d: string) { this.sent.push(String(d)); }
+    close() { this.closes++; this.rec.closes = this.closes; this.readyState = 3; this.rec.readyState = 3; }
+  }
+  vi.stubGlobal("WebSocket", RecWebSocket);
+}
+const killCalls: { body: unknown; csrf: string | undefined }[] = [];
+let killStatus = 200;
+function mockFetchKill() {
+  vi.stubGlobal("fetch", vi.fn(async (url: URL | Request | string, init?: RequestInit) => {
+    const u = String(url);
+    if (u.includes("/auth/me")) return { ok: true, status: 200, json: async () => ({ sub: "dev@example.com", csrf: "tok" }) };
+    if (u.includes("/api/console-pins/kill")) {
+      killCalls.push({ body: init?.body ? JSON.parse(String(init.body)) : null, csrf: (init?.headers as Record<string,string> | undefined)?.["x-csrf-token"] });
+      if (killStatus === 200) return { ok: true, status: 200, json: async () => ({ killed: "x" }) };
+      if (killStatus === 404) return { ok: false, status: 404, json: async () => ({ error: "pin not found" }) };
+      return { ok: false, status: 500, statusText: "Server Error", json: async () => ({ error: "boom" }) };
+    }
+    if (u.includes("/logs")) return { ok: true, status: 200, json: async () => ({ container: "cid", lines: [{ stream: "stdout", message: "hello logs" }], truncated: false }) };
+    if (u.includes("/exec")) return { ok: true, status: 200, json: async () => ({ exec_id: "e1", running: false, exit_code: 0, output: "file1\\nfile2", truncated: false }) };
+    return { ok: true, status: 200, json: async () => ({}) };
+  }));
+}
+const storedEntry = () => {
+  const m = JSON.parse(window.localStorage.getItem("ferriage:console-pins") ?? "{}") as Record<string, unknown>;
+  return m["local::demo::app"] as { sessions: {id:string;label:string;pinned:boolean;pinId:string|null}[]; activeId: string|null } | undefined;
+};
+const pinToggle = () => screen.getByTestId("console-pin-toggle");
+const tabEls = () => [...document.querySelectorAll('[data-testid^="console-tab-"]')].filter((e) => !e.getAttribute("data-testid")!.includes("close") && !e.getAttribute("data-testid")!.includes("confirm"));
+
 // WP-7: mutable lines source so a poll can append rows, and a
 // scroll helper firing the captured LazyLog onScroll prop.
 type LineList = { ts?: string; stream: string; message: string }[];
@@ -135,7 +186,7 @@ const reload = () => fireEvent.click(screen.getByText("Reload now"));
 
 
 describe("ServiceTools", () => {
-  beforeEach(() => { vi.unstubAllGlobals(); appendCalls.length = 0; clearState.count = 0; window.localStorage.clear(); });
+  beforeEach(() => { vi.unstubAllGlobals(); appendCalls.length = 0; clearState.count = 0; window.localStorage.clear(); wsInstances.length = 0; killCalls.length = 0; killStatus = 200; searchSpies.findNext = 0; searchSpies.findPrevious = 0; searchSpies.clear = 0; });
 
   it("shows log lines when Logs is opened", async () => {
     mockFetch();
@@ -191,39 +242,227 @@ describe("ServiceTools", () => {
     expect(screen.getByTestId("console-panel")).toBeInTheDocument();
   });
 
-  it("shows the pin button only in the console tab, next to the close button", async () => {
-    mockFetch();
-    vi.stubGlobal(
-      "WebSocket",
-      class {
-        static OPEN = 1;
-        readyState = 1;
-        binaryType = "";
-        onmessage: ((ev: { data: string }) => void) | null = null;
-        onerror: (() => void) | null = null;
-        send() {}
-        close() {}
-      },
-    );
+  it("shows the pin button only in the console tab; label names the active terminal", async () => {
+    mockFetchKill(); stubWS();
     const { rerender } = render(<ServiceTools stack="demo" service="app" tool="logs" onChange={() => {}} onClose={() => {}} />);
     await waitFor(() => expect(screen.getByTestId("logs-view")).toBeInTheDocument());
-    // Hidden outside the console tab (rendered only there).
     expect(screen.queryByTestId("console-pin-toggle")).toBeNull();
     rerender(<ServiceTools stack="demo" service="app" tool="console" onChange={() => {}} onClose={() => {}} />);
-    const pin = screen.getByTestId("console-pin-toggle");
-    expect(pin).toBeInTheDocument();
-    expect(pin).toHaveAttribute("aria-label", "Pin console session for app");
-    // Pins reports a pin transition to the parent and shows the badge.
-    const onPinChange = vi.fn();
-    rerender(<ServiceTools stack="demo" service="app" tool="console" onChange={() => {}} onClose={() => {}} onPinChange={onPinChange} />);
-    fireEvent.click(pin);
+    expect(pinToggle()).toHaveAttribute("aria-label", "Pin Terminal 1 for app");
+    expect(screen.getByTestId("console-tabs")).toBeInTheDocument();
+  });
+
+  // ---- WP-7 slice 2 console tabs (spec 3.7 cases 1-9) ----
+
+  it("1 add tab: second dial plain, first tab stays mounted hidden, never closed", async () => {
+    mockFetchKill(); stubWS();
+    render(<ServiceTools stack="demo" service="app" tool="console" onChange={() => {}} onClose={() => {}} />);
+    await waitFor(() => expect(screen.getByTestId("console-new-tab")).toBeInTheDocument());
+    expect(wsInstances).toHaveLength(1);
+    fireEvent.click(screen.getByTestId("console-new-tab"));
+    await waitFor(() => expect(wsInstances).toHaveLength(2));
+    expect(wsInstances[1].protocol).toBeUndefined();
+    expect(tabEls()).toHaveLength(2);
+    expect(wsInstances[0].closes).toBe(0);
+    expect(wsInstances[0].sent).not.toContain(JSON.stringify({ type: "close" }));
+    const views = document.querySelectorAll('[data-testid="console-view"]');
+    expect(views).toHaveLength(2);
+    expect(views[0].className).toContain("hidden");
+  });
+
+  it("2 switch isolation: no re-dial/no close on switch; pin toggle follows active tab", async () => {
+    mockFetchKill(); stubWS();
+    render(<ServiceTools stack="demo" service="app" tool="console" onChange={() => {}} onClose={() => {}} />);
+    fireEvent.click(screen.getByTestId("console-new-tab"));
+    await waitFor(() => expect(wsInstances).toHaveLength(2));
+    // pin tab 2 (active after add)
+    fireEvent.click(pinToggle());
     await waitFor(() => expect(screen.getByTestId("console-pin-badge")).toBeInTheDocument());
-    expect(onPinChange).toHaveBeenCalled();
-    expect(onPinChange.mock.calls[0][1]).toBe(true);
-    // Second click unpins: badge goes away.
-    fireEvent.click(screen.getByTestId("console-pin-toggle"));
+    const dialsAfterPin = wsInstances.length;
+    const firstTab = tabEls()[0];
+    fireEvent.click(firstTab);
+    await waitFor(() => expect(pinToggle()).toHaveAttribute("aria-label", "Pin Terminal 1 for app"));
+    expect(screen.queryByTestId("console-pin-badge")).toBeNull();
+    expect(wsInstances).toHaveLength(dialsAfterPin);
+    // pinning itself legitimately closed the plain dial; switches must not.
+    const closesAfterPin = wsInstances.flatMap((w) => w.sent).filter((m) => m === JSON.stringify({ type: "close" })).length;
+    expect(closesAfterPin).toBeGreaterThan(0);
+    fireEvent.click(tabEls()[1]);
+    await waitFor(() => expect(pinToggle()).toHaveAttribute("aria-label", "Unpin Terminal 2 for app"));
+    expect(screen.getByTestId("console-pin-badge")).toBeInTheDocument();
+    expect(wsInstances).toHaveLength(dialsAfterPin);
+    expect(wsInstances.flatMap((w) => w.sent).filter((m) => m === JSON.stringify({ type: "close" })).length).toBe(closesAfterPin);
+  });
+
+  it("3 pin per tab: only the pinned tab dials pinned; storage pins exactly that tab; legacy seed dials pinned", async () => {
+    mockFetchKill(); stubWS();
+    window.localStorage.setItem("ferriage:console-pins", JSON.stringify({ "local::demo::app": "pin.legacy" }));
+    render(<ServiceTools stack="demo" service="app" tool="console" onChange={() => {}} onClose={() => {}} />);
+    await waitFor(() => expect(wsInstances).toHaveLength(1));
+    expect(wsInstances[0].protocol).toBe("ferriage-console-pin.pin.legacy");
+    expect(screen.getByTestId("console-pin-badge")).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("console-new-tab"));
+    await waitFor(() => expect(wsInstances).toHaveLength(2));
+    expect(wsInstances[1].protocol).toBeUndefined();
+    fireEvent.click(pinToggle());
+    await waitFor(() => expect(wsInstances.some((w) => w.protocol?.startsWith("ferriage-console-pin.pin.") && w.protocol !== "ferriage-console-pin.pin.legacy")).toBe(true));
+    const entry = storedEntry();
+    expect(entry?.sessions).toHaveLength(2);
+    expect(entry?.sessions[0].pinId).toBe("pin.legacy");
+    expect(entry?.sessions[1].pinned).toBe(true);
+    expect(entry?.sessions[1].pinId).toMatch(/^pin\./);
+  });
+
+  it("4 close plain: close frame on that tab only, removed from storage, right-neighbour activation", async () => {
+    mockFetchKill(); stubWS();
+    render(<ServiceTools stack="demo" service="app" tool="console" onChange={() => {}} onClose={() => {}} />);
+    fireEvent.click(screen.getByTestId("console-new-tab"));
+    fireEvent.click(screen.getByTestId("console-new-tab"));
+    await waitFor(() => expect(tabEls()).toHaveLength(3));
+    // activate middle, close it -> right neighbour (Terminal 3) activates
+    fireEvent.click(tabEls()[1]);
+    const midId = storedEntry()?.sessions[1].id;
+    fireEvent.click(screen.getByTestId(`console-tab-close-${midId}`));
+    await waitFor(() => expect(tabEls()).toHaveLength(2));
+    expect(storedEntry()?.sessions.map((s) => s.label)).toEqual(["Terminal 1", "Terminal 3"]);
+    expect(storedEntry()?.activeId).toBe(storedEntry()?.sessions[1].id);
+    expect(wsInstances.flatMap((w) => w.sent)).toContain(JSON.stringify({ type: "close" }));
+  });
+
+  it("5a close pinned: ack gates confirm, kill fetch body+CSRF, 200 forgets", async () => {
+    mockFetchKill(); stubWS(); killStatus = 200;
+    render(<ServiceTools stack="demo" service="app" tool="console" onChange={() => {}} onClose={() => {}} />);
+    fireEvent.click(pinToggle());
+    await waitFor(() => expect(screen.getByTestId("console-pin-badge")).toBeInTheDocument());
+    const pinId = storedEntry()?.sessions[0].pinId;
+    fireEvent.click([...document.querySelectorAll('[data-testid^="console-tab-close-"]')][0]);
+    await waitFor(() => expect(screen.getByTestId("console-tab-close-confirm")).toBeInTheDocument());
+    expect(screen.getByTestId("console-tab-close-confirm-btn")).toBeDisabled();
+    fireEvent.click(screen.getByTestId("console-tab-close-confirm-ack"));
+    await waitFor(() => expect(screen.getByTestId("console-tab-close-confirm-btn")).not.toBeDisabled());
+    fireEvent.click(screen.getByTestId("console-tab-close-confirm-btn"));
+    await waitFor(() => expect(killCalls).toHaveLength(1));
+    expect(killCalls[0].body).toEqual({ id: pinId });
+    expect(killCalls[0].csrf).toBe("tok");
+    await waitFor(() => expect(screen.queryByTestId("console-tab-close-confirm")).toBeNull());
+    // last-tab rule also fires: fresh plain tab present
+    expect(tabEls()).toHaveLength(1);
+    expect(storedEntry()?.sessions[0].pinned).toBe(false);
+  });
+
+  it("5b close pinned 404 forgets; 500 keeps the tab and shows an error", async () => {
+    mockFetchKill(); stubWS();
+    render(<ServiceTools stack="demo" service="app" tool="console" onChange={() => {}} onClose={() => {}} />);
+    fireEvent.click(screen.getByTestId("console-new-tab"));
+    fireEvent.click(pinToggle());
+    await waitFor(() => expect(screen.getByTestId("console-pin-badge")).toBeInTheDocument());
+    killStatus = 404;
+    fireEvent.click([...document.querySelectorAll('[data-testid^="console-tab-close-"]')][1]);
+    await screen.findByTestId("console-tab-close-confirm");
+    fireEvent.click(screen.getByTestId("console-tab-close-confirm-ack"));
+    fireEvent.click(screen.getByTestId("console-tab-close-confirm-btn"));
+    await waitFor(() => expect(killCalls).toHaveLength(1));
+    await waitFor(() => expect(tabEls()).toHaveLength(1));
+    // now 500 arm on the remaining tab
+    fireEvent.click(pinToggle());
+    await waitFor(() => expect(screen.getByTestId("console-pin-badge")).toBeInTheDocument());
+    killStatus = 500;
+    fireEvent.click([...document.querySelectorAll('[data-testid^="console-tab-close-"]')][0]);
+    await screen.findByTestId("console-tab-close-confirm");
+    fireEvent.click(screen.getByTestId("console-tab-close-confirm-ack"));
+    fireEvent.click(screen.getByTestId("console-tab-close-confirm-btn"));
+    await waitFor(() => expect(screen.getByTestId("console-error")).toHaveTextContent(/Could not end pinned session/));
+    expect(tabEls()).toHaveLength(1);
+    expect(screen.getByTestId("console-pin-badge")).toBeInTheDocument();
+  });
+
+  it("5c unpin arms: 200 forgets+redials plain, 404 forgets, 500 keeps pinned with error", async () => {
+    mockFetchKill(); stubWS();
+    render(<ServiceTools stack="demo" service="app" tool="console" onChange={() => {}} onClose={() => {}} />);
+    fireEvent.click(pinToggle());
+    await waitFor(() => expect(screen.getByTestId("console-pin-badge")).toBeInTheDocument());
+    const pin1 = storedEntry()?.sessions[0].pinId;
+    killStatus = 200;
+    fireEvent.click(pinToggle());
     await waitFor(() => expect(screen.queryByTestId("console-pin-badge")).toBeNull());
-    expect(onPinChange.mock.calls[1][1]).toBe(false);
+    expect(killCalls[0]).toMatchObject({ csrf: "tok" });
+    expect(killCalls[0].body).toEqual({ id: pin1 });
+    await waitFor(() => expect(wsInstances.some((w) => w.protocol === undefined)).toBe(true));
+    // 404 arm
+    fireEvent.click(pinToggle());
+    await waitFor(() => expect(screen.getByTestId("console-pin-badge")).toBeInTheDocument());
+    killStatus = 404;
+    fireEvent.click(pinToggle());
+    await waitFor(() => expect(screen.queryByTestId("console-pin-badge")).toBeNull());
+    // 500 arm keeps
+    fireEvent.click(pinToggle());
+    await waitFor(() => expect(screen.getByTestId("console-pin-badge")).toBeInTheDocument());
+    killStatus = 500;
+    fireEvent.click(pinToggle());
+    await waitFor(() => expect(screen.getByTestId("console-error")).toHaveTextContent(/Could not end pinned session/));
+    expect(screen.getByTestId("console-pin-badge")).toBeInTheDocument();
+    expect(storedEntry()?.sessions[0].pinned).toBe(true);
+  });
+
+  it("6 last-tab: closing sole plain opens a fresh dialled tab; sole pinned confirm->kill->fresh", async () => {
+    mockFetchKill(); stubWS(); killStatus = 200;
+    render(<ServiceTools stack="demo" service="app" tool="console" onChange={() => {}} onClose={() => {}} />);
+    await waitFor(() => expect(wsInstances).toHaveLength(1));
+    fireEvent.click([...document.querySelectorAll('[data-testid^="console-tab-close-"]')][0]);
+    await waitFor(() => expect(tabEls()).toHaveLength(1));
+    await waitFor(() => expect(wsInstances.length).toBeGreaterThan(1));
+    expect(screen.getByTestId("console-panel")).toBeInTheDocument();
+    expect(storedEntry()?.sessions[0].label).toBe("Terminal 2");
+    fireEvent.click(pinToggle());
+    await waitFor(() => expect(screen.getByTestId("console-pin-badge")).toBeInTheDocument());
+    fireEvent.click([...document.querySelectorAll('[data-testid^="console-tab-close-"]')][0]);
+    await screen.findByTestId("console-tab-close-confirm");
+    fireEvent.click(screen.getByTestId("console-tab-close-confirm-ack"));
+    fireEvent.click(screen.getByTestId("console-tab-close-confirm-btn"));
+    await waitFor(() => expect(killCalls.length).toBeGreaterThan(0));
+    await waitFor(() => expect(screen.queryByTestId("console-pin-badge")).toBeNull());
+    expect(tabEls()).toHaveLength(1);
+    expect(storedEntry()?.sessions[0].label).toBe("Terminal 3");
+  });
+
+  it("7 cap: new-tab disabled at 8 sessions", async () => {
+    mockFetchKill(); stubWS();
+    render(<ServiceTools stack="demo" service="app" tool="console" onChange={() => {}} onClose={() => {}} />);
+    for (let i = 0; i < 7; i++) fireEvent.click(screen.getByTestId("console-new-tab"));
+    await waitFor(() => expect(tabEls()).toHaveLength(8));
+    expect(screen.getByTestId("console-new-tab")).toBeDisabled();
+    expect(screen.getByTestId("console-new-tab")).toHaveAttribute("title", "Maximum 8 terminals");
+  });
+
+  it("8 search reset on tab switch; find routes to active addon", async () => {
+    mockFetchKill(); stubWS();
+    render(<ServiceTools stack="demo" service="app" tool="console" onChange={() => {}} onClose={() => {}} />);
+    fireEvent.click(screen.getByTestId("console-new-tab"));
+    await waitFor(() => expect(tabEls()).toHaveLength(2));
+    fireEvent.click(screen.getByTestId("console-search-toggle"));
+    const input = screen.getByTestId("console-search-input");
+    fireEvent.change(input, { target: { value: "needle" } });
+    await waitFor(() => expect(searchSpies.findNext).toBeGreaterThan(0));
+    expect(input).toHaveValue("needle");
+    fireEvent.click(tabEls()[0]);
+    await waitFor(() => expect(screen.getByTestId("console-search-input")).toHaveValue(""));
+    const before = searchSpies.findNext;
+    fireEvent.change(screen.getByTestId("console-search-input"), { target: { value: "x" } });
+    await waitFor(() => expect(searchSpies.findNext).toBeGreaterThan(before));
+  });
+
+  it("9 ctx change: rerender with different service re-initialises tabs, no cross dials", async () => {
+    mockFetchKill(); stubWS();
+    const { rerender } = render(<ServiceTools stack="demo" service="app" tool="console" onChange={() => {}} onClose={() => {}} />);
+    fireEvent.click(screen.getByTestId("console-new-tab"));
+    await waitFor(() => expect(tabEls()).toHaveLength(2));
+    const before = wsInstances.length;
+    rerender(<ServiceTools stack="demo" service="other" tool="console" onChange={() => {}} onClose={() => {}} />);
+    await waitFor(() => expect(tabEls()).toHaveLength(1));
+    await waitFor(() => expect(wsInstances.length).toBeGreaterThan(before));
+    const last = wsInstances[wsInstances.length - 1];
+    expect(last.url).toContain("/services/other/console");
+    expect(pinToggle()).toHaveAttribute("aria-label", "Pin Terminal 1 for other");
   });
 
   // ---- WP-7 standard (§4.1 S-series, replaces T/R anchor tests) ----
@@ -446,7 +685,7 @@ describe("ServiceTools", () => {
 });
 
 describe("ServiceTools fullscreen (449)", () => {
-  beforeEach(() => { vi.unstubAllGlobals(); appendCalls.length = 0; clearState.count = 0; window.localStorage.clear(); });
+  beforeEach(() => { vi.unstubAllGlobals(); appendCalls.length = 0; clearState.count = 0; window.localStorage.clear(); wsInstances.length = 0; killCalls.length = 0; killStatus = 200; searchSpies.findNext = 0; searchSpies.findPrevious = 0; searchSpies.clear = 0; });
   afterEach(() => { delete (Element.prototype as unknown as { requestFullscreen?: unknown }).requestFullscreen; });
 
   it("451 fullscreen button sits in the tabs row, right of the tab buttons, fallback when requestFullscreen rejects", async () => {

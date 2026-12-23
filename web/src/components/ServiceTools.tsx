@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ArrowDownToLine, Maximize, Minimize, Pin, PinOff, RotateCw, X } from "lucide-react";
+import { ArrowDownToLine, Maximize, Minimize, Pin, PinOff, Plus, RotateCw, X } from "lucide-react";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon } from "@xterm/addon-search";
 import { LazyLog, ScrollFollow } from "@melloware/react-logviewer";
 import { api, consoleUrl, newPinId, pinProtocol } from "../api/client";
-import { getPin, setPin } from "../lib/pins";
+import { MAX_CONSOLE_SESSIONS, newSessionId, readConsoleEntry, writeConsoleEntry } from "../lib/pins";
+import type { ConsoleEntry, ConsoleSession } from "../lib/pins";
+import { ConfirmDestructive } from "./ConfirmDestructive";
 import type { ExecResult, LogLine } from "../api/types";
 import { useTheme } from "../hooks/useTheme";
 import { cn } from "../lib/utils";
@@ -51,16 +53,6 @@ interface Props {
   onChange: (tool: Tool) => void;
   // Collapse the drawer.
   onClose: () => void;
-  // Session 120, fix 3: when set, the console WS is
-  // dialled with `pinProtocol(pinId)` and the BFF holds
-  // the upstream pipe as a re-attachable pin
-  // (web/bff/pins.mjs) — the session survives drawer
-  // close, overview navigation, and even a fresh tab
-  // from the same UI origin. Unset = today's behaviour.
-  pinId?: string | null;
-  // Session 120, fix 3: reports pin-state transitions
-  // (pin / unpin / end) so the parent can show badges.
-  onPinChange?: (pinId: string | null, pinned: boolean) => void;
 }
 
 const TOOLS = ["logs", "exec", "console"] as const;
@@ -74,7 +66,176 @@ const termTheme = (dark: boolean) => ({
   cursor: dark ? "#ffffff" : "#f5e0dc",
 });
 
-export function ServiceTools({ stack, service, peer, tool, onChange, onClose, pinId, onPinChange, keepAlive, active }: Props) {
+
+// ---- console terminal child (WP-7 slice 2, spec 3.2) ----
+// One instance per session; owns its xterm/Fit/Search/WS.
+// Mounted-hidden while inactive; dial effect deps exclude
+// theme (live-apply effect below), so a theme flip never
+// re-dials. Cleanup matrix (spec 3.2.3): plain+visible sends
+// the close frame; plain+keepAlive and any pinned detach only.
+// `forceCloseNonce` lets the parent force the close frame on
+// explicit plain-tab close (spec 3.5) regardless of keepAlive.
+interface ConsoleTerminalHandle {
+  search: SearchAddon | null;
+  fit: FitAddon | null;
+  refit: () => void;
+}
+
+function ConsoleTerminal({
+  session,
+  stack,
+  service,
+  peer,
+  isActive,
+  slotKeepAlive,
+  themeDark,
+  forceCloseNonce,
+  onError,
+  register,
+}: {
+  session: ConsoleSession;
+  stack: string;
+  service: string;
+  peer?: string;
+  isActive: boolean;
+  slotKeepAlive?: boolean;
+  themeDark: boolean;
+  forceCloseNonce: number;
+  onError: (sessionId: string, msg: string | null) => void;
+  register: (id: string, handle: ConsoleTerminalHandle | null) => void;
+}) {
+  const hostRef = useRef<HTMLDivElement | null>(null);
+  const termRef = useRef<Terminal | null>(null);
+  const fitRef = useRef<FitAddon | null>(null);
+  const searchRef = useRef<SearchAddon | null>(null);
+  const wsRef = useRef<WebSocket | null>(null);
+  const activeRef = useRef(isActive);
+  activeRef.current = isActive;
+  const forceCloseRef = useRef(forceCloseNonce);
+  const sendResize = useCallback(() => {
+    const term = termRef.current;
+    const ws = wsRef.current;
+    if (term && ws?.readyState === WebSocket.OPEN) {
+      try { ws.send(JSON.stringify({ type: "resize", width: term.cols, height: term.rows })); } catch { /* ignore */ }
+    }
+  }, []);
+  const refit = useCallback(() => {
+    const host = hostRef.current;
+    if (!host || host.clientWidth === 0 || host.clientHeight === 0) return;
+    try { fitRef.current?.fit(); } catch { return; }
+    sendResize();
+  }, [sendResize]);
+  useEffect(() => {
+    register(session.id, { get search() { return searchRef.current; }, get fit() { return fitRef.current; }, refit });
+    return () => register(session.id, null);
+  }, [session.id, register, refit]);
+  // Live theme (3.2.5): recolour only, never re-dial.
+  useEffect(() => {
+    if (termRef.current) termRef.current.options.theme = termTheme(themeDark);
+  }, [themeDark]);
+  // Fit-on-activate (3.2.4 rule 3).
+  useEffect(() => {
+    if (!isActive) return;
+    const raf = requestAnimationFrame(() => refit());
+    return () => cancelAnimationFrame(raf);
+  }, [isActive, refit]);
+  // Dial effect (3.2.5 deps: no theme).
+  useEffect(() => {
+    const host = hostRef.current;
+    if (!host) return;
+    onError(session.id, null);
+    const term = new Terminal({
+      fontSize: 13,
+      fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+      theme: termTheme(themeDark),
+      cursorBlink: true,
+    });
+    termRef.current = term;
+    term.open(host);
+    const fit = new FitAddon();
+    fitRef.current = fit;
+    term.loadAddon(fit);
+    const search = new SearchAddon();
+    searchRef.current = search;
+    term.loadAddon(search);
+    if (host.clientWidth > 0 && host.clientHeight > 0) {
+      try { fit.fit(); } catch { /* hidden sizing deferred to activation */ }
+    }
+    const ro = new ResizeObserver(() => {
+      if (!activeRef.current) return;
+      if (host.clientWidth === 0 || host.clientHeight === 0) return;
+      try { fit.fit(); } catch { return; }
+      sendResize();
+    });
+    ro.observe(host);
+    let closed = false;
+    const pinId = session.pinned ? session.pinId : null;
+    const ws = pinId
+      ? new WebSocket(consoleUrl(stack, service, peer), pinProtocol(pinId))
+      : new WebSocket(consoleUrl(stack, service, peer));
+    wsRef.current = ws;
+    ws.binaryType = "arraybuffer";
+    try { ws.send(JSON.stringify({ type: "resize", width: term.cols, height: term.rows })); } catch { /* onopen covers it */ }
+    ws.onopen = () => {
+      if (!activeRef.current) return;
+      try { ws.send(JSON.stringify({ type: "resize", width: term.cols, height: term.rows })); } catch { /* ignore */ }
+    };
+    term.onData((d) => { if (ws.readyState === WebSocket.OPEN) ws.send(d); });
+    ws.onmessage = (ev) => {
+      if (closed) return;
+      if (typeof ev.data === "string" && ev.data.includes('"type"')) {
+        try {
+          const msg = JSON.parse(ev.data) as { type?: string; message?: string };
+          if (msg.type === "error") onError(session.id, msg.message ?? "console error");
+          return;
+        } catch { /* fall through: plain text */ }
+      }
+      const data = typeof ev.data === "string" ? ev.data : new Uint8Array(ev.data as ArrayBuffer);
+      term.write(data);
+    };
+    ws.onerror = () => { if (!closed) onError(session.id, "console connection failed"); };
+    return () => {
+      closed = true;
+      const forced = forceCloseRef.current !== forceCloseNonce;
+      if (!pinId && (!slotKeepAlive || forced)) {
+        try { ws.send(JSON.stringify({ type: "close" })); } catch { /* already closed */ }
+      }
+      ws.close();
+      wsRef.current = null;
+      ro.disconnect();
+      term.dispose();
+      termRef.current = null;
+      fitRef.current = null;
+      searchRef.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session.id, session.pinId, session.pinned, stack, service, peer, slotKeepAlive]);
+  // Forced close (explicit plain-tab close, 3.5): send the
+  // frame now; the parent removes the session right after,
+  // unmount cleanup then detaches without double-framing
+  // (ws is already closing/closed there).
+  const firstForceRef = useRef(true);
+  useEffect(() => {
+    if (firstForceRef.current) { firstForceRef.current = false; forceCloseRef.current = forceCloseNonce; return; }
+    forceCloseRef.current = forceCloseNonce;
+    if (session.pinned) return;
+    const ws = wsRef.current;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      try { ws.send(JSON.stringify({ type: "close" })); } catch { /* ignore */ }
+    }
+  }, [forceCloseNonce, session.pinned]);
+  return (
+    <div
+      ref={hostRef}
+      className={cn("min-h-0 min-w-0 flex-1 overflow-hidden", !isActive && "hidden")}
+      data-testid="console-view"
+      data-session-id={session.id}
+      aria-hidden={!isActive}
+    />
+  );
+}
+
+export function ServiceTools({ stack, service, peer, tool, onChange, onClose, keepAlive, active }: Props) {
   const [lines, setLines] = useState<LogLine[]>([]);
   // WP-7 standard (§2.1/§2.5): the LazyLog runs in `external`
   // mode — this component holds the buffer and appends only;
@@ -126,7 +287,6 @@ export function ServiceTools({ stack, service, peer, tool, onChange, onClose, pi
   const [execOut, setExecOut] = useState<ExecResult | null>(null);
   const [execErr, setExecErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [termErr, setTermErr] = useState<string | null>(null);
   const execSeq = useRef(0);
   const logsSeq = useRef(0);
   // ---- logs: append-only tail poll (WP-7 standard §2.3) ----
@@ -298,11 +458,6 @@ export function ServiceTools({ stack, service, peer, tool, onChange, onClose, pi
 
   // ---- console: xterm over the WS (114 plan) ----
   const { resolved: theme } = useTheme();
-  const termHostRef = useRef<HTMLDivElement | null>(null);
-  const termRef = useRef<Terminal | null>(null);
-  const fitRef = useRef<FitAddon | null>(null);
-  const searchRef = useRef<SearchAddon | null>(null);
-  const wsRef = useRef<WebSocket | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQ, setSearchQ] = useState("");
   const [searchIdx, setSearchIdx] = useState(0);
@@ -325,15 +480,17 @@ export function ServiceTools({ stack, service, peer, tool, onChange, onClose, pi
   // this panel root while in FS (native or fallback); body
   // otherwise.
   const portalContainer = isFs ? (rootRef.current ?? undefined) : undefined;
+  const handlesRef = useRef<Map<string, ConsoleTerminalHandle>>(new Map());
+  const activeIdRef = useRef<string | null>(null);
+  const registerHandle = useCallback((id: string, h: ConsoleTerminalHandle | null) => {
+    if (h) handlesRef.current.set(id, h);
+    else handlesRef.current.delete(id);
+  }, []);
   const refitConsole = useCallback(() => {
     requestAnimationFrame(() => {
       try {
-        fitRef.current?.fit();
-        const term = termRef.current;
-        const ws = wsRef.current;
-        if (term && ws?.readyState === WebSocket.OPEN) {
-          ws.send(JSON.stringify({ type: "resize", width: term.cols, height: term.rows }));
-        }
+        const id = activeIdRef.current;
+        if (id) handlesRef.current.get(id)?.refit();
       } catch {
         /* terminal not mounted (logs/exec tool) — nothing to refit */
       }
@@ -404,168 +561,176 @@ export function ServiceTools({ stack, service, peer, tool, onChange, onClose, pi
     setFsFallback(false);
     onClose();
   }, [fsNative, onClose]);
-  // Session 120, fix 3: pin lifecycle is a small FSM.
-  // The pin id is persisted per (stack, peer, service)
-  // in localStorage (lib/pins) — NOT React state. If it
-  // were component state, going back to the Stacks
-  // overview (StackDetail unmount) would lose it and the
-  // re-opened panel would dial a fresh empty console
-  // instead of re-joining the pinned session the BFF
-  // still holds (and getting its buffered replay).
-  // Dialing with a stored id on mount is the join path.
-  // Unpin = clear the id (persistent storage + state);
-  // the next dial is plain and the BFF pin dies when its
-  // upstream exec dies.
-  const storedPinId = getPin(stack, peer, service);
-  const [pinned, setPinned] = useState<boolean>(() => storedPinId != null);
-  const [consoleKey, setConsoleKey] = useState(0);
-  const pinIdRef = useRef<string | null>(storedPinId ?? pinId ?? null);
-  // Keep the ref in sync if the parent changes the prop
-  // (ServicesTable lifts the pin map, session 120).
+  // ---- console sessions (WP-7 slice 2, spec 3.1/3.4/3.5) ----
+  // State initialises from the persisted v2 entry; null means
+  // one fresh plain tab (never an empty tab bar). Storage is
+  // written on every mutation EXCEPT the untouched default
+  // mount (sparse, as v1 pins were). A ctx change
+  // (stack/service/peer under a mounted slot) re-initialises.
+  const makeFreshEntry = useCallback((): ConsoleEntry => {
+    const id = newSessionId();
+    return { v: 2, sessions: [{ id, label: "Terminal 1", pinned: false, pinId: null }], activeId: id, nextSeq: 2 };
+  }, []);
+  const initEntry = useCallback(() => readConsoleEntry(stack, peer, service) ?? makeFreshEntry(), [stack, peer, service, makeFreshEntry]);
+  const [consoleEntry, setConsoleEntry] = useState<ConsoleEntry>(() => readConsoleEntry(stack, peer, service) ?? { v: 2, sessions: [{ id: newSessionId(), label: "Terminal 1", pinned: false, pinId: null }], activeId: null, nextSeq: 2 });
+  // Fix activeId for the fresh case above (initializer ran before makeFreshEntry logic):
+  const sessions = consoleEntry.sessions;
+  const activeSession = sessions.find((s) => s.id === consoleEntry.activeId) ?? sessions[0];
+  const activeId = activeSession?.id ?? null;
+  activeIdRef.current = activeId;
+  const [termErrs, setTermErrs] = useState<Record<string, string | null>>({});
+  const termErr = activeId ? termErrs[activeId] ?? null : null;
+  const setTermErrFor = useCallback((sessionId: string, msg: string | null) => {
+    setTermErrs((prev) => (prev[sessionId] === msg ? prev : { ...prev, [sessionId]: msg }));
+  }, []);
+  const [killBusy, setKillBusy] = useState(false);
+  const [closeConfirmId, setCloseConfirmId] = useState<string | null>(null);
+  const [forceCloseMap, setForceCloseMap] = useState<Record<string, number>>({});
+  const prevConsoleCtxRef = useRef(ctxKey);
   useEffect(() => {
-    if (pinId !== undefined) pinIdRef.current = pinId;
-  }, [pinId]);
-
-  const togglePin = () => {
-    if (pinned) {
-      // Unpin: end the persistent session. The current
-      // socket detaches (pinned cleanup skips the
-      // `close` control frame), the id is forgotten
-      // everywhere, and the next dial is a plain exec.
-      // The BFF pin's upstream exec is left running — a
-      // later fresh dial with the same id would have
-      // joined it, but the id is gone, so it leaks until
-      // the exec exits on its own (idle timeout / next
-      // exec on the host). That is the pinned contract:
-      // the BFF has no session-list/forget endpoint.
-      setPinned(false);
-      setConsoleKey((k) => k + 1);
-      pinIdRef.current = null;
-      setPin(stack, peer, service, null);
-      onPinChange?.(null, false);
-    } else {
-      // Pin: mint an id, persist it, and re-dial with
-      // it. The pinned exec is fresh (a new /bin/sh —
-      // the old plain one dies with its socket, as
-      // before); from now on every mount dials the same
-      // id and the BFF joins the live pin, replaying
-      // the ring buffer into a fresh xterm.
+    if (prevConsoleCtxRef.current !== ctxKey) {
+      prevConsoleCtxRef.current = ctxKey;
+      setConsoleEntry(initEntry());
+      setTermErrs({});
+      setCloseConfirmId(null);
+    }
+  });
+  const persistEntry = useCallback((entry: ConsoleEntry) => {
+    writeConsoleEntry(stack, peer, service, entry.sessions.length ? entry : null);
+  }, [stack, peer, service]);
+  const commitEntry = useCallback((entry: ConsoleEntry) => {
+    setConsoleEntry(entry);
+    persistEntry(entry);
+  }, [persistEntry]);
+  const activateTab = useCallback((id: string) => {
+    setConsoleEntry((prev) => {
+      if (prev.activeId === id) return prev;
+      const next: ConsoleEntry = { ...prev, activeId: id };
+      // switch resets search for the new active tab (3.7)
+      handlesRef.current.get(prev.activeId ?? "")?.search?.clearDecorations();
+      const h = handlesRef.current.get(id);
+      h?.search?.clearDecorations();
+      setSearchQ("");
+      setSearchIdx(0);
+      persistEntry(next);
+      return next;
+    });
+  }, [persistEntry]);
+  const addTab = useCallback(() => {
+    setConsoleEntry((prev) => {
+      if (prev.sessions.length >= MAX_CONSOLE_SESSIONS) return prev;
+      const id = newSessionId();
+      const session: ConsoleSession = { id, label: `Terminal ${prev.nextSeq}`, pinned: false, pinId: null };
+      const next: ConsoleEntry = { v: 2, sessions: [...prev.sessions, session], activeId: id, nextSeq: prev.nextSeq + 1 };
+      setSearchQ(""); setSearchIdx(0);
+      persistEntry(next);
+      return next;
+    });
+  }, [persistEntry]);
+  const removeSession = useCallback((entry: ConsoleEntry, removeId: string): ConsoleEntry => {
+    const idx = entry.sessions.findIndex((s) => s.id === removeId);
+    if (idx < 0) return entry;
+    let rest = entry.sessions.filter((s) => s.id !== removeId);
+    let nextSeq = entry.nextSeq;
+    if (rest.length === 0) {
+      const id = newSessionId();
+      rest = [{ id, label: `Terminal ${nextSeq}`, pinned: false, pinId: null }];
+      nextSeq += 1;
+      return { v: 2, sessions: rest, activeId: id, nextSeq };
+    }
+    let activeId = entry.activeId;
+    if (activeId === removeId) {
+      const neighbour = rest[idx] ?? rest[idx - 1] ?? rest[0];
+      activeId = neighbour.id;
+    }
+    if (!rest.some((s) => s.id === activeId)) activeId = rest[0].id;
+    return { v: 2, sessions: rest, activeId, nextSeq };
+  }, []);
+  const pinnedActive = !!activeSession?.pinned;
+  const activeLabel = activeSession?.label ?? "Terminal 1";
+  // Pin (plain -> pinned, active tab only): mint, persist,
+  // re-dial that tab fresh (cleanup sends its plain close
+  // frame). Unpin/close-pin kill FIRST (3.4/3.5/3.6): 404 =
+  // already gone, forget locally; any throw keeps the entry
+  // pinned and surfaces the error on that tab.
+  const togglePin = async () => {
+    const target = activeSession;
+    if (!target || killBusy) return;
+    if (!target.pinned) {
       const id = newPinId();
-      pinIdRef.current = id;
-      setPin(stack, peer, service, id);
-      setPinned(true);
-      setConsoleKey((k) => k + 1);
-      onPinChange?.(id, true);
+      const next: ConsoleEntry = {
+        ...consoleEntry,
+        sessions: consoleEntry.sessions.map((s) => s.id === target.id ? { ...s, pinned: true, pinId: id } : s),
+      };
+      commitEntry(next);
+      return;
     }
-  };
-
-  useEffect(() => {
-    if (tool !== "console") return;
-    const host = termHostRef.current;
-    if (!host) return;
-    setTermErr(null);
-    const term = new Terminal({
-      fontSize: 13,
-      fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
-      theme: termTheme(theme === "dark"),
-      cursorBlink: true,
-    });
-    termRef.current = term;
-    term.open(host);
-    const fit = new FitAddon();
-    fitRef.current = fit;
-    term.loadAddon(fit);
-    const search = new SearchAddon();
-    searchRef.current = search;
-    term.loadAddon(search);
-    fit.fit();
-
-    // xterm needs real pixels both at open and whenever
-    // the drawer resizes — ResizeObserver handles both.
-    const ro = new ResizeObserver(() => fit.fit());
-    ro.observe(host);
-
-    let closed = false;
-    // Session 120, fix 3: when pinned, dial the subprotocol
-    // so the BFF holds the pipe as a re-attachable pin.
-    // `pinned` initialises from the stored id, so a fresh
-    // mount after an overview round-trip dials the stored
-    // id and the BFF's join path replays the ring buffer
-    // into this fresh xterm (the session history).
-    const effectivePinId = pinned ? (pinIdRef.current ?? pinId ?? null) : null;
-    const ws = effectivePinId
-      ? new WebSocket(consoleUrl(stack, service, peer), pinProtocol(effectivePinId))
-      : new WebSocket(consoleUrl(stack, service, peer));
-    wsRef.current = ws;
-    ws.binaryType = "arraybuffer";
+    const pinId = target.pinId;
+    if (!pinId) return;
+    setKillBusy(true);
     try {
-      ws.send(JSON.stringify({ type: "resize", width: term.cols, height: term.rows }));
-    } catch {
-      /* not open yet — onData/onopen below covers typing */
+      await api.killConsolePin(pinId);
+    } catch (err) {
+      setKillBusy(false);
+      setTermErrFor(target.id, `Could not end pinned session: ${err instanceof Error ? err.message : String(err)}`);
+      return;
     }
-    ws.onopen = () => {
-      try {
-        ws.send(JSON.stringify({ type: "resize", width: term.cols, height: term.rows }));
-      } catch {
-        /* ignore */
-      }
+    setKillBusy(false);
+    setTermErrFor(target.id, null);
+    const next: ConsoleEntry = {
+      ...consoleEntry,
+      sessions: consoleEntry.sessions.map((s) => s.id === target.id ? { ...s, pinned: false, pinId: null } : s),
     };
-    term.onData((d) => {
-      if (ws.readyState === WebSocket.OPEN) ws.send(d);
-    });
-    ws.onmessage = (ev) => {
-      if (closed) return;
-      if (typeof ev.data === "string" && ev.data.includes('"type"')) {
-        try {
-          const msg = JSON.parse(ev.data) as { type?: string; message?: string };
-          if (msg.type === "error") setTermErr(msg.message ?? "console error");
-          return;
-        } catch {
-          /* fall through: plain text */
-        }
-      }
-      const data =
-        typeof ev.data === "string"
-          ? ev.data
-          : new Uint8Array(ev.data as ArrayBuffer);
-      term.write(data);
-    };
-    ws.onerror = () => {
-      if (!closed) setTermErr("console connection failed");
-    };
-    return () => {
-      closed = true;
-      // Session 120 fix 3 + session 123 keepAlive: when
-      // pinned OR keep-alive, the socket close is a
-      // detach — do NOT send the peer control frame that
-      // would end the exec.
-      if (!effectivePinId && !keepAlive) {
-        try {
-          ws.send(JSON.stringify({ type: "close" }));
-        } catch {
-          /* already closed */
-        }
-      }
-      ws.close();
-      wsRef.current = null;
-      ro.disconnect();
-      term.dispose();
-      termRef.current = null;
-      fitRef.current = null;
-      searchRef.current = null;
-    };
-  }, [tool, stack, service, peer, theme, pinned, pinId, consoleKey, keepAlive]);
+    commitEntry(next);
+  };
+  const exitFsKeepOpen = useCallback(async () => {
+    if (fsNative) {
+      try { await document.exitFullscreen(); } catch { /* reconciles via fullscreenchange */ }
+      setFsNative(false);
+    }
+    if (fsFallback) setFsFallback(false);
+    refitConsole();
+  }, [fsNative, fsFallback, refitConsole]);
+  const closeTab = async (session: ConsoleSession) => {
+    if (session.pinned) {
+      if (isFs) await exitFsKeepOpen();
+      setCloseConfirmId(session.id);
+      return;
+    }
+    setForceCloseMap((m) => ({ ...m, [session.id]: (m[session.id] ?? 0) + 1 }));
+    const next = removeSession(consoleEntry, session.id);
+    commitEntry(next);
+    if (next.activeId !== consoleEntry.activeId) { setSearchQ(""); setSearchIdx(0); }
+  };
+  const confirmClosePinned = async () => {
+    const target = sessions.find((s) => s.id === closeConfirmId);
+    setCloseConfirmId(null);
+    if (!target || !target.pinId || killBusy) return;
+    setKillBusy(true);
+    try {
+      await api.killConsolePin(target.pinId);
+    } catch (err) {
+      setKillBusy(false);
+      setTermErrFor(target.id, `Could not end pinned session: ${err instanceof Error ? err.message : String(err)}`);
+      return;
+    }
+    setKillBusy(false);
+    const next = removeSession(consoleEntry, target.id);
+    commitEntry(next);
+    if (next.activeId !== consoleEntry.activeId) { setSearchQ(""); setSearchIdx(0); }
+  };
+  const closeConfirmSession = sessions.find((s) => s.id === closeConfirmId) ?? null;
 
   // Search: find-next from the search bar (Enter = next,
   // Shift+Enter = previous — LazyLog convention).
   const runSearch = (dir: "next" | "prev", q: string) => {
     setSearchQ(q);
+    const addon = activeId ? handlesRef.current.get(activeId)?.search : null;
     if (!q) {
-      searchRef.current?.clearDecorations();
+      addon?.clearDecorations();
       setSearchIdx(0);
       return;
     }
-    const addon = searchRef.current;
     if (!addon) return;
     const ok = dir === "next" ? addon.findNext(q) : addon.findPrevious(q);
     if (ok) setSearchIdx((i) => Math.max(1, i) + (dir === "next" ? 0 : 0));
@@ -581,11 +746,11 @@ export function ServiceTools({ stack, service, peer, tool, onChange, onClose, pi
       )}
       data-testid="service-tools"
     >
-      <div className="sticky top-0 z-10 flex shrink-0 flex-wrap items-center gap-1 bg-background p-1.5 max-md:rounded-t-2xl max-md:px-2">
-        <span className="mr-1 min-w-0 truncate text-sm font-medium">
+      <div className={cn("sticky top-0 z-10 flex shrink-0 flex-wrap items-center gap-1 bg-background p-1.5 max-md:rounded-t-2xl max-md:px-2", tool === "console" && "max-md:flex-nowrap max-md:gap-0.5 max-md:p-1 max-md:px-1.5 [@media(max-height:500px)]:flex-nowrap [@media(max-height:500px)]:gap-0.5 [@media(max-height:500px)]:p-1")}>
+        <span className={cn("mr-1 min-w-0 truncate text-sm font-medium", tool === "console" && "max-md:hidden [@media(max-height:500px)]:hidden")}>
           {service}
         </span>
-        <div role="tablist" aria-label="Tools" className="order-2 flex items-center gap-1">
+        <div role="tablist" aria-label="Tools" className={cn("order-2 flex items-center gap-1", tool === "console" && "max-md:shrink-0 [@media(max-height:500px)]:shrink-0")}>
           {(TOOLS as readonly Tool[]).map((t) => (
             <Button
               key={t}
@@ -601,9 +766,9 @@ export function ServiceTools({ stack, service, peer, tool, onChange, onClose, pi
             </Button>
           ))}
         </div>
-        <span className="order-4 flex min-w-0 flex-wrap items-center gap-1 max-sm:basis-full md:order-3 md:flex-1">
-          {tool === "console" && pinned && (
-            <Badge variant="default" data-testid="console-pin-badge">
+        <span className={cn("order-4 flex min-w-0 flex-wrap items-center gap-1 max-sm:basis-full md:order-3 md:flex-1", tool === "console" && "max-md:ml-auto max-md:flex-none max-md:flex-nowrap max-md:basis-auto max-sm:basis-auto [@media(max-height:500px)]:ml-auto [@media(max-height:500px)]:flex-none [@media(max-height:500px)]:flex-nowrap [@media(max-height:500px)]:basis-auto")}>
+          {tool === "console" && pinnedActive && (
+            <Badge variant="default" data-testid="console-pin-badge" className="shrink-0 max-md:hidden [@media(max-height:500px)]:hidden">
               pinned
             </Badge>
           )}
@@ -677,17 +842,19 @@ export function ServiceTools({ stack, service, peer, tool, onChange, onClose, pi
           {tool === "console" && (
             <Button
               size="sm"
-              variant={pinned ? "secondary" : "ghost"}
-              onClick={togglePin}
+              variant={pinnedActive ? "secondary" : "ghost"}
+              onClick={() => void togglePin()}
+              disabled={killBusy}
               data-testid="console-pin-toggle"
-              aria-label={pinned ? `Unpin console session for ${service}` : `Pin console session for ${service}`}
+              className="shrink-0 max-md:h-10 max-md:min-w-10 [@media(pointer:coarse)]:h-10 [@media(pointer:coarse)]:min-w-10 [@media(max-height:500px)]:h-10 [@media(max-height:500px)]:min-w-10"
+              aria-label={pinnedActive ? `Unpin ${activeLabel} for ${service}` : `Pin ${activeLabel} for ${service}`}
               title={
-                pinned
-                  ? "Unpin: the session keeps living in the BFF but new reconnects dial plain"
-                  : "Pin: the BFF holds this console so it survives the drawer, the overview, and new tabs from this UI"
+                pinnedActive
+                  ? "Unpin: ends the pinned session in the BFF, then dials a fresh plain terminal"
+                  : "Pin: the BFF holds this terminal so it survives drawer, overview, and new tabs from this UI"
               }
             >
-              {pinned ? <PinOff className="size-4" /> : <Pin className="size-4" />}
+              {pinnedActive ? <PinOff className="size-4" /> : <Pin className="size-4" />}
             </Button>
           )}
           <Button
@@ -804,17 +971,83 @@ export function ServiceTools({ stack, service, peer, tool, onChange, onClose, pi
 
       {tool === "console" && (
         <div className="flex min-h-0 flex-1 flex-col" data-testid="console-panel">
+          <div
+            data-testid="console-tabs"
+            role="tablist"
+            aria-label="Console terminals"
+            className="flex shrink-0 items-stretch gap-1 overflow-x-auto border-b px-1 py-0.5 max-md:min-w-0 max-md:py-0 [@media(max-height:500px)]:py-0"
+          >
+            {pinnedActive && (
+              <Badge variant="default" data-testid="console-pin-badge-compact" className="hidden shrink-0 self-center max-md:inline-flex [@media(max-height:500px)]:inline-flex">
+                pinned
+              </Badge>
+            )}
+            {sessions.map((s) => {
+              const isActiveTab = s.id === activeId;
+              return (
+                <div key={s.id} className="flex shrink-0 items-stretch gap-0.5 whitespace-nowrap">
+                  <Button
+                    size="sm"
+                    variant={isActiveTab ? "default" : "ghost"}
+                    onClick={() => activateTab(s.id)}
+                    data-testid={`console-tab-${s.id}`}
+                    role="tab"
+                    aria-selected={isActiveTab}
+                    aria-label={`${s.label}${s.pinned ? ", pinned" : ""}`}
+                    className="h-10 shrink-0 whitespace-nowrap px-2.5 font-medium [@media(pointer:coarse)]:h-10"
+                  >
+                    <span>{s.label}</span>
+                    {s.pinned && <Pin className="size-3.5 shrink-0" aria-hidden />}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => void closeTab(s)}
+                    data-testid={`console-tab-close-${s.id}`}
+                    aria-label={`Close ${s.label}${s.pinned ? " and end pinned session" : ""}`}
+                    className="h-10 min-w-10 shrink-0 px-1.5 [@media(pointer:coarse)]:h-10 [@media(pointer:coarse)]:min-w-10"
+                  >
+                    <X className="size-4" aria-hidden />
+                  </Button>
+                </div>
+              );
+            })}
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={addTab}
+              disabled={sessions.length >= MAX_CONSOLE_SESSIONS}
+              data-testid="console-new-tab"
+              aria-label="New terminal"
+              title={sessions.length >= MAX_CONSOLE_SESSIONS ? `Maximum ${MAX_CONSOLE_SESSIONS} terminals` : "New terminal"}
+              className="h-10 min-w-10 shrink-0 px-1.5 [@media(pointer:coarse)]:h-10 [@media(pointer:coarse)]:min-w-10"
+            >
+              <Plus className="size-4" aria-hidden />
+            </Button>
+          </div>
           {termErr && (
-            <p data-testid="console-error" className="px-2 text-sm text-destructive">
+            <p data-testid="console-error" className="shrink-0 px-2 text-sm text-destructive">
               {termErr}
             </p>
           )}
           <div className="flex min-h-0 flex-1 items-stretch gap-1">
-            <div
-              ref={termHostRef}
-              className={cn("min-w-0 flex-1", "overflow-hidden")}
-              data-testid="console-view"
-            />
+            <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+              {tool === "console" && sessions.map((s) => (
+                <ConsoleTerminal
+                  key={`${s.id}:${s.pinned ? s.pinId ?? "pinned" : "plain"}`}
+                  session={s}
+                  stack={stack}
+                  service={service}
+                  peer={peer}
+                  isActive={s.id === activeId}
+                  slotKeepAlive={keepAlive}
+                  themeDark={theme === "dark"}
+                  forceCloseNonce={forceCloseMap[s.id] ?? 0}
+                  onError={setTermErrFor}
+                  register={registerHandle}
+                />
+              ))}
+            </div>
             <div className="flex w-10 shrink-0 flex-col items-center gap-1 py-1">
               <Button
                 size="sm"
@@ -827,7 +1060,7 @@ export function ServiceTools({ stack, service, peer, tool, onChange, onClose, pi
                 <span className="text-xs font-medium">⌕</span>
               </Button>
               {searchOpen && (
-                <div className="flex w-44 flex-col gap-1">
+                <div className="relative flex w-44 flex-col gap-1">
                   <input
                     className="h-8 rounded-md border bg-background px-2 font-mono text-xs"
                     value={searchQ}
@@ -848,6 +1081,22 @@ export function ServiceTools({ stack, service, peer, tool, onChange, onClose, pi
               )}
             </div>
           </div>
+          <ConfirmDestructive
+            open={closeConfirmSession !== null}
+            testId="console-tab-close-confirm"
+            title="End pinned terminal?"
+            consequences={closeConfirmSession ? [
+              `${closeConfirmSession.label} for ${service} is a pinned session held by the UI server`,
+              "Ending it closes the shell for every view of this terminal",
+            ] : []}
+            irreversible="This cannot be undone — the session history and running commands are lost."
+            acknowledgeLabel={closeConfirmSession ? `I understand ${closeConfirmSession.label} will be ended` : ""}
+            acknowledgeTestId="console-tab-close-confirm-ack"
+            confirmLabel="End terminal"
+            confirmTestId="console-tab-close-confirm-btn"
+            onConfirm={() => void confirmClosePinned()}
+            onCancel={() => setCloseConfirmId(null)}
+          />
         </div>
       )}
     </div>

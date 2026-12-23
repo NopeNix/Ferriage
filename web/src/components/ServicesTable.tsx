@@ -481,7 +481,7 @@ export function ServicesTable({
           shell, everything else `display: none` but
           mounted. */}
       {panelSvc && (
-        <div data-testid="service-tools-host" className="relative z-20 flex shrink-0 flex-col bg-background shadow-md max-md:h-[min(75dvh,calc(100dvh-280px))]! max-md:rounded-t-2xl max-md:border-t max-md:pt-1" style={{ height: drawerHeight }}>
+        <div data-testid="service-tools-host" className="relative z-20 flex shrink-0 flex-col bg-background shadow-md max-md:h-[min(75dvh,calc(100dvh-280px))]! max-md:rounded-t-2xl max-md:border-t max-md:pt-1 [@media(max-height:500px)]:fixed! [@media(max-height:500px)]:inset-x-0 [@media(max-height:500px)]:bottom-0 [@media(max-height:500px)]:top-auto [@media(max-height:500px)]:z-50 [@media(max-height:500px)]:h-[min(309px,78dvh)]! [@media(max-height:500px)]:rounded-t-2xl [@media(max-height:500px)]:border-t [@media(max-height:500px)]:pt-1" style={{ height: drawerHeight }}>
           <ResizableHandle
             testId="drawer-resize"
             orientation="horizontal"

@@ -161,6 +161,24 @@ export const api = {
   // Source migration plan (WP-7 slice 409a): file names +
   // volumes for one stack on its owning peer, via the mesh
   // stack proxy when a peer is named.
+  // Console pin kill (WP-7 slice 2, spec 3.6): direct fetch in
+  // the migratePreview pattern — request() throws on 404 and
+  // 404 must be a value here. Resolves true (200 killed) or
+  // false (404 already gone); both mean "forget locally".
+  // Any other status throws; callers keep the local entry.
+  killConsolePin: async (id: string): Promise<boolean> => {
+    const session = await getSession();
+    if (!session) throw new Error("/api/console-pins/kill: 401 Unauthorized");
+    const res = await fetch("/api/console-pins/kill", {
+      method: "POST",
+      headers: { "x-csrf-token": session.csrf, "content-type": "application/json" },
+      body: JSON.stringify({ id }),
+    });
+    if (res.ok) return true;
+    if (res.status === 404) return false;
+    const body = (await res.json().catch(() => null)) as ApiError | null;
+    throw new Error(`/api/console-pins/kill: ${res.status} ${body?.error ?? res.statusText}`);
+  },
   migrationPlan: (stack: string, peer?: string) =>
     request<MigrationPlan>(
       "GET",
