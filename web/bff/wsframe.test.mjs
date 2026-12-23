@@ -48,6 +48,32 @@ test("filterClientFrames drops close frames, keeps data + control", () => {
   assert.equal(rest.length, 0);
 });
 
+test("filterClientFrames reports a dropped close (session 459 retry)", () => {
+  const close = maskedClientFrame(0x8, Buffer.from([0x03, 0xe8])); // 1000
+  const r = filterClientFrames(close);
+  assert.equal(r.data.length, 0);
+  assert.equal(r.close, true);
+  assert.deepEqual(r.closePayload, Buffer.from([0x03, 0xe8]));
+  assert.equal(r.rest.length, 0);
+});
+
+test("filterClientFrames: no close on data-only frames", () => {
+  const data = maskedClientFrame(0x2, "echo hi\n");
+  const r = filterClientFrames(data);
+  assert.equal(r.close, false);
+  assert.equal(r.closePayload, null);
+  assert.ok(r.data.equals(data));
+});
+
+test("filterClientFrames reports close split across chunks", () => {
+  const close = maskedClientFrame(0x8, Buffer.from([0x03, 0xe8, 0x62, 0x79, 0x65])); // 1000 + "bye"
+  const first = filterClientFrames(close.subarray(0, 4));
+  assert.equal(first.close, false);
+  const second = filterClientFrames(close.subarray(4), first.rest);
+  assert.equal(second.close, true);
+  assert.deepEqual(second.closePayload, Buffer.from([0x03, 0xe8, 0x62, 0x79, 0x65]));
+});
+
 test("filterClientFrames holds a partial frame across chunks", () => {
   const data = maskedClientFrame(0x2, "hello world");
   const first = filterClientFrames(data.subarray(0, 5));

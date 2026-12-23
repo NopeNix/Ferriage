@@ -64,9 +64,17 @@ export function parseFrames(buf) {
 // close frame upstream ends the session the pin exists
 // to preserve (session 124 — found by live rejoin
 // failing: the exec died the instant the tab closed).
+// A dropped close is reported (`close: true`, payload in
+// `closePayload` — unmasked) so the caller can detach the
+// pin and answer the CLIENT with a close echo instead of
+// leaving it stuck in CLOSING forever (session 459 retry:
+// dropping silently hung graceful drawer-close with the
+// pin stuck attached:true).
 export function filterClientFrames(buf, carry) {
   const all = Buffer.concat([carry || Buffer.alloc(0), buf]);
   const out = [];
+  let close = false;
+  let closePayload = null;
   let rest = all;
   while (rest.length >= 2) {
     const opcode = rest[0] & 0x0f;
@@ -84,10 +92,22 @@ export function filterClientFrames(buf, carry) {
     }
     if (masked) headerLen += 4;
     if (rest.length < headerLen + length) break;
-    if (opcode !== 0x8) out.push(rest.subarray(0, headerLen + length));
+    if (opcode !== 0x8) {
+      out.push(rest.subarray(0, headerLen + length));
+    } else if (!close) {
+      close = true;
+      const raw = rest.subarray(headerLen, headerLen + length);
+      if (masked) {
+        const key = rest.subarray(2, 6);
+        closePayload = Buffer.from(raw);
+        for (let i = 0; i < closePayload.length; i++) closePayload[i] ^= key[i % 4];
+      } else {
+        closePayload = Buffer.from(raw);
+      }
+    }
     rest = rest.subarray(headerLen + length);
   }
-  return { data: Buffer.concat(out), rest };
+  return { data: Buffer.concat(out), rest, close, closePayload };
 }
 
 // Build the replay blob a joining client receives:

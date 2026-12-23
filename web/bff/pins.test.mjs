@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { PinRegistry, parsePinProtocol, newPinId, pinProtocol, join101, strip101Head } from "./pins.mjs";
+import { PinRegistry, parsePinProtocol, parsePinMeta, newPinId, pinProtocol, join101, strip101Head } from "./pins.mjs";
 
 class FakeSock extends EventEmitter {
   constructor() {
@@ -124,3 +124,172 @@ test("registry: upstream close marks the pin dead but keeps its diagnostics", ()
   // same id opens a new upstream instead of resuming.
   assert.equal(reg.join("pin.2", new FakeSock()), null);
 });
+
+// WP-7 slice 1 (§3.5): parsePinMeta / meta+created_at / list() / kill().
+const LOCAL_HEAD = "GET /stacks/my%20stack/services/web/console HTTP/1.1\r\nHost: bff\r\n\r\n";
+const REMOTE_HEAD = "GET /peer/mesh/stacks/my%20stack/services/web/console?peer=http%3A%2F%2Fpeer.example%3A8080 HTTP/1.1\r\nHost: bff\r\n\r\n";
+const UNKNOWN_META = { stack: null, service: null, peer: null, known: false };
+
+class AsyncCloseSock extends FakeSock {
+  destroy() {
+    this.destroyed = true;
+    setImmediate(() => this.emit("close"));
+  }
+}
+
+test("parsePinMeta: local and remote shapes (§3.5.1)", () => {
+  assert.deepEqual(parsePinMeta(LOCAL_HEAD), { stack: "my stack", service: "web", peer: null, known: true });
+  assert.deepEqual(parsePinMeta(REMOTE_HEAD), { stack: "my stack", service: "web", peer: "http://peer.example:8080", known: true });
+});
+
+test("parsePinMeta: honest fallback, never throws (§3.5.2)", () => {
+  assert.deepEqual(parsePinMeta("head"), UNKNOWN_META);
+  assert.deepEqual(parsePinMeta(""), UNKNOWN_META);
+  assert.deepEqual(parsePinMeta(null), UNKNOWN_META);
+  assert.deepEqual(parsePinMeta(undefined), UNKNOWN_META);
+  assert.deepEqual(parsePinMeta("POST /stacks/s/services/v/console HTTP/1.1\r\n\r\n"), UNKNOWN_META);
+  assert.deepEqual(parsePinMeta("GET /stacks/s/services/v HTTP/1.1\r\n\r\n"), UNKNOWN_META);
+  assert.deepEqual(parsePinMeta("GET /peer/mesh/stacks/s/services/v/console HTTP/1.1\r\n\r\n"), UNKNOWN_META);
+  assert.deepEqual(parsePinMeta("GET /stacks//services/v/console HTTP/1.1\r\n\r\n"), UNKNOWN_META);
+  assert.deepEqual(parsePinMeta("GET /stacks/%E0%A4%A/services/v/console HTTP/1.1\r\n\r\n"), UNKNOWN_META);
+});
+
+test("create stores meta + created_at; join keeps them; recreate replaces (§3.5.3)", () => {
+  const reg = new PinRegistry();
+  const up = new FakeSock();
+  const pin = reg.create("pin.m", LOCAL_HEAD, up);
+  assert.deepEqual(pin.meta, { stack: "my stack", service: "web", peer: null, known: true });
+  assert.equal(typeof pin.createdAt, "string");
+  assert.ok(!Number.isNaN(Date.parse(pin.createdAt)));
+  const c = new FakeSock();
+  reg.join("pin.m", c);
+  assert.deepEqual(pin.meta, { stack: "my stack", service: "web", peer: null, known: true });
+  assert.equal(reg.list()[0].created_at, pin.createdAt);
+  up.emit("close");
+  const pin2 = reg.create("pin.m", REMOTE_HEAD, new FakeSock());
+  assert.notEqual(pin2, pin);
+  assert.deepEqual(pin2.meta, { stack: "my stack", service: "web", peer: "http://peer.example:8080", known: true });
+  assert.equal(reg.pins.get("pin.m"), pin2);
+});
+
+test("list(): attached / detached / dead / empty / ordering / snapshot isolation (§3.5.4)", () => {
+  const reg = new PinRegistry();
+  assert.deepEqual(reg.list(), []);
+  const up1 = new FakeSock();
+  reg.create("pin.a", LOCAL_HEAD, up1);
+  const up2 = new FakeSock();
+  reg.create("pin.b", REMOTE_HEAD, up2);
+  const c = new FakeSock();
+  reg.join("pin.a", c);
+  let rows = reg.list();
+  assert.deepEqual(rows.map((r) => r.id), ["pin.a", "pin.b"]); // creation order
+  assert.deepEqual(Object.keys(rows[0]).sort(), ["attached", "bytes_seen", "created_at", "dead", "id", "meta_known", "peer", "service", "stack"]);
+  assert.equal(rows[0].attached, true);
+  assert.equal(rows[0].dead, false);
+  assert.equal(rows[0].stack, "my stack");
+  assert.equal(rows[0].service, "web");
+  assert.equal(rows[0].peer, null);
+  assert.equal(rows[0].meta_known, true);
+  assert.equal(rows[1].peer, "http://peer.example:8080");
+  // Snapshot isolation: mutating returned objects/array must not leak back.
+  rows[0].stack = "mutated";
+  rows[0].attached = false;
+  rows.push({ id: "pin.fake" });
+  const again = reg.list();
+  assert.equal(again.length, 2);
+  assert.equal(again[0].stack, "my stack");
+  assert.equal(again[0].attached, true);
+  // Detached (leak case): still listed, attached:false, dead:false.
+  reg.detach("pin.a", c);
+  rows = reg.list();
+  assert.equal(rows[0].attached, false);
+  assert.equal(rows[0].dead, false);
+  // Natural close: dead:true, bytes_seen preserved.
+  up1.emit("data", Buffer.from("hello"));
+  up1.emit("close");
+  rows = reg.list();
+  assert.equal(rows[0].id, "pin.a");
+  assert.equal(rows[0].dead, true);
+  assert.equal(rows[0].attached, false);
+  assert.equal(rows[0].bytes_seen, 5);
+  assert.equal(rows[0].meta_known, true);
+});
+
+test("list(): unknown meta head projects nulls (§3.2/§3.3)", () => {
+  const reg = new PinRegistry();
+  reg.create("pin.u", "head", new FakeSock());
+  const [row] = reg.list();
+  assert.equal(row.stack, null);
+  assert.equal(row.service, null);
+  assert.equal(row.peer, null);
+  assert.equal(row.meta_known, false);
+  assert.equal(row.attached, false);
+  assert.equal(row.dead, false);
+  assert.equal(typeof row.created_at, "string");
+});
+
+test("kill(): booleans, detached + dead-retained cases (§3.5.5)", () => {
+  const reg = new PinRegistry();
+  assert.equal(reg.kill("pin.nope"), false);
+  // Attached.
+  const up1 = new FakeSock();
+  reg.create("pin.k1", LOCAL_HEAD, up1);
+  const c1 = new FakeSock();
+  reg.join("pin.k1", c1);
+  assert.equal(reg.kill("pin.k1"), true);
+  assert.equal(c1.destroyed, true);
+  assert.equal(up1.destroyed, true);
+  assert.deepEqual(reg.list(), []);
+  // Detached.
+  const up2 = new FakeSock();
+  reg.create("pin.k2", LOCAL_HEAD, up2);
+  const c2 = new FakeSock();
+  reg.join("pin.k2", c2);
+  reg.detach("pin.k2", c2);
+  assert.equal(reg.kill("pin.k2"), true);
+  assert.equal(up2.destroyed, true);
+  assert.equal(c2.destroyed, false);
+  // Dead-but-retained (natural close, before 30 s cleanup).
+  const up3 = new FakeSock();
+  reg.create("pin.k3", LOCAL_HEAD, up3);
+  up3.emit("close");
+  assert.equal(reg.list().length, 1);
+  assert.equal(reg.list()[0].dead, true);
+  assert.equal(reg.kill("pin.k3"), true);
+  assert.deepEqual(reg.list(), []);
+  // Errored upstream routes through kill() → removed immediately.
+  const up4 = new FakeSock();
+  reg.create("pin.k4", LOCAL_HEAD, up4);
+  up4.emit("error", new Error("boom"));
+  assert.deepEqual(reg.list(), []);
+});
+
+test("kill(): async-close regression — killed pin never resurrects (§3.5.5, §1.3)", async () => {
+  const reg = new PinRegistry();
+  const up = new AsyncCloseSock();
+  reg.create("pin.async", LOCAL_HEAD, up);
+  const c = new FakeSock();
+  reg.join("pin.async", c);
+  assert.equal(reg.kill("pin.async"), true);
+  assert.equal(c.destroyed, true);
+  assert.equal(up.destroyed, true);
+  assert.equal(reg.pins.has("pin.async"), false);
+  // Let the async close settle (several ticks).
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  assert.equal(reg.pins.has("pin.async"), false);
+  assert.deepEqual(reg.list(), []);
+  // Natural close is NOT removed by the fix (retained dead, §3.2).
+  const reg2 = new PinRegistry();
+  const upNat = new AsyncCloseSock();
+  reg2.create("pin.nat", LOCAL_HEAD, upNat);
+  reg2.join("pin.nat", new FakeSock());
+  upNat.destroy();
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  const pin = reg2.pins.get("pin.nat");
+  assert.ok(pin);
+  assert.equal(pin.dead, true);
+  assert.equal(reg2.list()[0].dead, true);
+});
+

@@ -107,13 +107,53 @@ function stripUpstreamHead(pin, chunk) {
   return chunk;
 }
 
+// Parse stack/service/peer meta from the creating dial's
+// request line (the stored upgrade head). Pure, never
+// throws; any failure yields all-null meta with
+// known:false — never a partial guess.
+export function parsePinMeta(head) {
+  const unknown = { stack: null, service: null, peer: null, known: false };
+  try {
+    const s = String(head ?? "");
+    const nl = s.indexOf("\n");
+    let first = nl >= 0 ? s.slice(0, nl) : s;
+    if (first.endsWith("\r")) first = first.slice(0, -1);
+    const m = /^GET (\S+) HTTP\/1\.1$/.exec(first);
+    if (!m) return { ...unknown };
+    const target = m[1];
+    const q = target.indexOf("?");
+    const path = q >= 0 ? target.slice(0, q) : target;
+    const query = q >= 0 ? target.slice(q + 1) : "";
+    const segs = path.split("/");
+    let S, V, peer = null;
+    if (
+      segs.length === 6 && segs[0] === "" && segs[1] === "stacks" &&
+      segs[3] === "services" && segs[5] === "console" && segs[2] && segs[4]
+    ) {
+      S = segs[2]; V = segs[4];
+    } else if (
+      segs.length === 8 && segs[0] === "" && segs[1] === "peer" && segs[2] === "mesh" &&
+      segs[3] === "stacks" && segs[5] === "services" && segs[7] === "console" && segs[4] && segs[6]
+    ) {
+      const p = new URLSearchParams(query).get("peer");
+      if (!p) return { ...unknown };
+      S = segs[4]; V = segs[6]; peer = p;
+    } else {
+      return { ...unknown };
+    }
+    return { stack: decodeURIComponent(S), service: decodeURIComponent(V), peer, known: true };
+  } catch {
+    return { stack: null, service: null, peer: null, known: false };
+  }
+}
+
 export class PinRegistry {
   constructor() {
     this.pins = new Map();
   }
 
   create(id, head, upstream) {
-    const pin = { id, head, upstream, buf: [], live: null, dead: false, bytesSeen: 0 };
+    const pin = { id, head, upstream, buf: [], live: null, dead: false, bytesSeen: 0, killed: false, meta: parsePinMeta(head), createdAt: new Date().toISOString() };
     this.pins.set(id, pin);
     upstream.on("data", (chunk) => {
       if (pin.dead) return;
@@ -130,6 +170,17 @@ export class PinRegistry {
     });
     upstream.on("error", () => this.kill(id));
     upstream.on("close", () => {
+      if (pin.killed) {
+        // Killed pins must not resurrect (§1.3): a real
+        // socket's close arrives asynchronously after
+        // kill()'s delete. Drop identity-guarded, no re-set,
+        // no 30 s retention timer.
+        pin.dead = true;
+        if (pin.live) pin.live.destroy();
+        pin.live = null;
+        if (this.pins.get(id) === pin) this.pins.delete(id);
+        return;
+      }
       pin.dead = true;
       if (pin.live) pin.live.destroy();
       pin.live = null;
@@ -168,14 +219,39 @@ export class PinRegistry {
     if (pin && pin.live === client) pin.live = null;
   }
 
+  list() {
+    const pins = [...this.pins.values()].map((pin) => {
+      const meta = pin.meta || { stack: null, service: null, peer: null, known: false };
+      const known = Boolean(meta.known);
+      return {
+        id: pin.id,
+        stack: known ? meta.stack : null,
+        service: known ? meta.service : null,
+        peer: known ? meta.peer : null,
+        meta_known: known,
+        attached: pin.live != null && !pin.dead,
+        dead: Boolean(pin.dead),
+        bytes_seen: pin.bytesSeen,
+        created_at: pin.createdAt ?? null,
+      };
+    });
+    pins.sort((a, b) =>
+      a.created_at < b.created_at ? -1 :
+      a.created_at > b.created_at ? 1 :
+      a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+    return pins;
+  }
+
   kill(id) {
     const pin = this.pins.get(id);
-    if (!pin) return;
+    if (!pin) return false;
+    pin.killed = true;
     pin.dead = true;
     if (pin.live) pin.live.destroy();
     pin.live = null;
     try { pin.upstream.destroy(); } catch { /* already gone */ }
-    this.pins.delete(id);
+    if (this.pins.get(id) === pin) this.pins.delete(id);
+    return true;
   }
 }
 

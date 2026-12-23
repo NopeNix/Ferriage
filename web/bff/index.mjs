@@ -10,7 +10,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Auth } from "./auth.mjs";
 import { PinRegistry, parsePinProtocol, join101 } from "./pins.mjs";
-import { filterClientFrames } from "./wsframe.mjs";
+import { filterClientFrames, frame } from "./wsframe.mjs";
 
 const PORT = Number(process.env.PORT || "5173");
 const PEER = (process.env.FERRIAGE_PEER || "http://localhost:8080").replace(/\/$/, "");
@@ -104,16 +104,38 @@ async function proxyWsUpgrade(head, socket, { pinId, wsKey, pinProtocol } = {}) 
       // Backpressure: if the upstream buffer stalls,
       // pause the client socket so the exec sees
       // flow-controlled input, not an unbounded queue.
-      // Close frames are dropped (see filterClientFrames):
-      // forwarding a detach close upstream would kill
-      // the exec the pin exists to preserve.
+      // Close frames are dropped upstream (see
+      // filterClientFrames): forwarding a detach close
+      // would kill the exec the pin exists to preserve.
+      // But the CLIENT must be answered (session 459
+      // retry): on a graceful close frame, echo a close
+      // frame back and end the client socket, detaching
+      // the pin — the upstream pipe is untouched. On a
+      // hard FIN (kill/crash, no close frame) the socket
+      // emits `end`, not `close` (writable side still
+      // open), so detach on `end` too and end the socket
+      // ourselves — otherwise `close` never fires and the
+      // BFF side sits in CLOSE_WAIT with the pin stuck
+      // attached:true.
       let carry = Buffer.alloc(0);
+      let clientGone = false;
+      const onClientGone = () => {
+        if (clientGone) return;
+        clientGone = true;
+        pinRegistry.detach(pinId, socket);
+        if (!socket.destroyed) socket.end();
+      };
       socket.on("data", (chunk) => {
-        const { data, rest } = filterClientFrames(chunk, carry);
+        const { data, rest, close, closePayload } = filterClientFrames(chunk, carry);
         carry = rest;
         if (data.length && existing.upstream.write(data) === false) socket.pause();
+        if (close) {
+          if (!socket.destroyed) socket.write(frame(0x8, closePayload || Buffer.alloc(0)));
+          onClientGone();
+        }
       });
       existing.upstream.on("drain", () => socket.resume());
+      socket.on("end", onClientGone);
       socket.on("close", () => pinRegistry.detach(pinId, socket));
       socket.on("error", () => pinRegistry.detach(pinId, socket));
       return;
@@ -142,15 +164,29 @@ async function proxyWsUpgrade(head, socket, { pinId, wsKey, pinProtocol } = {}) 
       // branch must wire it explicitly or keystrokes
       // vanish into the bit bucket. The upstream may
       // not be connected yet (net buffers writes until
-      // connect, so nothing is lost). Close frames
-      // dropped (see filterClientFrames).
+      // connect, so nothing is lost). Close frames are
+      // dropped upstream but answered client-side, and
+      // `end` detaches on a hard FIN — same contract as
+      // the join path above (session 459 retry).
       let carry = Buffer.alloc(0);
+      let clientGone = false;
+      const onClientGone = () => {
+        if (clientGone) return;
+        clientGone = true;
+        pinRegistry.detach(pinId, socket);
+        if (!socket.destroyed) socket.end();
+      };
       socket.on("data", (chunk) => {
-        const { data, rest } = filterClientFrames(chunk, carry);
+        const { data, rest, close, closePayload } = filterClientFrames(chunk, carry);
         carry = rest;
         if (data.length && upstream.write(data) === false) socket.pause();
+        if (close) {
+          if (!socket.destroyed) socket.write(frame(0x8, closePayload || Buffer.alloc(0)));
+          onClientGone();
+        }
       });
       upstream.on("drain", () => socket.resume());
+      socket.on("end", onClientGone);
       socket.on("close", () => pinRegistry.detach(pinId, socket));
       socket.on("error", () => pinRegistry.detach(pinId, socket));
       return;
@@ -282,6 +318,38 @@ const server = createServer((req, res) => {
   } else if (url.pathname.startsWith("/auth/")) {
     if (!auth) return send(res, 404, { error: "not found" });
     handleAuth(req, res).catch(() => send(res, 500, { error: "internal error" }));
+  } else if (url.pathname === "/api/console-pins" || url.pathname.startsWith("/api/console-pins/")) {
+    // BFF-local console pin list/kill (WP-7 slice 1, spec §3.1):
+    // intercepted before the /api/* proxy — the peer never sees
+    // these endpoints. Same checkApi gate as /api/* below (POST
+    // kill is CSRF-bound in auth-on mode; id in the body, ADR 0033).
+    if (auth && !auth.checkApi(req)) return send(res, 401, { error: "unauthorized" });
+    if (url.pathname === "/api/console-pins" && req.method === "GET") {
+      send(res, 200, { pins: pinRegistry.list() });
+    } else if (url.pathname === "/api/console-pins/kill" && req.method === "POST") {
+      const chunks = [];
+      let size = 0;
+      let over = false;
+      req.on("data", (chunk) => {
+        if (over) return;
+        size += chunk.length;
+        if (size > 64 * 1024) { over = true; chunks.length = 0; return; }
+        chunks.push(chunk);
+      });
+      req.on("end", () => {
+        if (over) return send(res, 400, { error: "pin id required" });
+        let id;
+        try { id = JSON.parse(Buffer.concat(chunks).toString("utf8"))?.id; } catch { id = undefined; }
+        if (typeof id !== "string" || !/^[\w.-]+$/.test(id)) return send(res, 400, { error: "pin id required" });
+        if (!pinRegistry.kill(id)) return send(res, 404, { error: "pin not found" });
+        send(res, 200, { killed: id });
+      });
+      req.on("error", () => send(res, 400, { error: "pin id required" }));
+    } else if (url.pathname === "/api/console-pins" || url.pathname === "/api/console-pins/kill") {
+      send(res, 405, { error: "method not allowed" });
+    } else {
+      send(res, 404, { error: "not found" });
+    }
   } else if (url.pathname.startsWith("/api/")) {
     if (auth && !auth.checkApi(req)) return send(res, 401, { error: "unauthorized" });
     proxyApi(req, res).catch(() => {
