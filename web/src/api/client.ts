@@ -399,13 +399,13 @@ export const api = {
     return (await res.json()) as ServiceAction;
   },
   // POST carries the tail window in the body (ADR 0033).
-  logs: async (name: string, svc: string, tail = 200, peer?: string): Promise<Logs> => {
+  logs: async (name: string, svc: string, tail = 200, peer?: string, since?: string): Promise<Logs> => {
     const session = await getSession();
     if (!session) throw new Error(`logs: 401 Unauthorized`);
     const res = await fetch(`/api${stackPath(name, peer, `/services/${enc(svc)}/logs`)}`, {
       method: "POST",
       headers: { "x-csrf-token": session.csrf, "content-type": "application/json" },
-      body: JSON.stringify({ tail }),
+      body: JSON.stringify(since ? { tail, since } : { tail }),
     });
     if (!res.ok) {
       const body = (await res.json().catch(() => null)) as ApiError | null;

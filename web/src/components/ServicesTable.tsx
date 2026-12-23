@@ -503,6 +503,7 @@ export function ServicesTable({
                     stack={stack}
                     service={s}
                     peer={peer}
+                    active
                     tool={panelTool}
                     onChange={(t) => openPanel(s, t)}
                     onClose={closePanel}
@@ -533,6 +534,7 @@ export function ServicesTable({
                 stack={stack}
                 service={s}
                 peer={peer}
+                active={false}
                 tool={toolBySvc[s] ?? "logs"}
                 onChange={(t) => openPanel(s, t)}
                 onClose={closePanel}

@@ -40,9 +40,22 @@ vi.mock("@xterm/addon-search", () => ({
   },
 }));
 vi.mock("@xterm/xterm/css/xterm.css", () => ({}));
-vi.mock("@melloware/react-logviewer", () => ({
-  LazyLog: (props: { text?: string }) => <div data-testid="logviewer">{props.text}</div>,
-}));
+const stAppendLines: string[][] = [];
+vi.mock("@melloware/react-logviewer", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@melloware/react-logviewer")>();
+  const R = await import("react");
+  const StubLazyLog = R.forwardRef<unknown, { text?: string }>((props, ref) => {
+    R.useImperativeHandle(ref, () => ({
+      clear: () => {},
+      appendLines: (lines: string[]) => {
+        stAppendLines.push([...lines]);
+      },
+    }));
+    return <div data-testid="logviewer">{props.text ?? stAppendLines.flat().join("\n")}</div>;
+  });
+  (StubLazyLog as unknown as { defaultProps?: unknown }).defaultProps = {};
+  return { ...actual, LazyLog: StubLazyLog };
+});
 
 const SERVICES = {
   services: [

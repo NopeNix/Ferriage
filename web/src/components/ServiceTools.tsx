@@ -1,15 +1,24 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Pin, PinOff, X } from "lucide-react";
+import { ArrowDownToLine, Pin, PinOff, RotateCw, X } from "lucide-react";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon } from "@xterm/addon-search";
-import { LazyLog } from "@melloware/react-logviewer";
+import { LazyLog, ScrollFollow } from "@melloware/react-logviewer";
 import { api, consoleUrl, newPinId, pinProtocol } from "../api/client";
 import { getPin, setPin } from "../lib/pins";
 import type { ExecResult, LogLine } from "../api/types";
 import { useTheme } from "../hooks/useTheme";
 import { cn } from "../lib/utils";
+import { appendSuffix, renderLine, trimToCap } from "./logBuffer";
+import { getLogTail, setLogTail, LOG_TAILS } from "../lib/logTail";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "./ui/select";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 
@@ -24,6 +33,13 @@ interface Props {
   // and the WS is a detach — the BFF/console stays alive
   // invisibly. The visible slot always passes false.
   keepAlive?: boolean;
+  // WP-7 standard (§2.4): visibility of this slot. Visible
+  // slot passes true, hidden keep-alive slots false. Gates
+  // ONLY the logs branch: while false, logs polling stops;
+  // a false→true transition resets logs to latest. Console
+  // keep-alive semantics (keepAlive above) are untouched.
+  // Default undefined = visible (other callers/tests).
+  active?: boolean;
   // Owning peer's configured URL for remote stacks (ADR
   // 0022): every call routes through the mesh proxy.
   // Undefined = the local peer.
@@ -58,8 +74,53 @@ const termTheme = (dark: boolean) => ({
   cursor: dark ? "#ffffff" : "#f5e0dc",
 });
 
-export function ServiceTools({ stack, service, peer, tool, onChange, onClose, pinId, onPinChange, keepAlive }: Props) {
+export function ServiceTools({ stack, service, peer, tool, onChange, onClose, pinId, onPinChange, keepAlive, active }: Props) {
   const [lines, setLines] = useState<LogLine[]>([]);
+  // WP-7 standard (§2.1/§2.5): the LazyLog runs in `external`
+  // mode — this component holds the buffer and appends only;
+  // `text` is never passed, so the library never resets its
+  // virtual list on a poll. Follow state lives in ScrollFollow.
+  const logRef = useRef<InstanceType<typeof LazyLog> | null>(null);
+  const logsScrollRef = useRef<HTMLDivElement | null>(null);
+  const sfRef = useRef<{ startFollowing: () => void; stopFollowing: () => void } | null>(null);
+  const [following, setFollowing] = useState(true);
+  const followingRef = useRef(true);
+  const setFollowingBoth = useCallback((v: boolean) => {
+    followingRef.current = v;
+    setFollowing(v);
+    if (v) setNewBelow(0);
+  }, []);
+  // Land-at-latest (§2.4): startFollowing alone can be swallowed
+  // by the library's isScrolling guard right after a clear(), so
+  // nudge the real scroller to the bottom over two frames (after
+  // appendLines has laid out rows). Direct scrollTop, never the
+  // scrollToLine prop.
+  const landPendingRef = useRef(false);
+  const landAtLatest = useCallback(() => {
+    // Landing latch: post-clear() layout transients fire scroll
+    // ticks with gap>18 before rows settle at the bottom. Those
+    // ticks must not detach the follow just engaged (§2.4). The
+    // latch clears on the first tick that reports gap<=18 (the
+    // browser always fires one once rows settle).
+    landPendingRef.current = true;
+    sfRef.current?.startFollowing();
+    setFollowingBoth(true);
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => {
+        const sc = logsScrollRef.current?.querySelector(".react-lazylog");
+        if (sc) sc.scrollTop = sc.scrollHeight;
+      }),
+    );
+  }, [setFollowingBoth]);
+  const [bufferCount, setBufferCount] = useState(0);
+  const [newBelow, setNewBelow] = useState(0);
+  const [truncated, setTruncated] = useState(false);
+  const [tail, setTail] = useState<number>(() => getLogTail(stack, peer, service));
+  const tailRef = useRef(tail);
+  tailRef.current = tail;
+  const bufferRef = useRef<LogLine[]>([]);
+  const loadedRef = useRef(false);
+  const prevActiveRef = useRef<boolean | undefined>(undefined);
   const [logsErr, setLogsErr] = useState<string | null>(null);
   const [cmd, setCmd] = useState("ls -la /");
   const [execOut, setExecOut] = useState<ExecResult | null>(null);
@@ -68,30 +129,154 @@ export function ServiceTools({ stack, service, peer, tool, onChange, onClose, pi
   const [termErr, setTermErr] = useState<string | null>(null);
   const execSeq = useRef(0);
   const logsSeq = useRef(0);
-
-  // ---- logs: bounded tail poll (unchanged wire) ----
+  // ---- logs: append-only tail poll (WP-7 standard §2.3) ----
+  // Initial / tail-change / reload: full tail → clear+append.
+  // Steady poll: `since` = last buffered ts → appendSuffix dedupe.
+  // Errors keep the buffer untouched (§2.3 Failure).
   const loadLogs = useCallback(async () => {
     const req = ++logsSeq.current;
     setLogsErr(null);
     try {
-      const res = await api.logs(stack, service, 200, peer);
+      const res = await api.logs(stack, service, tailRef.current, peer);
       if (req !== logsSeq.current) return;
-      setLines(Array.isArray(res.lines) ? res.lines : []);
+      const fresh = Array.isArray(res.lines) ? res.lines : [];
+      setTruncated(!!res.truncated);
+      bufferRef.current = fresh;
+      loadedRef.current = true;
+      logRef.current?.clear?.();
+      logRef.current?.appendLines?.(fresh.map(renderLine));
+      setBufferCount(fresh.length);
+      setLines(fresh);
+      landAtLatest();
     } catch (err) {
       if (req !== logsSeq.current) return;
       setLogsErr(err instanceof Error ? err.message : String(err));
     }
-  }, [stack, service, peer]);
+  }, [stack, service, peer, landAtLatest]);
+
+  const pollLogs = useCallback(async () => {
+    const req = ++logsSeq.current;
+    try {
+      const buf = bufferRef.current;
+      const lastTs = buf.length ? buf[buf.length - 1].ts : undefined;
+      const res = await api.logs(stack, service, tailRef.current, peer, lastTs);
+      if (req !== logsSeq.current) return;
+      const fresh = Array.isArray(res.lines) ? res.lines : [];
+      setLogsErr(null);
+      const sinceSet = !!lastTs;
+      const { lines: merged, added, reload } = appendSuffix(buf, fresh, sinceSet);
+      if (reload) {
+        void loadLogs();
+        return;
+      }
+      if (added === 0) return;
+      const trimmed = trimToCap(merged, tailRef.current);
+      bufferRef.current = trimmed;
+      if (trimmed.length !== merged.length) {
+        // §2.1.3: cap exceeded → rebuild once (rare, not per-poll).
+        logRef.current?.clear?.();
+        logRef.current?.appendLines?.(trimmed.map(renderLine));
+      } else {
+        logRef.current?.appendLines?.(fresh.slice(fresh.length - added).map(renderLine));
+      }
+      setBufferCount(trimmed.length);
+      setLines(trimmed);
+      if (!followingRef.current) setNewBelow((n) => n + added);
+    } catch (err) {
+      if (req !== logsSeq.current) return;
+      setLogsErr(err instanceof Error ? err.message : String(err));
+    }
+  }, [stack, service, peer, loadLogs]);
+
+  const logsVisible = tool === "logs" && active !== false;
+
+  // Entry paths (§2.4): tool switch to logs, keep-alive
+  // resurface (active false→true), and stack/service/peer
+  // change all funnel into a fresh initial load at latest.
+  // ctxKey effect: a prop change discards the stale buffer.
+  const ctxKey = `${stack}\u0000${service}\u0000${peer ?? ""}`;
+  const prevCtx = useRef(ctxKey);
+  useEffect(() => {
+    if (prevCtx.current !== ctxKey) {
+      prevCtx.current = ctxKey;
+      bufferRef.current = [];
+      loadedRef.current = false;
+      setTail(getLogTail(stack, peer, service));
+    }
+  });
 
   useEffect(() => {
-    if (tool === "logs") void loadLogs();
-  }, [tool, loadLogs]);
+    const was = prevActiveRef.current;
+    prevActiveRef.current = active;
+    if (!logsVisible) return;
+    const resurfaced = was === false;
+    if (resurfaced || !loadedRef.current) {
+      void loadLogs();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tool, active, stack, service, peer]);
 
   useEffect(() => {
-    if (tool !== "logs") return;
-    const id = setInterval(() => void loadLogs(), 3000);
+    if (!logsVisible) return;
+    const id = setInterval(() => {
+      if (loadedRef.current) void pollLogs();
+      else void loadLogs();
+    }, 3000);
     return () => clearInterval(id);
-  }, [tool, loadLogs]);
+  }, [logsVisible, pollLogs, loadLogs]);
+
+  const onTailChange = useCallback(
+    (v: string) => {
+      const n = Number(v);
+      if (!Number.isFinite(n)) return;
+      setLogTail(stack, peer, service, n);
+      tailRef.current = n;
+      setTail(n);
+      loadedRef.current = false;
+      void loadLogs();
+    },
+    [stack, peer, service, loadLogs],
+  );
+
+  const jumpToBottom = useCallback(() => {
+    landAtLatest();
+  }, [landAtLatest]);
+
+  const logStatus = following
+    ? `Following latest · ${bufferCount} lines${truncated ? ` · showing last ${tail}` : ""}`
+    : `Scrolled up — ${newBelow} new below`;
+
+  // §2.1.2 epsilon wrapper (stateless, ~6 lines): ScrollFollow's
+  // exact-equality bottom test misses by one row when
+  // extraLines={1} inflates scrollHeight. Re-engage within one
+  // row (18px) of the bottom; otherwise delegate verbatim.
+  // NOTE: kept only if live measurement shows the miss — see
+  // OPEN in the session evidence; verbatim is tried first.
+  const handleSfScroll = useCallback(
+    (sf: { onScroll: (a: { scrollTop: number; scrollHeight: number; clientHeight: number }) => void; startFollowing: () => void }) =>
+      (args: { scrollTop: number; scrollHeight: number; clientHeight: number }) => {
+        // Short log: ScrollFollow ignores scrolls (follow must
+        // survive pre-fill) — delegate verbatim, mirror nothing.
+        if (args.scrollHeight <= args.clientHeight) {
+          sf.onScroll(args);
+          return;
+        }
+        const gap = args.scrollHeight - args.scrollTop - args.clientHeight;
+        if (gap <= 18) {
+          // Within one row of the bottom: re-engage. startFollowing
+          // also covers the exact-equality miss (extraLines={1}
+          // inflates scrollHeight by one row, §1.2.4).
+          landPendingRef.current = false;
+          sf.startFollowing();
+          setFollowingBoth(true);
+          return;
+        }
+        if (landPendingRef.current) return;
+        sf.onScroll(args);
+        setFollowingBoth(false);
+      },
+    [setFollowingBoth],
+  );
 
   // ---- exec (unchanged) ----
   const runExec = async () => {
@@ -319,9 +504,67 @@ export function ServiceTools({ stack, service, peer, tool, onChange, onClose, pi
             </Badge>
           )}
           {tool === "logs" && (
-            <Button size="sm" variant="ghost" onClick={() => void loadLogs()}>
-              Reload now
-            </Button>
+            <>
+              <span
+                data-testid="logs-mode-status"
+                className={cn(
+                  "hidden items-center gap-1.5 text-xs tabular-nums sm:inline-flex",
+                  following ? "text-muted-foreground" : "font-medium text-foreground",
+                )}
+              >
+                <span
+                  aria-hidden
+                  className={cn(
+                    "size-1.5 shrink-0 rounded-full",
+                    following ? "bg-emerald-500" : "bg-amber-500",
+                  )}
+                />
+                {logStatus}
+              </span>
+              <span className="hidden items-center gap-1.5 sm:inline-flex">
+                <span className="text-xs text-muted-foreground">Show</span>
+                <Select value={String(tail)} onValueChange={onTailChange}>
+                  <SelectTrigger
+                    data-testid="logs-tail-select"
+                    aria-label="Lines to show"
+                    className="h-8 px-2.5 text-xs tabular-nums"
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {LOG_TAILS.map((t) => (
+                      <SelectItem key={t} value={String(t)} className="tabular-nums">
+                        {t}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <span className="text-xs text-muted-foreground">lines</span>
+              </span>
+              {!following && (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={jumpToBottom}
+                  data-testid="logs-jump-bottom"
+                  aria-label="Jump to latest"
+                >
+                  <ArrowDownToLine className="size-4" />
+                  Jump to latest{newBelow > 0 ? ` (${newBelow} new below)` : ""}
+                </Button>
+              )}
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => void loadLogs()}
+                data-testid="logs-reload"
+                aria-label="Reload logs"
+                title="Reload logs"
+              >
+                <RotateCw className="size-3.5" />
+                Reload now
+              </Button>
+            </>
           )}
           {tool === "console" && (
             <Button
@@ -359,22 +602,31 @@ export function ServiceTools({ stack, service, peer, tool, onChange, onClose, pi
               {logsErr}
             </p>
           )}
-          <div className="min-h-0 flex-1">
+          <div ref={logsScrollRef} className="min-h-0 flex-1 border-t">
             {/* height="auto" + bounded container: a numeric
                 height here makes LazyLog subtract a
                 search-bar constant from Number(height) and
-                render nothing (115 live-catch). */}
-            <LazyLog
-              text={lines
-                .map((l) => `${l.ts ? `${l.ts} ` : ""}${l.message}`)
-                .join("\n")}
-              follow
-              extraLines={1}
-              enableSearch
-              enableHotKeys
-              searchBarClassName="px-2 py-1"
-              height="auto"
-              rowHeight={18}
+                render nothing (115 live-catch). External mode
+                (§2.1): no `text`, no `scrollToLine` — ever. */}
+            <ScrollFollow
+              startFollowing={true}
+              render={(sf) => {
+                sfRef.current = sf;
+                return (
+                  <LazyLog
+                    ref={logRef}
+                    external
+                    follow={sf.follow}
+                    onScroll={handleSfScroll(sf)}
+                    extraLines={1}
+                    enableSearch
+                    enableHotKeys
+                    searchBarClassName="px-2 py-1"
+                    height="auto"
+                    rowHeight={18}
+                  />
+                );
+              }}
             />
             {lines.length === 0 && !logsErr && (
               <p className="px-2 text-xs text-muted-foreground">No log lines yet.</p>
