@@ -140,7 +140,7 @@ func (c *Client) RoundTripStream(ctx context.Context, req *StreamRequest) (*Stre
 	if err != nil {
 		return nil, err
 	}
-	sb := &streamBody{conn: conn, fr: &frameReader{conn: conn}}
+	sb := &streamBody{conn: conn, fr: &frameReader{conn: conn}, done: make(chan struct{})}
 	// Request pump: head is already sent; stream the
 	// body as frames, then the EOF frame. A nil body
 	// means the caller owns the write side (WS) — no
@@ -148,10 +148,23 @@ func (c *Client) RoundTripStream(ctx context.Context, req *StreamRequest) (*Stre
 	if req.Body != nil {
 		go sb.pump(ctx, req.Body, req.OnProgress)
 	}
-	// ctx cancellation kills the stream at any phase.
+	// ctx cancellation kills the stream at any phase
+	// until the caller owns it: once the response head
+	// is read (below), the body phase is governed by
+	// the caller (its body watchdog / the pipe's own
+	// close), mirroring the HTTP path where ctx bounds
+	// connect+head only. A caller that detaches its
+	// ctx after the head (the WS console dials with the
+	// 10s probe budget, then pipes for minutes) must
+	// not have its established stream closed by that
+	// expired dial budget. Body.Close signals done so
+	// a never-cancelled ctx does not leak this watcher.
 	go func() {
-		<-ctx.Done()
-		_ = conn.Close()
+		select {
+		case <-ctx.Done():
+			_ = conn.Close()
+		case <-sb.done:
+		}
 	}()
 	// Read the response head with the generous
 	// transfer deadline (volume capture emits no
@@ -167,6 +180,12 @@ func (c *Client) RoundTripStream(ctx context.Context, req *StreamRequest) (*Stre
 		return nil, fmt.Errorf("carrier: read response head: %w", err)
 	}
 	_ = conn.SetReadDeadline(time.Time{})
+	// Head established: the caller owns the body phase
+	// (see the watcher above). Stop the dial-ctx kill so
+	// an expiring dial budget cannot close a live body.
+	// Callers still bound a stalled body with their own
+	// idle watchdog, exactly as on the HTTP path.
+	sb.detach()
 	sb.br = br
 	sb.resp = resp
 	// NOTE: resp.Body is deliberately NOT closed —
@@ -318,6 +337,18 @@ type streamBody struct {
 	once     sync.Once
 	eofSent  sync.Once
 	wroteEOF bool
+	done     chan struct{} // closed by detach/Close: stops the ctx watcher
+	doneOnce sync.Once
+}
+
+// detach releases the ctx watcher once the response
+// head is established (see RoundTripStream).
+func (s *streamBody) detach() {
+	s.doneOnce.Do(func() {
+		if s.done != nil {
+			close(s.done)
+		}
+	})
 }
 
 func (s *streamBody) Read(p []byte) (int, error) {
@@ -411,6 +442,7 @@ func (s *streamBody) pump(ctx context.Context, body io.Reader, onProgress func(i
 
 func (s *streamBody) Close() error {
 	var err error
+	s.detach()
 	s.once.Do(func() { err = s.conn.Close() })
 	return err
 }

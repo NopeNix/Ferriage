@@ -3,7 +3,8 @@ import { AlertTriangle } from "lucide-react";
 import { api } from "./api/client";
 import type { Peer, Stack } from "./api/types";
 import { StackDetail } from "./components/StackDetail";
-import { StacksTable, type MeshStackRow } from "./components/StacksTable";
+import { StacksTable, flattenMeshStacks, type MeshStackRow } from "./components/StacksTable";
+import type { ConsoleJumpTarget } from "./components/ServiceTools";
 import { AuditLog } from "./components/AuditLog";
 import { AboutPage } from "./nav/AboutPage";
 import { DefaultsPage } from "./nav/DefaultsPage";
@@ -27,6 +28,10 @@ type State =
 export default function App() {
   const [state, setState] = useState<State>({ status: "loading" });
   const [selected, setSelected] = useState<MeshStackRow | null>(null);
+  // WP-7 slice 3 (§3.3 step 1): Jump target threaded to the
+  // detail; cleared by onConsoleJumpConsumed after landing.
+  const [consoleJump, setConsoleJump] = useState<ConsoleJumpTarget | null>(null);
+  const [meshRows, setMeshRows] = useState<MeshStackRow[] | null>(null);
   const [activeLeaf, setActiveLeaf] = useState<string>(() => getStoredLeaf());
   // Deep-link from the Stacks table's migrating badge: jump
   // to the Migrations page with that job open on its Steps tab.
@@ -119,6 +124,42 @@ export default function App() {
     [activeLeaf, refetchAll],
   );
 
+  // WP-7 slice 3 (§3.3): render-time Jump resolvability from
+  // the last mesh fetch; the click handler re-fetches fresh.
+  const canConsoleJump = useCallback(
+    (peer: string | undefined, stack: string) => {
+      if (!meshRows) return true;
+      return meshRows.some(
+        (r) => r.stack.name === stack && (r.peerUrl ?? undefined) === (peer ?? undefined) && r.self === (peer === undefined),
+      );
+    },
+    [meshRows],
+  );
+
+  const handleConsoleJump = useCallback(async (target: ConsoleJumpTarget) => {
+    setActiveLeaf("stacks-list");
+    persistLeaf("stacks-list");
+    try {
+      const mesh = await api.peerMeshStacks();
+      const rows = flattenMeshStacks(mesh);
+      setMeshRows(rows);
+      const row = rows.find(
+        (r) =>
+          r.stack.name === target.stack &&
+          (r.peerUrl ?? undefined) === (target.peer ?? undefined) &&
+          r.self === (target.peer === undefined),
+      );
+      if (!row) {
+        setConsoleJump(null);
+        return;
+      }
+      setSelected(row);
+      setConsoleJump(target);
+    } catch {
+      setConsoleJump(null);
+    }
+  }, []);
+
   const header = <ShellHeader sub={state.status === "ok" ? state.sub : null} lastAt={lastAt} leaf={leaf} />;
 
   const content = (
@@ -163,6 +204,10 @@ export default function App() {
                 // viewport below the header/sidebar
                 // controls (session 059).
                 fill
+                consoleJump={consoleJump}
+                onConsoleJumpConsumed={() => setConsoleJump(null)}
+                onConsoleJump={(t) => void handleConsoleJump(t)}
+                canConsoleJump={canConsoleJump}
               />
             ) : (
               <StacksTable

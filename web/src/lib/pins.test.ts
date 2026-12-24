@@ -117,6 +117,136 @@ describe("pins v2", () => {
     expect(v1View["local::demo::app"]).toBeUndefined();
   });
 
+  // ---- WP-7 slice 3 (spec 3.7): join / listLocalPinned / forget ----
+
+  it("s3-1 both-truths row: local label, BFF bytes/created verbatim", async () => {
+    const { joinConsoleSessions } = await import("./pins");
+    const rows = joinConsoleSessions(
+      [{ peer: undefined, stack: "demo", service: "app", sessionId: "tab.2", label: "Terminal 2", pinId: "pin.1" }],
+      [{ id: "pin.1", stack: "demo", service: "app", peer: null, meta_known: true, attached: true, dead: false, bytes_seen: 2048, created_at: "2026-12-23T10:00:00Z" }],
+      (p, known) => (known ? (p ?? "this peer") : "Unknown peer"),
+    );
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ source: "both", label: "Terminal 2", bytesSeen: 2048, createdAt: "2026-12-23T10:00:00Z", attached: true, dead: false });
+  });
+
+  it("s3-2 A-only: local-only, null bytes/created, peer from local key", async () => {
+    const { joinConsoleSessions } = await import("./pins");
+    const rows = joinConsoleSessions(
+      [{ peer: "http://p1:8080", stack: "demo", service: "app", sessionId: "tab.1", label: "Terminal 1", pinId: "pin.a" }],
+      [],
+      (p) => p ?? "this peer",
+    );
+    expect(rows[0]).toMatchObject({ source: "local-only", bytesSeen: null, createdAt: null, attached: false, dead: false, peer: "http://p1:8080", peerDisplay: "http://p1:8080" });
+  });
+
+  it("s3-3 B-only: label fallback service · stack; meta_known:false => Unknown peer/terminal", async () => {
+    const { joinConsoleSessions } = await import("./pins");
+    const calls: unknown[][] = [];
+    const resolver = (p: string | null, known: boolean) => { calls.push([p, known]); return known ? (p ?? "this peer") : "Unknown peer"; };
+    const rows = joinConsoleSessions([], [
+      { id: "pin.b", stack: "web", service: "api", peer: "http://p2:8080", meta_known: true, attached: false, dead: false, bytes_seen: 0, created_at: "2026-12-23T09:00:00Z" },
+      { id: "pin.u", stack: null, service: null, peer: null, meta_known: false, attached: true, dead: false, bytes_seen: 10, created_at: "2026-12-23T09:05:00Z" },
+    ], resolver);
+    expect(rows.find((r) => r.pinId === "pin.b")).toMatchObject({ source: "bff-only", label: "api · web" });
+    const u = rows.find((r) => r.pinId === "pin.u")!;
+    expect(u).toMatchObject({ source: "bff-only", label: "Unknown terminal", stack: null, service: null, peerDisplay: "Unknown peer" });
+    expect(calls).toContainEqual([null, false]);
+  });
+
+  it("s3-4 dead row kept (never dropped by the join)", async () => {
+    const { joinConsoleSessions } = await import("./pins");
+    const rows = joinConsoleSessions(
+      [{ peer: undefined, stack: "demo", service: "app", sessionId: "tab.1", label: "Terminal 1", pinId: "pin.d" }],
+      [{ id: "pin.d", stack: "demo", service: "app", peer: null, meta_known: true, attached: false, dead: true, bytes_seen: 5, created_at: "2026-12-23T08:00:00Z" }],
+      (p) => p ?? "this peer",
+    );
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ source: "both", dead: true, attached: false });
+  });
+
+  it("s3-5 duplicates: first local and first BFF win, one row per pin id", async () => {
+    const { joinConsoleSessions } = await import("./pins");
+    const item = { id: "pin.x", stack: "demo", service: "app", peer: null, meta_known: true, attached: true, dead: false, bytes_seen: 1, created_at: "2026-12-23T08:00:00Z" };
+    const rows = joinConsoleSessions(
+      [
+        { peer: undefined, stack: "demo", service: "app", sessionId: "tab.1", label: "First", pinId: "pin.x" },
+        { peer: undefined, stack: "demo", service: "app", sessionId: "tab.2", label: "Second", pinId: "pin.x" },
+      ],
+      [item, { ...item, bytes_seen: 999 }],
+      (p) => p ?? "this peer",
+    );
+    expect(rows).toHaveLength(1);
+    expect(rows[0].label).toBe("First");
+    expect(rows[0].bytesSeen).toBe(1);
+  });
+
+  it("s3-6 disagreement: BFF stack/service win, local triple retained", async () => {
+    const { joinConsoleSessions } = await import("./pins");
+    const rows = joinConsoleSessions(
+      [{ peer: undefined, stack: "oldstack", service: "oldsvc", sessionId: "tab.1", label: "Terminal 1", pinId: "pin.g" }],
+      [{ id: "pin.g", stack: "newstack", service: "newsvc", peer: null, meta_known: true, attached: true, dead: false, bytes_seen: 2, created_at: "2026-12-23T08:00:00Z" }],
+      (p) => p ?? "this peer",
+    );
+    expect(rows[0]).toMatchObject({ stack: "newstack", service: "newsvc" });
+    expect(rows[0].local).toMatchObject({ stack: "oldstack", service: "oldsvc" });
+  });
+
+  it("s3-7 sorting: created_at asc, local-only last, pinId tie-break", async () => {
+    const { joinConsoleSessions } = await import("./pins");
+    const mk = (id: string, ts: string) => ({ id, stack: "s", service: "v", peer: null, meta_known: true, attached: true, dead: false, bytes_seen: 0, created_at: ts });
+    const rows = joinConsoleSessions(
+      [{ peer: undefined, stack: "s", service: "v", sessionId: "t", label: "L", pinId: "pin.local" }],
+      [mk("pin.z", "2026-12-23T10:00:00Z"), mk("pin.a", "2026-12-23T10:00:00Z"), mk("pin.m", "2026-12-23T09:00:00Z")],
+      (p) => p ?? "this peer",
+    );
+    expect(rows.map((r) => r.pinId)).toEqual(["pin.m", "pin.a", "pin.z", "pin.local"]);
+  });
+
+  it("s3-8 listLocalPinned: URL peer, local=>undefined, stack :: rejoin, unsplittable skipped, plain excluded", async () => {
+    const { listLocalPinned } = await import("./pins");
+    writeConsoleEntry("demo", "http://p1:8080", "app", mkEntry());
+    writeConsoleEntry("my::stack", undefined, "api", mkEntry({ sessions: [{ id: "tab.9", label: "Terminal 9", pinned: true, pinId: "pin.mid" }, { id: "tab.p", label: "Terminal 1", pinned: false, pinId: null }], activeId: "tab.9", nextSeq: 10 }));
+    const m = rawMap();
+    m["boguskey"] = mkEntry();
+    window.localStorage.setItem(KEY, JSON.stringify(m));
+    const out = listLocalPinned();
+    expect(out).toContainEqual({ peer: "http://p1:8080", stack: "demo", service: "app", sessionId: "tab.1", label: "Terminal 1", pinId: "pin.1" });
+    expect(out).toContainEqual({ peer: undefined, stack: "my::stack", service: "api", sessionId: "tab.9", label: "Terminal 9", pinId: "pin.mid" });
+    expect(out.find((r) => r.pinId === "pin.mid")?.stack).toBe("my::stack");
+    expect(out.some((r) => r.sessionId === "tab.p")).toBe(false);
+    expect(out.some((r) => r.sessionId === "tab.2")).toBe(false); // plain in demo entry excluded
+  });
+
+  it("s3-9 forgetLocalPin: removes + repairs activeId; sole=>fresh plain; unknown=>false untouched", async () => {
+    const { forgetLocalPin } = await import("./pins");
+    writeConsoleEntry("demo", undefined, "app", mkEntry({ activeId: "tab.1" }));
+    expect(forgetLocalPin("pin.1")).toBe(true);
+    const after = readConsoleEntry("demo", undefined, "app")!;
+    expect(after.sessions.map((s) => s.id)).toEqual(["tab.2"]);
+    expect(after.activeId).toBe("tab.2");
+    // sole-session
+    writeConsoleEntry("web", undefined, "api", { v: 2, sessions: [{ id: "tab.solo", label: "Terminal 3", pinned: true, pinId: "pin.solo" }], activeId: "tab.solo", nextSeq: 4 });
+    expect(forgetLocalPin("pin.solo")).toBe(true);
+    const solo = readConsoleEntry("web", undefined, "api")!;
+    expect(solo.sessions).toHaveLength(1);
+    expect(solo.sessions[0]).toMatchObject({ label: "Terminal 4", pinned: false, pinId: null });
+    expect(solo.activeId).toBe(solo.sessions[0].id);
+    const before = window.localStorage.getItem(KEY);
+    expect(forgetLocalPin("pin.nope")).toBe(false);
+    expect(window.localStorage.getItem(KEY)).toBe(before);
+  });
+
+  it("s3-10 resolver contract: (null,true) passed through, return used verbatim", async () => {
+    const { joinConsoleSessions } = await import("./pins");
+    const calls: unknown[][] = [];
+    const rows = joinConsoleSessions([], [
+      { id: "pin.r", stack: "s", service: "v", peer: null, meta_known: true, attached: true, dead: false, bytes_seen: 0, created_at: "2026-12-23T08:00:00Z" },
+    ], (p, known) => { calls.push([p, known]); return "CUSTOM-PEER"; });
+    expect(calls).toContainEqual([null, true]);
+    expect(rows[0].peerDisplay).toBe("CUSTOM-PEER");
+  });
+
   it("newSessionId mints tab.* ids in its own namespace", () => {
     const a = newSessionId();
     expect(a.startsWith("tab.")).toBe(true);

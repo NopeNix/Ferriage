@@ -375,3 +375,63 @@ func TestRoundTripStreamNoDuplicateContentLength(t *testing.T) {
 		t.Fatalf("caller CL leaked: %q", gotHead)
 	}
 }
+
+// TestRoundTripStreamBodyOutlivesDialCtx (session 478): the
+// WS console dials RoundTripStream with the 10s probe budget
+// ctx, then pipes for minutes. The established body must not
+// be closed when that dial budget expires — only the
+// connect/head phase is ctx-bound (the HTTP contract). The
+// fake sidecar answers 101 on the head alone (early), holds
+// the response open, then sends a late frame after the ctx
+// deadline: the read must still deliver it.
+func TestRoundTripStreamBodyOutlivesDialCtx(t *testing.T) {
+	client, fs := startFakeSidecar(t, func(head, body []byte) []byte {
+		return []byte("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: x\r\n\r\n")
+	})
+	defer fs.close()
+	fs.early = true
+
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+	resp, err := client.RoundTripStream(ctx, &carrier.StreamRequest{
+		PeerID:  testPeerID,
+		Method:  http.MethodGet,
+		Path:    "/stacks/cache/services/primary/console",
+		Headers: map[string][]string{"Upgrade": {"websocket"}},
+	})
+	if err != nil {
+		t.Fatalf("RoundTripStream: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.Status != http.StatusSwitchingProtocols {
+		t.Fatalf("status = %d, want 101", resp.Status)
+	}
+	// Let the dial budget expire; the body must stay open.
+	time.Sleep(350 * time.Millisecond)
+	if err := ctx.Err(); err == nil {
+		t.Fatal("test setup: ctx should be expired")
+	}
+	// Write a late frame through the caller-owned side.
+	if _, err := resp.Body.Write([]byte("ping")); err != nil {
+		t.Fatalf("write after dial-ctx expiry: %v", err)
+	}
+	// Read with a bound: a closed conn would error/EOF
+	// immediately; a live one blocks until the deadline.
+	type result struct {
+		n   int
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		buf := make([]byte, 16)
+		n, err := resp.Body.Read(buf)
+		done <- result{n, err}
+	}()
+	select {
+	case <-done:
+		t.Fatal("body read returned before any frame: stream was closed by dial ctx")
+	case <-time.After(200 * time.Millisecond):
+	}
+	_ = resp.Body.Close()
+	<-done
+}

@@ -8,7 +8,8 @@ import { ComposeEditor } from "./ComposeEditor";
 import { DeployStatusBar } from "./DeployStatusBar";
 import { useDeployJob } from "./deployJob";
 import { ResizableHandle } from "./ResizableHandle";
-import { ServicesTable } from "./ServicesTable";
+import { ServicesTable, type PanelState } from "./ServicesTable";
+import type { ConsoleJumpTarget } from "./ServiceTools";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "./ui/card";
@@ -27,6 +28,11 @@ export interface StackDetailProps {
   host?: string;
   peerUrl?: string;
   fill?: boolean;
+  // WP-7 slice 3 (§3.3 step 2): Jump thread.
+  consoleJump?: ConsoleJumpTarget | null;
+  onConsoleJumpConsumed?: () => void;
+  onConsoleJump?: (t: ConsoleJumpTarget) => void;
+  canConsoleJump?: (peer: string | undefined, stack: string) => boolean;
 }
 
 // WP-7 snapshot parity: a 409 "is adopted only" export
@@ -63,7 +69,7 @@ function IoUnavailableAlert({ path, className }: { path: string; className: stri
   );
 }
 
-export function StackDetail({ stack, onBack, onChanged, host, peerUrl, fill }: StackDetailProps) {
+export function StackDetail({ stack, onBack, onChanged, host, peerUrl, fill, consoleJump, onConsoleJumpConsumed, onConsoleJump, canConsoleJump }: StackDetailProps) {
   // Session 127 (ADR 0044): async deploy jobs own the
   // Update/Deploy buttons. One hook per StackDetail —
   // the scoped Update (services table) and the full
@@ -120,6 +126,19 @@ export function StackDetail({ stack, onBack, onChanged, host, peerUrl, fill }: S
   // breakpoint never remounts, so the console WS and the
   // editor state survive a plain window resize.
   const [tab, setTab] = useState<"services" | "compose">("services");
+  // Session 473 (landscape fix): the tools-panel state lives
+  // HERE, not inside ServicesTable. Crossing the wide
+  // breakpoint swaps the ServicesTable tree position (split
+  // pane <-> tab content), remounting it; owned here, the
+  // open panel (svc/tool/keep-alives) survives the remount
+  // and reappears in the short-height sheet with its pin
+  // (server-side) intact, instead of vanishing (472 probe9).
+  const [panelState, setPanelState] = useState<PanelState>(() => ({
+    svc: null,
+    tool: "logs",
+    bySvc: {},
+    mounted: new Set(),
+  }));
   const splitHostRef = useRef<HTMLDivElement | null>(null);
   // Regression (first-drag jump to max-left): the handle
   // value must never be derived from splitHostRef during
@@ -152,6 +171,11 @@ export function StackDetail({ stack, onBack, onChanged, host, peerUrl, fill }: S
     persistSplitFr(c);
   };
 
+  // WP-7 slice 3 (§3.3 step 2): a Jump forces the Services tab.
+  useEffect(() => {
+    if (consoleJump) setTab("services");
+  }, [consoleJump]);
+
   const services = (
     <ServicesTable
       stack={stack.name}
@@ -161,6 +185,12 @@ export function StackDetail({ stack, onBack, onChanged, host, peerUrl, fill }: S
       hidden={!wide && tab !== "services"}
       statsHidden={deployJob.running}
       onUpdate={(services) => void deployJob.start(services)}
+      consoleJump={consoleJump}
+      onConsoleJumpConsumed={onConsoleJumpConsumed}
+      onConsoleJump={onConsoleJump}
+      canConsoleJump={canConsoleJump}
+      panelState={panelState}
+      onPanelState={setPanelState}
     />
   );
   const compose = (
@@ -182,8 +212,8 @@ export function StackDetail({ stack, onBack, onChanged, host, peerUrl, fill }: S
 
   return (
     <div data-testid="stack-detail-root" className={fill ? "flex min-h-0 flex-1 flex-col" : undefined}>
-      <Card className={fill ? "mt-2 flex min-h-0 flex-1 flex-col max-md:mt-0 max-md:rounded-none max-md:border-x-0 max-md:shadow-none" : "mt-2 flex flex-col max-md:rounded-none max-md:border-x-0 max-md:shadow-none"}>
-        <CardHeader className="gap-1 px-4 pt-4 pb-1 max-md:px-3 max-md:pt-3 max-md:pb-1">
+      <Card className={fill ? "mt-2 flex min-h-0 flex-1 flex-col max-md:mt-0 max-md:rounded-none max-md:border-x-0 max-md:shadow-none [@media(max-height:500px)]:mt-0" : "mt-2 flex flex-col max-md:rounded-none max-md:border-x-0 max-md:shadow-none"}>
+        <CardHeader className="gap-1 px-4 pt-4 pb-1 max-md:px-3 max-md:pt-3 max-md:pb-1 [@media(max-height:500px)]:gap-0 [@media(max-height:500px)]:px-4 [@media(max-height:500px)]:pt-2 [@media(max-height:500px)]:pb-0">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex min-w-0 flex-wrap items-center gap-2">
               <Button variant="ghost" size="icon" onClick={onBack} data-testid="detail-back" className="shrink-0" aria-label="Back to all stacks" title="All stacks">
@@ -212,28 +242,34 @@ export function StackDetail({ stack, onBack, onChanged, host, peerUrl, fill }: S
               paragraph + badge stay mounted but CSS-hidden so
               desktop copy/tests are untouched and the reclaimed
               height flows to the tabs content below. */}
-          <div data-testid="detail-meta" className="flex flex-wrap items-center gap-x-3 gap-y-0.5 px-4 pb-2 text-xs text-muted-foreground max-md:order-last max-md:mx-3 max-md:border-t max-md:px-0 max-md:pt-2 max-md:pb-3">{stack.working_dir && (
-              <span className="min-w-0 truncate max-md:basis-full" data-testid="detail-workdir" title={stack.working_dir}>
+          {/* Session 473: at short heights (landscape phones,
+              <=500px) the meta block goes compact like the <md
+              slimming (449/465): paths + the long adopted note
+              hide (badge stays), reclaiming ~100px for the
+              services table instead of starving it to 0 height
+              (472 probe10: meta 131px of a 412px viewport). */}
+          <div data-testid="detail-meta" className="flex flex-wrap items-center gap-x-3 gap-y-0.5 px-4 pb-2 text-xs text-muted-foreground max-md:order-last max-md:mx-3 max-md:border-t max-md:px-0 max-md:pt-2 max-md:pb-3 [@media(max-height:500px)]:flex-nowrap [@media(max-height:500px)]:gap-2 [@media(max-height:500px)]:px-4 [@media(max-height:500px)]:pt-1 [@media(max-height:500px)]:pb-1">{stack.working_dir && (
+              <span className="min-w-0 truncate max-md:basis-full [@media(max-height:500px)]:hidden" data-testid="detail-workdir" title={stack.working_dir}>
                 workdir: <code className="font-mono">{stack.working_dir}</code>
               </span>
             )}
             {stack.compose_file && (
-              <span className="min-w-0 truncate max-md:basis-full" data-testid="detail-compose-path" title={stack.compose_file}>
+              <span className="min-w-0 max-w-full truncate max-md:basis-full" data-testid="detail-compose-path" title={stack.compose_file}>
                 compose: <code className="font-mono">{stack.compose_file}</code>
               </span>
             )}
             {adopted && (
-              <Badge variant="secondary" data-testid="adopted-badge" className="max-md:hidden">
+              <Badge variant="secondary" data-testid="adopted-badge" className="max-md:hidden [@media(max-height:500px)]:inline-flex">
                 external
               </Badge>
             )}
-            <span data-testid="adopted-note" className="text-xs text-muted-foreground max-md:hidden">
+            <span data-testid="adopted-note" className="text-xs text-muted-foreground max-md:hidden [@media(max-height:500px)]:hidden">
               {adopted
                 ? 'External stack — your own docker compose stack, found by its Docker labels; Ferriage has no copy in its own state here, so nothing syncs. Start/stop, logs and stats still work, and export works when Ferriage can read your file. Editing (when this peer can write it) changes your original file on this host only, and "Import into Ferriage" copies it into Ferriage state — after that it syncs and backs up like a managed stack. If you see "adopted only", Ferriage can\'t reach your compose file from here.'
                 : "Managed stack — Ferriage owns this one: the compose file lives in Ferriage's state on this peer, syncs to other peers, and can be edited, deployed, exported, backed up and migrated from here."}
             </span>
           </div>
-        <CardContent className={fill ? "flex min-h-0 flex-1 flex-col gap-2 px-4 pt-0 pb-4 overflow-hidden max-md:px-0 max-md:pb-2" : "space-y-4 px-4 pt-0 pb-4 max-md:px-3"}>
+        <CardContent className={fill ? "flex min-h-0 flex-1 flex-col gap-2 px-4 pt-0 pb-4 overflow-hidden max-md:px-0 max-md:pb-2 [@media(max-height:500px)]:gap-1 [@media(max-height:500px)]:pb-2" : "space-y-4 px-4 pt-0 pb-4 max-md:px-3"}>
           <DeployStatusBar
             job={deployJob.job}
             error={deployJob.error}
@@ -344,7 +380,7 @@ export function StackDetail({ stack, onBack, onChanged, host, peerUrl, fill }: S
                   <X className="mt-0.5 size-4" /> {ioError}
                 </p>
               ) : null}
-              <TabsContent value="services" data-testid="tab-content-services" forceMount className={fill ? "mt-0 flex min-h-0 flex-1 flex-col overflow-hidden data-[state=inactive]:hidden" : undefined}>
+              <TabsContent value="services" data-testid="tab-content-services" forceMount className={fill ? "mt-0 flex min-h-0 flex-1 flex-col overflow-hidden data-[state=inactive]:hidden [@media(max-height:500px)]:overflow-y-auto" : undefined}>
                 {services}
               </TabsContent>
               <TabsContent value="compose" data-testid="tab-content-compose" forceMount className={fill ? "mt-0 flex min-h-0 flex-1 flex-col overflow-hidden data-[state=inactive]:hidden" : undefined}>

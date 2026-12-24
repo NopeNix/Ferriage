@@ -56,6 +56,30 @@ describe("api sync execution bodies (D3)", () => {
   });
 });
 
+describe("api listConsolePins (WP-7 slice 3, spec 3.1)", () => {
+  beforeEach(() => resetSession());
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    resetSession();
+  });
+
+  it("resolves the pins array verbatim", async () => {
+    const pins = [{ id: "pin.1", stack: "demo", service: "app", peer: null, meta_known: true, attached: true, dead: false, bytes_seen: 2048, created_at: "2026-12-23T10:00:00Z" }];
+    stubFetch({ pins });
+    await expect(api.listConsolePins()).resolves.toEqual(pins);
+  });
+
+  it("non-ok throws with status + error text", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: false, status: 500, statusText: "Server Error", json: async () => ({ error: "boom" }) })));
+    await expect(api.listConsolePins()).rejects.toThrow("/api/console-pins: 500 boom");
+  });
+
+  it("malformed body throws the pinned message", async () => {
+    stubFetch({ nope: [] });
+    await expect(api.listConsolePins()).rejects.toThrow("/api/console-pins: malformed response");
+  });
+});
+
 describe("api migrate preview + override (WP-7 409a)", () => {
   beforeEach(() => resetSession());
   afterEach(() => {

@@ -269,7 +269,9 @@ export function StacksTable({
   };
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-4" data-testid="stacks-table">
+    <div className="flex min-h-0 flex-1 flex-col gap-4 [@media(max-height:500px)]:gap-2 [@media(max-height:500px)]:[&_[data-testid=stacks-rows-pager]]:hidden" data-testid="stacks-table">
+      {/* Session 477: <=500px heights hide the description + pager
+          (below) so fixed chrome cannot starve the table body. */}
       <div className="flex flex-wrap items-center gap-3 max-md:px-3">
         {/* Session 107 #1: the module headline lives in the
             main-area top bar (above the <hr>) — no second
@@ -341,7 +343,7 @@ export function StacksTable({
           </p>
         )}
       </div>
-      <CardDescription className="max-md:order-last max-md:px-3 max-md:text-xs">
+      <CardDescription className="max-md:order-last max-md:px-3 max-md:text-xs [@media(max-height:500px)]:hidden">
         Every adopted stack in the mesh — this peer plus one row per peer stack, live from{" "}
         <code className="font-mono">GET /peer/mesh/stacks</code> (ADR 0021). A down peer degrades its own rows to
         “offline” on the Peers page, never this table.

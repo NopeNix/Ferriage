@@ -10,6 +10,21 @@ export interface Session {
   csrf: string;
 }
 
+// WP-7 slice 3 (spec 3.1): one item of the BFF-held pin list
+// (GET /api/console-pins). BFF-local, not in the peer OpenAPI
+// contract — hence no types.ts entry (generated file).
+export interface ConsolePinItem {
+  id: string;
+  stack: string | null;
+  service: string | null;
+  peer: string | null;
+  meta_known: boolean;
+  attached: boolean;
+  dead: boolean;
+  bytes_seen: number;
+  created_at: string;
+}
+
 export function consoleUrl(stack: string, svc: string, peer?: string): string {
   const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
   // Remote-peer stacks go through the mesh stack proxy
@@ -161,6 +176,23 @@ export const api = {
   // Source migration plan (WP-7 slice 409a): file names +
   // volumes for one stack on its owning peer, via the mesh
   // stack proxy when a peer is named.
+  // Console pins list + kill (WP-7 slices 1-3): BFF-local
+  // endpoints, direct fetch in the migratePreview pattern —
+  // request() prepends /api to peer-relative paths and throws
+  // the peer-shaped error. List: GET read-only, no CSRF, no
+  // session gate (401 surfaces as a thrown error with status).
+  listConsolePins: async (): Promise<ConsolePinItem[]> => {
+    const res = await fetch("/api/console-pins");
+    if (!res.ok) {
+      const body = (await res.json().catch(() => null)) as ApiError | null;
+      throw new Error(`/api/console-pins: ${res.status} ${body?.error ?? res.statusText}`);
+    }
+    const body = (await res.json().catch(() => null)) as { pins?: unknown } | null;
+    if (!body || !Array.isArray(body.pins)) {
+      throw new Error("/api/console-pins: malformed response");
+    }
+    return body.pins as ConsolePinItem[];
+  },
   // Console pin kill (WP-7 slice 2, spec 3.6): direct fetch in
   // the migratePreview pattern — request() throws on 404 and
   // 404 must be a value here. Resolves true (200 killed) or

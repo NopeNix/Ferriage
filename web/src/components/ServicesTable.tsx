@@ -1,11 +1,11 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Play, RotateCcw, Square, RefreshCw, ScrollText, Terminal, Trash2, SquareTerminal, X } from "lucide-react";
 import { api, consoleUrl } from "../api/client";
 import type { ServiceDetail } from "../api/types";
 import { useContainerStats, normContainer, rate } from "../hooks/useContainerStats";
 import { fmtBytes, pctClass } from "../nav/statsfmt";
 import { ResizableHandle } from "./ResizableHandle";
-import { ServiceTools, type Tool } from "./ServiceTools";
+import { ServiceTools, type ConsoleJumpTarget, type Tool } from "./ServiceTools";
 import { StatCell, fmtRateCell } from "./StatCell";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
@@ -62,6 +62,23 @@ function portsLabel(p?: ServiceDetail["ports"]): string {
 // 113 (split-pane width) — they remain on the service name's
 // title tooltip via portsLabel, and as column filter text.
 
+/** Session 473: tools-panel state, optionally owned by the
+ *  caller (StackDetail) so it survives the wide<->narrow
+ *  remount across the 1600px breakpoint. */
+export interface PanelState {
+  svc: string | null;
+  tool: Tool;
+  bySvc: Record<string, Tool>;
+  mounted: ReadonlySet<string>;
+}
+
+const DEFAULT_PANEL: PanelState = {
+  svc: null,
+  tool: "logs",
+  bySvc: {},
+  mounted: new Set(),
+};
+
 /**
  * ServicesTable — the StackDetail Services tab (ADR 0023).
  * One row per service with meaningful Docker columns, and
@@ -76,6 +93,12 @@ export function ServicesTable({
   containerCount,
   hidden,
   statsHidden,
+  consoleJump,
+  onConsoleJumpConsumed,
+  onConsoleJump,
+  canConsoleJump,
+  panelState,
+  onPanelState,
 }: {
   stack: string;
   peer?: string;
@@ -101,6 +124,15 @@ export function ServicesTable({
   // CPU/Memory/IO/Network columns disappear (the status
   // bar takes their space) and return when it settles.
   statsHidden?: boolean;
+  // WP-7 slice 3 (§3.3 steps 3): Jump thread from App.
+  consoleJump?: ConsoleJumpTarget | null;
+  onConsoleJumpConsumed?: () => void;
+  onConsoleJump?: (t: ConsoleJumpTarget) => void;
+  canConsoleJump?: (peer: string | undefined, stack: string) => boolean;
+  // Session 473: controlled panel state (StackDetail owns it
+  // across the wide/narrow remount). Absent => internal.
+  panelState?: PanelState;
+  onPanelState?: (next: PanelState) => void;
 }) {
   const [services, setServices] = useState<ServiceDetail[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -119,14 +151,24 @@ export function ServicesTable({
   // when ServicesTable itself unmounts — i.e. when
   // StackDetail unmounts, which happens on the way
   // back to the Stacks overview.
-  const [panelSvc, setPanelSvc] = useState<string | null>(null);
-  const [panelTool, setPanelTool] = useState<Tool>("logs");
+  // Session 473: panel state is controlled when the caller
+  // passes panelState/onPanelState (StackDetail, so it
+  // survives the wide<->narrow remount); internal otherwise
+  // (tests, other callers) — identical semantics either way.
+  const [internalPanel, setInternalPanel] = useState<PanelState>(DEFAULT_PANEL);
+  const panel = panelState ?? internalPanel;
+  const setPanel = (next: PanelState) => {
+    if (onPanelState) onPanelState(next);
+    else setInternalPanel(next);
+  };
+  const panelSvc = panel.svc;
+  const panelTool = panel.tool;
   // Session 120: each mounted service keeps its own
   // tool, so returning to it lands on the tab it was
   // left on (the shared panelTool would always reopen
   // on whatever the other service last picked).
-  const [toolBySvc, setToolBySvc] = useState<Record<string, Tool>>({});
-  const [mountedSvcs, setMountedSvcs] = useState<ReadonlySet<string>>(new Set());
+  const toolBySvc = panel.bySvc;
+  const mountedSvcs = panel.mounted;
   // Session 116: drawer height is drag-resizable and
   // persisted (lib/sizes) — the handle sits on the
   // drawer's top edge, inside the pane's flex column.
@@ -287,24 +329,25 @@ export function ServicesTable({
   );
 
   const openPanel = (svc: string, tool?: Tool) => {
-    setPanelSvc(svc);
     // A caller that names a tool (row button, tab switch
     // inside the drawer) sets it for that service; a
     // bare open keeps the remembered tool.
-    if (tool !== undefined) {
-      setPanelTool(tool);
-      setToolBySvc((cur) => (cur[svc] === tool ? cur : { ...cur, [svc]: tool }));
-    } else {
-      setPanelTool(toolBySvc[svc] ?? "logs");
-    }
+    const nextBySvc =
+      tool !== undefined && toolBySvc[svc] !== tool ? { ...toolBySvc, [svc]: tool } : toolBySvc;
     // Session 120: opening a panel mounts it for good
     // (while the stack is open) — switching away must
     // not tear down its console session.
-    setMountedSvcs((cur) => {
-      if (cur.has(svc)) return cur;
-      const next = new Set(cur);
-      next.add(svc);
-      return next;
+    let nextMounted: ReadonlySet<string> = mountedSvcs;
+    if (!mountedSvcs.has(svc)) {
+      const s = new Set(mountedSvcs);
+      s.add(svc);
+      nextMounted = s;
+    }
+    setPanel({
+      svc,
+      tool: tool !== undefined ? tool : (toolBySvc[svc] ?? "logs"),
+      bySvc: nextBySvc,
+      mounted: nextMounted,
     });
   };
 
@@ -312,8 +355,25 @@ export function ServicesTable({
     // Session 120: closing the drawer hides every panel
     // but keeps them mounted, so a console stays alive
     // invisibly until StackDetail unmounts (overview).
-    setPanelSvc(null);
+    setPanel({ ...panel, svc: null });
   };
+
+  // WP-7 slice 3 (§3.3 step 3): a Jump for THIS (stack, peer)
+  // opens that service's console panel and forwards the
+  // target to the visible slot. Mismatch => ignore (another
+  // detail owns it). The pinId ref guards double-apply.
+  const appliedJumpRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!consoleJump) return;
+    if (consoleJump.stack !== stack) return;
+    if ((consoleJump.peer ?? undefined) !== (peer ?? undefined)) return;
+    if (appliedJumpRef.current === consoleJump.pinId) return;
+    appliedJumpRef.current = consoleJump.pinId;
+    openPanel(consoleJump.service, "console");
+    // openPanel is re-created per render; consumed guard above
+    // makes the [consoleJump] deps sufficient here.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [consoleJump]);
 
   const emptyState =
     error && (services === null || services.length === 0) ? (
@@ -334,7 +394,7 @@ export function ServicesTable({
 
   return (
     <TooltipProvider>
-    <div className="relative flex min-h-0 flex-1 flex-col gap-2">
+    <div className="relative flex min-h-0 flex-1 flex-col gap-2 [@media(max-height:500px)]:min-h-[150px] [@media(max-height:500px)]:[&_[data-testid=services-table-pager]]:hidden">
       {actionErr && (
         <p data-testid="services-action-error" className="text-sm text-destructive">
           {actionErr}
@@ -508,6 +568,10 @@ export function ServicesTable({
                     tool={panelTool}
                     onChange={(t) => openPanel(s, t)}
                     onClose={closePanel}
+                    jumpTarget={consoleJump && consoleJump.service === s && panelTool === "console" ? consoleJump : null}
+                    onConsoleJumpConsumed={onConsoleJumpConsumed}
+                    onConsoleJump={onConsoleJump}
+                    canConsoleJump={canConsoleJump}
                   />
                 </div>
               ))}
@@ -540,6 +604,8 @@ export function ServicesTable({
                 onChange={(t) => openPanel(s, t)}
                 onClose={closePanel}
                 keepAlive
+                onConsoleJump={onConsoleJump}
+                canConsoleJump={canConsoleJump}
               />
             </div>
           ))}

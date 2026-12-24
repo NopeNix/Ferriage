@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ArrowDownToLine, Maximize, Minimize, Pin, PinOff, Plus, RotateCw, X } from "lucide-react";
+import { ArrowDownToLine, Maximize, Minimize, Pin, PinOff, Plus, RotateCw, TerminalSquare, X } from "lucide-react";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon } from "@xterm/addon-search";
 import { LazyLog, ScrollFollow } from "@melloware/react-logviewer";
 import { api, consoleUrl, newPinId, pinProtocol } from "../api/client";
-import { MAX_CONSOLE_SESSIONS, newSessionId, readConsoleEntry, writeConsoleEntry } from "../lib/pins";
+import { MAX_CONSOLE_SESSIONS, listLocalPinned, newSessionId, readConsoleEntry, writeConsoleEntry } from "../lib/pins";
+import { ConsoleSessions } from "./ConsoleSessions";
 import type { ConsoleEntry, ConsoleSession } from "../lib/pins";
 import { ConfirmDestructive } from "./ConfirmDestructive";
 import type { ExecResult, LogLine } from "../api/types";
@@ -25,6 +26,19 @@ import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 
 export type Tool = "logs" | "exec" | "console";
+
+// WP-7 slice 3 (spec 3.3): one Jump dispatch from the sessions
+// list. Defined here beside Tool; App/StackDetail/ServicesTable
+// import the type only. `label` carries the row label so a
+// bff-only adoption can name the new tab without a lookup.
+export interface ConsoleJumpTarget {
+  stack: string;
+  service: string;
+  peer?: string; // undefined = local
+  sessionId?: string; // local session id to activate; absent = adopt
+  pinId: string;
+  label?: string;
+}
 
 interface Props {
   stack: string;
@@ -53,6 +67,13 @@ interface Props {
   onChange: (tool: Tool) => void;
   // Collapse the drawer.
   onClose: () => void;
+  // WP-7 slice 3 (spec 3.3 step 4): a Jump landed on this slot.
+  jumpTarget?: ConsoleJumpTarget | null;
+  onConsoleJumpConsumed?: () => void;
+  onConsoleJump?: (t: ConsoleJumpTarget) => void;
+  // Render-time Jump resolvability (§3.5): (peer, stack) ->
+  // a mesh row exists. Absent = every meta-known row enabled.
+  canConsoleJump?: (peer: string | undefined, stack: string) => boolean;
 }
 
 const TOOLS = ["logs", "exec", "console"] as const;
@@ -235,7 +256,7 @@ function ConsoleTerminal({
   );
 }
 
-export function ServiceTools({ stack, service, peer, tool, onChange, onClose, keepAlive, active }: Props) {
+export function ServiceTools({ stack, service, peer, tool, onChange, onClose, keepAlive, active, jumpTarget, onConsoleJumpConsumed, onConsoleJump, canConsoleJump }: Props) {
   const [lines, setLines] = useState<LogLine[]>([]);
   // WP-7 standard (§2.1/§2.5): the LazyLog runs in `external`
   // mode — this component holds the buffer and appends only;
@@ -720,6 +741,92 @@ export function ServiceTools({ stack, service, peer, tool, onChange, onClose, ke
     if (next.activeId !== consoleEntry.activeId) { setSearchQ(""); setSearchIdx(0); }
   };
   const closeConfirmSession = sessions.find((s) => s.id === closeConfirmId) ?? null;
+  // ---- WP-7 slice 3: sessions popover host + Jump consume ----
+  const [sessionsOpen, setSessionsOpen] = useState(false);
+  const [sessionsTick, setSessionsTick] = useState(0);
+  const [peerNames, setPeerNames] = useState<Record<string, string>>({});
+  // Mount fetch (§3.6): peerMeshStacks carries hostname per
+  // peer (peerMesh depth-0 returns peers:[] on this fleet) —
+  // name rule hostname-or-url keyed by p.url; local handled by
+  // the resolver without lookup. Failure => empty map.
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const mesh = await api.peerMeshStacks();
+        if (cancelled) return;
+        const map: Record<string, string> = {};
+        for (const p of mesh.peers ?? []) {
+          map[p.url] = p.hostname && p.hostname.length > 2 ? p.hostname : p.url;
+        }
+        setPeerNames(map);
+      } catch {
+        /* name map is best-effort — resolver falls back to raw URL */
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  // Badge count: THIS browser's pinned count (derived, no
+  // fetch). sessionsTick bumps on popover close / after End so
+  // the count recomputes after local mutations behind it.
+  void sessionsTick;
+  const localPinnedCount = listLocalPinned().length;
+  const consumedJumpRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!jumpTarget) return;
+    if (jumpTarget.service !== service) return;
+    if (jumpTarget.stack !== stack) return;
+    if ((jumpTarget.peer ?? undefined) !== (peer ?? undefined)) return;
+    if (consumedJumpRef.current === jumpTarget.pinId) return;
+    consumedJumpRef.current = jumpTarget.pinId;
+    const found = jumpTarget.sessionId ? sessions.find((s) => s.id === jumpTarget.sessionId) : undefined;
+    if (found) {
+      activateTab(found.id);
+      onConsoleJumpConsumed?.();
+      return;
+    }
+    // Bff-only adoption (or stale local ref): append a pinned
+    // session naming the row, or replace the last plain tab at
+    // cap; at cap with no plain session, refuse + surface.
+    const label = jumpTarget.label ?? `Terminal ${consoleEntry.nextSeq}`;
+    setConsoleEntry((prev) => {
+      const existing = prev.sessions.find((s) => s.pinId === jumpTarget.pinId);
+      if (existing) {
+        persistEntry({ ...prev, activeId: existing.id });
+        return { ...prev, activeId: existing.id };
+      }
+      const id = newSessionId();
+      const adopted: ConsoleSession = { id, label, pinned: true, pinId: jumpTarget.pinId };
+      let nextSessions: ConsoleSession[];
+      let nextSeq = prev.nextSeq;
+      if (prev.sessions.length < MAX_CONSOLE_SESSIONS) {
+        nextSessions = [...prev.sessions, adopted];
+      } else {
+        const lastPlain = [...prev.sessions].reverse().find((s) => !s.pinned);
+        if (!lastPlain) return prev;
+        nextSessions = prev.sessions.map((s) => (s.id === lastPlain.id ? adopted : s));
+        nextSeq = prev.nextSeq;
+      }
+      const next: ConsoleEntry = { v: 2, sessions: nextSessions, activeId: id, nextSeq };
+      setSearchQ("");
+      setSearchIdx(0);
+      persistEntry(next);
+      return next;
+    });
+    // At-cap refusal detection reads pre-adoption state: the
+    // updater above no-ops when full of pinned sessions, so
+    // check the same condition here for the error surface.
+    const atCapNoPlain =
+      sessions.length >= MAX_CONSOLE_SESSIONS && !sessions.some((s) => !s.pinned) && !sessions.some((s) => s.pinId === jumpTarget.pinId);
+    if (atCapNoPlain) {
+      setTermErrFor(activeId ?? sessions[0]?.id ?? "", "Terminal limit reached — close a tab to jump here");
+    }
+    onConsoleJumpConsumed?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [jumpTarget]);
+
 
   // Search: find-next from the search bar (Enter = next,
   // Shift+Enter = previous — LazyLog convention).
@@ -746,7 +853,7 @@ export function ServiceTools({ stack, service, peer, tool, onChange, onClose, ke
       )}
       data-testid="service-tools"
     >
-      <div className={cn("sticky top-0 z-10 flex shrink-0 flex-wrap items-center gap-1 bg-background p-1.5 max-md:rounded-t-2xl max-md:px-2", tool === "console" && "max-md:flex-nowrap max-md:gap-0.5 max-md:p-1 max-md:px-1.5 [@media(max-height:500px)]:flex-nowrap [@media(max-height:500px)]:gap-0.5 [@media(max-height:500px)]:p-1")}>
+      <div className={cn("relative sticky top-0 z-10 flex shrink-0 flex-wrap items-center gap-1 bg-background p-1.5 max-md:rounded-t-2xl max-md:px-2", tool === "console" && "max-md:flex-nowrap max-md:gap-0.5 max-md:p-1 max-md:px-1.5 [@media(max-height:500px)]:flex-nowrap [@media(max-height:500px)]:gap-0.5 [@media(max-height:500px)]:p-1")}>
         <span className={cn("mr-1 min-w-0 truncate text-sm font-medium", tool === "console" && "max-md:hidden [@media(max-height:500px)]:hidden")}>
           {service}
         </span>
@@ -856,6 +963,49 @@ export function ServiceTools({ stack, service, peer, tool, onChange, onClose, ke
             >
               {pinnedActive ? <PinOff className="size-4" /> : <Pin className="size-4" />}
             </Button>
+          )}
+          {tool === "console" && (
+            <span className="inline-flex shrink-0 items-center">
+              <Button
+                size="sm"
+                variant={sessionsOpen ? "secondary" : "ghost"}
+                onClick={() => {
+                  if (sessionsOpen) setSessionsTick((t) => t + 1);
+                  setSessionsOpen((v) => !v);
+                }}
+                data-testid="console-sessions-toggle"
+                aria-label={localPinnedCount > 0 ? `All terminals (${localPinnedCount} pinned in this browser)` : "All terminals"}
+                aria-expanded={sessionsOpen}
+                title="All terminals — pinned sessions on this UI server and in this browser"
+                className="shrink-0 max-md:h-10 max-md:min-w-10 [@media(pointer:coarse)]:h-10 [@media(pointer:coarse)]:min-w-10 [@media(max-height:500px)]:h-10 [@media(max-height:500px)]:min-w-10"
+              >
+                <TerminalSquare className="size-4" />
+                {localPinnedCount > 0 && (
+                  <Badge variant="secondary" data-testid="console-sessions-badge" className="ml-0.5 px-1.5 tabular-nums">
+                    {localPinnedCount}
+                  </Badge>
+                )}
+              </Button>
+              {sessionsOpen && (
+                <ConsoleSessions
+                  open={sessionsOpen}
+                  onClose={() => {
+                    setSessionsOpen(false);
+                    setSessionsTick((t) => t + 1);
+                  }}
+                  peerNames={peerNames}
+                  onJump={(t) => onConsoleJump?.(t)}
+                  exitFullscreenFirst={async () => {
+                    if (isFs) await exitFsKeepOpen();
+                  }}
+                  stack={stack}
+                  service={service}
+                  peer={peer}
+                  canJump={canConsoleJump}
+                  onAfterChange={() => setSessionsTick((t) => t + 1)}
+                />
+              )}
+            </span>
           )}
           <Button
             size="sm"
