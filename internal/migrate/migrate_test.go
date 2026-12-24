@@ -1,8 +1,11 @@
 package migrate
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -37,6 +40,8 @@ type fakePeer struct {
 	// /stacks/{name}/compose fail with that error
 	// (adopted preflight failure path).
 	composeErr string
+	// composeCalls counts GET compose hits (WP-7 skip-read proof).
+	composeCalls int
 	// importManifest, when non-nil, is returned as the import
 	// response body (a manifest with skipped volumes).
 	importManifest *api.SnapshotManifest
@@ -73,6 +78,7 @@ func (f *fakePeer) handler() http.Handler {
 	})
 	mux.HandleFunc("GET /stacks/{name}/compose", func(w http.ResponseWriter, r *http.Request) {
 		name := r.PathValue("name")
+		f.composeCalls++
 		if f.composeErr != "" {
 			w.WriteHeader(http.StatusConflict)
 			_ = json.NewEncoder(w).Encode(api.ErrorResponse{Error: f.composeErr})
@@ -1072,7 +1078,10 @@ func TestPreflightSourceInvalidFailsBeforeMutation(t *testing.T) {
 func TestPreflightAdoptedUnreadableFailsBeforeMutation(t *testing.T) {
 	src := newFakePeer()
 	src.stacks["web"] = &api.Stack{Name: "web", Origin: "adopted", RunningCount: 1, ContainerCount: 1}
-	src.composeErr = "compose file /tmp/x/docker-compose.yml is not readable"
+	// WP-7 §3.6.5: the 409 body is the new not-present variant;
+	// the preflight failure must be the flat sentence built
+	// from it (no "source compose invalid:" nesting).
+	src.composeErr = `stack "web" is adopted only (no Ferriage state dir) and its compose file /tmp/x/docker-compose.yml is not present on this host \u2014 the Ferriage peer on this host can't read it, so it can't edit, export or migrate the file from here. Normally external stacks migrate directly without importing first. Restore the file at that path, or paste the compose contents into the migrate dialog to migrate this stack from them. Services, logs and stats still work.`
 	tgt := newFakePeer()
 	o, store := testOrchestrator(t, src, tgt)
 	srcURL := sourceBase(t, o)
@@ -1088,7 +1097,7 @@ func TestPreflightAdoptedUnreadableFailsBeforeMutation(t *testing.T) {
 	for _, st := range got.Results[0].Steps {
 		switch st.Name {
 		case "preflight-source":
-			found = st.OK == false && strings.Contains(st.Detail, "source compose invalid")
+			found = st.OK == false && strings.Contains(st.Detail, `external stack "web": its compose file /tmp/x/docker-compose.yml is not present on the source host`) && !strings.Contains(st.Detail, "source compose invalid:")
 		case "stop-source", "snapshot-transfer", "verify-render", "start-target", "cleanup-source":
 			t.Errorf("preflight failure must not reach %s: %+v", st.Name, got.Results[0].Steps)
 		}
@@ -1256,5 +1265,56 @@ func TestResolveSourceFoundOnSelfResolves(t *testing.T) {
 	}
 	if step.Detail != "origin=state running=0/1" {
 		t.Errorf("detail = %q, want %q", step.Detail, "origin=state running=0/1")
+	}
+}
+
+// WP-7 §3.6.5 red->green: adopted source whose Compose errors
+// 409 + item override => job succeeds and Compose is NEVER
+// called for the transfer (preflight skip + transfer skip).
+// Remote source (URL peer) => compose-only snapshot path.
+func TestAdoptedOverrideSkipsSourceRead(t *testing.T) {
+	src := newFakePeer()
+	src.stacks["web"] = &api.Stack{Name: "web", Origin: "adopted", RunningCount: 1, ContainerCount: 1}
+	src.composeErr = `stack "web" is adopted only (no Ferriage state dir) and its compose file /tmp/x/docker-compose.yml is not present on this host \u2014 paste the compose contents into the migrate dialog to migrate this stack from them.`
+	tgt := newFakePeer()
+	o, store := testOrchestrator(t, src, tgt)
+	srcURL := sourceBase(t, o)
+	paste := "services:\n  webd:\n    image: nginx:alpine\n"
+	job := Job{ID: "wp7-override", Actor: "dev", Source: srcURL, Target: "self",
+		Settings:   DefaultSettings(),
+		StackNames: []string{srcURL + "\x00web"},
+		Results:    []StackResult{{Stack: "web", ComposeOverrideText: paste}},
+		Status:     StatusQueued}
+	if err := o.Run(context.Background(), job); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	got, _ := store.Get("wp7-override")
+	if got.Status != StatusDone {
+		t.Fatalf("job = %s, want done (%+v)", got.Status, got.Results)
+	}
+	if src.composeCalls != 0 {
+		t.Fatalf("source Compose called %d times, want 0 (override skip-read)", src.composeCalls)
+	}
+	preflightOK := false
+	for _, st := range got.Results[0].Steps {
+		if st.Name == "preflight-source" && st.OK && st.Detail == "compose supplied by user (source file not read)" {
+			preflightOK = true
+		}
+	}
+	if !preflightOK {
+		t.Errorf("preflight-source detail must read the supplied-by-user text: %+v", got.Results[0].Steps)
+	}
+	if len(tgt.imported) == 0 {
+		t.Fatalf("target must receive the pasted snapshot")
+	}
+	for _, body := range tgt.imported {
+		gz, gerr := gzip.NewReader(bytes.NewReader(body))
+		if gerr != nil {
+			t.Fatalf("imported snapshot not gzip: %v", gerr)
+		}
+		raw, _ := io.ReadAll(gz)
+		if !strings.Contains(string(raw), "nginx:alpine") {
+			t.Errorf("imported snapshot must carry the pasted compose")
+		}
 	}
 }

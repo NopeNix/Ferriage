@@ -138,6 +138,93 @@ func TestAdoptedUnreachableLabelledCompose409(t *testing.T) {
 	}
 }
 
+// WP-7 §3.6.3: probe-enabled missing file ⇒ not-present GET
+// variant (path named, no adopt-state prescription); PUT on
+// the same stack stays the fallback wording (a write failure
+// is not a read probe — §3.1 PUT note).
+func TestAdoptedUnreachableNotPresent409(t *testing.T) {
+	missing := "/nonexistent-wp7-482/compose.yaml"
+	h := &Handler{StateDir: t.TempDir(), Lister: func(context.Context) ([]adopt.Stack, error) {
+		return []adopt.Stack{{Name: "gone", ComposeFile: missing}}, nil
+	}, CopyFrom: func() (dockerCopyClient, error) { return nil, errors.New("no daemon") }}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /stacks/{name}/compose", h.serveGet)
+	mux.HandleFunc("PUT /stacks/{name}/compose", h.servePut)
+
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/stacks/gone/compose", nil))
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("get: status %d (%s)", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, "is adopted only") || !strings.Contains(body, missing) {
+		t.Fatalf("get body must keep adopted substring + path = %q", body)
+	}
+	if _, probed := adopt.HostReadProbe(context.Background(), missing); probed {
+		if !strings.Contains(body, "is not present on this host") {
+			t.Fatalf("probed-absent get body missing not-present clause = %q", body)
+		}
+		if strings.Contains(body, "can't be reached") || strings.Contains(body, "adopt-state") || strings.Contains(body, "import a snapshot") {
+			t.Fatalf("not-present body must not carry fallback/adopt prescription = %q", body)
+		}
+		if !strings.Contains(body, "paste the compose contents into the migrate dialog") {
+			t.Fatalf("not-present body missing paste remedy = %q", body)
+		}
+	} else {
+		t.Skip("host probe unavailable in this environment")
+	}
+
+	// PUT stays fallback: path named, can't be reached, no
+	// variant clause (§3.6.3 PUT arm).
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("PUT", "/stacks/gone/compose", strings.NewReader(`{"content":"services: {}"}`)))
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("put: status %d (%s)", rec.Code, rec.Body.String())
+	}
+	putBody := rec.Body.String()
+	if !strings.Contains(putBody, missing) || !strings.Contains(putBody, "can't be reached") {
+		t.Fatalf("put body must stay fallback shape = %q", putBody)
+	}
+	if strings.Contains(putBody, "is not present on this host") || strings.Contains(putBody, "is present on this host but") {
+		t.Fatalf("put body must not carry a read-probe variant clause = %q", putBody)
+	}
+}
+
+// WP-7 §3.6.3: chmod-000 fixture ⇒ not-accessible clause.
+// Probe disabled for determinism (local existed proves it).
+func TestAdoptedUnreachableNotAccessible409(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores permission bits")
+	}
+	t.Setenv("FERRIAGE_HOST_READ_DISABLE", "1")
+	dir := t.TempDir()
+	locked := filepath.Join(dir, "docker-compose.yml")
+	if err := os.WriteFile(locked, []byte("services: {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(locked, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chmod(locked, 0o644) }()
+	h := &Handler{StateDir: t.TempDir(), Lister: func(context.Context) ([]adopt.Stack, error) {
+		return []adopt.Stack{{Name: "locked", ComposeFile: locked}}, nil
+	}, CopyFrom: func() (dockerCopyClient, error) { return nil, errors.New("no daemon") }}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /stacks/{name}/compose", h.serveGet)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/stacks/locked/compose", nil))
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("get: status %d (%s)", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, "is present on this host but") || !strings.Contains(body, locked) {
+		t.Fatalf("get body missing not-accessible clause = %q", body)
+	}
+	if strings.Contains(body, "is not present on this host") {
+		t.Fatalf("not-accessible body must not claim absence = %q", body)
+	}
+}
+
 // TestAdoptedComposeFileServed: an adopted stack whose
 // Docker label points at a readable file serves its
 // content with source "adopted" (ADR 0022). ADR 0045:

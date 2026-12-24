@@ -27,3 +27,11 @@ func TestHostRootPathMissesOutsideRoot(t *testing.T) {
 		t.Fatal("missing path must miss")
 	}
 }
+
+// WP-7 §3.6.1d: disabled-env probe is unprobed, never a claim.
+func TestHostReadProbeDisabledIsUnprobed(t *testing.T) {
+	t.Setenv("FERRIAGE_HOST_READ_DISABLE", "1")
+	if exists, probed := HostReadProbe(context.Background(), "/tmp/x.yml"); probed || exists {
+		t.Fatalf("disabled probe = (%v,%v), want (false,false)", exists, probed)
+	}
+}

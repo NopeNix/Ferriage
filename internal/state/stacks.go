@@ -129,8 +129,25 @@ func ErrAdopted(name string) string {
 // while the file is unreadable. With no known path it falls back
 // to ErrAdopted verbatim.
 func ErrAdoptedUnreachable(name, path string) string {
+	return ErrAdoptedUnreachableReason(name, path, "")
+}
+
+// ErrAdoptedUnreachableReason is ErrAdoptedUnreachable with a
+// proven read classification (WP-7 external-migrate-message):
+// reason is "not-present", "not-accessible", or "" (unknown —
+// the fallback sentence byte-identical to ErrAdoptedUnreachable).
+// Variants keep the "is adopted only" substring and the
+// labelled path; only the middle clause changes.
+func ErrAdoptedUnreachableReason(name, path, reason string) string {
 	if path == "" {
 		return ErrAdopted(name)
 	}
-	return "stack \"" + name + "\" is adopted only (no Ferriage state dir) and its compose file " + path + " can't be reached from this peer — restore that file on this host, or import a snapshot (POST /stacks/{name}/import) to manage it here. Services, logs and stats still work."
+	prefix := "stack \"" + name + "\" is adopted only (no Ferriage state dir) and its compose file " + path
+	switch reason {
+	case "not-present":
+		return prefix + " is not present on this host — the Ferriage peer on this host can't read it, so it can't edit, export or migrate the file from here. Normally external stacks migrate directly without importing first. Restore the file at that path, or paste the compose contents into the migrate dialog to migrate this stack from them. Services, logs and stats still work."
+	case "not-accessible":
+		return prefix + " is present on this host but the Ferriage peer on this host can't read it, so it can't edit, export or migrate the file from here. Normally external stacks migrate directly without importing first. Fix the file's permissions (or restore its readability), or paste the compose contents into the migrate dialog to migrate this stack from them. Services, logs and stats still work."
+	}
+	return prefix + " can't be reached from this peer — restore that file on this host, or import a snapshot (POST /stacks/{name}/import) to manage it here. Services, logs and stats still work."
 }

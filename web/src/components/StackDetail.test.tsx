@@ -411,7 +411,7 @@ describe("StackDetail", () => {
         return {
           ok: false, status: 409, statusText: "Conflict",
           json: async () => ({
-            error: 'stack "api" is adopted only (no Ferriage state dir) and its compose file /stacks/api/compose.yaml can\'t be reached from this peer — restore that file on this host, or import a snapshot (POST /stacks/{name}/import) to manage it here. Services, logs and stats still work.',
+            error: 'stack "api" is adopted only (no Ferriage state dir) and its compose file /stacks/api/compose.yaml is not present on this host — the Ferriage peer on this host can\'t read it, so it can\'t edit, export or migrate the file from here. Normally external stacks migrate directly without importing first. Restore the file at that path, or paste the compose contents into the migrate dialog to migrate this stack from them. Services, logs and stats still work.',
           }),
         };
       }
@@ -437,8 +437,8 @@ describe("StackDetail", () => {
     expect(alert.textContent).not.toContain("( /");
     expect(alert.textContent).toContain("(/stacks/api/compose.yaml)");
     expect(alert.textContent).not.toContain("/ )");
-    expect(alert.textContent).toContain("can't be reached from this computer");
-    expect(alert.textContent).toContain("Restore the file on this host, or import a snapshot");
+    expect(alert.textContent).toContain("is not present on this host");
+    expect(alert.textContent).toContain("Restore the file at that path, or paste its contents into the migrate dialog");
     expect(alert.textContent).toContain("services, logs and stats still work");
     expect(screen.queryByTestId("stack-io-error")).toBeNull();
     unmount();

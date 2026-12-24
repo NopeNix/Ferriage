@@ -94,3 +94,34 @@ func TestCaptureAdoptedLocalSendsKnownLengthReader(t *testing.T) {
 		t.Fatalf("Import reader type = %T, want *bytes.Reader (known length)", seenReader)
 	}
 }
+
+// WP-7 §3.6.5 volume honesty (local arm): a LOCAL (self)
+// adopted source with a pasted override still captures
+// volumes via captureAdoptedLocal with the PASTED content —
+// the skip-read does not degrade to compose-only locally.
+// Remote stays compose-only (pinned by
+// TestAdoptedOverrideSkipsSourceRead above).
+func TestAdoptedLocalOverrideCapturesWithPastedContent(t *testing.T) {
+	orig := backendFor
+	backendFor = func() (snapshot.Backend, func(), error) {
+		return fakeSnapshotBackend{}, func() {}, nil
+	}
+	defer func() { backendFor = orig }()
+
+	o := &Orchestrator{StateDir: t.TempDir(), PeerID: "test-peer"}
+	var seenReader interface{}
+	rp := &recordingPeer{seenReader: &seenReader}
+	// Compose must never be consulted: recordingPeer.Compose
+	// returns empty content, so a read would lose the paste.
+	// transferAdopted with override + includeVolumes + self
+	// source (peerBaseOf(recordingPeer) == "" => self) must
+	// reach captureAdoptedLocal with the pasted text.
+	manifest, err := o.transferAdopted(context.Background(), rp, rp, "web", true, false, []byte("services:\n  webd:\n    image: nginx:alpine\n"))
+	if err != nil {
+		t.Fatalf("transferAdopted local override: %v", err)
+	}
+	_ = manifest
+	if seenReader == nil {
+		t.Fatal("captureAdoptedLocal must have been reached (Import called)")
+	}
+}

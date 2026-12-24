@@ -23,12 +23,15 @@ import (
 // small standalone peer instead of widening fakePeer.
 
 type previewFakePeer struct {
-	stacks   map[string]*api.Stack
-	compose  map[string]string
-	plan     map[string]*api.MigrationPlan
-	volumes  map[string]bool
-	arch     []byte
-	imported []byte
+	stacks  map[string]*api.Stack
+	compose map[string]string
+	// composeErr, when set, answers 409 with this body for
+	// every compose GET (WP-7 adopted-unreadable arms).
+	composeErr string
+	plan       map[string]*api.MigrationPlan
+	volumes    map[string]bool
+	arch       []byte
+	imported   []byte
 }
 
 func newPreviewFake() *previewFakePeer {
@@ -51,6 +54,11 @@ func (f *previewFakePeer) handler() http.Handler {
 	})
 	mux.HandleFunc("GET /stacks/{name}/compose", func(w http.ResponseWriter, r *http.Request) {
 		name := r.PathValue("name")
+		if f.composeErr != "" {
+			w.WriteHeader(http.StatusConflict)
+			_ = json.NewEncoder(w).Encode(api.ErrorResponse{Error: f.composeErr})
+			return
+		}
 		c, ok := f.compose[name]
 		if !ok {
 			w.WriteHeader(http.StatusNotFound)
@@ -586,5 +594,79 @@ func TestMigratePreviewBlobSetArm(t *testing.T) {
 	}
 	if resp.Items[0].Compose != previewCompose {
 		t.Errorf("v2 preview compose = %q, want verbatim", resp.Items[0].Compose)
+	}
+}
+
+// WP-7 §3.6.5: adopted-unreadable preview — flat error (no
+// nested parentheses), target_exists computed (both arms),
+// files/volumes empty, honesty note present.
+func TestMigratePreviewAdoptedUnreadableFlatAndTargetExists(t *testing.T) {
+	bodyNP := `stack "ext" is adopted only (no Ferriage state dir) and its compose file /stacks/ext/compose.yaml is not present on this host — paste the compose contents into the migrate dialog to migrate this stack from them. Services, logs and stats still work.`
+	for _, tc := range []struct {
+		name       string
+		seedTarget bool
+		wantExists bool
+	}{
+		{"absent-on-target", false, false},
+		{"present-on-target", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src := newPreviewFake()
+			tgt := newPreviewFake()
+			src.stacks["ext"] = &api.Stack{Name: "ext", Origin: "adopted", RunningCount: 1, ContainerCount: 1}
+			src.composeErr = bodyNP
+			if tc.seedTarget {
+				tgt.stacks["ext"] = &api.Stack{Name: "ext", Origin: "state"}
+			}
+			o, _, srcURL, tgtURL := previewOrchestrator(t, src, tgt)
+			resp, err := o.Preview(context.Background(), PreviewRequest{
+				Items: []Item{{Stack: "ext", Peer: srcURL, Origin: "adopted"}}, Target: tgtURL, IncludeVolumes: true,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			it := resp.Items[0]
+			want := `external stack "ext": its compose file /stacks/ext/compose.yaml is not present on the source host — paste the compose contents to migrate it, or restore the file there. The stack keeps running untouched.`
+			if it.Error != want {
+				t.Errorf("error = %q, want flat %q", it.Error, want)
+			}
+			if strings.Contains(it.Error, "(stack") || strings.Contains(it.Error, "compose unreadable on source (") {
+				t.Errorf("nested wrap must be gone: %q", it.Error)
+			}
+			if it.TargetExists != tc.wantExists {
+				t.Errorf("target_exists = %v, want %v", it.TargetExists, tc.wantExists)
+			}
+			if len(it.Files) != 0 || len(it.Volumes) != 0 || len(it.SkippedVolumes) != 0 {
+				t.Errorf("files/volumes must be empty: files=%v volumes=%v skipped=%v", it.Files, it.Volumes, it.SkippedVolumes)
+			}
+			foundNote := false
+			for _, n := range it.Notes {
+				if strings.Contains(n, "Volumes aren't listed") && strings.Contains(n, "captured from this host's daemon for a local source") {
+					foundNote = true
+				}
+			}
+			if !foundNote {
+				t.Errorf("notes = %v, want volumes honesty note", it.Notes)
+			}
+			if it.Compose != "" || it.ComposeSHA256 != "" {
+				t.Errorf("compose must stay empty: %q/%q", it.Compose, it.ComposeSHA256)
+			}
+		})
+	}
+	// Unknown variant: fallback body flattened, verbatim tail.
+	src := newPreviewFake()
+	tgt := newPreviewFake()
+	src.stacks["ext"] = &api.Stack{Name: "ext", Origin: "adopted"}
+	fallback := `stack "ext" is adopted only (no Ferriage state dir) and its compose file /stacks/ext/compose.yaml can't be reached from this peer — restore that file on this host, or import a snapshot (POST /stacks/{name}/import) to manage it here. Services, logs and stats still work.`
+	src.composeErr = fallback
+	o, _, srcURL, tgtURL := previewOrchestrator(t, src, tgt)
+	resp, err := o.Preview(context.Background(), PreviewRequest{Items: []Item{{Stack: "ext", Peer: srcURL, Origin: "adopted"}}, Target: tgtURL, IncludeVolumes: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	it := resp.Items[0]
+	want := `external stack "ext": compose unreadable on source — ` + fallback
+	if it.Error != want {
+		t.Errorf("fallback flat = %q, want %q", it.Error, want)
 	}
 }

@@ -76,11 +76,16 @@ func findStack(ctx context.Context, l lister, name string) (*adopt.Stack, error)
 // plus the socket-only fallback).
 func readLabelled(ctx context.Context, c dockerClient, s *adopt.Stack) ([]byte, string, error) {
 	path := s.ComposeFile
+	existed := false
 	if data, err := os.ReadFile(path); err == nil {
 		return data, path, nil
+	} else if adoptstateLocalExisted(path, err) {
+		existed = true
 	}
-	if data, ok := readHostRoot(path); ok {
+	if data, ok, ex := readHostRootClassified(path); ok {
 		return data, path, nil
+	} else if ex {
+		existed = true
 	}
 	if c != nil {
 		for _, svc := range s.Services {
@@ -92,7 +97,35 @@ func readLabelled(ctx context.Context, c dockerClient, s *adopt.Stack) ([]byte, 
 	if data, ok := adopt.HostRead(ctx, path, maxFileBytes); ok {
 		return data, path, nil
 	}
+	// WP-7 §3.1 reason-aware tail (status stays 400; daemon
+	// copy never contributes, same aggregation as adopt).
+	miss := adopt.ComposeMissUnknown
+	if exists, probed := adopt.HostReadProbe(ctx, path); probed && exists {
+		miss = adopt.ComposeMissNotAccessible
+	} else if existed {
+		miss = adopt.ComposeMissNotAccessible
+	} else if probed && !exists {
+		miss = adopt.ComposeMissNotPresent
+	}
+	switch miss {
+	case adopt.ComposeMissNotPresent:
+		return nil, path, fmt.Errorf("compose file %s is not present on this host — restore the checkout file at that path first, then adopt — or import a snapshot instead, or migrate the stack from pasted compose contents", path)
+	case adopt.ComposeMissNotAccessible:
+		return nil, path, fmt.Errorf("compose file %s is present on this host but the Ferriage peer there can't read it — fix its permissions first, then adopt — or import a snapshot instead, or migrate the stack from pasted compose contents", path)
+	}
 	return nil, path, fmt.Errorf("compose file %s is not readable — restore the checkout file on this host first, then adopt — or import a snapshot instead", path)
+}
+
+// adoptstateLocalExisted mirrors the adopt/compose copies
+// (WP-7 §3.1): stat ok or a non-ENOENT read error proves it.
+func adoptstateLocalExisted(path string, readErr error) bool {
+	if readErr != nil && !os.IsNotExist(readErr) {
+		return true
+	}
+	if _, err := os.Stat(path); err == nil {
+		return true
+	}
+	return false
 }
 
 func copyFrom(ctx context.Context, c dockerClient, containerID, srcPath string) ([]byte, bool) {
@@ -130,11 +163,15 @@ func extractTar(b []byte) ([]byte, bool) {
 	return extractTarStd(b)
 }
 
-func readHostRoot(path string) ([]byte, bool) {
+// readHostRootClassified adds existed (WP-7 §3.1).
+func readHostRootClassified(path string) ([]byte, bool, bool) {
+	existed := false
 	for suffix := path; suffix != "/" && suffix != "." && suffix != ""; {
 		joined := filepath.Join("/host-root", suffix)
 		if data, err := os.ReadFile(joined); err == nil {
-			return data, true
+			return data, true, false
+		} else if adoptstateLocalExisted(joined, err) {
+			existed = true
 		}
 		suffix = strings.TrimPrefix(suffix, "/")
 		if i := strings.Index(suffix, "/"); i >= 0 {
@@ -143,7 +180,7 @@ func readHostRoot(path string) ([]byte, bool) {
 			break
 		}
 	}
-	return nil, false
+	return nil, false, existed
 }
 
 // workingDir resolves the checkout dir for a stack: the label's

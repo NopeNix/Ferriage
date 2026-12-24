@@ -3,6 +3,7 @@ package state
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -75,5 +76,35 @@ func TestIsKnownStack(t *testing.T) {
 	}
 	if IsKnownStack("", "web") {
 		t.Errorf("empty stateDir must be unknown")
+	}
+}
+
+// WP-7 §3.6.2: three wording arms; fallback byte-identical.
+func TestErrAdoptedUnreachableReasonVariants(t *testing.T) {
+	name, path := "api", "/stacks/api/compose.yaml"
+	today := "stack \"api\" is adopted only (no Ferriage state dir) and its compose file /stacks/api/compose.yaml can't be reached from this peer \u2014 restore that file on this host, or import a snapshot (POST /stacks/{name}/import) to manage it here. Services, logs and stats still work."
+	if got := ErrAdoptedUnreachable(name, path); got != today {
+		t.Fatalf("fallback delegate drift:\n got %q\nwant %q", got, today)
+	}
+	if got := ErrAdoptedUnreachableReason(name, path, ""); got != today {
+		t.Fatalf("unknown reason drift: %q", got)
+	}
+	np := ErrAdoptedUnreachableReason(name, path, "not-present")
+	for _, want := range []string{"is adopted only", path, "is not present on this host", "can't edit, export or migrate", "paste the compose contents into the migrate dialog", "Services, logs and stats still work."} {
+		if !strings.Contains(np, want) {
+			t.Errorf("not-present missing %q: %q", want, np)
+		}
+	}
+	if strings.Contains(np, "adopt-state") || strings.Contains(np, "can't be reached") {
+		t.Errorf("not-present must not prescribe adopt-state / fallback clause: %q", np)
+	}
+	na := ErrAdoptedUnreachableReason(name, path, "not-accessible")
+	for _, want := range []string{"is adopted only", path, "is present on this host but the Ferriage peer on this host can't read it", "Fix the file's permissions", "paste the compose contents into the migrate dialog"} {
+		if !strings.Contains(na, want) {
+			t.Errorf("not-accessible missing %q: %q", want, na)
+		}
+	}
+	if strings.Contains(na, "is not present on this host") {
+		t.Errorf("not-accessible must not claim absence: %q", na)
 	}
 }

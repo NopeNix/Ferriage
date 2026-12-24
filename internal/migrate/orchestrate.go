@@ -397,18 +397,35 @@ func (o *Orchestrator) runStack(ctx context.Context, job Job, item Item, save fu
 	// labelled compose instead — the same call the
 	// transfer will use.
 	var perr error
+	failText := ""
+	// WP-7 §3.2: with a pasted override the source read is
+	// SKIPPED (the paste was render-validated at job start);
+	// detail text is operator-visible, honest not silent.
+	skipSourceRead := origin == "adopted" && item.ComposeOverride != ""
 	if origin == "adopted" {
-		if _, _, err := src.Compose(ctx, item.Stack); err != nil {
-			perr = fmt.Errorf("source compose unreadable: %w", err)
+		if !skipSourceRead {
+			if _, _, err := src.Compose(ctx, item.Stack); err != nil {
+				// Flat variant sentence (§2.6), no nesting.
+				failText = adoptedUnreadableMessage(item.Stack, err.Error())
+				perr = fmt.Errorf("%s", failText)
+			}
 		}
 	} else {
 		perr = src.Render(ctx, item.Stack)
 	}
 	if perr != nil {
-		step("preflight-source", false, "source compose invalid: "+perr.Error())
-		return fail("source compose invalid: " + perr.Error())
+		if failText == "" {
+			// Managed/state arm byte-unchanged.
+			failText = "source compose invalid: " + perr.Error()
+		}
+		step("preflight-source", false, failText)
+		return fail(failText)
 	}
-	step("preflight-source", true, "")
+	if skipSourceRead {
+		step("preflight-source", true, "compose supplied by user (source file not read)")
+	} else {
+		step("preflight-source", true, "")
+	}
 
 	// 3. Optional backup of the source before any mutation.
 	if job.Settings.BackupSourceFirst {
@@ -1524,17 +1541,20 @@ func countEntryPayload(r io.Reader, total int64, cb func(got, total int64)) (*en
 // resolved from the daemon (label/prefix). Volumes stream
 // through the same helper-container mechanism as Export.
 func (o *Orchestrator) transferAdopted(ctx context.Context, src, tgt PeerOps, name string, includeVolumes, overwriteVolumes bool, override []byte) (*api.SnapshotManifest, error) {
-	content, status, err := src.Compose(ctx, name)
-	if err != nil {
-		if status == 409 {
-			return nil, fmt.Errorf("adopted stack %q: compose unreadable on source (%s)", name, err)
-		}
-		return nil, fmt.Errorf("adopted stack %q: %w", name, err)
-	}
-	// Compose override (WP-7 slice 409a): the deployed compose
-	// is the override when set, else the labelled content.
+	// WP-7 §3.2: with a pasted override the source read is
+	// skipped entirely — content is the override directly.
+	var content string
 	if len(override) > 0 {
 		content = string(override)
+	} else {
+		c, status, err := src.Compose(ctx, name)
+		if err != nil {
+			if status == 409 {
+				return nil, fmt.Errorf("%s", adoptedUnreadableMessage(name, err.Error()))
+			}
+			return nil, fmt.Errorf("adopted stack %q: %w", name, err)
+		}
+		content = c
 	}
 	// Local capture of volumes needs a daemon backend; for
 	// remote sources the labelled compose is all we can

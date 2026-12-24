@@ -27,6 +27,7 @@ import { api } from "../api/client";
 import type { MigratePreviewItem, MigrationSettings, PeerMeshStacks } from "../api/types";
 import { useTheme } from "../hooks/useTheme";
 import { beforeMountComposeMonaco } from "../lib/composeMonaco";
+import { classifyAdoptedComposeError, migrateUnavailableCopy } from "../lib/adoptedCompose";
 import { cn } from "../lib/utils";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
@@ -190,7 +191,18 @@ function StackSections({ item, row, side, editorDirty }: { item: MigratePreviewI
         <span className="ml-auto min-w-0 truncate font-normal text-muted-foreground" title={row.host}>{shortPeerLabel(row.host)}</span>
       </p>
       {item?.error ? (
-        isTarget ? <p className="px-2.5 py-1.5 text-xs text-muted-foreground">—</p> : <p data-testid="migrate-item-error" className="m-2 rounded-md border border-destructive/50 bg-destructive/5 p-2 text-xs text-destructive">{item.error}</p>
+        isTarget ? (
+          classifyAdoptedComposeError(item.error) ? (
+            <ul className="divide-y divide-border/60">
+              <Row icon={<Server className="size-3.5" />} label="Target" value={item.target_exists ? "already exists on target" : "new stack"} changed={item.target_exists} testId="migrate-target-exists" />
+            </ul>
+          ) : <p className="px-2.5 py-1.5 text-xs text-muted-foreground">—</p>
+        ) : classifyAdoptedComposeError(item.error) ? (
+          <p data-testid="migrate-item-unavailable" role="alert" className="m-2 flex items-start gap-2 rounded-md border border-amber-500/50 bg-amber-500/10 p-2 text-xs text-amber-900 dark:text-amber-200">
+            <AlertTriangle className="mt-px size-3.5 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden />
+            <span>{migrateUnavailableCopy(classifyAdoptedComposeError(item.error)!)}</span>
+          </p>
+        ) : <p data-testid="migrate-item-error" className="m-2 rounded-md border border-destructive/50 bg-destructive/5 p-2 text-xs text-destructive">{item.error}</p>
       ) : (
         <ul className="divide-y divide-border/60">
           <Row
@@ -271,8 +283,15 @@ export function MigrateDialog({ open, rows, mesh, onClose, onStarted }: { open: 
   const isFull = settings.source_action === "move-full";
   const wantsOverwrite = settings.overwrite_volumes === true;
   const wantsOverwriteStack = settings.overwrite_stack === true;
-  const anyTargetExists = (preview ?? []).some((i) => i.target_exists && !i.error);
-  const anyItemError = (preview ?? []).some((i) => !!i.error);
+  // WP-7 §3.4.4/§3.4.6: paste-eligible items (adopted-unreadable)
+  // count for target-exists confirms like readable items, and
+  // block Start only until pasted. Non-paste errors block always.
+  const pasteEligible = (i: MigratePreviewItem) => !!i.error && classifyAdoptedComposeError(i.error) !== null;
+  const pasteOf = (name: string) => edits[name] ?? "";
+  const anyTargetExists = (preview ?? []).some((i) => i.target_exists && (!i.error || pasteEligible(i)));
+  const blockingItem = (preview ?? []).find((i) => !!i.error && (!pasteEligible(i) || pasteOf(i.stack).trim() === ""));
+  const anyItemError = !!blockingItem;
+  const pasteBlockedNames = (preview ?? []).filter((i) => pasteEligible(i) && pasteOf(i.stack).trim() === "").map((i) => i.stack);
   const rowsKey = rows.map((r) => `${r.stack.name}|${r.peerUrl ?? ""}|${r.stack.origin ?? ""}`).join(";");
 
   useEffect(() => { setActiveStack((cur) => (cur && rows.some((r) => r.stack.name === cur) ? cur : rows[0]?.stack.name ?? null)); }, [rows, rowsKey]);
@@ -350,7 +369,7 @@ export function MigrateDialog({ open, rows, mesh, onClose, onStarted }: { open: 
   // the plan already names the volumes / stacks involved).
   const conflictVolumeNames = [...new Set((preview ?? []).flatMap((i) => (i.volumes ?? []).filter((v) => v.action === "skip-conflict" || v.action === "overwrite").map((v) => v.full ?? `${i.stack}_${v.name}`)))];
   const sourceVolumeNames = [...new Set((preview ?? []).flatMap((i) => (i.volumes ?? []).map((v) => v.full ?? `${i.stack}_${v.name}`)))];
-  const existingTargetStacks = (preview ?? []).filter((i) => i.target_exists && !i.error).map((i) => i.stack);
+  const existingTargetStacks = (preview ?? []).filter((i) => i.target_exists && (!i.error || pasteEligible(i))).map((i) => i.stack);
 
   const statusText = previewLoading
     ? "Loading plan from peers…"
@@ -358,9 +377,11 @@ export function MigrateDialog({ open, rows, mesh, onClose, onStarted }: { open: 
       ? previewError
       : error
         ? error
-        : anyItemError
-          ? (preview ?? []).find((i) => i.error)?.error ?? "A stack could not be read on the source."
-          : !target
+        : pasteBlockedNames.length > 0 && !(preview ?? []).some((i) => !!i.error && !pasteEligible(i))
+          ? `Paste the compose contents for ${pasteBlockedNames[0]} to enable Start \u2014 or restore the file on the source host.`
+          : anyItemError
+            ? (preview ?? []).find((i) => i.error)?.error ?? "A stack could not be read on the source."
+            : !target
             ? "Pick a target host to start."
             : wantsOverwrite && !confirmOverwrite
               ? "Confirm overwriting target volumes to enable Start."
@@ -443,11 +464,11 @@ export function MigrateDialog({ open, rows, mesh, onClose, onStarted }: { open: 
               </div>
 
               {/* Editor pane: fills the remaining height at lg+ */}
-              {activeItem && !activeItem.error ? (
+              {activeItem && (!activeItem.error || pasteEligible(activeItem)) ? (
                 <div className="flex min-h-[220px] flex-1 flex-col gap-1.5 lg:min-h-0" data-testid="migrate-compose-editor-pane">
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                    <span className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide"><FileCode2 className="size-3.5" aria-hidden /> Target compose</span>
-                    <span className="text-[11px] text-muted-foreground">Exactly this text lands on the target</span>
+                    <span className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide"><FileCode2 className="size-3.5" aria-hidden /> {pasteEligible(activeItem) ? "Target compose \u2014 paste this stack's compose contents" : "Target compose"}</span>
+                    <span className="text-[11px] text-muted-foreground">{pasteEligible(activeItem) ? "The source file can't be read, so nothing is pre-filled. Paste the compose contents \u2014 exactly this text lands on the target." : "Exactly this text lands on the target"}</span>
                     {activeDirty && (
                       <span data-testid="migrate-compose-edited-hint" className="inline-flex items-center gap-1 text-[11px] font-medium text-amber-600 dark:text-amber-300">
                         <span className="size-1.5 rounded-full bg-amber-500" aria-hidden /> edited
@@ -462,7 +483,7 @@ export function MigrateDialog({ open, rows, mesh, onClose, onStarted }: { open: 
                         ))}
                       </span>
                     )}
-                    {activeDirty && (
+                    {activeDirty && !pasteEligible(activeItem) && (
                       <Button type="button" variant="ghost" size="sm" className="h-6 px-2 text-xs" data-testid="migrate-reset-compose" onClick={() => setEdits((e) => { const n = { ...e }; delete n[activeName!]; return n; })}>
                         <RotateCcw className="size-3" /> Reset to planned compose
                       </Button>
@@ -557,7 +578,7 @@ export function MigrateDialog({ open, rows, mesh, onClose, onStarted }: { open: 
 
             {/* Pinned footer */}
             <div className="flex shrink-0 flex-wrap items-center gap-2 border-t px-5 py-3">
-              <p className={cn("min-w-0 flex-1 truncate text-xs", previewError || error || anyItemError ? "text-destructive" : "text-muted-foreground")} data-testid="migrate-status" title={statusText}>
+              <p className={cn("min-w-0 flex-1 truncate text-xs", previewError || error || (preview ?? []).some((i) => !!i.error && !pasteEligible(i)) ? "text-destructive" : pasteBlockedNames.length > 0 ? "text-amber-600 dark:text-amber-400" : "text-muted-foreground")} data-testid="migrate-status" title={pasteBlockedNames.length > 0 ? `Paste needed for: ${pasteBlockedNames.join(", ")}` : statusText}>
                 {statusText}
               </p>
               <button type="button" onClick={onClose} disabled={busy} className="inline-flex h-9 items-center rounded-md px-3 text-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-50">

@@ -44,6 +44,33 @@ func HostRead(ctx context.Context, hostPath string, maxBytes int) ([]byte, bool)
 	return out.Bytes(), true
 }
 
+// HostReadProbe proves existence on the daemon HOST's
+// filesystem with the same docker-run shape as HostRead but
+// `--entrypoint test ... -e /host<path>`: exit 0 ⇒ exists
+// (probed=true), exit 1 ⇒ absent (probed=true); any other
+// failure (no docker CLI, pull error, timeout, disable env)
+// ⇒ probed=false. No stderr parsing — the exit code is the
+// evidence. Runs only on the already-failing read path.
+func HostReadProbe(ctx context.Context, hostPath string) (exists, probed bool) {
+	if os.Getenv("FERRIAGE_HOST_READ_DISABLE") == "1" {
+		return false, false
+	}
+	if !filepath.IsAbs(hostPath) {
+		return false, false
+	}
+	cmd := exec.CommandContext(ctx, "docker", "run", "--rm",
+		"-v", "/:/host:ro", "--entrypoint", "test", "alpine:3.20",
+		"-e", "/host"+hostPath)
+	cmd.Stderr = &bytes.Buffer{}
+	if err := cmd.Run(); err != nil {
+		if exitErr, ok := err.(*exec.ExitError); ok && exitErr.ExitCode() == 1 {
+			return false, true
+		}
+		return false, false
+	}
+	return true, true
+}
+
 // HostRootPath maps a host path through the peer's
 // /host-root bind-mount, returning the peer-visible path
 // when the mount covers it. Lets callers resolve a working

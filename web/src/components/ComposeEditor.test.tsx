@@ -157,7 +157,7 @@ describe("ComposeEditor", () => {
             status: 409,
             json: async () => ({
               error:
-                'stack "api" is adopted only (no Ferriage state dir) and its compose file /stacks/api/compose.yaml can\'t be reached from this peer — restore that file on this host, or import a snapshot (POST /stacks/{name}/import) to manage it here. Services, logs and stats still work.',
+                'stack "api" is adopted only (no Ferriage state dir) and its compose file /stacks/api/compose.yaml is not present on this host — the Ferriage peer on this host can\'t read it, so it can\'t edit, export or migrate the file from here. Normally external stacks migrate directly without importing first. Restore the file at that path, or paste the compose contents into the migrate dialog to migrate this stack from them. Services, logs and stats still work.',
             }),
           };
         return { ok: true, status: 200, json: async () => ({}) };
@@ -166,7 +166,8 @@ describe("ComposeEditor", () => {
     render(<ComposeEditor stack="api" />);
     await waitFor(() => expect(screen.getByTestId("compose-unavailable")).toBeInTheDocument());
     expect(screen.getByTestId("compose-unavailable")).toHaveTextContent("/stacks/api/compose.yaml");
-    expect(screen.getByTestId("compose-unavailable")).toHaveTextContent("Restore the file");
+    expect(screen.getByTestId("compose-unavailable")).toHaveTextContent("is not present on this host");
+    expect(screen.getByTestId("compose-unavailable")).toHaveTextContent("paste its contents into the migrate dialog");
     expect(screen.getByTestId("compose-unavailable").textContent).not.toContain("/stacks/api/compose: 409");
     expect(screen.queryByTestId("compose-error")).toBeNull();
     expect(screen.queryByTestId("compose-monaco")).toBeNull();

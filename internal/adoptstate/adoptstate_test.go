@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/NopeNix/Ferriage/internal/adopt"
@@ -179,6 +180,50 @@ func TestPlanJSONShape(t *testing.T) {
 	for _, k := range []string{"stack", "files", "render_ok", "compose_file"} {
 		if _, ok := m[k]; !ok {
 			t.Errorf("field %q missing in JSON", k)
+		}
+	}
+}
+
+// WP-7 §3.6.6: readLabelled tail arms (status stays 400 via
+// the handler; the tail text itself is pinned here).
+func TestReadLabelledTailVariants(t *testing.T) {
+	ctx := context.Background()
+	// Unknown: probe disabled + missing file = today's tail.
+	t.Setenv("FERRIAGE_HOST_READ_DISABLE", "1")
+	missing := filepath.Join(t.TempDir(), "nope", "docker-compose.yml")
+	st := &adopt.Stack{Name: "gone", ComposeFile: missing}
+	_, _, err := readLabelled(ctx, nil, st)
+	if err == nil || !strings.Contains(err.Error(), "is not readable") || !strings.Contains(err.Error(), "import a snapshot instead") {
+		t.Fatalf("unknown tail = %v", err)
+	}
+	if strings.Contains(err.Error(), "pasted compose") {
+		t.Fatalf("unknown tail must stay today's wording: %v", err)
+	}
+	// Not-present: probe-enabled missing file (docker host).
+	_ = os.Unsetenv("FERRIAGE_HOST_READ_DISABLE")
+	if _, probed := adopt.HostReadProbe(ctx, "/nonexistent-wp7-482/docker-compose.yml"); probed {
+		st2 := &adopt.Stack{Name: "gone", ComposeFile: "/nonexistent-wp7-482/docker-compose.yml"}
+		_, _, err := readLabelled(ctx, nil, st2)
+		if err == nil || !strings.Contains(err.Error(), "is not present on this host") || !strings.Contains(err.Error(), "pasted compose contents") {
+			t.Fatalf("not-present tail = %v", err)
+		}
+	}
+	// Not-accessible: chmod-000 fixture (local existed proves).
+	if os.Geteuid() != 0 {
+		t.Setenv("FERRIAGE_HOST_READ_DISABLE", "1")
+		dir := t.TempDir()
+		f := filepath.Join(dir, "docker-compose.yml")
+		if err := os.WriteFile(f, []byte("services: {}\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(f, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = os.Chmod(f, 0o644) }()
+		st3 := &adopt.Stack{Name: "locked", ComposeFile: f}
+		_, _, err := readLabelled(ctx, nil, st3)
+		if err == nil || !strings.Contains(err.Error(), "is present on this host but") || !strings.Contains(err.Error(), "fix its permissions") {
+			t.Fatalf("not-accessible tail = %v", err)
 		}
 	}
 }

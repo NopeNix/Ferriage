@@ -73,6 +73,27 @@ describe("AdoptDialog", () => {
     expect(urls.some((u) => u.includes("/stacks/legacy/adopt-state"))).toBe(true);
   });
 
+  it("adopt-plan 400 adopted-unreadable renders amber adopt-error with variant copy (WP-7 §3.4)", async () => {
+    mockFetch(() => ({
+      ok: false,
+      status: 400,
+      statusText: "Bad Request",
+      json: async () => ({
+        error:
+          "compose file /stacks/api/compose.yaml is not present on this host — restore the checkout file at that path first, then adopt — or import a snapshot instead, or migrate the stack from pasted compose contents",
+      }),
+    }));
+    render(<AdoptDialog stack="api" open onOpenChange={() => {}} onAdopted={() => {}} />);
+    await waitFor(() => expect(screen.getByTestId("adopt-error")).toBeInTheDocument());
+    const box = screen.getByTestId("adopt-error");
+    expect(box.className).toContain("border-amber-500/50");
+    expect(box.className).toContain("bg-amber-500/10");
+    expect(box.className).not.toContain("border-destructive");
+    expect(box).toHaveTextContent("is not present on this host");
+    expect(box).toHaveTextContent("migrate the stack from pasted compose contents in the migrate dialog");
+    expect(box).toHaveTextContent("/stacks/api/compose.yaml");
+  });
+
   it("shows an error when the plan fails", async () => {
     mockFetch(() => ({
       ok: false,

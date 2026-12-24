@@ -14,6 +14,7 @@ import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "./ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "./ui/tabs";
+import { classifyAdoptedComposeError, stackIoUnavailableCopy, type AdoptedComposeInfo } from "../lib/adoptedCompose";
 import {
   SPLIT_MIN_FR,
   SPLIT_MAX_FR,
@@ -35,16 +36,10 @@ export interface StackDetailProps {
   canConsoleJump?: (peer: string | undefined, stack: string) => boolean;
 }
 
-// WP-7 snapshot parity: a 409 "is adopted only" export
-// failure (compose file known but unreachable, or no label)
-// renders as the calm unavailable line; everything else
-// keeps the raw red error. Path named when present, same
-// regex as ComposeEditor. Returns null for non-adopted.
-function ioUnavailablePath(msg: string): string | null {
-  if (!/\b409\b/.test(msg) || !msg.includes("is adopted only")) return null;
-  const m = msg.match(/its compose file (\S+) can't be reached/);
-  return m ? m[1] : "";
-}
+// WP-7 snapshot parity + external-migrate-message: a 409
+// "is adopted only" export failure renders as the calm
+// amber unavailable alert via the shared classifier
+// (lib/adoptedCompose); everything else keeps raw red.
 
 // Visible warning alert (320 retry: the muted paragraph was
 // easy to miss). Amber bordered box on the
@@ -52,7 +47,7 @@ function ioUnavailablePath(msg: string): string | null {
 // icon on the App/MeshMap banner pattern, role="alert" so it
 // announces as a warning. Same calm wording; path in parens
 // with explicit {" "} only for sentence spacing.
-function IoUnavailableAlert({ path, className }: { path: string; className: string }) {
+function IoUnavailableAlert({ info, className }: { info: AdoptedComposeInfo; className: string }) {
   return (
     <div
       data-testid="stack-io-unavailable"
@@ -61,9 +56,8 @@ function IoUnavailableAlert({ path, className }: { path: string; className: stri
     >
       <AlertTriangle className="mt-0.5 size-4 shrink-0 text-amber-600 dark:text-amber-400" />
       <p>
-        This stack&apos;s compose file{path ? <>{" "}(<code className="font-mono">{path}</code>)</> : ""} can&apos;t be
-        reached from this computer, so it can&apos;t be exported here. Restore the file on this host, or import a
-        snapshot, to manage it here — its services, logs and stats still work.
+        This stack&apos;s compose file{info.path ? <>{" "}(<code className="font-mono">{info.path}</code>)</> : ""}{" "}
+        {stackIoUnavailableCopy(info)}
       </p>
     </div>
   );
@@ -307,8 +301,8 @@ export function StackDetail({ stack, onBack, onChanged, host, peerUrl, fill, con
                   )}
                 </span>
               </div>
-              {ioError && ioUnavailablePath(ioError) !== null ? (
-                <IoUnavailableAlert path={ioUnavailablePath(ioError) ?? ""} className="" />
+              {ioError && classifyAdoptedComposeError(ioError) !== null ? (
+                <IoUnavailableAlert info={classifyAdoptedComposeError(ioError)!} className="" />
               ) : ioError ? (
                 <p data-testid="stack-io-error" className="flex shrink-0 items-start gap-2 text-sm text-destructive">
                   <X className="mt-0.5 size-4" /> {ioError}
@@ -373,8 +367,8 @@ export function StackDetail({ stack, onBack, onChanged, host, peerUrl, fill, con
                   )}
                 </span>
               </div>
-              {ioError && ioUnavailablePath(ioError) !== null ? (
-                <IoUnavailableAlert path={ioUnavailablePath(ioError) ?? ""} className="mt-2" />
+              {ioError && classifyAdoptedComposeError(ioError) !== null ? (
+                <IoUnavailableAlert info={classifyAdoptedComposeError(ioError)!} className="mt-2" />
               ) : ioError ? (
                 <p data-testid="stack-io-error" className="mt-2 flex items-start gap-2 text-sm text-destructive">
                   <X className="mt-0.5 size-4" /> {ioError}

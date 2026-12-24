@@ -4,6 +4,7 @@ import { FileCode2, Maximize, Minimize, Rocket, Save, X } from "lucide-react";
 import { api } from "../api/client";
 import { useTheme } from "../hooks/useTheme";
 import { beforeMountComposeMonaco } from "../lib/composeMonaco";
+import { classifyAdoptedComposeError, composeEditorUnavailableCopy, type AdoptedComposeInfo } from "../lib/adoptedCompose";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 
@@ -36,7 +37,7 @@ export function ComposeEditor({ stack, peer, onSaved, fill, onDeploy, deploying 
   const [readOnly, setReadOnly] = useState(false);
   const [external, setExternal] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [unavailablePath, setUnavailablePath] = useState<string | null>(null);
+  const [unavailable, setUnavailable] = useState<AdoptedComposeInfo | null>(null);
   const [saving, setSaving] = useState(false);
   const [savedAt, setSavedAt] = useState<string | null>(null);
   const [dirty, setDirty] = useState(false);
@@ -121,7 +122,7 @@ export function ComposeEditor({ stack, peer, onSaved, fill, onDeploy, deploying 
   useEffect(() => {
     let cancelled = false;
     setError(null);
-    setUnavailablePath(null);
+    setUnavailable(null);
     setContent(null);
     setDirty(false);
     setSavedAt(null);
@@ -150,9 +151,9 @@ export function ComposeEditor({ stack, peer, onSaved, fill, onDeploy, deploying 
         // The labelled path, when the message carries it
         // ("its compose file <path> can't be reached"), is
         // named; all other errors keep compose-error.
-        if (/\b409\b/.test(msg) && msg.includes("is adopted only")) {
-          const m = msg.match(/its compose file (\S+) can't be reached/);
-          setUnavailablePath(m ? m[1] : "");
+        const info = classifyAdoptedComposeError(msg);
+        if (info) {
+          setUnavailable(info);
         } else {
           setError(msg);
         }
@@ -297,12 +298,9 @@ export function ComposeEditor({ stack, peer, onSaved, fill, onDeploy, deploying 
           <X className="mt-0.5 size-4" /> {error}
         </p>
       )}
-      {unavailablePath !== null && (
+      {unavailable !== null && (
         <p data-testid="compose-unavailable" className="mt-2 text-sm text-muted-foreground">
-          This stack's compose file can't be reached from this computer — it isn't in
-          Ferriage state and the original file{unavailablePath ? <> (<code className="font-mono">{unavailablePath}</code>)</> : ""} isn't
-          readable here. Its services, logs and stats above still work. Restore the file
-          on this host, or import a snapshot, to edit it here.
+          This stack's compose file ({unavailable.path ? <code className="font-mono">{unavailable.path}</code> : "—"}) {composeEditorUnavailableCopy(unavailable)}. Its services, logs and stats above still work.
         </p>
       )}
       {confirmDeploy && (
@@ -320,7 +318,7 @@ export function ComposeEditor({ stack, peer, onSaved, fill, onDeploy, deploying 
           </span>
         </div>
       )}
-      {content === null && !error && unavailablePath === null && <p className="mt-3 text-sm text-muted-foreground">Loading compose file…</p>}
+      {content === null && !error && unavailable === null && <p className="mt-3 text-sm text-muted-foreground">Loading compose file…</p>}
       {content !== null && (
         <div ref={monacoWrapRef} className={fill ? "mt-3 min-h-0 flex-1 overflow-hidden rounded-md border max-md:mt-2 max-md:min-h-[60dvh] max-md:rounded-none max-md:border-x-0" : "mt-3 overflow-hidden rounded-md border"} data-testid="compose-monaco">
           <Editor

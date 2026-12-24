@@ -168,6 +168,41 @@ func TestHandlerExportAdoptedIs409Not404(t *testing.T) {
 		t.Fatalf("(b) body must not prescribe adopt-state: %q", errBody.Error)
 	}
 
+	// (b3) WP-7 §3.6.4 parity re-pin: with the probe enabled
+	// (env cleared for this arm only), the export body is
+	// byte-identical to the classified GET body for the same
+	// fixture — derived here through the same helper the
+	// compose GET uses (ErrAdoptedUnreachableReason with the
+	// classified reason from the shared adopt read). Handler-
+	// to-handler byte-parity is additionally proven live (§5).
+	_ = os.Unsetenv("FERRIAGE_HOST_READ_DISABLE")
+	if _, probed := adopt.HostReadProbe(context.Background(), missingPath); probed {
+		st := &adopt.Stack{Name: "unreachable", ComposeFile: missingPath, Services: []adopt.Service{{Name: "app", Container: "unreachable-app-1"}}}
+		_, _, miss := adopt.ReadLabelledComposeClassified(context.Background(), st, adoptedMaxBytes, func() (adopt.CopyClient, error) {
+			return &fakeAdoptCopyClient{content: []byte("x"), err: errors.New("no such file in container")}, nil
+		})
+		wantGET := state.ErrAdoptedUnreachableReason("unreachable", missingPath, miss.String())
+		resp2, err := http.Post(srv.URL+"/stacks/unreachable/export", "application/octet-stream", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body2, _ := io.ReadAll(resp2.Body)
+		_ = resp2.Body.Close()
+		var errBody2 struct {
+			Error string `json:"error"`
+		}
+		if err := json.Unmarshal(body2, &errBody2); err != nil {
+			t.Fatalf("(b3) body not JSON: %v (%s)", err, body2)
+		}
+		if errBody2.Error != wantGET {
+			t.Fatalf("(b3) export body %q, want byte-identical GET body %q", errBody2.Error, wantGET)
+		}
+		if miss == adopt.ComposeMissNotPresent && !strings.Contains(errBody2.Error, "is not present on this host") {
+			t.Fatalf("(b3) parity body missing variant clause: %q", errBody2.Error)
+		}
+		_ = os.Setenv("FERRIAGE_HOST_READ_DISABLE", "1")
+	}
+
 	// (b2) readable only via the daemon-copy fallback => 200.
 	resp, err = http.Post(srv.URL+"/stacks/daemononly/export", "application/octet-stream", nil)
 	if err != nil {

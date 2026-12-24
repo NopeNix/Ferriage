@@ -243,13 +243,91 @@ describe("MigrateDialog wide preview (WP-7 409b)", () => {
     expect(settings.overwrite_stack).toBe(true);
   });
 
-  it("adopted-unreadable per-item error (426 H2 shape) renders verbatim, dialog stays open, submit disabled", async () => {
-    const ERR = 'adopted stack "api": compose unreadable on source (stack "api" is adopted only (no Ferriage state dir) and its compose file /stacks/api/compose.yaml can\'t be reached from this peer — restore that file on this host, or import a snapshot (POST /stacks/{name}/import) to manage it here. Services, logs and stats still work.)';
-    migratePreviewMock.mockResolvedValue({ items: [previewItem({ stack: "api", origin: "adopted", error: ERR, compose: "", compose_sha256: "", files: [], volumes: [], skipped_volumes: [] })] });
+  // WP-7 §3.6 (web 2): the 426-H2 rework — adopted-unreadable
+  // renders ONE amber notice (never the raw sentence three
+  // times), an editable empty paste pane, calm footer gating,
+  // and paste ⇒ Start enabled with compose_override exactly.
+  it("adopted-unreadable not-present (WP-7): one amber notice, paste pane, Start gating, override payload", async () => {
+    const ERR = 'external stack "api": its compose file /stacks/api/compose.yaml is not present on the source host — paste the compose contents to migrate it, or restore the file there. The stack keeps running untouched.';
+    migratePreviewMock.mockResolvedValue({ items: [previewItem({ stack: "api", origin: "adopted", error: ERR, compose: "", compose_sha256: "", files: [], volumes: [], skipped_volumes: [], target_exists: true })] });
     render(<MigrateDialog open rows={[{ ...ROW, key: "self:api", stack: { ...ROW.stack, name: "api", origin: "adopted" }, host: "this peer", peerUrl: undefined, self: true }]} mesh={MESH} onClose={vi.fn()} onStarted={vi.fn()} />);
     await waitFor(() => expect(screen.getByTestId("migrate-dialog")).toBeInTheDocument());
-    await waitFor(() => expect(screen.getByTestId("migrate-item-error")).toHaveTextContent(ERR));
+    // ONE amber notice; the red error testid is absent.
+    await waitFor(() => expect(screen.getByTestId("migrate-item-unavailable")).toBeInTheDocument());
+    expect(screen.getAllByTestId("migrate-item-unavailable")).toHaveLength(1);
+    expect(screen.queryByTestId("migrate-item-error")).toBeNull();
+    const notice = screen.getByTestId("migrate-item-unavailable");
+    expect(notice.className).toContain("border-amber-500/50");
+    expect(notice.className).toContain("bg-amber-500/10");
+    expect(notice).toHaveTextContent("is not present on the source host");
+    expect(notice).toHaveTextContent("/stacks/api/compose.yaml");
+    expect(notice).toHaveTextContent("Normally external stacks migrate directly without importing first");
+    expect(notice).toHaveTextContent("paste the compose contents below");
+    expect(notice.textContent).not.toContain("compose unreadable on source (");
+    // Target row computed from preview target_exists (§3.5).
+    expect(screen.getByTestId("migrate-target-exists")).toHaveTextContent("already exists on target");
+    // Paste pane: editable empty editor, labelled per §3.4.3.
+    expect(screen.getByTestId("migrate-compose-editor-pane")).toHaveTextContent("paste this stack's compose contents");
+    expect(screen.getByTestId("migrate-compose-editor-pane")).toHaveTextContent("nothing is pre-filled");
+    expect(screen.getByTestId("migrate-compose-monaco")).toBeInTheDocument();
+    // The stub renders value + its edit button; value starts empty.
+    expect(screen.getByTestId("compose-monaco-stub").textContent).toBe("edit");
+    // Start blocked with the calm amber paste-reason footer.
     await waitFor(() => expect(screen.getByTestId("migrate-submit")).toBeDisabled());
+    const status = screen.getByTestId("migrate-status");
+    expect(status).toHaveTextContent("Paste the compose contents for api to enable Start");
+    expect(status.className).toContain("text-amber-600");
+    // Paste ⇒ Start enables; payload carries compose_override exactly.
+    fireEvent.click(screen.getByTestId("monaco-stub-edit"));
+    await waitFor(() => expect(screen.getByTestId("migrate-submit")).not.toBeDisabled());
+    fireEvent.click(screen.getByTestId("migrate-submit"));
+    await waitFor(() => expect(startMigrationMock).toHaveBeenCalledTimes(1));
+    const items = startMigrationMock.mock.calls[0][0] as Array<Record<string, unknown>>;
+    expect(items).toHaveLength(1);
+    expect(items[0].compose_override).toBe("# edit\n");
+    expect(items[0].stack).toBe("api");
+  });
+
+  it("adopted-unreadable not-accessible (WP-7): the other variant sentence, Start blocked until paste", async () => {
+    const ERR = 'external stack "api": its compose file /stacks/api/compose.yaml is present on the source host but the Ferriage peer there can\'t read it — paste the compose contents to migrate it, or fix its permissions there. The stack keeps running untouched.';
+    migratePreviewMock.mockResolvedValue({ items: [previewItem({ stack: "api", origin: "adopted", error: ERR, compose: "", compose_sha256: "", files: [], volumes: [], skipped_volumes: [] })] });
+    render(<MigrateDialog open rows={[{ ...ROW, key: "self:api", stack: { ...ROW.stack, name: "api", origin: "adopted" }, host: "this peer", peerUrl: undefined, self: true }]} mesh={MESH} onClose={vi.fn()} onStarted={vi.fn()} />);
+    await waitFor(() => expect(screen.getByTestId("migrate-item-unavailable")).toBeInTheDocument());
+    expect(screen.queryByTestId("migrate-item-error")).toBeNull();
+    expect(screen.getByTestId("migrate-item-unavailable")).toHaveTextContent("is present on the source host but the Ferriage peer there can't read it");
+    expect(screen.getByTestId("migrate-item-unavailable")).toHaveTextContent("fix the file's permissions at that path");
+    expect(screen.getByTestId("migrate-target-exists")).toHaveTextContent("new stack");
+    await waitFor(() => expect(screen.getByTestId("migrate-submit")).toBeDisabled());
+    expect(screen.getByTestId("migrate-status")).toHaveTextContent("Paste the compose contents for api to enable Start");
+  });
+
+  it("multi-row mixed readable + paste-eligible (WP-7 §3.4.6): footer names the unpasted stack, paste via switcher enables Start", async () => {
+    const FLAT =
+      'external stack "api": its compose file /stacks/api/compose.yaml is not present on the source host — paste the compose contents to migrate it, or restore the file there. The stack keeps running untouched.';
+    const apiRow = { ...ROW, key: "self:api", stack: { ...ROW.stack, name: "api", origin: "adopted" as const }, host: "this peer", peerUrl: undefined, self: true };
+    migratePreviewMock.mockResolvedValue({
+      items: [
+        previewItem({ stack: "web", origin: "state" }),
+        previewItem({ stack: "api", origin: "adopted", error: FLAT, compose: "", compose_sha256: "", files: [], volumes: [], skipped_volumes: [] }),
+      ],
+    });
+    render(<MigrateDialog open rows={[ROW, apiRow]} mesh={MESH} onClose={vi.fn()} onStarted={vi.fn()} />);
+    await waitFor(() => expect(screen.getByTestId("migrate-item-unavailable")).toBeInTheDocument());
+    // Readable item unaffected; unsigned paste blocks Start naming api.
+    await waitFor(() => expect(screen.getByTestId("migrate-submit")).toBeDisabled());
+    expect(screen.getByTestId("migrate-status")).toHaveTextContent("Paste the compose contents for api to enable Start");
+    expect(screen.getByTestId("migrate-status").title).toContain("api");
+    // Switch to the paste-eligible stack and paste there.
+    fireEvent.click(screen.getByTestId("migrate-stack-switcher").querySelectorAll("button")[1]);
+    await waitFor(() => expect(screen.getByTestId("migrate-compose-editor-pane")).toHaveTextContent("paste this stack's compose contents"));
+    fireEvent.click(screen.getByTestId("monaco-stub-edit"));
+    await waitFor(() => expect(screen.getByTestId("migrate-submit")).not.toBeDisabled());
+    fireEvent.click(screen.getByTestId("migrate-submit"));
+    await waitFor(() => expect(startMigrationMock).toHaveBeenCalledTimes(1));
+    const items = startMigrationMock.mock.calls[0][0] as Array<Record<string, unknown>>;
+    const byStack = Object.fromEntries(items.map((i) => [i.stack, i]));
+    expect(byStack.web.compose_override).toBeUndefined();
+    expect(byStack.api.compose_override).toBe("# edit\n");
   });
 
   it("adopted-remote note renders verbatim", async () => {

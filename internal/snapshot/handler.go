@@ -238,10 +238,13 @@ func (h *Handler) adoptedComposeContent(ctx context.Context, name string) ([]byt
 	if newClient == nil {
 		newClient = func() (adopt.CopyClient, error) { return adopt.NewClient() }
 	}
-	if data, ok := adopt.ReadLabelledCompose(ctx, stack, adoptedMaxBytes, newClient); ok {
+	// WP-7 §3.1: classified read — byte-parity with compose GET
+	// by construction (same helper, same reason derivation).
+	if data, ok, miss := adopt.ReadLabelledComposeClassified(ctx, stack, adoptedMaxBytes, newClient); ok {
 		return data, nil
+	} else {
+		return nil, conflict(state.ErrAdoptedUnreachableReason(name, stack.ComposeFile, miss.String()))
 	}
-	return nil, conflict(state.ErrAdoptedUnreachable(name, stack.ComposeFile))
 }
 
 // exportAdopted serves a read-only export of an external

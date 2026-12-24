@@ -124,23 +124,27 @@ func (h *Handler) noStateErr(w http.ResponseWriter, r *http.Request, name string
 // stack exists, its file simply is not reachable). On a
 // known-but-unreadable label this returns the labelled path
 // with ok=false so the caller can name it in the 409 (C5).
-func (h *Handler) adoptedCompose(ctx context.Context, name string) (path, content string, ok bool) {
+// miss carries the proven read classification (WP-7 §3.1,
+// same aggregation as adopt.ReadLabelledComposeClassified:
+// local existed ⇒ not-accessible; host probe absent + no
+// local candidate ⇒ not-present; daemon copy never counts).
+func (h *Handler) adoptedComposeClassified(ctx context.Context, name string) (path, content string, ok bool, miss adopt.ComposeReadMiss) {
 	var stacks []adopt.Stack
 	if h.Lister != nil {
 		var err error
 		stacks, err = h.Lister(ctx)
 		if err != nil {
-			return "", "", false
+			return "", "", false, adopt.ComposeMissUnknown
 		}
 	} else {
 		c, err := adopt.NewClient()
 		if err != nil {
-			return "", "", false
+			return "", "", false, adopt.ComposeMissUnknown
 		}
 		defer func() { _ = c.Close() }()
 		stacks, err = adopt.List(ctx, c)
 		if err != nil {
-			return "", "", false
+			return "", "", false, adopt.ComposeMissUnknown
 		}
 	}
 	var stack *adopt.Stack
@@ -151,33 +155,59 @@ func (h *Handler) adoptedCompose(ctx context.Context, name string) (path, conten
 		}
 	}
 	if stack == nil || stack.ComposeFile == "" {
-		return "", "", false
+		return "", "", false, adopt.ComposeMissUnknown
 	}
 	path = stack.ComposeFile
+	existed := false
 	// Same-filesystem path first (host peers, tests).
 	if data, err := os.ReadFile(path); err == nil && len(data) <= MaxBytes {
-		return path, string(data), true
+		return path, string(data), true, adopt.ComposeMissUnknown
+	} else if composeLocalExisted(path, err) {
+		existed = true
 	}
 	// Host-root mount (deploy/docker-compose.yml): the
 	// label path is a host path; the peer container sees
 	// the host tree under /host-root minus the mount root.
-	if data, ok := readHostRoot(path); ok {
-		return path, string(data), true
+	if data, ok, ex := readHostRootClassified(path); ok {
+		return path, string(data), true, adopt.ComposeMissUnknown
+	} else if ex {
+		existed = true
 	}
 	// Daemon-mediated: try each service container, then
 	// fall through to the daemon's own copy via the peer's
 	// client (the label path may be inside the stack's own
-	// container filesystem).
+	// container filesystem). Never contributes to miss.
 	if data, ok := h.daemonRead(ctx, stack, path); ok {
-		return path, string(data), true
+		return path, string(data), true, adopt.ComposeMissUnknown
 	}
 	// Host-mediated: a checkout outside the /host-root
 	// mount (e.g. /tmp/…) — the peer still has the
 	// docker socket, so a one-shot helper can read it.
 	if data, ok := adopt.HostRead(ctx, path, MaxBytes); ok {
-		return path, string(data), true
+		return path, string(data), true, adopt.ComposeMissUnknown
 	}
-	return path, "", false
+	// No hit (WP-7 §3.1 aggregation, failing path only).
+	if exists, probed := adopt.HostReadProbe(ctx, path); probed && exists {
+		return path, "", false, adopt.ComposeMissNotAccessible
+	} else if existed {
+		return path, "", false, adopt.ComposeMissNotAccessible
+	} else if probed && !exists {
+		return path, "", false, adopt.ComposeMissNotPresent
+	}
+	return path, "", false, adopt.ComposeMissUnknown
+}
+
+// composeLocalExisted mirrors adopt.localExisted for this
+// package's private channel copy (WP-7 §3.1): existence is
+// proven by stat ok or a non-ENOENT read error class.
+func composeLocalExisted(path string, readErr error) bool {
+	if readErr != nil && !os.IsNotExist(readErr) {
+		return true
+	}
+	if _, err := os.Stat(path); err == nil {
+		return true
+	}
+	return false
 }
 
 // hostRoot is the peer container's view of the daemon
@@ -197,15 +227,20 @@ func (h *Handler) adoptedCompose(ctx context.Context, name string) (path, conten
 // (409) as before.
 const hostRoot = "/host-root"
 
-func readHostRoot(path string) ([]byte, bool) {
+// readHostRootClassified adds existed (WP-7 §3.1): some
+// candidate existed but none read — deepest-existing rule.
+func readHostRootClassified(path string) ([]byte, bool, bool) {
 	// Try the label path under /host-root, then strip
 	// ancestors of it (the mount root may be any ancestor
 	// of the label path: /home/user/Ferriage/deploy/x.yml
 	// mounted at /home/user → /host-root/Ferriage/deploy/x.yml).
+	existed := false
 	for suffix := path; suffix != "/" && suffix != "." && suffix != ""; {
 		joined := filepath.Join(hostRoot, suffix)
 		if data, err := os.ReadFile(joined); err == nil && len(data) <= MaxBytes {
-			return data, true
+			return data, true, false
+		} else if composeLocalExisted(joined, err) {
+			existed = true
 		}
 		suffix = strings.TrimPrefix(suffix, "/")
 		if i := strings.Index(suffix, "/"); i >= 0 {
@@ -214,7 +249,7 @@ func readHostRoot(path string) ([]byte, bool) {
 			break
 		}
 	}
-	return nil, false
+	return nil, false, existed
 }
 
 // resolveWritablePath mirrors readHostRoot's suffix-stripping
@@ -406,7 +441,7 @@ func (h *Handler) serveGet(w http.ResponseWriter, r *http.Request) {
 		// serve the labelled file so the workbench can
 		// show and copy it. ADR 0045: writable=true when
 		// the checkout file is editable in place.
-		labelPath, content, ok := h.adoptedCompose(r.Context(), name)
+		labelPath, content, ok, miss := h.adoptedComposeClassified(r.Context(), name)
 		if ok {
 			base := filepath.Base(labelPath)
 			_, _, writable := h.writablePath(r.Context(), name)
@@ -422,7 +457,8 @@ func (h *Handler) serveGet(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if labelPath != "" && h.isAdopted(r.Context(), name) {
-			writeErr(w, http.StatusConflict, state.ErrAdoptedUnreachable(name, labelPath))
+			// GET is a pure read: carries the proven variant (WP-7 §3.1).
+			writeErr(w, http.StatusConflict, state.ErrAdoptedUnreachableReason(name, labelPath, miss.String()))
 			return
 		}
 		h.noStateErr(w, r, name)

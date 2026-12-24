@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { AlertTriangle, ArrowRight, CheckCircle2, KeyRound, Loader2, MinusCircle, Package, FolderOpen, Lock } from "lucide-react";
 import { api } from "../api/client";
+import { classifyAdoptedComposeError, adoptUnavailableCopy } from "../lib/adoptedCompose";
 import type { AdoptPlan } from "../api/types";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
@@ -62,11 +63,22 @@ export function AdoptDialog({ stack, peer, open, onOpenChange, onAdopted }: Prop
             <Loader2 className="size-4 animate-spin" /> Inventorying the stack…
           </p>
         )}
-        {error && (
-          <p data-testid="adopt-error" className="rounded-md border border-destructive/50 p-3 text-sm">
-            {error}
-          </p>
-        )}
+        {error && (() => {
+          // WP-7 §3.4 (AdoptDialog verdict — IN, minimal):
+          // adopted-unreadable adopt-plan failures render the
+          // amber notice (testid kept); everything else red.
+          const info = classifyAdoptedComposeError(error);
+          return info ? (
+            <p data-testid="adopt-error" role="alert" className="flex items-start gap-2 rounded-md border border-amber-500/50 bg-amber-500/10 p-3 text-sm">
+              <AlertTriangle className="mt-0.5 size-4 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden />
+              <span>{adoptUnavailableCopy(info)}</span>
+            </p>
+          ) : (
+            <p data-testid="adopt-error" className="rounded-md border border-destructive/50 p-3 text-sm">
+              {error}
+            </p>
+          );
+        })()}
 
         {plan && (
           <div className="space-y-4 text-sm" data-testid="adopt-plan">

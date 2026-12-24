@@ -95,6 +95,40 @@ func (o *Orchestrator) plannedCompose(ctx context.Context, src PeerOps, name str
 	return content, nil
 }
 
+// adoptedUnreadableMessage is the ONE flat honest sentence
+// for an adopted stack whose compose can't be read (WP-7
+// §2.6/§3.2/§3.5): the proven variant from the 409 body
+// clauses (body text is the contract, §3.3), else today's
+// wrap flattened — `external stack "api": compose unreadable
+// on source — <verbatim 409 body>`. Shared by preview,
+// preflight-source, and transferAdopted. name is the stack
+// name; errText is the compose error body.
+func adoptedUnreadableMessage(name, errText string) string {
+	switch {
+	case strings.Contains(errText, "is not present on this host"):
+		return fmt.Sprintf("external stack %q: its compose file %s is not present on the source host — paste the compose contents to migrate it, or restore the file there. The stack keeps running untouched.", name, adoptedPathFromErr(errText))
+	case strings.Contains(errText, "is present on this host but"):
+		return fmt.Sprintf("external stack %q: its compose file %s is present on the source host but the Ferriage peer there can't read it — paste the compose contents to migrate it, or fix its permissions there. The stack keeps running untouched.", name, adoptedPathFromErr(errText))
+	}
+	return fmt.Sprintf("external stack %q: compose unreadable on source — %s", name, errText)
+}
+
+// adoptedPathFromErr extracts the labelled path from the
+// 409 body (`its compose file <path> ...`). Falls back to
+// the first whitespace token after the marker's prefix.
+func adoptedPathFromErr(errText string) string {
+	const marker = "its compose file "
+	i := strings.Index(errText, marker)
+	if i < 0 {
+		return ""
+	}
+	rest := errText[i+len(marker):]
+	if j := strings.IndexAny(rest, " \t"); j >= 0 {
+		return rest[:j]
+	}
+	return rest
+}
+
 // Preview computes the per-item plans for one migrate
 // request without mutating anything. Source and target
 // are reached through clientFor exactly like execution
@@ -143,10 +177,20 @@ func (o *Orchestrator) previewItem(ctx context.Context, item Item, tgt PeerOps, 
 	compose, err := o.plannedCompose(ctx, src, item.Stack)
 	if err != nil {
 		if it.Origin == "adopted" {
-			it.Error = fmt.Sprintf("adopted stack %q: compose unreadable on source (%s)", item.Stack, err)
-		} else {
-			it.Error = err.Error()
+			// WP-7 §3.5: flat honest error, then CONTINUE to
+			// target_exists (safety confirm input); stop
+			// before PlanSource (honesty boundary).
+			it.Error = adoptedUnreadableMessage(item.Stack, err.Error())
+			if _, exists, terr := tgt.FindStack(ctx, item.Stack); terr == nil {
+				it.TargetExists = exists
+			}
+			it.Files = []string{}
+			it.Volumes = []PreviewVolume{}
+			it.SkippedVolumes = []api.SkippedVolumeDesc{}
+			it.Notes = append(it.Notes, "Volumes aren't listed for this stack (its compose can't be read here). Pasting compose contents migrates the compose; volumes follow the usual rules — captured from this host's daemon for a local source, not moved for a remote source.")
+			return it
 		}
+		it.Error = err.Error()
 		return it
 	}
 	it.Compose = compose
