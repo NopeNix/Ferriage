@@ -10,9 +10,17 @@ const removeStackMock = vi.fn();
 const saveComposeMock = vi.fn();
 const deployMock = vi.fn();
 const migratePreviewMock = vi.fn();
+const backupEstimateMock = vi.fn();
+const startBackupJobMock = vi.fn();
+const backupJobMock = vi.fn();
+const cancelBackupJobMock = vi.fn();
 
 vi.mock("../api/client", () => ({
   api: {
+    backupEstimate: (...args: unknown[]) => backupEstimateMock(...args),
+    startBackupJob: (...args: unknown[]) => startBackupJobMock(...args),
+    backupJob: (...args: unknown[]) => backupJobMock(...args),
+    cancelBackupJob: (...args: unknown[]) => cancelBackupJobMock(...args),
     peerMeshStacks: () => peerMeshStacksMock(),
     startMigration: (...args: unknown[]) => startMigrationMock(...args),
     migrations: () => migrationsMock(),
@@ -262,6 +270,35 @@ describe("StacksTable", () => {
     expect(screen.getByTestId("stacks-error")).toHaveTextContent("boom");
   });
 
+  it("selection bar Backup button opens the backup dialog (WP-7 UI-1)", async () => {
+    backupEstimateMock.mockReset();
+    backupEstimateMock.mockImplementation((name: string) => Promise.resolve({
+      stack: name, include_volumes: true, files_bytes: 1024, volumes: [], volumes_bytes: 0,
+      total_bytes: 1024, complete: true, has_snapshots: false, last_added_bytes: 0, last_total_bytes: 0,
+      notes: [], password_set: true, initialized: true, snapshot_count: 0,
+    }));
+    startBackupJobMock.mockReset();
+    startBackupJobMock.mockResolvedValue({ id: "job-b1" });
+    backupJobMock.mockReset();
+    backupJobMock.mockResolvedValue({ id: "job-b1", stack: "web", kind: "backup", phase: "done", status: "done", result: { stack: "web", snapshot: "feedbeefcafe1234", data_added_bytes: 512, total_bytes_processed: 1024 } });
+    cancelBackupJobMock.mockReset();
+    render(<StacksTable onOpen={vi.fn()} />);
+    await waitFor(() => expect(screen.getByTestId("stacks-rows")).toBeInTheDocument());
+    expect(screen.queryByTestId("backup-open-btn")).toBeNull();
+    fireEvent.click(screen.getByTestId("stack-select-http://peer-b:8080:web"));
+    await waitFor(() => expect(screen.getByTestId("backup-open-btn")).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId("backup-open-btn"));
+    await waitFor(() => expect(screen.getByTestId("backup-dialog")).toBeInTheDocument());
+    expect(screen.getByTestId("backup-rows")).toHaveTextContent("web");
+    await waitFor(() => expect(screen.getByTestId("backup-submit")).not.toBeDisabled());
+    fireEvent.click(screen.getByTestId("backup-submit"));
+    await waitFor(() => expect(startBackupJobMock).toHaveBeenCalledWith("web", { kind: "backup", include_volumes: true, stop_during_backup: false }, "http://peer-b:8080"));
+    // Full success clears the selection (dialog unmounts), so the
+    // done row itself is pinned in BackupDialog.test; here the
+    // cleared selection is the observable outcome.
+    await waitFor(() => expect(screen.queryByTestId("stacks-selection-bar")).toBeNull());
+  });
+
   it("selects stacks via checkboxes and opens the migrate dialog", async () => {
     startMigrationMock.mockResolvedValue({ id: "job-1" });
     const onMigrateStarted = vi.fn();
@@ -471,7 +508,7 @@ describe("StacksTable", () => {
       await selectAll();
       const bar = screen.getByTestId("stacks-selection-bar");
       const ids = [...bar.querySelectorAll("[data-testid]")].map((el) => el.getAttribute("data-testid"));
-      expect(ids).toEqual(["stacks-selected-count", "migrate-open-btn", "stack-start-btn", "stack-stop-btn", "stack-remove-btn", "migrate-clear-btn"]);
+      expect(ids).toEqual(["stacks-selected-count", "migrate-open-btn", "backup-open-btn", "stack-start-btn", "stack-stop-btn", "stack-remove-btn", "migrate-clear-btn"]);
     });
 
     it("Start applies only to the stopped subset (incl. adopted)", async () => {

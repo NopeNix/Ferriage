@@ -13,6 +13,15 @@ function activateTab(name: string) {
   fireEvent.click(target);
 }
 
+function activateTabByTestId(testId: string) {
+  const target = screen.getByTestId(testId);
+  expect(target).toHaveAttribute("role", "tab");
+  // Radix Tabs activate on mousedown; jsdom click alone is a
+  // no-op (the narrow activateTab goes through ArrowRight).
+  fireEvent.mouseDown(target);
+  fireEvent.click(target);
+}
+
 const STACK: Stack = {
   name: "demo",
   compose_file: "/stacks/demo/compose.yaml",
@@ -57,7 +66,7 @@ describe("StackDetail", () => {
     });
   });
 
-  it("wide viewport: split layout, no tabs, both panes mounted", async () => {
+  it("wide viewport: two-tab row, split layout, both panes mounted", async () => {
     Object.defineProperty(window, "matchMedia", {
       value: (query: string) => ({
         matches: true, media: query, onchange: null,
@@ -73,10 +82,14 @@ describe("StackDetail", () => {
     });
     const { unmount } = render(<StackDetail stack={STACK} onBack={() => {}} onChanged={() => {}} fill />);
     await waitFor(() => expect(screen.getByTestId("detail-split")).toBeInTheDocument());
-    // Session 123: wide mode has no Tabs root at all —
-    // the split divs are the layout. (Tabs live only in
-    // narrow mode, with forceMount panels.)
-    expect(screen.queryByTestId("detail-tabs")).toBeNull();
+    // WP-7 502 redo: wide mode HAS a tab row — exactly two
+    // tabs (Services & Compose / Backups); the split is the
+    // first tab's content, forceMounted like narrow mode.
+    expect(screen.getByTestId("detail-tabs")).toBeInTheDocument();
+    expect(screen.getByTestId("tab-wide-services")).toBeInTheDocument();
+    expect(screen.getByTestId("tab-backups")).toBeInTheDocument();
+    expect(screen.queryByTestId("tab-compose")).toBeNull();
+    expect(screen.queryByTestId("tab-services")).toBeNull();
     await waitFor(() => expect(screen.getByTestId("split-services")).toBeInTheDocument());
     await waitFor(() => expect(screen.getByTestId("split-compose")).toBeInTheDocument());
     await waitFor(() => expect(screen.getByTestId("compose-editor")).toBeInTheDocument());
@@ -559,4 +572,100 @@ describe("StackDetail slim mobile meta (449)", () => {
     unmount();
   });
 });
+
+describe("StackDetail backups tabs (WP-7 UI-2 + 502 redo)", () => {
+  const backupsFetch = (url: string) => {
+    if (url.includes("/backups/summary")) {
+      return {
+        ok: true, status: 200, statusText: "OK",
+        json: async () => ({ peers: [{ peer: "selfpeer", hostname: "devhost", reachable: true, password_set: true, initialized: true, snapshots: 1 }] }),
+      };
+    }
+    if (url.includes("/backups")) {
+      return {
+        ok: true, status: 200, statusText: "OK",
+        json: async () => ({
+          status: { repo: "/stacks/.ferriage/restic-repo", initialized: true, snapshots: 1, password_set: true },
+          snapshots: [{ id: "05249b463522527e229375df", short_id: "05249b46", time: "2026-12-25T09:16:18Z", tags: ["ferriage", "stack", "stack=demo"] }],
+        }),
+      };
+    }
+    if (url.includes("/backup-estimate")) {
+      return {
+        ok: true, status: 200, statusText: "OK",
+        json: async () => ({
+          stack: "demo", include_volumes: true, files_bytes: 100, volumes: [], volumes_bytes: 0,
+          total_bytes: 100, complete: true, has_snapshots: true, last_added_bytes: 0,
+          last_total_bytes: 0, notes: [], password_set: true, initialized: true, snapshot_count: 1,
+        }),
+      };
+    }
+    if (url.includes("/compose")) return { ok: true, status: 200, statusText: "OK", json: async () => ({ name: "demo", file: "compose.yaml", content: "services: {}\n", source: "state" }) };
+    if (url.includes("/services")) return { ok: true, status: 200, statusText: "OK", json: async () => ({ services: [] }) };
+    return { ok: true, status: 200, statusText: "OK", json: async () => ({}) };
+  };
+
+  it("narrow: Backups tab mounts the panel; services stays force-mounted", async () => {
+    mockFetch(backupsFetch);
+    const { unmount } = render(<StackDetail stack={STACK} onBack={() => {}} onChanged={() => {}} />);
+    await waitFor(() => expect(screen.getByTestId("tab-backups")).toBeInTheDocument());
+    // forceMount: services content present before any tab click.
+    await waitFor(() => expect(screen.getByTestId("services-empty")).toBeInTheDocument());
+    activateTab("backups");
+    await waitFor(() => expect(screen.getByTestId("stack-backups-panel")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByTestId("backup-row-05249b46")).toBeInTheDocument());
+    // Back to services: still mounted (keep-alive).
+    activateTab("services");
+    expect(screen.getByTestId("services-empty")).toBeInTheDocument();
+    unmount();
+  });
+
+  it("narrow: a console Jump still forces the Services tab", async () => {
+    mockFetch(backupsFetch);
+    const jump = { stack: "demo", service: "app", pinId: "pin.jump1" };
+    const { unmount, rerender } = render(<StackDetail stack={STACK} onBack={() => {}} onChanged={() => {}} />);
+    await waitFor(() => expect(screen.getByTestId("tab-backups")).toBeInTheDocument());
+    activateTab("backups");
+    await waitFor(() => expect(screen.getByTestId("stack-backups-panel")).toBeInTheDocument());
+    rerender(<StackDetail stack={STACK} onBack={() => {}} onChanged={() => {}} consoleJump={jump} />);
+    await waitFor(() => expect(screen.getByTestId("tab-services")).toHaveAttribute("data-state", "active"));
+    expect(screen.getByTestId("services-empty")).toBeInTheDocument();
+    unmount();
+  });
+
+  it("wide: Backups tab is full-width; switch keeps compose+services mounted (502 redo)", async () => {
+    Object.defineProperty(window, "matchMedia", {
+      value: (query: string) => ({
+        matches: true, media: query, onchange: null,
+        addEventListener: () => {}, removeEventListener: () => {},
+        addListener: () => {}, removeListener: () => {}, dispatchEvent: () => false,
+      }),
+      writable: true, configurable: true,
+    });
+    mockFetch(backupsFetch);
+    const { unmount } = render(<StackDetail stack={STACK} onBack={() => {}} onChanged={() => {}} fill />);
+    await waitFor(() => expect(screen.getByTestId("detail-split")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByTestId("compose-editor")).toBeInTheDocument());
+    // 500 rail pane-swap is gone: no rail button, no close affordance.
+    expect(screen.queryByTestId("stack-backups")).toBeNull();
+    expect(screen.queryByTestId("stack-backups-close")).toBeNull();
+    // forceMount: the backups panel is in the DOM (hidden) from the start.
+    await waitFor(() => expect(screen.getByTestId("stack-backups-panel")).toBeInTheDocument());
+    activateTabByTestId("tab-backups");
+    await waitFor(() => expect(screen.getByTestId("tab-backups")).toHaveAttribute("data-state", "active"));
+    await waitFor(() => expect(screen.getByTestId("backup-row-05249b46")).toBeInTheDocument());
+    // Compose + services STAY MOUNTED (120/123 keep-alive) while hidden.
+    expect(screen.getByTestId("compose-editor")).toBeInTheDocument();
+    expect(screen.getByTestId("split-services")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByTestId("services-empty")).toBeInTheDocument());
+    expect(screen.getByTestId("tab-content-wide-services")).toHaveAttribute("data-state", "inactive");
+    // Back to Services & Compose: editor + services still mounted/live.
+    activateTabByTestId("tab-wide-services");
+    await waitFor(() => expect(screen.getByTestId("tab-wide-services")).toHaveAttribute("data-state", "active"));
+    expect(screen.getByTestId("compose-editor")).toBeInTheDocument();
+    expect(screen.getByTestId("stack-backups-panel")).toBeInTheDocument();
+    unmount();
+  });
+});
+
 

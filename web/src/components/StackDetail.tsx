@@ -9,6 +9,7 @@ import { DeployStatusBar } from "./DeployStatusBar";
 import { useDeployJob } from "./deployJob";
 import { ResizableHandle } from "./ResizableHandle";
 import { ServicesTable, type PanelState } from "./ServicesTable";
+import { StackBackups } from "./StackBackups";
 import type { ConsoleJumpTarget } from "./ServiceTools";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
@@ -119,7 +120,15 @@ export function StackDetail({ stack, onBack, onChanged, host, peerUrl, fill, con
   // tab content, split divs for wide) — crossing the
   // breakpoint never remounts, so the console WS and the
   // editor state survive a plain window resize.
-  const [tab, setTab] = useState<"services" | "compose">("services");
+  const [tab, setTab] = useState<"services" | "compose" | "backups">("services");
+  // WP-7 UI-2 REDO (session 502, operator feedback): the
+  // 500 rail-button pane-swap is SUPERSEDED by a real wide
+  // two-tab row — "Services & Compose" (today's split,
+  // unchanged) + "Backups" (full-width panel). Same one-tree
+  // Tabs/forceMount mechanics as narrow mode, so compose
+  // editor + console WS stay mounted (hidden) across tab
+  // switches and breakpoint crossings (120/123 contract).
+  const [wideTab, setWideTab] = useState<"services" | "backups">("services");
   // Session 473 (landscape fix): the tools-panel state lives
   // HERE, not inside ServicesTable. Crossing the wide
   // breakpoint swaps the ServicesTable tree position (split
@@ -167,7 +176,10 @@ export function StackDetail({ stack, onBack, onChanged, host, peerUrl, fill, con
 
   // WP-7 slice 3 (§3.3 step 2): a Jump forces the Services tab.
   useEffect(() => {
-    if (consoleJump) setTab("services");
+    if (consoleJump) {
+      setTab("services");
+      setWideTab("services");
+    }
   }, [consoleJump]);
 
   const services = (
@@ -176,7 +188,7 @@ export function StackDetail({ stack, onBack, onChanged, host, peerUrl, fill, con
       peer={peerUrl}
       onChanged={onChanged}
       containerCount={stack.container_count}
-      hidden={!wide && tab !== "services"}
+      hidden={wide ? wideTab !== "services" : tab !== "services"}
       statsHidden={deployJob.running}
       onUpdate={(services) => void deployJob.start(services)}
       consoleJump={consoleJump}
@@ -195,6 +207,15 @@ export function StackDetail({ stack, onBack, onChanged, host, peerUrl, fill, con
       fill={fill}
       onDeploy={() => void deployJob.start(undefined)}
       deploying={deployJob.running}
+    />
+  );
+  const backups = (
+    <StackBackups
+      stackName={stack.name}
+      peerUrl={peerUrl}
+      host={host}
+      origin={stack.origin}
+      onChanged={onChanged}
     />
   );
 
@@ -272,10 +293,12 @@ export function StackDetail({ stack, onBack, onChanged, host, peerUrl, fill, con
           />
 
           {wide ? (
-            <div ref={splitHostRef} data-testid="detail-split" className={fill ? "flex min-h-0 flex-1 flex-col gap-2 overflow-hidden" : "flex flex-col gap-2"}>
-              {/* Wide mode has no tab row — the rail sits on its own line (session 128). */}
-              <div className="flex shrink-0 items-center gap-2">
-                <span className="text-sm font-medium">{stack.name}</span>
+            <Tabs value={wideTab} onValueChange={(v) => setWideTab(v as "services" | "backups")} data-testid="detail-tabs" className={fill ? "flex min-h-0 flex-1 flex-col overflow-hidden" : undefined}>
+              <div className="flex shrink-0 flex-wrap items-center gap-2">
+                <TabsList className="shrink-0">
+                  <TabsTrigger value="services" data-testid="tab-wide-services">Services &amp; Compose</TabsTrigger>
+                  <TabsTrigger value="backups" data-testid="tab-backups">Backups</TabsTrigger>
+                </TabsList>
                 <span className="ml-auto flex shrink-0 items-center gap-2" data-testid="stack-io-rail">
                   {adopted && (
                     <Button size="sm" variant="outline" onClick={() => setAdoptOpen(true)} data-testid="stack-adopt">
@@ -308,7 +331,8 @@ export function StackDetail({ stack, onBack, onChanged, host, peerUrl, fill, con
                   <X className="mt-0.5 size-4" /> {ioError}
                 </p>
               ) : null}
-              <div className="flex min-h-0 flex-1 gap-2 overflow-hidden">
+              <TabsContent value="services" data-testid="tab-content-wide-services" forceMount className={fill ? "mt-0 flex min-h-0 flex-1 flex-col overflow-hidden data-[state=inactive]:hidden" : undefined}>
+                <div ref={splitHostRef} data-testid="detail-split" className="flex min-h-0 flex-1 gap-2 overflow-hidden">
               <div data-testid="split-services" className="flex min-h-0 min-w-0 flex-col overflow-hidden" style={{ flex: `${splitFr} 1 0` }}>
                 {services}
               </div>
@@ -327,12 +351,21 @@ export function StackDetail({ stack, onBack, onChanged, host, peerUrl, fill, con
                 max={100000}
               />
               <div data-testid="split-compose" className="flex min-h-0 min-w-0 flex-col overflow-hidden" style={{ flex: `${1 - splitFr} 1 0` }}>
-                {compose}
+                {/* Pane-swap (UI-2): while Backups is active the
+                    compose editor stays MOUNTED but hidden (the
+                    narrow forceMount pattern) — editor state and
+                    the 120/123 one-tree contract survive; the
+                    services pane is untouched. */}
+                  {compose}
               </div>
-              </div>
-            </div>
+                </div>
+              </TabsContent>
+              <TabsContent value="backups" data-testid="tab-content-backups" forceMount className={fill ? "mt-0 flex min-h-0 flex-1 flex-col overflow-hidden data-[state=inactive]:hidden [@media(max-height:500px)]:overflow-y-auto" : undefined}>
+                {backups}
+              </TabsContent>
+            </Tabs>
           ) : (
-            <Tabs value={tab} onValueChange={(v) => setTab(v as "services" | "compose")} data-testid="detail-tabs" className={fill ? "flex min-h-0 flex-1 flex-col overflow-hidden" : undefined}>
+            <Tabs value={tab} onValueChange={(v) => setTab(v as "services" | "compose" | "backups")} data-testid="detail-tabs" className={fill ? "flex min-h-0 flex-1 flex-col overflow-hidden" : undefined}>
               <div className="flex flex-wrap items-center gap-2 max-md:px-3">
                 <TabsList className="max-w-full self-start shrink-0">
                   <TabsTrigger value="services" data-testid="tab-services">
@@ -340,6 +373,9 @@ export function StackDetail({ stack, onBack, onChanged, host, peerUrl, fill, con
                   </TabsTrigger>
                   <TabsTrigger value="compose" data-testid="tab-compose">
                     Compose
+                  </TabsTrigger>
+                  <TabsTrigger value="backups" data-testid="tab-backups">
+                    Backups
                   </TabsTrigger>
                 </TabsList>
                 <span className="ml-auto flex shrink-0 items-center gap-2" data-testid="stack-io-rail">
@@ -379,6 +415,9 @@ export function StackDetail({ stack, onBack, onChanged, host, peerUrl, fill, con
               </TabsContent>
               <TabsContent value="compose" data-testid="tab-content-compose" forceMount className={fill ? "mt-0 flex min-h-0 flex-1 flex-col overflow-hidden data-[state=inactive]:hidden" : undefined}>
                 {compose}
+              </TabsContent>
+              <TabsContent value="backups" data-testid="tab-content-backups" forceMount className={fill ? "mt-0 flex min-h-0 flex-1 flex-col overflow-hidden data-[state=inactive]:hidden [@media(max-height:500px)]:overflow-y-auto" : undefined}>
+                {backups}
               </TabsContent>
             </Tabs>
           )}

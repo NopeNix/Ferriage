@@ -23,6 +23,9 @@ export interface ConfirmDestructiveProps {
   confirmTestId: string;
   /** Optional data-testid for the cancel button. */
   cancelTestId?: string;
+  /** Optional extra content rendered between the irreversible
+   *  line and the acknowledgement (e.g. a skip-safety tick). */
+  extra?: React.ReactNode;
   /** Called with true only after the checkbox is ticked and the confirm button pressed. */
   onConfirm: () => void;
   /** Called on Cancel / Esc / backdrop / X (close without confirming). */
@@ -51,6 +54,7 @@ export function ConfirmDestructive({
   confirmLabel,
   confirmTestId,
   cancelTestId,
+  extra,
   onConfirm,
   onCancel,
 }: ConfirmDestructiveProps) {
@@ -110,6 +114,7 @@ export function ConfirmDestructive({
             {irreversible}
           </p>
 
+          {extra}
           <label className="mt-4 flex min-h-10 cursor-pointer items-center gap-2.5 rounded-md px-2 py-2 text-sm max-md:min-h-11 [@media(pointer:coarse)]:min-h-11" data-testid={`${testId}-ack-label`}>
             <Checkbox checked={ack} onCheckedChange={(v) => setAck(v === true)} data-testid={acknowledgeTestId} className="mt-0.5" />
             <span className="font-medium leading-snug">{acknowledgeLabel}</span>

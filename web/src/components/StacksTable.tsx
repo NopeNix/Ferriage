@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useState } from "react";
-import { ArrowRight, Loader2, Play, Plus, Square, Trash2, X } from "lucide-react";
+import { ArrowRight, HardDriveDownload, Loader2, Play, Plus, Square, Trash2, X } from "lucide-react";
 import { api } from "../api/client";
 import type { MigrationSummary, PeerMeshStacks, Stack } from "../api/types";
 import { useLiveTopic } from "../hooks/useLiveTopic";
@@ -10,6 +10,7 @@ import { Checkbox } from "./ui/checkbox";
 import { TableCell, TableRow } from "./ui/table";
 import { DataTable } from "./DataTable";
 import { AddStackDialog } from "./AddStackDialog";
+import { BackupDialog } from "./BackupDialog";
 import { MigrateDialog } from "./MigrateDialog";
 import { RemoveDialog } from "./RemoveDialog";
 
@@ -133,6 +134,7 @@ export function StacksTable({
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const [addOpen, setAddOpen] = useState(false);
   const [migrateOpen, setMigrateOpen] = useState(false);
+  const [backupOpen, setBackupOpen] = useState(false);
   const [removeOpen, setRemoveOpen] = useState(false);
   const [lifecycleBusy, setLifecycleBusy] = useState<"start" | "stop" | null>(null);
   const [lifecycleError, setLifecycleError] = useState<string | null>(null);
@@ -295,6 +297,9 @@ export function StacksTable({
             <Button size="sm" className="max-md:h-10 [@media(pointer:coarse)]:h-10" onClick={() => setMigrateOpen(true)} data-testid="migrate-open-btn">
               <ArrowRight className="size-4" /> Migrate
             </Button>
+            <Button size="sm" variant="outline" className="max-md:h-10 [@media(pointer:coarse)]:h-10" onClick={() => setBackupOpen(true)} data-testid="backup-open-btn" title={`Back up ${selectedRows.length} selected stack${selectedRows.length === 1 ? "" : "s"} on their owning peers`}>
+              <HardDriveDownload className="size-4" /> Backup
+            </Button>
             {startableRows.length > 0 && (
               <Button
                 size="sm"
@@ -415,6 +420,21 @@ export function StacksTable({
       )}
 
       {mesh && addOpen && <AddStackDialog open={addOpen} mesh={mesh} onClose={() => setAddOpen(false)} />}
+
+      {mesh && backupOpen && (
+        <BackupDialog
+          open={backupOpen}
+          rows={selectedRows}
+          onClose={() => setBackupOpen(false)}
+          onAllSucceeded={() => {
+            // §3.2 partial-failure rule: selection clears only
+            // when every fired row succeeded (dialog fires this
+            // single callback at the end of a fully-done run).
+            setSelected(new Set());
+            void refetchStacks();
+          }}
+        />
+      )}
 
       {mesh && migrateOpen && (
         <MigrateDialog

@@ -2,6 +2,7 @@ import {
   ArrowRight,
   CircleDot,
   Container,
+  DatabaseBackup,
   History,
   Layers,
   ListTree,
@@ -43,6 +44,7 @@ export const NAV: NavSection[] = [
     children: [
       { id: "stacks-list", label: "Stacks", icon: Container, hint: "Mesh stacks table — every peer's adopted stacks with filters/sort (ADR 0021). Status, logs, console, and settings are per stack: open a stack (StackDetail) for ServiceTools logs/console, StatsPanel, and ComposeEditor.", wired: true },
       { id: "stacks-migrations", label: "Migrations", icon: ArrowRight, hint: "Async stack moves orchestrated by this peer, peer-to-peer (ADR 0025). Start one from the Stacks table (checkboxes → Migrate); progress here.", wired: true },
+      { id: "stacks-backups", label: "Backups", icon: DatabaseBackup, hint: "Snapshots stored on each peer this host talks to (incl. foreign-origin snapshots) — restore lives on each stack's Backups tab.", wired: true },
     ],
   },
   {

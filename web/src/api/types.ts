@@ -211,34 +211,38 @@ export interface AuditSearchResponse {
   total: number;
 }
 
-export interface BackupStatus {
-  repo: string;
-  initialized: boolean;
-  snapshots: number;
+export interface BackupEstimateRequest {
+  include_volumes?: boolean;
+  services?: string[];
+}
+
+export interface BackupEstimateVolume {
+  name: string;
+  full: string;
+  bytes: number;
+}
+
+export interface BackupEstimateResponse {
+  stack: string;
+  include_volumes: boolean;
+  files_bytes: number;
+  volumes: BackupEstimateVolume[];
+  volumes_bytes: number;
+  total_bytes: number;
+  complete: boolean;
+  has_snapshots: boolean;
+  last_added_bytes: number;
+  last_total_bytes: number;
+  notes: string[];
   password_set: boolean;
+  adopted?: boolean;
+  initialized: boolean;
+  snapshot_count: number;
+  repo?: string;
   restic?: string;
   last_backup_at?: string;
   last_backup_ok?: boolean;
   last_error?: string;
-}
-
-export interface BackupSnapshot {
-  id: string;
-  short_id?: string;
-  time: string;
-  tags?: string[];
-  paths?: string[];
-  size?: number;
-}
-
-export interface BackupList {
-  status: BackupStatus;
-  snapshots: BackupSnapshot[];
-}
-
-export interface BackupRestoreRequest {
-  stack: string;
-  snapshot?: string;
 }
 
 export interface BackupResult {
@@ -248,10 +252,177 @@ export interface BackupResult {
   healthy?: boolean;
   detail?: string;
   pruned?: number;
+  phase?: string;
+  safety_snapshot?: string;
+  data_added_bytes?: number;
+  total_bytes_processed?: number;
+  staged_kept?: boolean;
+  destination?: string;
+  snapshot_peer?: string;
+}
+
+export interface BackupJob {
+  id: string;
+  stack: string;
+  kind: string;
+  phase: string;
+  status: string;
+  result?: BackupResult;
+  error?: string;
+  safety_snapshot?: string;
+  started_at: string;
+  finished_at?: string;
+}
+
+export interface BackupJobAccepted {
+  id: string;
+}
+
+export interface BackupJobCancel {
+  id: string;
+  status: string;
+  cancelled: boolean;
+}
+
+export interface BackupJobStartRequest {
+  kind?: string;
+  snapshot?: string;
+  include_volumes?: boolean;
+  stop_during_backup?: boolean;
+  overwrite?: boolean;
+  skip_safety?: boolean;
+  destination?: string;
+  snapshot_peer?: string;
+  services?: string[];
+}
+
+export interface BackupLastRun {
+  attempted_at?: string;
+  succeeded_at?: string;
+  snapshot?: string;
+  error?: string;
+}
+
+export interface BackupStatus {
+  repo: string;
+  initialized: boolean;
+  snapshots: number;
+  password_set: boolean;
+  restic?: string;
+  last_backup_at?: string;
+  last_backup_ok?: boolean;
+  last_error?: string;
+  repo_bytes?: number;
+}
+
+export interface BackupSnapshot {
+  id: string;
+  short_id?: string;
+  time: string;
+  tags?: string[];
+  paths?: string[];
+  size?: number;
+  data_added_bytes?: number;
+  total_bytes_processed?: number;
+  origin_peer?: string;
+  stack?: string;
+  scope_services?: string[];
+}
+
+export interface BackupList {
+  status: BackupStatus;
+  snapshots: BackupSnapshot[];
+  adopted?: boolean;
+}
+
+export interface BackupListPeer {
+  peer: string;
+  hostname?: string;
+  reachable: boolean;
+  password_set: boolean;
+  error?: string;
+  snapshots: BackupSnapshot[];
+}
+
+export interface BackupMeshListResponse {
+  peers: BackupListPeer[];
+}
+
+export interface BackupPeerForgetRequest {
+  peer: string;
+}
+
+export interface BackupPeerSummary {
+  peer: string;
+  hostname?: string;
+  reachable: boolean;
+  password_set: boolean;
+  initialized: boolean;
+  snapshots: number;
+  last_backup_at?: string;
+  error?: string;
+  repo_bytes?: number;
+}
+
+export interface BackupRestoreError {
+  error: string;
+  phase?: string;
+  safety_snapshot?: string;
+  snapshot?: string;
+  staged_kept?: boolean;
+  detail?: string;
+}
+
+export interface BackupRestoreRequest {
+  stack: string;
+  snapshot?: string;
+  overwrite?: boolean;
+  include_volumes?: boolean;
+  skip_safety?: boolean;
 }
 
 export interface BackupRunRequest {
   stack?: string;
+  include_volumes?: boolean;
+  stop_during_backup?: boolean;
+}
+
+export interface BackupScheduleSettings {
+  enabled: boolean;
+  kind: string;
+  time: string;
+  interval_hours: number;
+}
+
+export interface BackupScopeSettings {
+  mode: string;
+  services: string[];
+  include_volumes: boolean;
+  stop_during_backup: boolean;
+}
+
+export interface BackupSettingsRequest {
+  retention_keep: number;
+  schedule: BackupScheduleSettings;
+  scope: BackupScopeSettings;
+  destination: string;
+}
+
+export interface BackupSettingsResponse {
+  stack: string;
+  retention_keep: number;
+  schedule: BackupScheduleSettings;
+  scope: BackupScopeSettings;
+  destination: string;
+  effective_keep: number;
+  password_set: boolean;
+  services_known: string[];
+  last_run?: BackupLastRun;
+  schedule_disabled?: boolean;
+}
+
+export interface BackupSummaryResponse {
+  peers: BackupPeerSummary[];
 }
 
 export interface ComposeFile {
@@ -760,6 +931,12 @@ export interface ServiceDetail {
 
 export interface ServiceDetails {
   services: ServiceDetail[];
+}
+
+export interface SnapshotDeleteResult {
+  snapshot: string;
+  stack: string;
+  detail: string;
 }
 
 export interface Stats {

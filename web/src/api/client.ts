@@ -1,4 +1,4 @@
-import type { AdoptPlan, AdoptStateResponse, Audit, AuditSearchResponse, BackupList, BackupResult, ComposeFile, DeployJob, DeployJobAccepted, DeployJobCancel, DeployResult, Error as ApiError, ExecResult, KnownHostsResponse, Logs, MigrateAccepted, MigratePreviewResponse, Migration, MigrationList, MigrationPlan, MigrationSettings, MigrationSummaryList, NotifyStatus, NotifyTest, OnboardResponse, Peer, PeerConfig, PeerMesh, PeerMeshStacks, PeerStats, RemoveResponse, ServiceAction, ServiceDetails, SnapshotManifest, Stacks, Stats, UpdateList, UpdatePolicyResponse, UpdateRun, UpdateStatus } from "./types";
+import type { AdoptPlan, AdoptStateResponse, Audit, AuditSearchResponse, BackupEstimateRequest, BackupEstimateResponse, BackupJob, BackupJobAccepted, BackupJobCancel, BackupJobStartRequest, BackupList, BackupPeerForgetRequest, BackupResult, BackupMeshListResponse, BackupSettingsRequest, BackupSettingsResponse, BackupSummaryResponse, ComposeFile, DeployJob, DeployJobAccepted, DeployJobCancel, DeployResult, Error as ApiError, ExecResult, KnownHostsResponse, Logs, MigrateAccepted, MigratePreviewResponse, Migration, MigrationList, MigrationPlan, MigrationSettings, MigrationSummaryList, NotifyStatus, NotifyTest, OnboardResponse, Peer, PeerConfig, PeerMesh, PeerMeshStacks, PeerStats, RemoveResponse, ServiceAction, ServiceDetails, SnapshotDeleteResult, SnapshotManifest, Stacks, Stats, UpdateList, UpdatePolicyResponse, UpdateRun, UpdateStatus } from "./types";
 
 // The UI talks to the BFF at /api/*, which proxies to the peer.
 // The peer API is typed by the OpenAPI contract served at
@@ -146,6 +146,32 @@ export const api = {
   // the Stacks badge and Migrations list use this; the
   // detail sheet fetches the full record via `migration`.
   migrationsSummary: () => request<MigrationSummaryList>("GET", "/peer/mesh/migrations/summary"),
+  // Per-peer backup summary (WP-7 destination §5): self first,
+  // then one row per mesh peer (reachable/password_set/hostname)
+  // — the BackupDialog destination picker's fuel.
+  backupsSummary: () => request<BackupSummaryResponse>("GET", "/peer/mesh/backups/summary"),
+  // WP-7 Dash2 (§3.2): mesh-wide per-repo snapshot list,
+  // self first — supersedes the 503 per-peer page shape.
+  backupsMeshList: () => request<BackupMeshListResponse>("GET", "/peer/mesh/backups/list"),
+  // WP-7 snapshot controls (504): prune ONE peer's whole repo
+  // via the reporting peer's forget relay. Body carries the peer
+  // ref (ADR 0033); owner BackupResult (incl. pruned count) rides
+  // back verbatim — never recomputed client-side.
+  prunePeerBackups: async (peer: string): Promise<BackupResult> => {
+    const session = await getSession();
+    if (!session) throw new Error(`/peer/mesh/backups/forget: 401 Unauthorized`);
+    const req: BackupPeerForgetRequest = { peer };
+    const res = await fetch(`/api/peer/mesh/backups/forget`, {
+      method: "POST",
+      headers: { "x-csrf-token": session.csrf, "content-type": "application/json" },
+      body: JSON.stringify(req),
+    });
+    if (!res.ok) {
+      const body = (await res.json().catch(() => null)) as ApiError | null;
+      throw new Error(`/peer/mesh/backups/forget: ${res.status} ${body?.error ?? res.statusText}`);
+    }
+    return (await res.json()) as BackupResult;
+  },
   migration: (id: string) => request<Migration>("GET", `/peer/mesh/migrations/${encodeURIComponent(id)}`),
   // Read-only migration preview (WP-7 slice 409a): POST
   // carries the plan inputs in the body (ADR 0033). Per-item
@@ -405,6 +431,139 @@ export const api = {
       throw new Error(`${res.status} ${body?.error ?? res.statusText}`);
     }
     return (await res.json()) as DeployJobCancel;
+  },
+  // Per-stack backup estimate + async backup jobs (WP-7 §3.1/§3.4):
+  // owner-peer routes via stackPath (proxy under /peer/mesh/stacks
+  // for remote rows). Estimate is a read-only POST (ADR 0033:
+  // include_volumes is payload, in the body). Job start answers
+  // 202 {id}; poll + cancel mirror the deploy-job trio above.
+  backupEstimate: async (
+    name: string,
+    req: BackupEstimateRequest,
+    peer?: string,
+  ): Promise<BackupEstimateResponse> => {
+    const session = await getSession();
+    if (!session) throw new Error(`/stacks/${name}/backup-estimate: 401 Unauthorized`);
+    const res = await fetch(`/api${stackPath(name, peer, "/backup-estimate")}`, {
+      method: "POST",
+      headers: { "x-csrf-token": session.csrf, "content-type": "application/json" },
+      body: JSON.stringify(req),
+    });
+    if (!res.ok) {
+      const body = (await res.json().catch(() => null)) as ApiError | null;
+      throw new Error(`/stacks/${name}/backup-estimate: ${res.status} ${body?.error ?? res.statusText}`);
+    }
+    return (await res.json()) as BackupEstimateResponse;
+  },
+  startBackupJob: async (
+    name: string,
+    req: BackupJobStartRequest,
+    peer?: string,
+  ): Promise<BackupJobAccepted> => {
+    const session = await getSession();
+    if (!session) throw new Error(`/stacks/${name}/backup-jobs: 401 Unauthorized`);
+    const res = await fetch(`/api${stackPath(name, peer, "/backup-jobs")}`, {
+      method: "POST",
+      headers: { "x-csrf-token": session.csrf, "content-type": "application/json" },
+      body: JSON.stringify(req),
+    });
+    if (!res.ok) {
+      const body = (await res.json().catch(() => null)) as ApiError | null;
+      throw new Error(`/stacks/${name}/backup-jobs: ${res.status} ${body?.error ?? res.statusText}`);
+    }
+    return (await res.json()) as BackupJobAccepted;
+  },
+  backupJob: (name: string, id: string, peer?: string) =>
+    request<BackupJob>("GET", stackPath(name, peer, `/backup-jobs/${encodeURIComponent(id)}`)),
+  // Per-stack backup settings (WP-7 schedule S2/S4): GET answers
+  // flattened config + effective_keep/password_set/services_known/
+  // last_run/schedule_disabled echoes; POST writes the full config
+  // body (payload-in-body, ADR 0033), 400s are field-named strings.
+  backupSettings: (name: string, peer?: string) =>
+    request<BackupSettingsResponse>("GET", stackPath(name, peer, "/backup-settings")),
+  saveBackupSettings: async (
+    name: string,
+    req: BackupSettingsRequest,
+    peer?: string,
+  ): Promise<BackupSettingsResponse> => {
+    const session = await getSession();
+    if (!session) throw new Error(`/stacks/${name}/backup-settings: 401 Unauthorized`);
+    const res = await fetch(`/api${stackPath(name, peer, "/backup-settings")}`, {
+      method: "POST",
+      headers: { "x-csrf-token": session.csrf, "content-type": "application/json" },
+      body: JSON.stringify(req),
+    });
+    if (!res.ok) {
+      const body = (await res.json().catch(() => null)) as ApiError | null;
+      throw new Error(`/stacks/${name}/backup-settings: ${res.status} ${body?.error ?? res.statusText}`);
+    }
+    return (await res.json()) as BackupSettingsResponse;
+  },
+  // Per-stack snapshot list (WP-7 UI-2): the peer SERVING this
+  // path is the repo host for its rows (owner list direct or
+  // via the mesh-stack proxy for a remote owner; a destination
+  // repo list is the same path addressed at the dest peer).
+  // Rows carry origin_peer when their origin is foreign to the
+  // serving repo; the Backups tab filters dest lists by it.
+  stackBackups: (name: string, peer?: string) =>
+    request<BackupList>("GET", stackPath(name, peer, "/backups")),
+  cancelBackupJob: async (name: string, id: string, peer?: string): Promise<BackupJobCancel> => {
+    const session = await getSession();
+    if (!session) throw new Error(`/stacks/${name}/backup-jobs/${id}/cancel: 401 Unauthorized`);
+    const res = await fetch(`/api${stackPath(name, peer, `/backup-jobs/${encodeURIComponent(id)}/cancel`)}`, {
+      method: "POST",
+      headers: { "x-csrf-token": session.csrf },
+    });
+    if (!res.ok) {
+      const body = (await res.json().catch(() => null)) as ApiError | null;
+      throw new Error(`/stacks/${name}/backup-jobs/${id}/cancel: ${res.status} ${body?.error ?? res.statusText}`);
+    }
+    return (await res.json()) as BackupJobCancel;
+  },
+  // WP-7 snapshot controls (504): delete ONE snapshot on the
+  // repo-owning peer (owner route local; mesh-stack proxy with
+  // ?peer=<repo> when the row lives on a foreign repo host).
+  deleteStackBackup: async (
+    name: string,
+    id: string,
+    peer?: string,
+  ): Promise<SnapshotDeleteResult> => {
+    const session = await getSession();
+    if (!session) throw new Error(`/stacks/${name}/backups/${id}/delete: 401 Unauthorized`);
+    const res = await fetch(`/api${stackPath(name, peer, `/backups/${encodeURIComponent(id)}/delete`)}`, {
+      method: "POST",
+      headers: { "x-csrf-token": session.csrf },
+    });
+    if (!res.ok) {
+      const body = (await res.json().catch(() => null)) as ApiError | null;
+      throw new Error(`/stacks/${name}/backups/${id}/delete: ${res.status} ${body?.error ?? res.statusText}`);
+    }
+    return (await res.json()) as SnapshotDeleteResult;
+  },
+  // Export ONE snapshot as a tar.gz download (504). Returns the
+  // blob AND the server filename from Content-Disposition so the
+  // browser download keeps ferriage-backup-<stack>-<short>.tar.gz.
+  // Foreign rows ride the mesh-stack proxy GET with ?peer=<repo>.
+  exportStackBackup: async (
+    name: string,
+    id: string,
+    peer?: string,
+  ): Promise<{ blob: Blob; filename: string }> => {
+    const session = await getSession();
+    if (!session) throw new Error(`/stacks/${name}/backups/${id}/export: 401 Unauthorized`);
+    const res = await fetch(`/api${stackPath(name, peer, `/backups/${encodeURIComponent(id)}/export`)}`, {
+      method: "GET",
+      headers: { "x-csrf-token": session.csrf },
+    });
+    if (!res.ok) {
+      const body = (await res.json().catch(() => null)) as ApiError | null;
+      throw new Error(`/stacks/${name}/backups/${id}/export: ${res.status} ${body?.error ?? res.statusText}`);
+    }
+    const cd = res.headers.get("content-disposition") ?? "";
+    const m = cd.match(/filename="?([^";]+)"?/i);
+    const short = id.length > 8 ? id.slice(0, 8) : id;
+    const filename = m?.[1]?.trim() || `ferriage-backup-${name}-${short}.tar.gz`;
+    return { blob: await res.blob(), filename };
   },
   // Stack lifecycle (ADR 0024/0041): compose up/stop/restart.
   // Start is health-gated like deploy; stop persists the
@@ -691,13 +850,13 @@ export const api = {
     }
     return (await res.json()) as BackupResult;
   },
-  restoreBackup: async (stack: string, snapshot?: string): Promise<BackupResult> => {
+  restoreBackup: async (stack: string, snapshot?: string, skipSafety?: boolean): Promise<BackupResult> => {
     const session = await getSession();
     if (!session) throw new Error(`/backup/restore: 401 Unauthorized`);
     const res = await fetch(`/api/backup/restore`, {
       method: "POST",
       headers: { "x-csrf-token": session.csrf, "content-type": "application/json" },
-      body: JSON.stringify({ stack, snapshot: snapshot || undefined }),
+      body: JSON.stringify({ stack, snapshot: snapshot || undefined, ...(skipSafety ? { skip_safety: true } : {}) }),
     });
     if (!res.ok) {
       const body = (await res.json().catch(() => null)) as ApiError | null;

@@ -238,6 +238,21 @@ describe("App", () => {
     unmount();
   });
 
+  // WP-7 UI-3: the Stacks → Backups leaf renders the global
+  // backups page (summary fn answers via the /backup fetch arm).
+  it("navigates to the global Backups page via the sidebar (UI-3)", async () => {
+    mockFetch((url) => (url.includes("/peer/mesh/stacks") ? MESH_STACKS : url.includes("/stacks") ? STACKS : PEER));
+    const { unmount } = render(<App />);
+    await waitFor(() => expect(screen.getByTestId("stacks-rows")).toBeInTheDocument());
+    fireEvent.click(expandedLeaf("stacks-backups"));
+    await waitFor(() => expect(screen.getByTestId("backups")).toBeInTheDocument());
+    expect(screen.getByTestId("page-headline")).toHaveTextContent("Backups");
+    expect(window.localStorage.getItem("ferriage:nav:leaf")).toBe("stacks-backups");
+    expect(screen.queryByTestId("placeholder-page")).toBeNull();
+    expect(screen.queryByTestId("stacks-rows")).toBeNull();
+    unmount();
+  });
+
   it("shows a skeleton placeholder for unwired leaves", async () => {
     // Every leaf is wired in v0.1.0; render a leaf component
     // directly to cover the Placeholder fallback itself.

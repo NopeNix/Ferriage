@@ -9,6 +9,7 @@ import { AuditLog } from "./components/AuditLog";
 import { AboutPage } from "./nav/AboutPage";
 import { DefaultsPage } from "./nav/DefaultsPage";
 import { MeshMap } from "./nav/MeshMap";
+import { Backups } from "./nav/Backups";
 import { Migrations } from "./nav/Migrations";
 import { PeerList } from "./nav/PeerList";
 import { Button } from "./components/ui/button";
@@ -225,6 +226,8 @@ export default function App() {
             )
           ) : activeLeaf === "stacks-migrations" ? (
             <Migrations key={migrationDeepLink ?? "list"} initialSelected={migrationDeepLink ?? undefined} initialTab="steps" />
+          ) : activeLeaf === "stacks-backups" ? (
+            <Backups />
           ) : activeLeaf === "mesh-peers" ? (
             <PeerList />
           ) : activeLeaf === "mesh-map" ? (
