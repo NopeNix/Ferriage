@@ -68,6 +68,135 @@ func RegisterSummary(mux *http.ServeMux, h *SummaryHandler) {
 	mux.HandleFunc("GET /peer/mesh/backups/summary", h.serve)
 	mux.HandleFunc("GET /peer/mesh/backups/list", h.serveList)
 	mux.HandleFunc("POST /peer/mesh/backups/forget", h.serveForget)
+	mux.HandleFunc("POST /peer/mesh/backups/forget-all", h.serveForgetAll)
+	mux.HandleFunc("GET /peer/mesh/backups/defaults", h.serveDefaultsGet)
+	mux.HandleFunc("POST /peer/mesh/backups/defaults", h.serveDefaultsPost)
+}
+
+// serveDefaultsGet serves GET /peer/mesh/backups/defaults?peer=<ref>
+// (session 518, reporting peer): ?peer= is a routing key
+// (ADR 0033-clean), unknown peer → 404 never dialed, then
+// PeerCall GET /backup/defaults on the owner and the owner
+// status/body pass through verbatim. Dial failure → 502
+// {error}. NO audit entry reporting-side (owner's GET is a
+// read; middleware exempts this route).
+func (h *SummaryHandler) serveDefaultsGet(w http.ResponseWriter, r *http.Request) {
+	peer := strings.TrimSpace(r.URL.Query().Get("peer"))
+	if peer == "" {
+		writeErr(w, http.StatusBadRequest, "backup defaults: peer is required")
+		return
+	}
+	if h.Aggregator == nil {
+		writeErr(w, http.StatusBadGateway, "backup defaults: no mesh dialer wired on this peer")
+		return
+	}
+	if _, _, ok := h.Aggregator.ResolveTarget(peer); !ok {
+		writeErr(w, http.StatusNotFound, fmt.Sprintf("backup defaults: peer %q not in this peer's mesh config", peer))
+		return
+	}
+	timeout := h.defaultsTimeout()
+	ctx, cancel := context.WithTimeout(r.Context(), timeout)
+	defer cancel()
+	resp, err := h.Aggregator.PeerCall(ctx, peer, http.MethodGet, "/backup/defaults", nil, nil, timeout)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, fmt.Sprintf("backup defaults: peer %s unreachable: %v", peer, err))
+		return
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, fmt.Sprintf("backup defaults: read peer response: %v", err))
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(resp.StatusCode)
+	_, _ = w.Write(body)
+}
+
+// serveDefaultsPost serves POST /peer/mesh/backups/defaults
+// (session 518, reporting peer): body {peer, ...fields} —
+// resolve via ResolveTarget (unknown → 404, never dialed),
+// PeerCall POST /backup/defaults on the owner with the
+// defaults fields only (peer is routing, stripped), owner
+// status/body verbatim incl. 400 field-named errors; dial
+// failure → 502 {error}. NO audit entry reporting-side
+// (owner records backup.run; middleware exempts this route).
+func (h *SummaryHandler) serveDefaultsPost(w http.ResponseWriter, r *http.Request) {
+	var req api.BackupPeerDefaultsRequest
+	bodyBytes, _ := io.ReadAll(io.LimitReader(r.Body, 8192))
+	if len(bodyBytes) > 0 {
+		_ = json.Unmarshal(bodyBytes, &req)
+	}
+	peer := strings.TrimSpace(req.Peer)
+	if peer == "" {
+		writeErr(w, http.StatusBadRequest, "backup defaults: peer is required")
+		return
+	}
+	if h.Aggregator == nil {
+		writeErr(w, http.StatusBadGateway, "backup defaults: no mesh dialer wired on this peer")
+		return
+	}
+	if _, _, ok := h.Aggregator.ResolveTarget(peer); !ok {
+		writeErr(w, http.StatusNotFound, fmt.Sprintf("backup defaults: peer %q not in this peer's mesh config", peer))
+		return
+	}
+	timeout := h.defaultsTimeout()
+	ctx, cancel := context.WithTimeout(r.Context(), timeout)
+	defer cancel()
+	// Forward the caller's JSON verbatim minus the peer routing
+	// key: rebuild from fields so owner 400s (retention
+	// fractional etc.) still surface — but a fractional
+	// retention_keep would fail OUR unmarshal above silently
+	// (req zero). Re-marshal from the raw body map when parse
+	// produced a zero struct from a non-empty body: simplest
+	// faithful forward is the raw body with "peer" stripped.
+	fwd := stripPeerField(bodyBytes)
+	resp, err := h.Aggregator.PeerCall(ctx, peer, http.MethodPost, "/backup/defaults", bytesReader(fwd), http.Header{"Content-Type": {"application/json"}}, timeout)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, fmt.Sprintf("backup defaults: peer %s unreachable: %v", peer, err))
+		return
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, fmt.Sprintf("backup defaults: read peer response: %v", err))
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(resp.StatusCode)
+	_, _ = w.Write(body)
+}
+
+func (h *SummaryHandler) defaultsTimeout() time.Duration {
+	timeout := h.Timeout
+	if timeout <= 0 {
+		timeout = meshread.Timeout
+	}
+	if timeout < 180*time.Second {
+		timeout = 180 * time.Second
+	}
+	return timeout
+}
+
+// stripPeerField removes the "peer" routing key from a raw
+// JSON object body for relay to the owner (owner's
+// BackupDefaultsRequest has no peer field; extra fields are
+// ignored by its unmarshal, but stripping keeps the wire
+// honest). Non-object/unparseable bodies forward verbatim
+// (owner answers its own 400).
+func stripPeerField(raw []byte) []byte {
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &m); err != nil || m == nil {
+		return raw
+	}
+	delete(m, "peer")
+	out, err := json.Marshal(m)
+	if err != nil {
+		return raw
+	}
+	return out
 }
 
 // serveForget serves POST /peer/mesh/backups/forget (WP-7
@@ -124,6 +253,65 @@ func (h *SummaryHandler) serveForget(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, fmt.Sprintf("backup forget: read peer response: %v", err))
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(resp.StatusCode)
+	_, _ = w.Write(body)
+}
+
+// serveForgetAll serves POST /peer/mesh/backups/forget-all
+// (WP-7 PRUNE-ALL, reporting peer): the serveForget relay
+// twin — body {peer:"<ref>"} (BackupPeerForgetRequest reused;
+// shape identical), ResolveTarget unknown → 404 never
+// dialed, PeerCall POST /backup/forget-all, owner
+// status/body verbatim (409 pw / 409 active / 200 result),
+// dial failure → meshread-shaped 502 {error}. NO audit entry
+// reporting-side (owner records backup.forget; middleware
+// exempts this route). Self handling mirrors serveForget
+// exactly: no in-process special case — a configured self
+// ref rides PeerCall, an unconfigured self ref is 404.
+func (h *SummaryHandler) serveForgetAll(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req api.BackupPeerForgetRequest
+	if r.Body != nil {
+		_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&req)
+	}
+	peer := strings.TrimSpace(req.Peer)
+	if peer == "" {
+		writeErr(w, http.StatusBadRequest, "backup forget-all: peer is required")
+		return
+	}
+	if h.Aggregator == nil {
+		writeErr(w, http.StatusBadGateway, "backup forget-all: no mesh dialer wired on this peer")
+		return
+	}
+	if _, _, ok := h.Aggregator.ResolveTarget(peer); !ok {
+		writeErr(w, http.StatusNotFound, fmt.Sprintf("backup forget-all: peer %q not in this peer's mesh config", peer))
+		return
+	}
+	timeout := h.Timeout
+	if timeout <= 0 {
+		timeout = meshread.Timeout
+	}
+	if timeout < 180*time.Second {
+		timeout = 180 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), timeout)
+	defer cancel()
+	resp, err := h.Aggregator.PeerCall(ctx, peer, http.MethodPost, "/backup/forget-all", nil, nil, timeout)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, fmt.Sprintf("backup forget-all: peer %s unreachable: %v", peer, err))
+		return
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, fmt.Sprintf("backup forget-all: read peer response: %v", err))
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")

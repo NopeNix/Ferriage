@@ -174,6 +174,62 @@ type jobRequest struct {
 	// scope is NOT auto-applied to manual jobs (the picker value
 	// is the job's own field; S4 UI defaults it from config).
 	Services []string
+	// FromConfig (session 518): true for config-sourced internal
+	// starts (the scheduler builds its req ONLY from the saved
+	// config — scheduler.go is out of fence but passes IncludeVolumes
+	// explicitly, which the resolution below treats as the config
+	// layer — see resolveJobDefaults). Internal starts that set
+	// FromConfig without an explicit IncludeVolumes resolve the
+	// saved config's scope.include_volumes before peer defaults.
+	FromConfig bool
+}
+
+// resolveJobDefaults is the session-518 job-start seam: destination
+// and include_volumes precedence resolved ONCE here (handler +
+// scheduler both enter via startBackupJobInternal), never inside
+// capture. Pure-ish helper over an already-loaded defaults doc so
+// tests pin the full matrix without a daemon.
+//
+// Destination: explicit (non-empty, non-self) wins; empty-or-self
+// falls to peer defaults.destination ("" = local self). A
+// defaults value naming this peer itself resolves via the caller's
+// isSelf check in runJob (dest=="self" arm) — returned verbatim.
+//
+// IncludeVolumes: explicit *bool > saved config scope (only when
+// fromConfig — manual jobs keep today's "config never
+// auto-applies" rule, jobs.go note above) > peer defaults (if
+// set) > true. The scheduler passes the config value explicitly
+// (scheduler.go:379), so scheduled runs land on the config layer
+// via the explicit arm; FromConfig covers internal config-sourced
+// starts that omit it. Returns non-nil always (capture keeps its
+// nil=true contract for direct RunOpts callers).
+func resolveJobDefaults(req jobRequest, selfDest func(string) bool, cfg *BackupConfig, defs BackupDefaults) jobRequest {
+	isSelf := func(ref string) bool {
+		if ref == "" || ref == "self" {
+			return true
+		}
+		return selfDest != nil && selfDest(ref)
+	}
+	if req.Kind != JobKindRestore {
+		if dest := strings.TrimSpace(req.Destination); isSelf(dest) {
+			req.Destination = strings.TrimSpace(defs.Destination)
+		} else {
+			req.Destination = dest
+		}
+	}
+	if req.Kind == JobKindBackup && req.IncludeVolumes == nil {
+		if req.FromConfig && cfg != nil {
+			v := cfg.Scope.IncludeVolumes
+			req.IncludeVolumes = &v
+		} else if defs.IncludeVolumes != nil {
+			v := *defs.IncludeVolumes
+			req.IncludeVolumes = &v
+		} else {
+			v := true
+			req.IncludeVolumes = &v
+		}
+	}
+	return req
 }
 
 // runJob executes one backup or restore job off the request

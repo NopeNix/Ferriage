@@ -2617,12 +2617,16 @@ func (m *Manager) DeleteSnapshot(ctx context.Context, stack, snapID string) (str
 // scoped) is untouched.
 func (m *Manager) forgetLane(ctx context.Context, stack string) (string, error) {
 	tag := ScopeNode
-	keep := m.Keep
+	// §3.5 + session 518: stack lanes take per-stack >
+	// peer-defaults > env; the NODE lane (stack=="") takes
+	// peer-defaults > env (peer defaults are the peer's
+	// default keep — the node has no per-stack layer). This
+	// is the SOURCE/owner repo only: the destination receive
+	// lane in destination.go keeps dest-env Keep (ADR 0057;
+	// defaults never cross to a destination).
+	keep := m.forgetLaneKeep(stack)
 	if stack != "" {
 		tag = "stack=" + stack
-		// §3.5 (S2): stack lanes take the per-stack override;
-		// the node lane (stack=="") stays env-only.
-		keep = m.forgetLaneKeep(stack)
 	}
 	if keep <= 0 {
 		keep = 7
@@ -2668,9 +2672,10 @@ func (m *Manager) Forget(ctx context.Context) (*Result, error) {
 	var errs []error
 	overridden := false
 	for _, stack := range lanes {
-		// §3.5: each stack lane sweeps at its OWN effective keep;
-		// the node lane stays env-only (forgetLane resolves).
-		if stack != "" && m.effectiveKeep(stack) != m.Keep {
+		// §3.5 + 518: each lane sweeps at its OWN effective keep
+		// (stack lane: per-stack > peer-defaults > env; node
+		// lane: peer-defaults > env — forgetLane resolves).
+		if m.effectiveKeep(stack) != m.envKeep() {
 			overridden = true
 		}
 		if _, lerr := m.forgetLane(ctx, stack); lerr != nil {
@@ -2680,11 +2685,51 @@ func (m *Manager) Forget(ctx context.Context) (*Result, error) {
 	if len(errs) > 0 {
 		return nil, errors.Join(errs...)
 	}
-	detail := fmt.Sprintf("kept last %d per lane (%d stack lanes + node)", m.Keep, len(stacks))
+	detail := fmt.Sprintf("kept last %d per lane (%d stack lanes + node)", m.envKeep(), len(stacks))
 	if overridden {
 		detail += "; per-stack retention overrides applied where set"
 	}
 	return &Result{Scope: "forget", Detail: detail}, nil
+}
+
+// ForgetAll deletes EVERY snapshot in the repo and prunes
+// (WP-7 PRUNE-ALL, operator-ordered 2026-12-26). Verified
+// against restic 0.16.4 (`restic forget --help` in the peer
+// image + throwaway-repo probes): a bare `forget --prune`
+// and `forget --keep-last 0` are both NO-OPs ("no policy was
+// specified, no snapshots will be removed", exit 0) — so the
+// provably-equivalent invocation is ONE explicit-id forget
+// carrying every id from the pre-count List, in
+// DeleteSnapshot's exact-id shape (no --keep-*, no --tag):
+// `forget <id>... --prune`. Pw-unset refuses BEFORE any
+// restic argv (List would degrade to an honest empty listing
+// and hide the 409). If List itself fails, the upstream
+// error is returned and NOTHING is forgotten. An empty repo
+// skips the forget argv entirely and still answers 200.
+// Detail wording is pinned verbatim (UI displays it):
+// "deleted all snapshots (<n> before)".
+func (m *Manager) ForgetAll(ctx context.Context) (*Result, error) {
+	if m.pw() == "" {
+		return nil, unconfigured("restic password not configured (set FERRIAGE_RESTIC_PASSWORD or FERRIAGE_RESTIC_PASSWORD_FILE on the peer)")
+	}
+	l, err := m.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	n := len(l.Snapshots)
+	if n == 0 {
+		return &Result{Scope: "forget", Detail: fmt.Sprintf("deleted all snapshots (%d before)", n), Pruned: n}, nil
+	}
+	args := make([]string, 0, n+2)
+	args = append(args, "forget")
+	for _, s := range l.Snapshots {
+		args = append(args, s.ID)
+	}
+	args = append(args, "--prune")
+	if _, err := m.run(ctx, args...); err != nil {
+		return nil, err
+	}
+	return &Result{Scope: "forget", Detail: fmt.Sprintf("deleted all snapshots (%d before)", n), Pruned: n}, nil
 }
 
 func hasTag(tags []string, want string) bool {

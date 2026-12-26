@@ -51,6 +51,8 @@
 //	POST /backup/run                 backup now (one stack or node)
 //	POST /backup/restore             restore + health-gated deploy
 //	POST /backup/forget              retention pruning
+//	POST /backup/forget-all          delete EVERY snapshot + prune (WP-7 PRUNE-ALL)
+//	POST /peer/mesh/backups/forget-all  prune-all relay to one named mesh peer (WP-7 PRUNE-ALL)
 //	POST /stacks/{name}/backup-estimate  honest size estimate (WP-7 §3.1, ADR 0033 read-only POST)
 //	GET  /stacks/{name}/backup-settings  per-stack backup settings read (WP-7 schedule §3.4, S2)
 //	POST /stacks/{name}/backup-settings  per-stack backup settings write (WP-7 schedule §3.4, S2)
@@ -60,6 +62,10 @@
 //	POST /stacks/{name}/backup-jobs/{id}/cancel  cancel a running backup job
 //	GET  /peer/mesh/backups/summary              per-peer backup status fan-out (WP-7 §3.4)
 //	GET  /peer/mesh/backups/list                 mesh-wide backup list fan-out (WP-7 Dash1 §3.2)
+//	GET  /backup/defaults                        per-peer default backup behaviour read (WP-7 session 518)
+//	POST /backup/defaults                        per-peer default backup behaviour write (all-unset removes file)
+//	GET  /peer/mesh/backups/defaults             peer-defaults relay read (?peer= routing, WP-7 session 518)
+//	POST /peer/mesh/backups/defaults             peer-defaults relay write (owner backup.run only)
 //	GET  /events                     SSE invalidation signals (internal/events, ADR 0013)
 //	POST /peer/mesh/migrate          start an async stack migration (internal/migrate, ADR 0025)
 //	POST /peer/mesh/migrate/preview  read-only migration plan (WP-7 slice 409a, ADR 0033)
@@ -1429,6 +1435,24 @@ const Document = `{
         }
       }
     },
+    "/backup/forget-all": {
+      "post": {
+        "operationId": "forgetAllBackups",
+        "summary": "Delete EVERY snapshot in this repo and prune (WP-7 PRUNE-ALL, owner peer): password unset = 409 before any restic argv; any active backup/restore/receive/payload job on this peer = 409 naming the running job id; List pre-count failure aborts before any forget. Executes one explicit-id 'restic forget <every-id> --prune' (restic 0.16.4 bare forget/--keep-last 0 is a no-policy no-op). Empty body tolerated. Audited backup.forget on the owner.",
+        "responses": {
+          "200": {
+            "description": "Deleted-all outcome (detail: deleted all snapshots (<n> before), pruned <n>)",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/BackupResult" }
+              }
+            }
+          },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "502": { "$ref": "#/components/responses/UpstreamError" }
+        }
+      }
+    },
     "/stacks/{name}/backup-estimate": {
       "post": {
         "operationId": "estimateStackBackup",
@@ -1761,6 +1785,35 @@ const Document = `{
         }
       }
     },
+    "/peer/mesh/backups/forget-all": {
+      "post": {
+        "operationId": "forgetPeerBackupsAll",
+        "summary": "Delete EVERY snapshot on one named mesh peer (WP-7 PRUNE-ALL, reporting peer): body {peer} (BackupPeerForgetRequest reused); unknown peer = 404 (never dialed); relays POST /backup/forget-all to that owner peer and passes its status/body verbatim (200 deleted-all result, 409 unconfigured/active-job). Dial failure = 502. Reporting peer records no audit entry (owner records backup.forget).",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/BackupPeerForgetRequest" },
+              "example": { "peer": "http://peer:8080" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Owner deleted-all outcome (passthrough)",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/BackupResult" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "502": { "$ref": "#/components/responses/UpstreamError" }
+        }
+      }
+    },
     "/peer/mesh/backups/summary": {
       "get": {
         "operationId": "getMeshBackupSummary",
@@ -1790,6 +1843,91 @@ const Document = `{
               }
             }
           }
+        }
+      }
+    },
+    "/backup/defaults": {
+      "get": {
+        "operationId": "getBackupDefaults",
+        "summary": "Per-peer default backup behaviour read (WP-7 session 518): peer defaults file fields (retention_keep 0=unset, destination \"\"=self/unset, include_volumes null/absent=unset) plus env_keep (Manager.Keep) and effective_keep (peer defaults > env; no per-stack layer). Absent file = unset defaults (200). Config read like settings GET: no pw gate, no audit entry.",
+        "responses": {
+          "200": {
+            "description": "Peer defaults echo",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/BackupDefaults" }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "postBackupDefaults",
+        "summary": "Per-peer default backup behaviour write (WP-7 session 518): full body (payload in body per ADR 0033); validation field-named 400 with NOTHING written (retention 0|1-365 integer; destination shape-only trimmed peer ref; include_volumes bool-or-null). All-unset removes the defaults file and echoes unset. Audited backup.run on the owner peer only. Destination/secrets: destination is a peer ref string only; no password ever stored.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/BackupDefaultsRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Saved defaults echo",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/BackupDefaults" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" }
+        }
+      }
+    },
+    "/peer/mesh/backups/defaults": {
+      "get": {
+        "operationId": "getPeerBackupDefaults",
+        "summary": "Per-peer default backup behaviour read via the reporting peer (WP-7 session 518): ?peer=<ref> is routing (ADR 0033-clean); unknown peer = 404 (never dialed); relays GET /backup/defaults to that owner and passes its status/body verbatim. Dial failure = 502. Reporting peer records no audit entry (GET read).",
+        "parameters": [{ "name": "peer", "in": "query", "required": true, "schema": { "type": "string" } }],
+        "responses": {
+          "200": {
+            "description": "Owner defaults echo (passthrough)",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/BackupDefaults" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "502": { "$ref": "#/components/responses/UpstreamError" }
+        }
+      },
+      "post": {
+        "operationId": "savePeerBackupDefaults",
+        "summary": "Per-peer default backup behaviour write via the reporting peer (WP-7 session 518): body {peer, ...defaults fields}; unknown peer = 404 (never dialed); relays POST /backup/defaults to that owner (peer stripped) and passes its status/body verbatim incl. field-named 400s. Dial failure = 502. Reporting peer records no audit entry (owner records backup.run).",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/BackupPeerDefaultsRequest" },
+              "example": { "peer": "http://peer:8080", "retention_keep": 3, "destination": "", "include_volumes": null }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Owner defaults echo (passthrough)",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/BackupDefaults" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "502": { "$ref": "#/components/responses/UpstreamError" }
         }
       }
     },
@@ -2766,6 +2904,36 @@ const Document = `{
         "required": ["peer"],
         "properties": {
           "peer": { "type": "string" }
+        }
+      },
+      "BackupDefaults": {
+        "type": "object",
+        "required": ["retention_keep", "destination", "env_keep", "effective_keep"],
+        "properties": {
+          "retention_keep": { "type": "integer" },
+          "destination": { "type": "string" },
+          "include_volumes": { "type": "boolean" },
+          "env_keep": { "type": "integer" },
+          "effective_keep": { "type": "integer" }
+        }
+      },
+      "BackupDefaultsRequest": {
+        "type": "object",
+        "required": ["retention_keep", "destination"],
+        "properties": {
+          "retention_keep": { "type": "integer" },
+          "destination": { "type": "string" },
+          "include_volumes": { "type": "boolean", "nullable": true }
+        }
+      },
+      "BackupPeerDefaultsRequest": {
+        "type": "object",
+        "required": ["peer", "retention_keep", "destination"],
+        "properties": {
+          "peer": { "type": "string" },
+          "retention_keep": { "type": "integer" },
+          "destination": { "type": "string" },
+          "include_volumes": { "type": "boolean", "nullable": true }
         }
       },
       "SyncEntry": {

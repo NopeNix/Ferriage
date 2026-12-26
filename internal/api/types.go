@@ -901,6 +901,44 @@ type BackupPeerForgetRequest struct {
 	Peer string `json:"peer"`
 }
 
+// BackupDefaults is the GET /backup/defaults echo (WP-7
+// per-peer defaults, session 518): the peer-local defaults
+// file resolved against env. retention_keep 0 = unset;
+// destination "" = self/unset; include_volumes null = unset
+// (omitted when null so absent and explicit-null read the
+// same). env_keep is Manager.Keep (env > 7); effective_keep
+// is defaults-over-env (no per-stack layer at peer level).
+type BackupDefaults struct {
+	RetentionKeep  int    `json:"retention_keep"`
+	Destination    string `json:"destination"`
+	IncludeVolumes *bool  `json:"include_volumes,omitempty"`
+	EnvKeep        int    `json:"env_keep"`
+	EffectiveKeep  int    `json:"effective_keep"`
+}
+
+// BackupDefaultsRequest is the POST body of
+// /backup/defaults (WP-7 per-peer defaults): the full
+// defaults write. retention_keep 0 (unset) or 1-365;
+// destination "" (self) or a peer-ref string (shape only);
+// include_volumes bool-or-null (null/absent = unset).
+// All-unset removes the defaults file.
+type BackupDefaultsRequest struct {
+	RetentionKeep  int    `json:"retention_keep"`
+	Destination    string `json:"destination"`
+	IncludeVolumes *bool  `json:"include_volumes,omitempty"`
+}
+
+// BackupPeerDefaultsRequest is the body of
+// POST /peer/mesh/backups/defaults (WP-7 per-peer defaults,
+// reporting peer): peer is the mesh ref plus the full
+// defaults fields, relayed to the owner's /backup/defaults.
+type BackupPeerDefaultsRequest struct {
+	Peer           string `json:"peer"`
+	RetentionKeep  int    `json:"retention_keep"`
+	Destination    string `json:"destination"`
+	IncludeVolumes *bool  `json:"include_volumes,omitempty"`
+}
+
 // MCPRequest is one JSON-RPC 2.0 request to POST /mcp
 // (ADR 0010). It is modelled as a typed struct for the
 // OpenAPI contract, but the live wire is MCP JSON-RPC: the

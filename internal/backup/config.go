@@ -172,27 +172,169 @@ func (m *Manager) saveBackupConfig(stack string, cfg BackupConfig) error {
 	return os.Rename(tmpName, path)
 }
 
-// effectiveKeep resolves §3.5 precedence for a stack lane:
-// config.retention_keep (>0) > Manager.Keep (env FERRIAGE_BACKUP_KEEP
-// > 7). APPLIES to stack lanes only — the node lane and the
-// destination receive lane stay env-only (callers pass the stack
-// explicitly; stack=="" must use m.Keep, never this).
-func (m *Manager) effectiveKeep(stack string) int {
-	if stack != "" {
-		if cfg := m.loadBackupConfig(stack); cfg.RetentionKeep > 0 {
-			return cfg.RetentionKeep
-		}
+// --- per-peer backup defaults (WP-7 session 518) ---
+//
+// <stateDir>/.ferriage/backup-defaults.json — peer-local default
+// backup behaviour for EVERY peer (operator 2026-12-26). The
+// defaults layer inserts between per-stack config and env in the
+// §3.5 precedence table (schedule spec §3.5):
+//
+//	retention: per-stack retention_keep>0 > peer defaults
+//	  retention_keep>0 > Manager.Keep (env FERRIAGE_BACKUP_KEEP
+//	  > 7). The NODE lane also uses peer-defaults retention >
+//	  env — it is the peer's default keep; the node has no
+//	  per-stack layer (DECIDED, prompt ruling).
+//	destination: job-start/config destination empty-or-self ⇒
+//	  peer defaults.destination (source peer, at job start);
+//	  explicit destination always wins. Defaults never cross
+//	  to a destination peer — dest receive/scoped-forget stays
+//	  dest-env-governed (ADR 0057, unchanged, file untouched).
+//	include_volumes: explicit job *bool > saved config scope
+//	  (scheduled/config-sourced) > peer defaults (if set) >
+//	  true. Resolution lives at the job-start seam, NOT in
+//	  capture.
+//
+// Never synced (root .ferriage/ rule), never a secret:
+// destination is a peer ref string only. Missing/malformed/
+// unknown-version ⇒ unset defaults + one log line, never an
+// error (config.go loader precedent). All-unset save REMOVES
+// the file (saveBackupConfig precedent).
+const backupDefaultsVersion = 1
+
+const backupDefaultsFileName = "backup-defaults.json"
+
+// BackupDefaults is the on-disk peer-defaults document.
+// IncludeVolumes is a pointer so absent=nil=unset survives
+// round-trips (omitempty drops nil on write — unset).
+type BackupDefaults struct {
+	Version        int    `json:"version"`
+	RetentionKeep  int    `json:"retention_keep"`
+	Destination    string `json:"destination"`
+	IncludeVolumes *bool  `json:"include_volumes,omitempty"`
+}
+
+// isUnset reports the all-unset shape (file-removal rule).
+func (d BackupDefaults) isUnset() bool {
+	return d.RetentionKeep == 0 && d.Destination == "" && d.IncludeVolumes == nil
+}
+
+// defaultsPath is <stateDir>/.ferriage/backup-defaults.json.
+func (m *Manager) defaultsPath() string {
+	return filepath.Join(m.StateDir, ".ferriage", backupDefaultsFileName)
+}
+
+// loadBackupDefaults reads the peer defaults. Absent file =
+// unset; malformed JSON or unknown version = unset + ONE log
+// line — it NEVER errors a run.
+func (m *Manager) loadBackupDefaults() BackupDefaults {
+	b, err := os.ReadFile(m.defaultsPath())
+	if err != nil {
+		return BackupDefaults{Version: backupDefaultsVersion}
 	}
+	var got BackupDefaults
+	if err := json.Unmarshal(b, &got); err != nil {
+		log.Printf("backup: peer defaults are malformed (%v) — using unset defaults", err)
+		return BackupDefaults{Version: backupDefaultsVersion}
+	}
+	if got.Version != backupDefaultsVersion {
+		log.Printf("backup: peer defaults have unknown version %d (want %d) — using unset defaults", got.Version, backupDefaultsVersion)
+		return BackupDefaults{Version: backupDefaultsVersion}
+	}
+	got.Version = backupDefaultsVersion
+	return got
+}
+
+// saveBackupDefaults writes tmp+rename inside .ferriage/ (same
+// FS, mode 0644 — the file holds no secrets). An all-unset save
+// REMOVES the file.
+func (m *Manager) saveBackupDefaults(d BackupDefaults) error {
+	path := m.defaultsPath()
+	d.Version = backupDefaultsVersion
+	if d.isUnset() {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		return nil
+	}
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	b, err := json.MarshalIndent(d, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".backup-defaults-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer func() { _ = os.Remove(tmpName) }()
+	if _, err := tmp.Write(append(b, '\n')); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(0o644); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmpName, path)
+}
+
+// envKeep is Manager.Keep resolved (env > 7).
+func (m *Manager) envKeep() int {
 	if m.Keep > 0 {
 		return m.Keep
 	}
 	return 7
 }
 
-// forgetLaneKeep is forgetLane's keep resolution: stack lanes take
-// the per-stack override, the node lane is env-only (§3.5).
+// peerEffectiveKeep resolves the peer-level keep: defaults
+// retention_keep (>0) > env. Used by the node lane and the
+// /backup/defaults echo (stack=="" semantics).
+func (m *Manager) peerEffectiveKeep() int {
+	if d := m.loadBackupDefaults(); d.RetentionKeep > 0 {
+		return d.RetentionKeep
+	}
+	return m.envKeep()
+}
+
+// effectiveKeep resolves §3.5+518 precedence — for a stack lane:
+// per-stack config.retention_keep (>0) > peer defaults
+// retention_keep (>0) > Manager.Keep (env > 7); for the NODE
+// lane (stack==""): peer defaults > env (DECIDED — the node
+// lane uses the peer's default keep; it has no per-stack
+// layer). The destination receive lane is NOT this function:
+// it stays dest-env-only in destination.go (ADR 0057).
+func (m *Manager) effectiveKeep(stack string) int {
+	if stack != "" {
+		if cfg := m.loadBackupConfig(stack); cfg.RetentionKeep > 0 {
+			return cfg.RetentionKeep
+		}
+	}
+	return m.peerEffectiveKeep()
+}
+
+// forgetLaneKeep is forgetLane's keep resolution: stack lanes
+// take per-stack > peer-defaults > env; the node lane takes
+// peer-defaults > env (§3.5 as amended by session 518).
 func (m *Manager) forgetLaneKeep(stack string) int {
 	return m.effectiveKeep(stack)
+}
+
+// validateBackupDefaults applies the session-518 write rules.
+// Any failure names the field; callers write NOTHING.
+func validateBackupDefaults(d BackupDefaults) error {
+	if d.RetentionKeep < 0 || d.RetentionKeep > 365 {
+		return badRequest(fmt.Sprintf("retention_keep must be 0 (unset) or 1-365, got %d", d.RetentionKeep))
+	}
+	if strings.ContainsAny(d.Destination, " \t\r\n") && d.Destination != "" {
+		return badRequest(fmt.Sprintf("destination must be a peer ref without whitespace, got %q", d.Destination))
+	}
+	return nil
 }
 
 // --- scheduler-state peek (§4.3 file, S3-owned; read-only here) ---

@@ -29,6 +29,7 @@ import (
 //		POST /backup/run           run now (body {"stack":"name"} or {"stack":""})
 //		POST /backup/restore       restore + health-gated deploy (body {"stack":"x","snapshot":"id"})
 //		POST /backup/forget        apply retention pruning
+//		POST /backup/forget-all    delete EVERY snapshot + prune (WP-7 PRUNE-ALL)
 //		POST /stacks/{name}/backup-jobs      start async backup/restore job - 202 (WP-7 s3.4)
 //	     GET  /stacks/{name}/backup-jobs/{id} poll one job
 //	     POST /stacks/{name}/backup-jobs/{id}/cancel  cancel a running job
@@ -54,9 +55,12 @@ func RegisterWith(mux *http.ServeMux, stateDir string, n *notify.Notifier, bus i
 	mux.HandleFunc("POST /backup/run", h.runBackup)
 	mux.HandleFunc("POST /backup/restore", h.restore)
 	mux.HandleFunc("POST /backup/forget", h.forget)
+	mux.HandleFunc("POST /backup/forget-all", h.forgetAll)
 	mux.HandleFunc("POST /stacks/{name}/backup-estimate", h.estimate)
 	mux.HandleFunc("GET /stacks/{name}/backup-settings", h.getBackupSettings)
 	mux.HandleFunc("POST /stacks/{name}/backup-settings", h.postBackupSettings)
+	mux.HandleFunc("GET /backup/defaults", h.getBackupDefaults)
+	mux.HandleFunc("POST /backup/defaults", h.postBackupDefaults)
 	mux.HandleFunc("GET /stacks/{name}/backups", h.stackList)
 	mux.HandleFunc("POST /stacks/{name}/backups/{id}/delete", h.deleteSnapshot)
 	mux.HandleFunc("GET /stacks/{name}/backups/{id}/export", h.exportSnapshot)
@@ -267,6 +271,88 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(toList(out))
+}
+
+// defaultsResponse builds the session-518 /backup/defaults echo:
+// defaults file fields verbatim (0/""/null = unset) + env_keep
+// (Manager.Keep) + effective_keep (defaults > env, peer level).
+func (h *Handler) defaultsResponse(mgr *Manager) api.BackupDefaults {
+	d := mgr.loadBackupDefaults()
+	return api.BackupDefaults{
+		RetentionKeep:  d.RetentionKeep,
+		Destination:    d.Destination,
+		IncludeVolumes: d.IncludeVolumes,
+		EnvKeep:        mgr.envKeep(),
+		EffectiveKeep:  mgr.peerEffectiveKeep(),
+	}
+}
+
+// getBackupDefaults serves GET /backup/defaults: absent file =
+// unset defaults (200), never an error. A config read like
+// settings GET — no audit entry, no pw gate.
+func (h *Handler) getBackupDefaults(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(h.defaultsResponse(h.mgr()))
+}
+
+// postBackupDefaults serves POST /backup/defaults: the full
+// peer-defaults write. EVERY validation rule runs before any
+// write — nothing is written on any failure (400 field-named).
+// All-unset normalises to file removal. Audited backup.run
+// owner-side by middleware classification (511 precedent).
+func (h *Handler) postBackupDefaults(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "bad backup defaults body")
+		return
+	}
+	if v := rawJSONNumber(body, "retention_keep"); v != "" && !isIntegerToken(v) {
+		writeErr(w, http.StatusBadRequest, fmt.Sprintf("retention_keep must be an integer (0 or 1-365), got %s", v))
+		return
+	}
+	if raw, present := rawJSONField(body, "include_volumes"); present {
+		s := strings.TrimSpace(string(raw))
+		if s != "null" && s != "true" && s != "false" {
+			writeErr(w, http.StatusBadRequest, fmt.Sprintf("include_volumes must be a boolean or null, got %s", s))
+			return
+		}
+	}
+	var req api.BackupDefaultsRequest
+	if len(strings.TrimSpace(string(body))) > 0 {
+		if err := json.Unmarshal(body, &req); err != nil {
+			writeErr(w, http.StatusBadRequest, "bad backup defaults body: "+err.Error())
+			return
+		}
+	}
+	d := BackupDefaults{
+		Version:        backupDefaultsVersion,
+		RetentionKeep:  req.RetentionKeep,
+		Destination:    strings.TrimSpace(req.Destination),
+		IncludeVolumes: req.IncludeVolumes,
+	}
+	if d.Destination == "self" {
+		d.Destination = ""
+	}
+	if err := validateBackupDefaults(d); err != nil {
+		writeErr(w, statusFor(err), err.Error())
+		return
+	}
+	mgr := h.mgr()
+	if err := mgr.saveBackupDefaults(d); err != nil {
+		writeErr(w, http.StatusInternalServerError, "save backup defaults: "+err.Error())
+		return
+	}
+	h.publish()
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(h.defaultsResponse(mgr))
 }
 
 func (h *Handler) runBackup(w http.ResponseWriter, r *http.Request) {
@@ -503,9 +589,22 @@ func (h *Handler) startBackupJob(w http.ResponseWriter, r *http.Request) {
 // the HTTP handler above (ctx = Background, detached per ADR
 // 0044) and the scheduler (ctx = peer ctx, §4.1 shutdown) both
 // start through here so codes/strings/audit/worker behaviour
-// stay byte-identical. It answers (jobID, "") on creation or
-// ("", activeJobID) when one-active-per-stack refuses.
+// stay byte-identical. Session 518: destination +
+// include_volumes peer-defaults resolution happens HERE (the
+// job-start seam — handler and scheduler both funnel through
+// this core; never inside capture). It answers (jobID, "") on
+// creation or ("", activeJobID) when one-active-per-stack
+// refuses.
 func (h *Handler) startBackupJobInternal(ctx context.Context, stack string, req jobRequest) (jobID, activeJobID string) {
+	if req.Kind != JobKindRestore {
+		mgr := h.mgr()
+		var cfg *BackupConfig
+		if req.FromConfig {
+			c := mgr.loadBackupConfig(stack)
+			cfg = &c
+		}
+		req = resolveJobDefaults(req, h.isSelfDestination, cfg, mgr.loadBackupDefaults())
+	}
 	store := h.jobStore()
 	if active := store.activeFor(stack); active != nil {
 		return "", active.ID
@@ -1062,6 +1161,72 @@ func (h *Handler) exportSnapshot(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"ferriage-backup-%s-%s.tar.gz\"", stack, short))
 	w.WriteHeader(http.StatusOK)
 	_ = writeDestArchive(w, root, manifest, dirs)
+}
+
+// activeJobAnyStack names ANY running backup/restore/receive/
+// payload job on this peer (forget-all guard): the delete
+// guard's three registries scanned stack-agnostically (first
+// hit wins). Reads the existing stores only — no seam needed.
+func (h *Handler) activeJobAnyStack() string {
+	js := h.jobStore()
+	js.mu.Lock()
+	for _, j := range js.jobs {
+		if !j.isSettled() {
+			id := j.ID
+			js.mu.Unlock()
+			return id
+		}
+	}
+	js.mu.Unlock()
+	rs := h.receiveStore()
+	rs.mu.Lock()
+	for _, j := range rs.jobs {
+		if !j.isSettled() {
+			id := j.ID
+			rs.mu.Unlock()
+			return id
+		}
+	}
+	rs.mu.Unlock()
+	ps := h.payloadStore()
+	ps.mu.Lock()
+	for _, j := range ps.jobs {
+		j.mu.Lock()
+		active := j.Status == JobRunning || (j.Status == JobDone && !j.Served)
+		id := j.ID
+		j.mu.Unlock()
+		if active {
+			ps.mu.Unlock()
+			return id
+		}
+	}
+	ps.mu.Unlock()
+	return ""
+}
+
+// forgetAll serves POST /backup/forget-all (WP-7 PRUNE-ALL,
+// owner peer): delete EVERY snapshot + prune. Active-job
+// guard FIRST in handler order (any stack's job blocks a
+// repo-wide wipe), pw gate inside Manager.ForgetAll before
+// any restic argv. Empty body tolerated. Audited
+// backup.forget owner-side by middleware classification.
+func (h *Handler) forgetAll(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	if active := h.activeJobAnyStack(); active != "" {
+		writeErr(w, http.StatusConflict, "backup job "+active+" already running")
+		return
+	}
+	res, err := h.mgr().ForgetAll(r.Context())
+	if err != nil {
+		writeErr(w, statusFor(err), err.Error())
+		return
+	}
+	h.publish()
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(toResult(res))
 }
 
 func (h *Handler) forget(w http.ResponseWriter, r *http.Request) {

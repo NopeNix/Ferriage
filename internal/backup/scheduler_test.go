@@ -286,6 +286,114 @@ func TestSchedulerPwUnsetSkip(t *testing.T) {
 	}
 }
 
+// TestSchedulerPwGateHonorsPeerDefaultDest (session 518b): the
+// pw-unset pre-check keys off the EFFECTIVE destination
+// (explicit cfg verbatim > peer-defaults > local), reusing the
+// job-start self-normalization. Remote effective dest + no local
+// pw => DUE (job created; dest-side honesty settles it); local/
+// self-normalized effective dest => skip recorded exactly as the
+// local pin above (attempt==skip, verbatim error, ONE log line).
+func TestSchedulerPwGateHonorsPeerDefaultDest(t *testing.T) {
+	t.Setenv("FERRIAGE_RESTIC_PASSWORD", "")
+	t.Setenv("FERRIAGE_RESTIC_PASSWORD_FILE", "")
+	t.Setenv("RESTIC_PASSWORD", "")
+	now := time.Date(2026, 12, 24, 9, 0, 0, 0, time.UTC)
+
+	cases := []struct {
+		name       string
+		cfgDest    string
+		defsDest   string
+		setupDefs  bool
+		wantDue    bool
+		wantStream string // fake dest seam ref, when due+remote
+	}{
+		{"cfg empty + defaults remote + pwnone => due", "", "peer-def-518b", true, true, "peer-def-518b"},
+		{"cfg empty + defaults empty + pwnone => skip", "", "", false, false, ""},
+		{"cfg explicit remote + pwnone => due", "peer-explicit-518b", "", false, true, "peer-explicit-518b"},
+		{"cfg explicit self + defaults remote + pwnone => skip", "self", "peer-def-518b", true, false, ""},
+		{"cfg empty + defaults self + pwnone => skip", "", "self", true, false, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			stateDir := t.TempDir()
+			mkStack(t, stateDir, "demo", map[string]string{"compose.yaml": "live\n"})
+			h, mgr, lc := schedHandler(t, stateDir, "", &now)
+			if mgr.pw() != "" {
+				t.Fatalf("pw = %q, want unset (env cleared)", mgr.pw())
+			}
+			// Fake dest seam so a DUE remote run settles via capture
+			// (no local restic/pw needed) and the streamed-to ref is
+			// observable; local/skipped cases never reach it.
+			seam := &fakeDestSeam{}
+			seam.wire(h)
+			if tc.setupDefs {
+				if err := mgr.saveBackupDefaults(BackupDefaults{Destination: tc.defsDest}); err != nil {
+					t.Fatal(err)
+				}
+				// saveBackupDefaults("") would remove the file; the
+				// "defaults self" case stores "self" verbatim via
+				// direct file write (handler normalizes "self"->""
+				// on write, but a hand/synced file may carry it and
+				// the gate must still self-normalize it).
+				if tc.defsDest == "self" {
+					defs := filepath.Join(stateDir, ".ferriage", backupDefaultsFileName)
+					b, err := json.Marshal(BackupDefaults{Version: backupDefaultsVersion, Destination: "self"})
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(defs, b, 0o644); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			cfg := intervalCfg("demo", 12)
+			cfg.Destination = tc.cfgDest
+			writeSchedConfig(t, stateDir, cfg)
+
+			// 3 ticks: skipped cases must record once + ONE log
+			// line; due cases settle on tick 1 (attempt inside
+			// the interval, no re-fire).
+			for i := 0; i < 3; i++ {
+				h.scheduleTick(context.Background())
+			}
+			st := h.scheduleEntryFor("demo")
+			if st.LastAttemptAt == "" {
+				t.Fatalf("no attempt recorded: %+v", st)
+			}
+			if tc.wantDue {
+				if st.LastSkipAt != "" || st.LastError == scheduleNoPasswordError {
+					t.Fatalf("due remote recorded a pw skip: %+v", st)
+				}
+				if seam.streamedTo != tc.wantStream {
+					t.Fatalf("streamed to %q, want %q (state=%+v)", seam.streamedTo, tc.wantStream, st)
+				}
+				if n := lc.count("skipped — no backup password set on this host"); n != 0 {
+					t.Fatalf("due case logged %d pw-skip lines, want 0 (lines=%v)", n, lc.snapshot())
+				}
+			} else {
+				if active := h.jobStore().activeFor("demo"); active != nil {
+					t.Fatalf("skip case created a job: %+v", active.snapshot())
+				}
+				if seam.streams != 0 {
+					t.Fatalf("skip case streamed %d times, want 0", seam.streams)
+				}
+				if st.LastSkipAt == "" || st.LastAttemptAt != st.LastSkipAt {
+					t.Fatalf("skip record = %+v, want attempt==skip", st)
+				}
+				if st.LastError != scheduleNoPasswordError {
+					t.Fatalf("last_error = %q, want %q", st.LastError, scheduleNoPasswordError)
+				}
+				if st.LastSuccessAt != "" {
+					t.Fatalf("skip recorded success: %+v", st)
+				}
+				if n := lc.count("ferriage backup-schedule: demo skipped — no backup password set on this host"); n != 1 {
+					t.Fatalf("pw-skip log lines = %d, want exactly 1 (lines=%v)", n, lc.snapshot())
+				}
+			}
+		})
+	}
+}
+
 // TestSchedulerDestFailSettlesAttempt: destination set + no
 // Aggregator/seams ⇒ job created, settles failed with the dest
 // string verbatim, attempt recorded (no retry inside interval).

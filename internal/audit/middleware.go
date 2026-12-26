@@ -181,7 +181,15 @@ func classify(r *http.Request) (Action, string, bool) {
 		// nothing; export GET is exempt by the GET rule.
 		return "", "", false
 	}
-	if p == "/peer/mesh/backups/forget" {
+	if p == "/peer/mesh/backups/defaults" {
+		// Session 518 reporting side: the peer-defaults relay
+		// POSTs /backup/defaults to the named owner, which
+		// records backup.run itself — reporting side records
+		// NOTHING (serveForget precedent). The GET form is
+		// already exempt by the GET rule above.
+		return "", "", false
+	}
+	if p == "/peer/mesh/backups/forget" || p == "/peer/mesh/backups/forget-all" {
 		// WP-7 snapshot controls (reporting peer): the
 		// per-peer prune relays POST /backup/forget to the
 		// named owner peer, which records backup.forget
@@ -253,7 +261,14 @@ func classify(r *http.Request) (Action, string, bool) {
 		return ActionBackupRun, "backup", true
 	case p == "/backup/restore":
 		return ActionBackupRestore, "backup", true
-	case p == "/backup/forget":
+	case p == "/backup/defaults":
+		// Session 518 owner side: the peer-defaults WRITE is a
+		// real owner-side config action → backup.run (511
+		// settings precedent). GET is a read (handled above).
+		return ActionBackupRun, "backup", true
+	case p == "/backup/forget" || p == "/backup/forget-all":
+		// WP-7 PRUNE-ALL owner side: repo-wide wipe classifies
+		// backup.forget exactly like the retention prune.
 		return ActionBackupForget, "backup", true
 	case p == "/peer/mesh/migrate":
 		// Async migration start (ADR 0025): the job record

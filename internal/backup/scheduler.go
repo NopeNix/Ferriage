@@ -359,8 +359,23 @@ func (h *Handler) scheduleDueStack(ctx context.Context, cf scheduleConfigFile, c
 	// Owner pw-unset with a LOCAL destination (§4.5): no job.
 	// A destination run is exempt — it streams to the dest peer
 	// and its own honesty settles the outcome (dest branch).
+	// Session 518b: the gate keys off the EFFECTIVE destination,
+	// resolved like the job-start seam — a non-empty per-stack
+	// destination wins verbatim (incl. an explicit self), else
+	// peer-defaults.destination, else local. Reuses the shared
+	// 518 normalization (isSelfDestination: ""/"self"/own peer
+	// id-or-URL) + loadBackupDefaults; the actual run still goes
+	// through startBackupJobInternal→resolveJobDefaults, which
+	// applies the empty-or-self→defaults fallthrough there. So a
+	// cfg.dest="" stack on a pw-unset host whose peer defaults
+	// name a remote dest is DUE (dest runs need only the DEST
+	// pw), while any self-normalized effective dest still skips.
 	dest := strings.TrimSpace(cfg.Destination)
-	isDest := dest != "" && !h.isSelfDestination(dest)
+	effectiveDest := dest
+	if effectiveDest == "" {
+		effectiveDest = strings.TrimSpace(mgr.loadBackupDefaults().Destination)
+	}
+	isDest := effectiveDest != "" && !h.isSelfDestination(effectiveDest)
 	if !isDest && mgr.pw() == "" {
 		ts := now.UTC().Format(time.RFC3339)
 		h.mutateScheduleState(func(doc *scheduleStateDoc) {
