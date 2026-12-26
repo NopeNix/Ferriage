@@ -123,6 +123,69 @@ func TestRewritePath(t *testing.T) {
 	}
 }
 
+// WP-7 Slice C backup family: rewritePath + registration
+// for all five proxy routes (explicit lines, no wildcard).
+func TestRewritePathBackupFamily(t *testing.T) {
+	cases := map[string]string{
+		"/peer/mesh/stacks/web/backup-estimate":          "/stacks/web/backup-estimate",
+		"/peer/mesh/stacks/web/backups":                  "/stacks/web/backups",
+		"/peer/mesh/stacks/web/backup-jobs":              "/stacks/web/backup-jobs",
+		"/peer/mesh/stacks/web/backup-jobs/job-1":        "/stacks/web/backup-jobs/job-1",
+		"/peer/mesh/stacks/web/backup-jobs/job-1/cancel": "/stacks/web/backup-jobs/job-1/cancel",
+	}
+	for in, want := range cases {
+		if got := rewritePath(in); got != want {
+			t.Fatalf("rewritePath(%q) = %q want %q", in, got, want)
+		}
+	}
+}
+
+func TestStackProxyBackupRoutesRegistered(t *testing.T) {
+	agg := &Aggregator{Peers: []string{"http://b:8080"}}
+	mux := http.NewServeMux()
+	RegisterStackProxy(mux, agg)
+	// Unconfigured peer must 404 on every family route (route
+	// exists, SSRF guard answers) — a missing registration
+	// would 405/404 from the mux instead. Distinguish by the
+	// guard body.
+	for _, tc := range []struct{ method, url string }{
+		{"POST", "/peer/mesh/stacks/web/backup-estimate?peer=http://evil:8080"},
+		{"GET", "/peer/mesh/stacks/web/backups?peer=http://evil:8080"},
+		{"POST", "/peer/mesh/stacks/web/backup-jobs?peer=http://evil:8080"},
+		{"GET", "/peer/mesh/stacks/web/backup-jobs/job-1?peer=http://evil:8080"},
+		{"POST", "/peer/mesh/stacks/web/backup-jobs/job-1/cancel?peer=http://evil:8080"},
+	} {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(tc.method, tc.url, nil))
+		if rec.Code != 404 || !strings.Contains(rec.Body.String(), "peer not in this peer's mesh config") {
+			t.Fatalf("%s %s: got %d %q, want 404 SSRF guard", tc.method, tc.url, rec.Code, rec.Body.String())
+		}
+	}
+	// And a configured echo peer receives the rewritten
+	// owner paths verbatim (status/body passthrough).
+	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusTeapot)
+		_, _ = w.Write([]byte(r.URL.Path))
+	}))
+	defer remote.Close()
+	agg2 := &Aggregator{Peers: []string{remote.URL}, Timeout: 5 * time.Second}
+	mux2 := http.NewServeMux()
+	RegisterStackProxy(mux2, agg2)
+	for _, tc := range []struct{ method, url, wantPath string }{
+		{"POST", "/peer/mesh/stacks/web/backup-estimate?peer=" + remote.URL, "/stacks/web/backup-estimate"},
+		{"GET", "/peer/mesh/stacks/web/backups?peer=" + remote.URL, "/stacks/web/backups"},
+		{"POST", "/peer/mesh/stacks/web/backup-jobs?peer=" + remote.URL, "/stacks/web/backup-jobs"},
+		{"GET", "/peer/mesh/stacks/web/backup-jobs/job-1?peer=" + remote.URL, "/stacks/web/backup-jobs/job-1"},
+		{"POST", "/peer/mesh/stacks/web/backup-jobs/job-1/cancel?peer=" + remote.URL, "/stacks/web/backup-jobs/job-1/cancel"},
+	} {
+		rec := httptest.NewRecorder()
+		mux2.ServeHTTP(rec, httptest.NewRequest(tc.method, tc.url, strings.NewReader("{}")))
+		if rec.Code != http.StatusTeapot || rec.Body.String() != tc.wantPath {
+			t.Fatalf("%s %s: got %d %q, want 418 %q (owner verbatim)", tc.method, tc.url, rec.Code, rec.Body.String(), tc.wantPath)
+		}
+	}
+}
+
 // TestStackProxyRoutedGETSlowHopSurvives (WP-7 snake-d
 // §5.2): a routed GET ?peer= whose hop delays past the
 // direct Timeout but within routedCallBudget succeeds;

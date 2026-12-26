@@ -51,6 +51,15 @@
 //	POST /backup/run                 backup now (one stack or node)
 //	POST /backup/restore             restore + health-gated deploy
 //	POST /backup/forget              retention pruning
+//	POST /stacks/{name}/backup-estimate  honest size estimate (WP-7 §3.1, ADR 0033 read-only POST)
+//	GET  /stacks/{name}/backup-settings  per-stack backup settings read (WP-7 schedule §3.4, S2)
+//	POST /stacks/{name}/backup-settings  per-stack backup settings write (WP-7 schedule §3.4, S2)
+//	GET  /stacks/{name}/backups      per-stack snapshot list (WP-7 §3.4)
+//	POST /stacks/{name}/backup-jobs      start async backup/restore job (WP-7 §3.4, ADR 0044 shape)
+//	GET  /stacks/{name}/backup-jobs/{id} poll one backup job
+//	POST /stacks/{name}/backup-jobs/{id}/cancel  cancel a running backup job
+//	GET  /peer/mesh/backups/summary              per-peer backup status fan-out (WP-7 §3.4)
+//	GET  /peer/mesh/backups/list                 mesh-wide backup list fan-out (WP-7 Dash1 §3.2)
 //	GET  /events                     SSE invalidation signals (internal/events, ADR 0013)
 //	POST /peer/mesh/migrate          start an async stack migration (internal/migrate, ADR 0025)
 //	POST /peer/mesh/migrate/preview  read-only migration plan (WP-7 slice 409a, ADR 0033)
@@ -1420,6 +1429,370 @@ const Document = `{
         }
       }
     },
+    "/stacks/{name}/backup-estimate": {
+      "post": {
+        "operationId": "estimateStackBackup",
+        "summary": "Honest size estimate for one stack (WP-7 §3.1): files_bytes is the state-dir regular-file sum; per-volume bytes are 0=unknown in v1 (never fabricated); last_total_bytes is one restic stats call on the newest stack-tagged snapshot (0=none/unknown); failures degrade to zeros+notes, never an error that kills the dialog. Read-only POST (ADR 0033), audit-exempt",
+        "parameters": [{ "$ref": "#/components/parameters/StackName" }],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/BackupEstimateRequest" },
+              "example": { "include_volumes": true }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Estimate; zero byte fields mean unknown/none, complete=false whenever any part is unmeasured",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/BackupEstimateResponse" }
+              }
+            }
+          },
+          "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      }
+    },
+    "/stacks/{name}/backup-settings": {
+      "get": {
+        "operationId": "getStackBackupSettings",
+        "summary": "Per-stack backup settings read (WP-7 schedule §3.4, S2): the peer-local §3.1 config flattened (retention_keep, schedule, scope, destination) plus effective_keep (precedence-resolved), password_set, services_known (adopt+compose union), and last_run echo when the S3 scheduler-state file carries this stack. Absent config file = zero defaults with the same echoes (200, never an error). Stack name in path is routing (ADR 0033-clean).",
+        "parameters": [{ "$ref": "#/components/parameters/StackName" }],
+        "responses": {
+          "200": {
+            "description": "Settings (defaults when unset)",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/BackupSettingsResponse" }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "postStackBackupSettings",
+        "summary": "Per-stack backup settings write (WP-7 schedule §3.4, S2): full config body (payload in body per ADR 0033); every validation rule field-named 400 with NOTHING written on failure (retention 0|1-365; daily strict HH:MM / interval 1-168 even when disabled; mode=services ≥1 known service + volumes on; destination shape only). All-defaults save removes the config file. Audited backup.run on the owner peer only.",
+        "parameters": [{ "$ref": "#/components/parameters/StackName" }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/BackupSettingsRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Saved settings (flattened, with echoes)",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/BackupSettingsResponse" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" }
+        }
+      }
+    },
+    "/stacks/{name}/backups": {
+      "get": {
+        "operationId": "getStackBackups",
+        "summary": "Per-stack restic snapshot list (WP-7 §3.4): newest first, filtered to this stack's tag, plus the owner repo status block. Adopted stacks answer 200 with snapshots:[] and adopted:true; a password-unset peer answers honestly (password_set:false, no fabricated snapshots)",
+        "parameters": [{ "$ref": "#/components/parameters/StackName" }],
+        "responses": {
+          "200": {
+            "description": "Stack-filtered snapshots + repo status (adopted:true when the stack is external-only)",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/BackupList" }
+              }
+            }
+          },
+          "502": { "$ref": "#/components/responses/UpstreamError" }
+        }
+      }
+    },
+    "/stacks/{name}/backups/{id}/delete": {
+      "post": {
+        "operationId": "deleteStackBackup",
+        "summary": "Delete one exact snapshot from this repo (WP-7 snapshot controls): restic forget <full-id> --prune on the repo-owning peer. Exact id must carry tag stack=<name> (unknown/wrong-stack = 404 same shape); password unset = 409 before any restic argv; an active backup/restore/receive/payload job for the stack = 409 naming the running job id. Audited backup.forget on the owner.",
+        "parameters": [{ "$ref": "#/components/parameters/StackName" }, { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": {
+          "200": {
+            "description": "Snapshot deleted",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/SnapshotDeleteResult" }
+              }
+            }
+          },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "502": { "$ref": "#/components/responses/UpstreamError" }
+        }
+      }
+    },
+    "/stacks/{name}/backups/{id}/export": {
+      "get": {
+        "operationId": "exportStackBackup",
+        "summary": "Export one exact snapshot as a manifest-first tar.gz download (WP-7 snapshot controls, E1/E2 payload format verbatim): restic restore into a temp tree on the repo-owning peer, then streamed. Exact id must carry tag stack=<name> (unknown/wrong-stack = 404 before streaming); password unset = 409 before streaming. GET read — no audit entry (list/estimate class).",
+        "parameters": [{ "$ref": "#/components/parameters/StackName" }, { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": {
+          "200": { "description": "Snapshot tar.gz stream (Content-Disposition attachment ferriage-backup-<stack>-<shortid>.tar.gz)", "content": { "application/gzip": { "schema": { "type": "string", "format": "binary" } } } },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "502": { "$ref": "#/components/responses/UpstreamError" }
+        }
+      }
+    },
+    "/stacks/{name}/backup-jobs": {
+      "post": {
+        "operationId": "startBackupJob",
+        "summary": "Start an async backup or restore job (WP-7 s3.4, ADR 0044 shape): 202 {id}; poll GET /stacks/{name}/backup-jobs/{id} or cancel via POST .../cancel. Body kind=backup (include_volumes?, stop_during_backup?) or kind=restore (snapshot, overwrite?, include_volumes?); absent kind = backup. One active job per stack: 409 carries the running job id. Worker runs detached from the request context; cancel kills the restic child via ctx.",
+        "parameters": [{ "$ref": "#/components/parameters/StackName" }],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/BackupJobStartRequest" },
+              "example": { "kind": "backup", "include_volumes": true }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Job accepted",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/BackupJobAccepted" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "409": { "$ref": "#/components/responses/Conflict" }
+        }
+      }
+    },
+    "/stacks/{name}/backup-jobs/{id}": {
+      "get": {
+        "operationId": "getBackupJob",
+        "summary": "One backup/restore job snapshot (WP-7 s3.4): kind, phase, status, final BackupResult (incl. safety_snapshot on overwrite restores), error, safety_snapshot lifted top-level during the run.",
+        "parameters": [{ "$ref": "#/components/parameters/StackName" }, { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": {
+          "200": {
+            "description": "Job snapshot",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/BackupJob" }
+              }
+            }
+          },
+          "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      }
+    },
+    "/stacks/{name}/backup-jobs/{id}/cancel": {
+      "post": {
+        "operationId": "cancelBackupJob",
+        "summary": "Cancel a running backup/restore job (WP-7 s3.4): cancels its context (restic child dies with ctx). Settled jobs answer 200 with cancelled=false.",
+        "parameters": [{ "$ref": "#/components/parameters/StackName" }, { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": {
+          "200": {
+            "description": "Cancel outcome",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/BackupJobCancel" }
+              }
+            }
+          },
+          "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      }
+    },
+    "/stacks/{name}/backup-receive-jobs": {
+      "post": {
+        "operationId": "startBackupReceiveJob",
+        "summary": "Destination receive endpoint (WP-7 destination E1, ADR 0057): peer-to-peer tar.gz stream body of one staged stack tree (manifest first entry); 202 {id} once EOF is received, restic backup continues asynchronously on this peer with origin=<source> tags and scoped forget. 409 pre-body when no backup password here; 413 over the 64GiB uncompressed cap.",
+        "x-backup-destination": true,
+        "parameters": [{ "$ref": "#/components/parameters/StackName" }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/gzip": {
+              "schema": { "type": "string", "format": "binary" }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Receive job accepted",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/BackupJobAccepted" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "413": { "$ref": "#/components/responses/PayloadTooLarge" }
+        }
+      }
+    },
+    "/stacks/{name}/backup-receive-jobs/{id}": {
+      "get": {
+        "operationId": "getBackupReceiveJob",
+        "summary": "One destination receive-job snapshot (E1): phase/status/result/error of the async receive+restic-backup run on the destination peer.",
+        "parameters": [{ "$ref": "#/components/parameters/StackName" }, { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": {
+          "200": {
+            "description": "Receive job snapshot",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/BackupJob" }
+              }
+            }
+          },
+          "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      }
+    },
+    "/stacks/{name}/backup-receive-jobs/{id}/cancel": {
+      "post": {
+        "operationId": "cancelBackupReceiveJob",
+        "summary": "Cancel a running destination receive job (E1): cancels its context (restic child dies). Settled jobs answer 200 with cancelled=false.",
+        "parameters": [{ "$ref": "#/components/parameters/StackName" }, { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": {
+          "200": {
+            "description": "Cancel outcome",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/BackupJobCancel" }
+              }
+            }
+          },
+          "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      }
+    },
+    "/stacks/{name}/backup-payload-jobs": {
+      "post": {
+        "operationId": "startBackupPayloadJob",
+        "summary": "Destination payload serve (WP-7 destination E2, ADR 0057): peer-to-peer; body {snapshot?, origin_peer}; dest resolves BY TAGS stack=<name> AND origin=<origin_peer> (latest-by-tag; explicit id must carry BOTH tags or 400), then restic restore into a dest temp (phase restoring). 202 {id}; 409 pre-check when no backup password here; 409 on active payload per (stack,origin).",
+        "x-backup-destination": true,
+        "parameters": [{ "$ref": "#/components/parameters/StackName" }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "type": "object", "properties": { "snapshot": { "type": "string" }, "origin_peer": { "type": "string" } } }
+            }
+          }
+        },
+        "responses": {
+          "202": { "description": "Payload job accepted", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/BackupJobAccepted" } } } },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "409": { "$ref": "#/components/responses/Conflict" }
+        }
+      }
+    },
+    "/stacks/{name}/backup-payload-jobs/{id}": {
+      "get": {
+        "operationId": "getBackupPayloadJob",
+        "summary": "One destination payload-job snapshot (E2): restoring->ready (done, Result.Snapshot = resolved id)|failed|cancelled.",
+        "parameters": [{ "$ref": "#/components/parameters/StackName" }, { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": {
+          "200": { "description": "Payload job snapshot", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/BackupJob" } } } },
+          "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      }
+    },
+    "/stacks/{name}/backup-payload-jobs/{id}/payload": {
+      "get": {
+        "operationId": "getBackupPayload",
+        "summary": "Stream the ready payload as manifest-first gzip tar (E2 S1.2 format, ferriage-backup-* root preserved); dest deletes its temp tree after the stream completes (or on cancel/expiry).",
+        "parameters": [{ "$ref": "#/components/parameters/StackName" }, { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": {
+          "200": { "description": "Payload tar.gz stream", "content": { "application/gzip": { "schema": { "type": "string", "format": "binary" } } } },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" }
+        }
+      }
+    },
+    "/stacks/{name}/backup-payload-jobs/{id}/cancel": {
+      "post": {
+        "operationId": "cancelBackupPayloadJob",
+        "summary": "Cancel a running destination payload job (E2) or drop a ready-unserved payload temp; settled jobs answer 200 with cancelled=false.",
+        "parameters": [{ "$ref": "#/components/parameters/StackName" }, { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": {
+          "200": { "description": "Cancel outcome", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/BackupJobCancel" } } } },
+          "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      }
+    },
+    "/peer/mesh/backups/forget": {
+      "post": {
+        "operationId": "forgetPeerBackups",
+        "summary": "Prune backups now on one named mesh peer (WP-7 snapshot controls, reporting peer): body {peer}; unknown peer = 404 (never dialed); relays POST /backup/forget to that owner peer and passes its status/body through verbatim (owner unscoped keep-last retention; 409 unconfigured verbatim-family). Dial failure = 502. Reporting peer records no audit entry (owner records backup.forget).",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/BackupPeerForgetRequest" },
+              "example": { "peer": "http://peer:8080" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Owner prune outcome (passthrough)",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/BackupResult" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "502": { "$ref": "#/components/responses/UpstreamError" }
+        }
+      }
+    },
+    "/peer/mesh/backups/summary": {
+      "get": {
+        "operationId": "getMeshBackupSummary",
+        "summary": "Per-peer backup status fan-out (WP-7 §3.4): self first, then one status-only row per configured mesh peer (password_set/initialized/snapshots/last_backup_at from GET /backup, plus hostname). Unreachable peer = reachable:false + error (zero fields then mean unknown, never a real zero); reachable password_set:false means backups are off on that peer. No snapshot listing, no cache; audit-exempt (GET read).",
+        "responses": {
+          "200": {
+            "description": "Self + per-peer backup status rows",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/BackupSummaryResponse" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/peer/mesh/backups/list": {
+      "get": {
+        "operationId": "getMeshBackupList",
+        "summary": "Mesh-wide backups list fan-out (WP-7 Dash1 §3.2): self first, then one section per configured peer with its snapshots newest first (stack decoded server-side, sidecar sizes merged by the owner). Per-peer failure = reachable:false + error section, HTTP 200 overall (partial data is the contract); audit-exempt (GET read).",
+        "responses": {
+          "200": {
+            "description": "Self + per-peer backup list sections (mixed reachable/error)",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/BackupMeshListResponse" }
+              }
+            }
+          }
+        }
+      }
+    },
     "/events": {
       "get": {
         "operationId": "getEvents",
@@ -1465,6 +1838,14 @@ const Document = `{
       },
       "NotFound": {
         "description": "Not found",
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/Error" }
+          }
+        }
+      },
+      "PayloadTooLarge": {
+        "description": "Payload too large: uncompressed backup stream exceeds the cap",
         "content": {
           "application/json": {
             "schema": { "$ref": "#/components/schemas/Error" }
@@ -2105,7 +2486,12 @@ const Document = `{
           "time": { "type": "string" },
           "tags": { "type": "array", "items": { "type": "string" } },
           "paths": { "type": "array", "items": { "type": "string" } },
-          "size": { "type": "integer" }
+          "size": { "type": "integer" },
+          "data_added_bytes": { "type": "integer", "format": "int64" },
+          "total_bytes_processed": { "type": "integer", "format": "int64" },
+          "origin_peer": { "type": "string" },
+          "stack": { "type": "string" },
+          "scope_services": { "type": "array", "items": { "type": "string" } }
         }
       },
       "BackupStatus": {
@@ -2119,7 +2505,8 @@ const Document = `{
           "restic": { "type": "string" },
           "last_backup_at": { "type": "string" },
           "last_backup_ok": { "type": "boolean" },
-          "last_error": { "type": "string" }
+          "last_error": { "type": "string" },
+          "repo_bytes": { "type": "integer", "format": "int64" }
         }
       },
       "BackupList": {
@@ -2127,13 +2514,58 @@ const Document = `{
         "required": ["status", "snapshots"],
         "properties": {
           "status": { "$ref": "#/components/schemas/BackupStatus" },
-          "snapshots": { "type": "array", "items": { "$ref": "#/components/schemas/BackupSnapshot" } }
+          "snapshots": { "type": "array", "items": { "$ref": "#/components/schemas/BackupSnapshot" } },
+          "adopted": { "type": "boolean" }
         }
       },
       "BackupRunRequest": {
         "type": "object",
         "properties": {
-          "stack": { "type": "string" }
+          "stack": { "type": "string" },
+          "include_volumes": { "type": "boolean" },
+          "stop_during_backup": { "type": "boolean" }
+        }
+      },
+      "BackupEstimateRequest": {
+        "type": "object",
+        "properties": {
+          "include_volumes": { "type": "boolean" },
+          "services": { "type": "array", "items": { "type": "string" } }
+        }
+      },
+      "BackupEstimateVolume": {
+        "type": "object",
+        "required": ["name", "full", "bytes"],
+        "properties": {
+          "name": { "type": "string" },
+          "full": { "type": "string" },
+          "bytes": { "type": "integer", "format": "int64" }
+        }
+      },
+      "BackupEstimateResponse": {
+        "type": "object",
+        "required": ["stack", "include_volumes", "files_bytes", "volumes", "volumes_bytes", "total_bytes", "complete", "has_snapshots", "last_added_bytes", "last_total_bytes", "notes", "password_set", "initialized", "snapshot_count"],
+        "properties": {
+          "stack": { "type": "string" },
+          "include_volumes": { "type": "boolean" },
+          "files_bytes": { "type": "integer", "format": "int64" },
+          "volumes": { "type": "array", "items": { "$ref": "#/components/schemas/BackupEstimateVolume" } },
+          "volumes_bytes": { "type": "integer", "format": "int64" },
+          "total_bytes": { "type": "integer", "format": "int64" },
+          "complete": { "type": "boolean" },
+          "has_snapshots": { "type": "boolean" },
+          "last_added_bytes": { "type": "integer", "format": "int64" },
+          "last_total_bytes": { "type": "integer", "format": "int64" },
+          "notes": { "type": "array", "items": { "type": "string" } },
+          "password_set": { "type": "boolean" },
+          "adopted": { "type": "boolean" },
+          "initialized": { "type": "boolean" },
+          "snapshot_count": { "type": "integer" },
+          "repo": { "type": "string" },
+          "restic": { "type": "string" },
+          "last_backup_at": { "type": "string" },
+          "last_backup_ok": { "type": "boolean" },
+          "last_error": { "type": "string" }
         }
       },
       "BackupRestoreRequest": {
@@ -2141,7 +2573,123 @@ const Document = `{
         "required": ["stack"],
         "properties": {
           "stack": { "type": "string" },
-          "snapshot": { "type": "string" }
+          "snapshot": { "type": "string" },
+          "overwrite": { "type": "boolean" },
+          "include_volumes": { "type": "boolean" },
+          "skip_safety": { "type": "boolean" }
+        }
+      },
+      "BackupRestoreError": {
+        "type": "object",
+        "required": ["error"],
+        "properties": {
+          "error": { "type": "string" },
+          "phase": { "type": "string" },
+          "safety_snapshot": { "type": "string" },
+          "snapshot": { "type": "string" },
+          "staged_kept": { "type": "boolean" },
+          "detail": { "type": "string" }
+        }
+      },
+      "BackupJobStartRequest": {
+        "type": "object",
+        "properties": {
+          "kind": { "type": "string" },
+          "snapshot": { "type": "string" },
+          "include_volumes": { "type": "boolean" },
+          "stop_during_backup": { "type": "boolean" },
+          "overwrite": { "type": "boolean" },
+          "skip_safety": { "type": "boolean" },
+          "destination": { "type": "string" },
+          "snapshot_peer": { "type": "string" },
+          "services": { "type": "array", "items": { "type": "string" } }
+        }
+      },
+      "BackupScheduleSettings": {
+        "type": "object",
+        "required": ["enabled", "kind", "time", "interval_hours"],
+        "properties": {
+          "enabled": { "type": "boolean" },
+          "kind": { "type": "string" },
+          "time": { "type": "string" },
+          "interval_hours": { "type": "integer" }
+        }
+      },
+      "BackupScopeSettings": {
+        "type": "object",
+        "required": ["mode", "services", "include_volumes", "stop_during_backup"],
+        "properties": {
+          "mode": { "type": "string" },
+          "services": { "type": "array", "items": { "type": "string" } },
+          "include_volumes": { "type": "boolean" },
+          "stop_during_backup": { "type": "boolean" }
+        }
+      },
+      "BackupLastRun": {
+        "type": "object",
+        "properties": {
+          "attempted_at": { "type": "string" },
+          "succeeded_at": { "type": "string" },
+          "snapshot": { "type": "string" },
+          "error": { "type": "string" }
+        }
+      },
+      "BackupSettingsResponse": {
+        "type": "object",
+        "required": ["stack", "retention_keep", "schedule", "scope", "destination", "effective_keep", "password_set", "services_known"],
+        "properties": {
+          "stack": { "type": "string" },
+          "retention_keep": { "type": "integer" },
+          "schedule": { "$ref": "#/components/schemas/BackupScheduleSettings" },
+          "scope": { "$ref": "#/components/schemas/BackupScopeSettings" },
+          "destination": { "type": "string" },
+          "effective_keep": { "type": "integer" },
+          "password_set": { "type": "boolean" },
+          "services_known": { "type": "array", "items": { "type": "string" } },
+          "last_run": { "$ref": "#/components/schemas/BackupLastRun" },
+          "schedule_disabled": { "type": "boolean" }
+        }
+      },
+      "BackupSettingsRequest": {
+        "type": "object",
+        "required": ["retention_keep", "schedule", "scope", "destination"],
+        "properties": {
+          "retention_keep": { "type": "integer" },
+          "schedule": { "$ref": "#/components/schemas/BackupScheduleSettings" },
+          "scope": { "$ref": "#/components/schemas/BackupScopeSettings" },
+          "destination": { "type": "string" }
+        }
+      },
+      "BackupJobAccepted": {
+        "type": "object",
+        "required": ["id"],
+        "properties": {
+          "id": { "type": "string" }
+        }
+      },
+      "BackupJob": {
+        "type": "object",
+        "required": ["id", "stack", "kind", "phase", "status", "started_at"],
+        "properties": {
+          "id": { "type": "string" },
+          "stack": { "type": "string" },
+          "kind": { "type": "string" },
+          "phase": { "type": "string" },
+          "status": { "type": "string" },
+          "result": { "$ref": "#/components/schemas/BackupResult" },
+          "error": { "type": "string" },
+          "safety_snapshot": { "type": "string" },
+          "started_at": { "type": "string" },
+          "finished_at": { "type": "string" }
+        }
+      },
+      "BackupJobCancel": {
+        "type": "object",
+        "required": ["id", "status", "cancelled"],
+        "properties": {
+          "id": { "type": "string" },
+          "status": { "type": "string" },
+          "cancelled": { "type": "boolean" }
         }
       },
       "BackupResult": {
@@ -2153,7 +2701,71 @@ const Document = `{
           "snapshot": { "type": "string" },
           "healthy": { "type": "boolean" },
           "detail": { "type": "string" },
-          "pruned": { "type": "integer" }
+          "pruned": { "type": "integer" },
+          "phase": { "type": "string" },
+          "safety_snapshot": { "type": "string" },
+          "data_added_bytes": { "type": "integer", "format": "int64" },
+          "total_bytes_processed": { "type": "integer", "format": "int64" },
+          "staged_kept": { "type": "boolean" },
+          "destination": { "type": "string" },
+          "snapshot_peer": { "type": "string" }
+        }
+      },
+      "BackupPeerSummary": {
+        "type": "object",
+        "required": ["peer", "reachable", "password_set", "initialized", "snapshots"],
+        "properties": {
+          "peer": { "type": "string" },
+          "hostname": { "type": "string" },
+          "reachable": { "type": "boolean" },
+          "password_set": { "type": "boolean" },
+          "initialized": { "type": "boolean" },
+          "snapshots": { "type": "integer" },
+          "last_backup_at": { "type": "string" },
+          "error": { "type": "string" },
+          "repo_bytes": { "type": "integer", "format": "int64" }
+        }
+      },
+      "BackupSummaryResponse": {
+        "type": "object",
+        "required": ["peers"],
+        "properties": {
+          "peers": { "type": "array", "items": { "$ref": "#/components/schemas/BackupPeerSummary" } }
+        }
+      },
+      "BackupListPeer": {
+        "type": "object",
+        "required": ["peer", "reachable", "password_set", "snapshots"],
+        "properties": {
+          "peer": { "type": "string" },
+          "hostname": { "type": "string" },
+          "reachable": { "type": "boolean" },
+          "password_set": { "type": "boolean" },
+          "error": { "type": "string" },
+          "snapshots": { "type": "array", "items": { "$ref": "#/components/schemas/BackupSnapshot" } }
+        }
+      },
+      "BackupMeshListResponse": {
+        "type": "object",
+        "required": ["peers"],
+        "properties": {
+          "peers": { "type": "array", "items": { "$ref": "#/components/schemas/BackupListPeer" } }
+        }
+      },
+      "SnapshotDeleteResult": {
+        "type": "object",
+        "required": ["snapshot", "stack", "detail"],
+        "properties": {
+          "snapshot": { "type": "string" },
+          "stack": { "type": "string" },
+          "detail": { "type": "string" }
+        }
+      },
+      "BackupPeerForgetRequest": {
+        "type": "object",
+        "required": ["peer"],
+        "properties": {
+          "peer": { "type": "string" }
         }
       },
       "SyncEntry": {

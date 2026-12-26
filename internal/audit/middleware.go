@@ -1,6 +1,9 @@
 package audit
 
 import (
+	"bytes"
+	"encoding/json"
+	"io"
 	"log"
 	"net/http"
 	"strings"
@@ -107,6 +110,31 @@ func actorOf(r *http.Request) string {
 // (migrations, ADR 0025).
 func ActorOf(r *http.Request) string { return actorOf(r) }
 
+// backupJobAction resolves the audit action for a
+// /stacks/{name}/backup-jobs start or cancel: the body's kind
+// (restore -> backup.restore, otherwise backup.run). The body
+// is read (bounded) and restored so the handler still sees it.
+// Any unreadable/absent body falls back to backup.run — the
+// Appendix A fallback rule ("kind action on the backup
+// target"); a cancel with no body records the same, which the
+// job's own start entry already contextualises by target.
+func backupJobAction(r *http.Request) Action {
+	if r.Body != nil && r.Method == http.MethodPost {
+		b, err := io.ReadAll(io.LimitReader(r.Body, 8192))
+		_ = r.Body.Close()
+		r.Body = io.NopCloser(bytes.NewReader(b))
+		if err == nil && len(b) > 0 {
+			var v struct {
+				Kind string `json:"kind"`
+			}
+			if json.Unmarshal(b, &v) == nil && v.Kind == "restore" {
+				return ActionBackupRestore
+			}
+		}
+	}
+	return ActionBackupRun
+}
+
 // classify maps a request to its audit action and target.
 // The second return is the target (stack or host name). The
 // route patterns mirror the mux registrations; unknown
@@ -133,6 +161,41 @@ func classify(r *http.Request) (Action, string, bool) {
 		// GET in nature — it changes no durable state,
 		// so it is not audited (same category as the
 		// /update/{name}/check exemption below).
+		return "", "", false
+	}
+	if strings.HasPrefix(p, "/peer/mesh/stacks/") && (strings.HasSuffix(p, "/backup-estimate") || strings.HasSuffix(p, "/backup-settings") || strings.HasSuffix(p, "/backups") || strings.Contains(p, "/backup-jobs") || (strings.Contains(p, "/backups/") && strings.HasSuffix(p, "/delete"))) {
+		// WP-7 Slice C do-not-double-audit (s3.4, ADR 0022
+		// "one entry per real action, recorded where it
+		// happened"): the reporting peer records NOTHING
+		// for proxy forwards of the backup family — the
+		// owner records the real action (estimate exempt
+		// owner-side; job start/cancel by kind owner-side).
+		// Mirrors the /peer/mesh/stacks/ GET/log exemptions
+		// below; without these the mutating-looking POSTs
+		// would fall to the generic unknown-route entry.
+		// GET /peer/mesh/backups/summary needs no case: the
+		// GET read rule above already exempts it. The
+		// snapshot-controls delete suffix above (/backups/
+		// {id}/delete) extends the same narrow exemption —
+		// owner records backup.forget, reporting records
+		// nothing; export GET is exempt by the GET rule.
+		return "", "", false
+	}
+	if p == "/peer/mesh/backups/forget" {
+		// WP-7 snapshot controls (reporting peer): the
+		// per-peer prune relays POST /backup/forget to the
+		// named owner peer, which records backup.forget
+		// itself — reporting side records NOTHING (same
+		// do-not-double-audit rule as the proxy case above).
+		return "", "", false
+	}
+	if strings.HasPrefix(p, "/stacks/") && strings.HasSuffix(p, "/backup-estimate") {
+		// Read-only backup estimate (WP-7 §3.1): POST in
+		// form (ADR 0033, include_volumes in the body),
+		// GET in nature — it walks sizes and runs ONE
+		// restic stats read; it mutates nothing, so it is
+		// not audited (same category as /peer/mesh/expand
+		// and /peer/mesh/migrate/preview above).
 		return "", "", false
 	}
 	if p == "/peer/mesh/migrate/preview" {
@@ -230,8 +293,54 @@ func classify(r *http.Request) (Action, string, bool) {
 			return "", "", false
 		}
 		switch parts[1] {
+		case "backup-settings":
+			// WP-7 schedule S2 (§3.4): the settings WRITE is a real
+			// owner-side config action → backup.run classification
+			// on the owner (mirror backup-jobs POST); the reporting
+			// peer records nothing (proxy exemption above — exactly
+			// one entry overall). GET is a read (handled above).
+			return ActionBackupRun, name, true
 		case "deploy":
 			return ActionDeploy, name, true
+		case "backups":
+			// WP-7 snapshot controls: POST
+			// /stacks/{name}/backups/{id}/delete is a real
+			// restic forget+prune ON THE OWNER — classified
+			// backup.forget by route (parts[2] = {id}/delete;
+			// no body peek, body is empty/ignored). The GET
+			// export/list are reads handled above.
+			if len(parts) == 3 && strings.HasSuffix(parts[2], "/delete") {
+				return ActionBackupForget, name, true
+			}
+			return "", "", false
+		case "backup-payload-jobs":
+			// WP-7 destination E2 (ADR 0057): dest-side payload
+			// start/cancel POSTs are a real restic-restore action
+			// ON THE DESTINATION — classified backup.restore by
+			// route (no body peek needed; GET poll/payload are
+			// reads handled by the GET rule above).
+			return ActionBackupRestore, name, true
+		case "backup-receive-jobs":
+			// WP-7 destination E1 (ADR 0057): a real
+			// restic-writing action ON THE DESTINATION —
+			// classified backup.run by route (body is a
+			// tar.gz stream; no body peek, unlike the
+			// kind-peeking backup-jobs case below).
+			return ActionBackupRun, name, true
+		case "backup-jobs":
+			// Async backup/restore jobs (WP-7 s3.4, Appendix A
+			// decision): start and cancel are audited as the
+			// job's kind action (backup.run / backup.restore);
+			// polling (GET) is a read handled above. The kind
+			// lives in the start body, so classifyBackupJobKind
+			// peeks at it (restoring the body for the handler) —
+			// the one deliberate body read in this middleware,
+			// bounded to the job-start route. A cancel names
+			// the kind too when the body is absent the start
+			// already recorded it; cancel records backup.run
+			// only when no kind is discoverable (Appendix A
+			// fallback: kind action on the backup target).
+			return backupJobAction(r), name, true
 		case "deploy-jobs":
 			// Async deploy jobs (ADR 0044): starting and
 			// cancelling a job are audited as deploy;

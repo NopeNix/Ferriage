@@ -3645,6 +3645,32 @@ func RegisterStackProxy(mux *http.ServeMux, agg *Aggregator) {
 	mux.HandleFunc("POST /peer/mesh/stacks/{name}/services/{svc}/logs", h.serve)
 	mux.HandleFunc("POST /peer/mesh/stacks/{name}/services/{svc}/exec", h.serve)
 	mux.HandleFunc("GET /peer/mesh/stacks/{name}/services/{svc}/console", h.serve)
+	// WP-7 Slice C backup family (owner routes in
+	// internal/backup): estimate is a read-only POST
+	// (180s non-GET floor inherited, owner stats call is
+	// ctx-bounded <8s); jobs are async (202 + poll), so the
+	// sync budget never carries a real backup.
+	mux.HandleFunc("POST /peer/mesh/stacks/{name}/backup-estimate", h.serve)
+	// WP-7 schedule S2 (§3.4): backup settings owner routes,
+	// proxied explicitly like the backup family above (no
+	// wildcard). GET is a read; POST writes owner-side config
+	// (audited backup.run on the OWNER only — see audit
+	// middleware's proxy exemption twin).
+	mux.HandleFunc("GET /peer/mesh/stacks/{name}/backup-settings", h.serve)
+	mux.HandleFunc("POST /peer/mesh/stacks/{name}/backup-settings", h.serve)
+	mux.HandleFunc("GET /peer/mesh/stacks/{name}/backups", h.serve)
+	mux.HandleFunc("POST /peer/mesh/stacks/{name}/backup-jobs", h.serve)
+	mux.HandleFunc("GET /peer/mesh/stacks/{name}/backup-jobs/{id}", h.serve)
+	mux.HandleFunc("POST /peer/mesh/stacks/{name}/backup-jobs/{id}/cancel", h.serve)
+	// WP-7 snapshot controls (owner routes in
+	// internal/backup): delete is a sync POST (180s non-GET
+	// floor inherited); export is a GET stream — it inherits
+	// the GET budget (routed peers get the routed budget),
+	// which may bound very large exports through this proxy
+	// (the UI path); the owner serves the tar.gz directly to
+	// ResponseWriter with no spooling beyond its restic temp.
+	mux.HandleFunc("POST /peer/mesh/stacks/{name}/backups/{id}/delete", h.serve)
+	mux.HandleFunc("GET /peer/mesh/stacks/{name}/backups/{id}/export", h.serve)
 }
 
 // allow prefixes the proxy will route to a configured peer.

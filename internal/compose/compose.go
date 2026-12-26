@@ -331,6 +331,21 @@ func (h *Handler) writablePath(ctx context.Context, name string) (string, string
 	return "", path, false
 }
 
+// WritableFilePath is writablePath's probe core, exported for
+// the backup write-back restore (ADR 0056): the peer-visible
+// writable path for a labelled compose file, same-fs first,
+// then /host-root. Daemon-copy and HostRead paths never
+// qualify — they have no write channel.
+func WritableFilePath(path string) (string, bool) {
+	if isComposeCandidate(path) && writableFile(path) {
+		return path, true
+	}
+	if joined, ok := resolveWritablePath(path); ok && isComposeCandidate(joined) && writableFile(joined) {
+		return joined, true
+	}
+	return "", false
+}
+
 // isComposeCandidate reports whether path names a regular
 // file — not a dir, not a symlink (session 129 compose-only
 // hardening: the label must point at the compose file

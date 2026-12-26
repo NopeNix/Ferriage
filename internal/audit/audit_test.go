@@ -2,6 +2,7 @@ package audit
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -482,5 +483,109 @@ func TestClassifyMigratePreviewExempt(t *testing.T) {
 	req2 := httptest.NewRequest(http.MethodPost, "/peer/mesh/migrate", nil)
 	if _, _, audited := classify(req2); !audited {
 		t.Error("migrate start classified exempt, want audited")
+	}
+}
+
+// WP-7 Slice B: backup-jobs start/cancel classify by kind
+// (backup.run / backup.restore, Appendix A); poll exempt.
+func TestClassifyBackupJobsByKind(t *testing.T) {
+	mk := func(method, path, body string) *http.Request {
+		var rdr io.Reader
+		if body != "" {
+			rdr = strings.NewReader(body)
+		}
+		return httptest.NewRequest(method, path, rdr)
+	}
+	a, tgt, ok := classify(mk(http.MethodPost, "/stacks/demo/backup-jobs", `{"kind":"restore","snapshot":"x"}`))
+	if !ok || a != ActionBackupRestore || tgt != "demo" {
+		t.Errorf("restore start = %v %q %v, want backup.restore demo true", a, tgt, ok)
+	}
+	a, _, ok = classify(mk(http.MethodPost, "/stacks/demo/backup-jobs", `{"kind":"backup"}`))
+	if !ok || a != ActionBackupRun {
+		t.Errorf("backup start = %v %v, want backup.run true", a, ok)
+	}
+	a, _, ok = classify(mk(http.MethodPost, "/stacks/demo/backup-jobs", `{}`))
+	if !ok || a != ActionBackupRun {
+		t.Errorf("kindless start = %v %v, want backup.run true (fallback)", a, ok)
+	}
+	if _, _, ok = classify(mk(http.MethodGet, "/stacks/demo/backup-jobs/job-1", "")); ok {
+		t.Error("poll classified audited, want exempt")
+	}
+	// The peek must restore the body for the handler.
+	req := mk(http.MethodPost, "/stacks/demo/backup-jobs", `{"kind":"restore"}`)
+	_, _, _ = classify(req)
+	b, _ := io.ReadAll(req.Body)
+	if string(b) != `{"kind":"restore"}` {
+		t.Errorf("body after classify = %q, want restored", b)
+	}
+}
+
+// WP-7 destination E2 (§2.2): dest-side payload-job POSTs classify
+// backup.restore by route on the destination; GET poll/payload are
+// reads (GET rule); the proxy exemption does not swallow dest-local
+// routes (they are peer-to-peer, never /peer/mesh/).
+func TestClassifyDestPayloadJobs(t *testing.T) {
+	mk := func(method, path, body string) *http.Request {
+		var rdr io.Reader
+		if body != "" {
+			rdr = strings.NewReader(body)
+		}
+		return httptest.NewRequest(method, path, rdr)
+	}
+	a, tgt, ok := classify(mk(http.MethodPost, "/stacks/demo/backup-payload-jobs", `{"snapshot":"","origin_peer":"peer-x"}`))
+	if !ok || a != ActionBackupRestore || tgt != "demo" {
+		t.Errorf("payload start = %v %q %v, want backup.restore demo true", a, tgt, ok)
+	}
+	if _, _, ok := classify(mk(http.MethodGet, "/stacks/demo/backup-payload-jobs/job-1", "")); ok {
+		t.Error("payload poll classified audited, want exempt (GET read)")
+	}
+	if _, _, ok := classify(mk(http.MethodGet, "/stacks/demo/backup-payload-jobs/job-1/payload", "")); ok {
+		t.Error("payload stream classified audited, want exempt (GET read)")
+	}
+	a, _, ok = classify(mk(http.MethodPost, "/stacks/demo/backup-payload-jobs/job-1/cancel", ""))
+	if !ok || a != ActionBackupRestore {
+		t.Errorf("payload cancel = %v %v, want backup.restore true", a, ok)
+	}
+}
+
+// WP-7 Slice C: reporting-peer proxy forwards of the backup
+// family are exempt (do-not-double-audit, s3.4); owner-side
+// classifications stay. The GET summary is exempt by the GET
+// read rule.
+func TestClassifyMeshBackupProxyExempt(t *testing.T) {
+	mk := func(method, path, body string) *http.Request {
+		var rdr io.Reader
+		if body != "" {
+			rdr = strings.NewReader(body)
+		}
+		return httptest.NewRequest(method, path, rdr)
+	}
+	exempt := []struct{ method, path, body string }{
+		{http.MethodPost, "/peer/mesh/stacks/demo/backup-estimate", `{"include_volumes":true}`},
+		{http.MethodGet, "/peer/mesh/stacks/demo/backups", ""},
+		{http.MethodPost, "/peer/mesh/stacks/demo/backup-jobs", `{"kind":"backup"}`},
+		{http.MethodPost, "/peer/mesh/stacks/demo/backup-jobs", `{"kind":"restore","snapshot":"x"}`},
+		{http.MethodGet, "/peer/mesh/stacks/demo/backup-jobs/job-1", ""},
+		{http.MethodPost, "/peer/mesh/stacks/demo/backup-jobs/job-1/cancel", `{}`},
+		{http.MethodGet, "/peer/mesh/backups/summary", ""},
+		{http.MethodGet, "/peer/mesh/backups/list", ""},
+	}
+	for _, tc := range exempt {
+		if a, tgt, ok := classify(mk(tc.method, tc.path, tc.body)); ok {
+			t.Errorf("%s %s classified %v %q audited, want exempt (reporting peer records nothing for proxy forwards)", tc.method, tc.path, a, tgt)
+		}
+	}
+	// Owner-side stays audited by kind (Slice B pin, re-asserted
+	// next to its mirror): a mutating-looking proxy path that
+	// is NOT the backup family must still be recorded
+	// generically — the exemption is narrow.
+	if _, _, ok := classify(mk(http.MethodPost, "/peer/mesh/stacks/demo/backup-jobs", `{"kind":"restore"}`)); ok {
+		t.Error("proxy restore-job start classified audited, want exempt")
+	}
+	if _, _, ok := classify(mk(http.MethodPost, "/peer/mesh/stacks/demo/deploy", `{}`)); !ok {
+		t.Error("unrelated proxy POST classified exempt, want audited (exemption must stay narrow)")
+	}
+	if a, _, ok := classify(mk(http.MethodPost, "/stacks/demo/backup-jobs", `{"kind":"restore"}`)); !ok || a != ActionBackupRestore {
+		t.Errorf("owner restore start = %v %v, want backup.restore audited", a, ok)
 	}
 }

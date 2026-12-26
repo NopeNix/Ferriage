@@ -89,6 +89,23 @@ overlay() {
     chmod +x "$bindir/ferriage-peer"
     [ -f "$bindir/ferriage-iroh" ] && chmod +x "$bindir/ferriage-iroh" || true
   fi
+  # restic (session 490): the DinD image (docker:dind) ships no
+  # restic, so a first backup job's `restic init` failed and the
+  # old Stat-only ensureRepo kept the empty dir as a poisoned
+  # "initialized" repo forever (manual binary copy per recreate
+  # was the 489 workaround). Extract restic from the peer
+  # image (deploy/Dockerfile apk-adds it, musl-linked like the
+  # DinD base) with the same docker-cp mechanism as ferriage-peer
+  # above, and bind-mount it onto PATH in every test peer below.
+  # Only extracted when missing, so a warm bindir never rebuilds.
+  if [ ! -x "$bindir/restic" ]; then
+    local rtag="${FERRIAGE_TAG:-skeleton}"
+    local rcid
+    rcid="$(docker create "nopenix/ferriage:$rtag")"
+    docker cp "$rcid:/usr/bin/restic" "$bindir/restic"
+    docker rm "$rcid" >/dev/null
+    chmod +x "$bindir/restic"
+  fi
   {
     echo "services:"
     local i=1
@@ -105,6 +122,17 @@ overlay() {
       echo "    volumes:"
       echo "      - $ENTRY:/entry.sh:ro"
       echo "      - $bindir:/opt/ferriage:ro"
+      # restic on PATH for the peer's backup execs (session 490;
+      # see the extraction above). /usr/local/bin is on the DinD
+      # PATH ahead of /usr/bin, so `restic` resolves with no env.
+      echo "      - $bindir/restic:/usr/local/bin/restic:ro"
+      # WP-7 stack-backup (§3.5): ONE conditional — when the
+      # throwaway restic pw file exists, mount it into p1
+      # ONLY (file-password arm; secret never in env/argv).
+      # Absent file ⇒ emits nothing (byte-identical behaviour).
+      if [ "$p" = "p1" ] && [ -f "$HOME/.config/ferriage-wp7-test/restic.pw" ]; then
+        echo "      - $HOME/.config/ferriage-wp7-test/restic.pw:/run/secrets/restic.pw:ro"
+      fi
       # Pinned bridge IP (p1=.20 … p5=.24 on
       # deploy_default 172.21.0.0/16): recreate must not
       # change IPs, or the bootstrap-address map built
@@ -128,6 +156,11 @@ overlay() {
       # Injected here, not in the .yml: the inner
       # peer's env is written by this overlay.
       echo "      GOMEMLIMIT: 1152MiB"
+      # WP-7 stack-backup (§3.5, same conditional as the mount
+      # above): p1 only, file arm only, absent ⇒ nothing.
+      if [ "$p" = "p1" ] && [ -f "$HOME/.config/ferriage-wp7-test/restic.pw" ]; then
+        echo "      FERRIAGE_RESTIC_PASSWORD_FILE: /run/secrets/restic.pw"
+      fi
       # Bootstrap-address map (peer_id=host:port for every
       # peer incl. the dev peer): the dial substrate when
       # relay/DNS discovery is unavailable (hermetic fleet).

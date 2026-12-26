@@ -462,10 +462,27 @@ refresh() {
   refresh_sidecar_if_needed
   restart_fleet
   echo "== restart dev peer (compose, same env, image build) =="
-  FERRIAGE_TAG="${FERRIAGE_TAG:-skeleton}" FERRIAGE_PORT=18080 FERRIAGE_UI_PORT=8435 \
-  FERRIAGE_VERSION=dev FERRIAGE_COMMIT=$(commit_sha) \
-  FERRIAGE_IROH_ADDR="$(bootstrap_map)" \
-  docker compose -f deploy/docker-compose.yml up -d --build peer 2>&1 | tail -2
+  # Dev restic pw (490b): mount only when the host file exists.
+  # Absent => no overlay, no env (today's exact compose line).
+  # The file content is never read or logged here.
+  local restic_pw_file="$HOME/.config/ferriage-backup/restic.pw" restic_overlay="" restic_rc=0
+  if [ -f "$restic_pw_file" ]; then
+    restic_overlay="$(mktemp /tmp/ferriage-dev-restic-overlay.XXXXXX.yml)"
+    { echo "services:"; echo "  peer:"; echo "    volumes:"; echo "      - $restic_pw_file:/run/secrets/restic.pw:ro"; } > "$restic_overlay"
+    echo "== restic password file present: mounting ro at /run/secrets/restic.pw =="
+    FERRIAGE_TAG="${FERRIAGE_TAG:-skeleton}" FERRIAGE_PORT=18080 FERRIAGE_UI_PORT=8435 \
+    FERRIAGE_VERSION=dev FERRIAGE_COMMIT=$(commit_sha) \
+    FERRIAGE_IROH_ADDR="$(bootstrap_map)" \
+    FERRIAGE_RESTIC_PASSWORD_FILE=/run/secrets/restic.pw \
+    docker compose -f deploy/docker-compose.yml -f "$restic_overlay" up -d --build peer 2>&1 | tail -2 || restic_rc=$?
+  else
+    FERRIAGE_TAG="${FERRIAGE_TAG:-skeleton}" FERRIAGE_PORT=18080 FERRIAGE_UI_PORT=8435 \
+    FERRIAGE_VERSION=dev FERRIAGE_COMMIT=$(commit_sha) \
+    FERRIAGE_IROH_ADDR="$(bootstrap_map)" \
+    docker compose -f deploy/docker-compose.yml up -d --build peer 2>&1 | tail -2 || restic_rc=$?
+  fi
+  if [ -n "$restic_overlay" ]; then rm -f "$restic_overlay"; fi
+  if [ "$restic_rc" -ne 0 ]; then return "$restic_rc"; fi
   sleep 4
   snake_reattach
   local fold_rc=0 check_rc=0
@@ -488,12 +505,46 @@ refresh_go() {
     echo "  missing deploy/dev/docker-compose.fast.yml" >&2; return 1
   fi
   echo "== restart dev peer (fast overlay, no image build) =="
-  REPO_ROOT="$REPO_ROOT" FERRIAGE_TAG="${FERRIAGE_TAG:-skeleton}" FERRIAGE_PORT=18080 FERRIAGE_UI_PORT=8435 \
-  FERRIAGE_VERSION=dev FERRIAGE_COMMIT=$(commit_sha) \
-  FERRIAGE_IROH_ADDR="$(bootstrap_map)" \
-  docker compose -f deploy/docker-compose.yml -f deploy/dev/docker-compose.fast.yml up -d --force-recreate peer 2>&1 | tail -2
+  # Dev restic pw (490b): mount only when the host file exists.
+  # Absent => no overlay, no env (today's exact compose line,
+  # structure guard: the -f/$FERRIAGE_RESTIC_PASSWORD_FILE below
+  # are only named inside this if-branch, never in the else).
+  # The file content is never read or logged here.
+  local restic_pw_file="$HOME/.config/ferriage-backup/restic.pw" restic_overlay="" restic_rc=0
+  if [ -f "$restic_pw_file" ]; then
+    restic_overlay="$(mktemp /tmp/ferriage-dev-restic-overlay.XXXXXX.yml)"
+    { echo "services:"; echo "  peer:"; echo "    volumes:"; echo "      - $restic_pw_file:/run/secrets/restic.pw:ro"; } > "$restic_overlay"
+    echo "== restic password file present: mounting ro at /run/secrets/restic.pw =="
+    REPO_ROOT="$REPO_ROOT" FERRIAGE_TAG="${FERRIAGE_TAG:-skeleton}" FERRIAGE_PORT=18080 FERRIAGE_UI_PORT=8435 \
+    FERRIAGE_VERSION=dev FERRIAGE_COMMIT=$(commit_sha) \
+    FERRIAGE_IROH_ADDR="$(bootstrap_map)" \
+    FERRIAGE_RESTIC_PASSWORD_FILE=/run/secrets/restic.pw \
+    docker compose -f deploy/docker-compose.yml -f deploy/dev/docker-compose.fast.yml -f "$restic_overlay" up -d --force-recreate peer 2>&1 | tail -2 || restic_rc=$?
+  else
+    REPO_ROOT="$REPO_ROOT" FERRIAGE_TAG="${FERRIAGE_TAG:-skeleton}" FERRIAGE_PORT=18080 FERRIAGE_UI_PORT=8435 \
+    FERRIAGE_VERSION=dev FERRIAGE_COMMIT=$(commit_sha) \
+    FERRIAGE_IROH_ADDR="$(bootstrap_map)" \
+    docker compose -f deploy/docker-compose.yml -f deploy/dev/docker-compose.fast.yml up -d --force-recreate peer 2>&1 | tail -2 || restic_rc=$?
+  fi
+  if [ -n "$restic_overlay" ]; then rm -f "$restic_overlay"; fi
+  if [ "$restic_rc" -ne 0 ]; then return "$restic_rc"; fi
   sleep 4
   snake_reattach
+  if [ -f "$restic_pw_file" ]; then
+    echo "== re-applying restic password mount (snake reattach recreates peer) =="
+    restic_overlay="$(mktemp /tmp/ferriage-dev-restic-overlay.XXXXXX.yml)"
+    snake_mapf="$(mktemp /tmp/ferriage-dev-snake-map.XXXXXX.yml)"
+    { echo "services:"; echo "  peer:"; echo "    volumes:"; echo "      - $restic_pw_file:/run/secrets/restic.pw:ro"; } > "$restic_overlay"
+    { echo "services:"; echo "  peer:"; echo "    environment:"; echo "      FERRIAGE_IROH_ADDR: $(bootstrap_map)"; } > "$snake_mapf"
+    REPO_ROOT="$REPO_ROOT" FERRIAGE_TAG="${FERRIAGE_TAG:-skeleton}" FERRIAGE_PORT=18080 FERRIAGE_UI_PORT=8435 \
+    FERRIAGE_VERSION=dev FERRIAGE_COMMIT=$(commit_sha) \
+    FERRIAGE_RESTIC_PASSWORD_FILE=/run/secrets/restic.pw \
+    docker compose -f deploy/docker-compose.yml -f deploy/dev/docker-compose.fast.yml -f "$restic_overlay" -f "$snake_mapf" up -d --force-recreate peer 2>&1 | tail -2 || restic_rc=$?
+    rm -f "$restic_overlay" "$snake_mapf"
+    if [ "$restic_rc" -ne 0 ]; then return "$restic_rc"; fi
+    timeout 15 docker network connect --ip 172.31.20.30 snake_snake-ui deploy-peer-1 2>/dev/null || true
+    sleep 4
+  fi
   local fold_rc=0 check_rc=0
   refresh_snake_fold || fold_rc=$?
   check || check_rc=$?

@@ -195,7 +195,8 @@ func main() {
 	// Restic backups (ADR 0011): repo in .ferriage/restic-repo,
 	// password env/file-only. Repo creation happens on first run;
 	// status works without a restic binary (initialized=false).
-	backup.RegisterWith(mux, stateDir, notifier, bus)
+	backupHandler := backup.RegisterWith(mux, stateDir, notifier, bus)
+	_ = backupHandler // Aggregator wired below beside meshAgg (E1)
 	if os.Getenv("FERRIAGE_RESTIC_PASSWORD") != "" || os.Getenv("FERRIAGE_RESTIC_PASSWORD_FILE") != "" {
 		log.Printf("ferriage backup: restic repo at .ferriage/restic-repo (password configured)")
 	} else {
@@ -275,6 +276,9 @@ func main() {
 	}
 	meshAgg.Fetch = &meshread.HTTPFetcher{Client: meshClient}
 	meshAgg.SetCarrier(quic)
+	// WP-7 destination E1 (ADR 0057): destination backups dial
+	// through the same mesh Aggregator as the summary below.
+	backupHandler.Aggregator = meshAgg
 	meshAgg.SyncStatus = syncTracker.Snapshot
 	// ADR 0046 next-hop router: forward the same proxy
 	// request to the next hop with ?peer=<target>
@@ -407,6 +411,37 @@ func main() {
 	// peer (compose/deploy/export/import/logs/stats/
 	// exec), configured-peers-only, no recursion.
 	meshread.RegisterStackProxy(mux, meshAgg)
+	// WP-7 Slice C: global backups summary on the
+	// reporting peer — self status in-process, remote
+	// rows fanned out over PeerCall (configured peers
+	// only). Owner package registers it (migrations-
+	// summary precedent).
+	// WP-7 Dash1 §3.1 DECIDED: ONE shared repo-bytes cache per
+	// peer process — Handler (owner GET /backup working set) and
+	// SelfStatus/SelfList Managers share this instance via the
+	// exported NewRepoBytesCache + SetRepoBytesCache setters.
+	sharedRepoCache := backup.NewRepoBytesCache()
+	backupHandler.SetRepoBytesCache(sharedRepoCache)
+	selfMgr := func() *backup.Manager {
+		m := backup.NewManager(stateDir)
+		m.SetRepoBytesCache(sharedRepoCache)
+		return m
+	}
+	backup.RegisterSummary(mux, &backup.SummaryHandler{
+		Aggregator: meshAgg,
+		SelfStatus: func(ctx context.Context) (backup.Status, error) {
+			l, err := selfMgr().List(ctx)
+			if err != nil {
+				return backup.Status{}, err
+			}
+			return l.Status, nil
+		},
+		SelfList: func(ctx context.Context) (*backup.List, error) {
+			return selfMgr().List(ctx)
+		},
+		SelfName: func() string { n, _ := peername.Load(stateDir); return n },
+		SelfURL:  selfURL,
+	})
 	// Stack migration (ADR 0025): async peer-to-peer jobs
 	// on this peer; job records in .ferriage/migrations.jsonl
 	// (peer-local, never synced). The orchestrator reuses
@@ -509,6 +544,17 @@ func main() {
 	}
 	if statsStore != nil {
 		go statsStore.Loop(ctx)
+	}
+
+	// Backup scheduler (WP-7 schedule §4.1, S3): 60s peer-local
+	// loop on the signal ctx beside sampler/stats. Disabled by
+	// FERRIAGE_BACKUP_SCHEDULE_DISABLE=1 — loop not started,
+	// settings still readable/writable, echo carries it.
+	if os.Getenv("FERRIAGE_BACKUP_SCHEDULE_DISABLE") == "1" {
+		backupHandler.ScheduleDisabled = true
+		log.Printf("ferriage backup-schedule: disabled (FERRIAGE_BACKUP_SCHEDULE_DISABLE=1)")
+	} else {
+		go backupHandler.ScheduleLoop(ctx)
 	}
 
 	// The sync loop reads the live peer list per tick

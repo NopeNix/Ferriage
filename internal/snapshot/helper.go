@@ -86,6 +86,62 @@ func (d *dockerBackend) ListStackVolumes(ctx context.Context, stack string) ([]s
 	return out, nil
 }
 
+// ListServiceVolumes returns the daemon volume names mounted by
+// each of the stack's services (WP-7 schedule §3.2 attribution
+// seam): container inspect grouped by the
+// com.docker.compose.service label — the same inspect pass
+// ListStackVolumes already does, kept per-service. All:true,
+// oneoff containers (com.docker.compose.oneoff=True, `docker
+// compose run` transients — adopt.List rules) excluded. A volume
+// shared by two services appears under both. Names are full
+// daemon volume names; a service with no container contributes
+// no entry (compose-model attribution is OUT v1, §3.2).
+func (d *dockerBackend) ListServiceVolumes(ctx context.Context, stack string) (map[string][]string, error) {
+	containers, err := d.cli.ContainerList(ctx, container.ListOptions{All: true})
+	if err != nil {
+		return nil, err
+	}
+	return groupServiceVolumes(ctx, containers, stack, d.cli.ContainerInspect), nil
+}
+
+// groupServiceVolumes is ListServiceVolumes' grouping core over an
+// injected inspect (unit-testable without a daemon): project +
+// oneoff filtering, service-label attribution, mount de-dup.
+func groupServiceVolumes(ctx context.Context, containers []container.Summary, stack string, inspect func(context.Context, string) (container.InspectResponse, error)) map[string][]string {
+	out := map[string][]string{}
+	seen := map[string]map[string]bool{}
+	for _, c := range containers {
+		if c.Labels["com.docker.compose.project"] != stack {
+			continue
+		}
+		if c.Labels["com.docker.compose.oneoff"] == "True" {
+			continue
+		}
+		svc := c.Labels["com.docker.compose.service"]
+		if svc == "" {
+			continue
+		}
+		details, err := inspect(ctx, c.ID)
+		if err != nil {
+			continue // container vanished mid-scan; mounts are best-effort
+		}
+		if seen[svc] == nil {
+			seen[svc] = map[string]bool{}
+		}
+		for _, m := range details.Mounts {
+			if m.Type != "volume" || m.Name == "" {
+				continue
+			}
+			if seen[svc][m.Name] {
+				continue
+			}
+			seen[svc][m.Name] = true
+			out[svc] = append(out[svc], m.Name)
+		}
+	}
+	return out
+}
+
 // VolumeCopyOut copies the contents of the volume's mountpoint to w
 // as a tar archive of volume-relative paths, via the daemon's
 // CopyFromContainer API (a throwaway container with the volume

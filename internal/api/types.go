@@ -534,6 +534,25 @@ type BackupSnapshot struct {
 	Tags    []string `json:"tags,omitempty"`
 	Paths   []string `json:"paths,omitempty"`
 	Size    int64    `json:"size,omitempty"`
+	// DataAddedBytes/TotalBytesProcessed are populated only when
+	// known (run capture); 0/omitted = unknown, never fabricated
+	// (WP-7 slice A; restic 0.16.4 snapshots --json carries no
+	// size/summary — spec §2.8).
+	DataAddedBytes      int64 `json:"data_added_bytes,omitempty"`
+	TotalBytesProcessed int64 `json:"total_bytes_processed,omitempty"`
+	// OriginPeer is the origin=<peer_id> tag of a snapshot stored
+	// on this (destination) peer by another peer's backup job
+	// (WP-7 destination E1, ADR 0057) — empty on this peer's own
+	// snapshots (local tag set carries no origin=). Additive.
+	OriginPeer string `json:"origin_peer,omitempty"`
+	// Stack is the stack= tag decoded server-side (WP-7 Dash1,
+	// §3.2): empty = node-scope snapshot. Additive.
+	Stack string `json:"stack,omitempty"`
+	// ScopeServices are the scope=service:<svc> tags decoded
+	// server-side (WP-7 schedule §3.2, S2), sorted: the services a
+	// volumes-only snapshot was scoped to. Absent = whole-stack.
+	// Additive.
+	ScopeServices []string `json:"scope_services,omitempty"`
 }
 
 // BackupStatus is the repo status part of GET /backup. Password
@@ -548,35 +567,338 @@ type BackupStatus struct {
 	LastBackupAt string `json:"last_backup_at,omitempty"`
 	LastBackupOK bool   `json:"last_backup_ok,omitempty"`
 	LastError    string `json:"last_error,omitempty"`
+	// RepoBytes (WP-7 Dash1 §3.1): same pointer honesty as
+	// BackupPeerSummary.RepoBytes — present here so the reporting
+	// peer's summary probe can carry the owner's value home in
+	// GET /backup; omitted = unknown.
+	RepoBytes *int64 `json:"repo_bytes,omitempty"`
 }
 
-// BackupList is the body of GET /backup (newest first).
+// BackupList is the body of GET /backup (newest first). Adopted
+// is set only on the per-stack list (GET /stacks/{name}/backups):
+// an adopted stack has no peer-local repo rows to list, and the
+// honest answer is an empty 200 with adopted:true (WP-7 §3.8).
 type BackupList struct {
 	Status    BackupStatus     `json:"status"`
 	Snapshots []BackupSnapshot `json:"snapshots"`
+	Adopted   bool             `json:"adopted,omitempty"`
 }
 
 // BackupRunRequest is the body of POST /backup/run: empty stack
 // backs up the whole node, a name backs up that one stack.
+// Pointer bools preserve absent-vs-false: nil IncludeVolumes =
+// true (today's behaviour), nil StopDuringBackup = false.
 type BackupRunRequest struct {
-	Stack string `json:"stack,omitempty"`
+	Stack            string `json:"stack,omitempty"`
+	IncludeVolumes   *bool  `json:"include_volumes,omitempty"`
+	StopDuringBackup *bool  `json:"stop_during_backup,omitempty"`
+}
+
+// BackupEstimateRequest is the body of POST
+// /stacks/{name}/backup-estimate (WP-7 §3.1): a read-only POST
+// (ADR 0033 — payload in body, audit-exempt). Nil IncludeVolumes
+// = true (today's capture default).
+type BackupEstimateRequest struct {
+	IncludeVolumes *bool `json:"include_volumes,omitempty"`
+	// Services (WP-7 schedule §3.3, S2): additive service filter —
+	// non-empty estimates the volumes-only subset (FilesBytes=0 +
+	// note, per-service/shared-volume notes). Absent/empty =
+	// today's whole-stack estimate, byte-identical.
+	Services []string `json:"services,omitempty"`
+}
+
+// BackupEstimateVolume is one volume in a backup estimate.
+// Bytes is always 0 (unknown) in v1: VolumeInspect reports no
+// UsageData and `docker system df` costs ~4s whole-daemon per
+// call (spec §2.8) — 0 means unknown, never fabricated.
+type BackupEstimateVolume struct {
+	Name  string `json:"name"`
+	Full  string `json:"full"`
+	Bytes int64  `json:"bytes"`
+}
+
+// BackupEstimateResponse is the body of POST
+// /stacks/{name}/backup-estimate (WP-7 §3.1). Zero byte fields
+// mean unknown/none; Complete is true only when every part was
+// measured. LastTotalBytes comes from one restic stats call on
+// the newest stack-tagged snapshot; LastAddedBytes stays 0 in
+// the estimate (stats cannot report data_added).
+type BackupEstimateResponse struct {
+	Stack          string                 `json:"stack"`
+	IncludeVolumes bool                   `json:"include_volumes"`
+	FilesBytes     int64                  `json:"files_bytes"`
+	Volumes        []BackupEstimateVolume `json:"volumes"`
+	VolumesBytes   int64                  `json:"volumes_bytes"`
+	TotalBytes     int64                  `json:"total_bytes"`
+	Complete       bool                   `json:"complete"`
+	HasSnapshots   bool                   `json:"has_snapshots"`
+	LastAddedBytes int64                  `json:"last_added_bytes"`
+	LastTotalBytes int64                  `json:"last_total_bytes"`
+	Notes          []string               `json:"notes"`
+	PasswordSet    bool                   `json:"password_set"`
+	Adopted        bool                   `json:"adopted,omitempty"`
+	Initialized    bool                   `json:"initialized"`
+	SnapshotCount  int                    `json:"snapshot_count"`
+	Repo           string                 `json:"repo,omitempty"`
+	Restic         string                 `json:"restic,omitempty"`
+	LastBackupAt   string                 `json:"last_backup_at,omitempty"`
+	LastBackupOK   bool                   `json:"last_backup_ok,omitempty"`
+	LastError      string                 `json:"last_error,omitempty"`
 }
 
 // BackupRestoreRequest is the body of POST /backup/restore:
-// empty snapshot restores the latest of that stack.
+// empty snapshot restores the latest of that stack. Overwrite
+// (WP-7 s3.3) selects the in-place restore of a live stack with
+// a safety snapshot first; nil/false is today's fresh-install
+// behaviour, byte-identical. Nil IncludeVolumes = true.
 type BackupRestoreRequest struct {
-	Stack    string `json:"stack"`
-	Snapshot string `json:"snapshot,omitempty"`
+	Stack          string `json:"stack"`
+	Snapshot       string `json:"snapshot,omitempty"`
+	Overwrite      *bool  `json:"overwrite,omitempty"`
+	IncludeVolumes *bool  `json:"include_volumes,omitempty"`
+	// SkipSafety skips the pre-restore safety snapshot
+	// (overwrite only); nil/false = safety-first (today).
+	SkipSafety *bool `json:"skip_safety,omitempty"`
 }
 
-// BackupResult is one run/restore/forget outcome.
+// BackupRestoreError is the error body of an aborted overwrite
+// restore (WP-7 s3.3): the verbatim failure Detail plus the
+// phase it aborted at and the safety snapshot id / kept staging
+// the operator can recover from. Additive alongside Error.
+type BackupRestoreError struct {
+	Error          string `json:"error"`
+	Phase          string `json:"phase,omitempty"`
+	SafetySnapshot string `json:"safety_snapshot,omitempty"`
+	Snapshot       string `json:"snapshot,omitempty"`
+	StagedKept     bool   `json:"staged_kept,omitempty"`
+	Detail         string `json:"detail,omitempty"`
+}
+
+// BackupJobStartRequest is the body of
+// POST /stacks/{name}/backup-jobs (WP-7 s3.4): kind=backup runs
+// a backup (include_volumes?, stop_during_backup?); kind=restore
+// restores one snapshot (overwrite?, include_volumes?). Absent
+// kind = backup. Pointer bools preserve absent-vs-false.
+type BackupJobStartRequest struct {
+	Kind             string `json:"kind,omitempty"`
+	Snapshot         string `json:"snapshot,omitempty"`
+	IncludeVolumes   *bool  `json:"include_volumes,omitempty"`
+	StopDuringBackup *bool  `json:"stop_during_backup,omitempty"`
+	Overwrite        *bool  `json:"overwrite,omitempty"`
+	// SkipSafety skips the pre-restore safety snapshot
+	// (restore kind only; backup kind ignores it); nil/false =
+	// safety-first (today).
+	SkipSafety *bool `json:"skip_safety,omitempty"`
+	// Destination (WP-7 destination E1, ADR 0057) is the peer
+	// ref whose restic repo the backup lands in (backup kind
+	// only); absent/empty/"self" = the owning peer (today,
+	// byte-identical). Payload in body per ADR 0033.
+	Destination string `json:"destination,omitempty"`
+	// SnapshotPeer (WP-7 destination E2, ADR 0057) is the peer
+	// ref whose repo holds the snapshot a restore job fetches
+	// from (restore kind only); absent/empty/"self" = this
+	// peer's own repo (today, byte-identical). Payload in body
+	// per ADR 0033.
+	SnapshotPeer string `json:"snapshot_peer,omitempty"`
+	// Services (WP-7 schedule §3.4, S2): backup kind only — a
+	// service-scoped (volumes-only) manual backup of exactly these
+	// services. Set on restore kind → 400. Absent/empty =
+	// whole-stack (today). Config scope is never auto-applied.
+	Services []string `json:"services,omitempty"`
+}
+
+// BackupJobAccepted is the 202 body of
+// POST /stacks/{name}/backup-jobs (WP-7 s3.4, ADR 0044 shape).
+type BackupJobAccepted struct {
+	ID string `json:"id"`
+}
+
+// BackupJob is one async backup/restore job snapshot
+// (WP-7 s3.4), served by GET /stacks/{name}/backup-jobs/{id}.
+// Status is running -> done/failed/cancelled; Phase is the
+// live stage while running and the settled Result phase after.
+// Result carries the WP-7 s3.3 outcome (incl. safety_snapshot);
+// SafetySnapshot is also lifted to the top level so a poll
+// during a restore already names the safety copy.
+type BackupJob struct {
+	ID             string        `json:"id"`
+	Stack          string        `json:"stack"`
+	Kind           string        `json:"kind"`
+	Phase          string        `json:"phase"`
+	Status         string        `json:"status"`
+	Result         *BackupResult `json:"result,omitempty"`
+	Error          string        `json:"error,omitempty"`
+	SafetySnapshot string        `json:"safety_snapshot,omitempty"`
+	StartedAt      string        `json:"started_at"`
+	FinishedAt     string        `json:"finished_at,omitempty"`
+}
+
+// BackupJobCancel is the body of
+// POST /stacks/{name}/backup-jobs/{id}/cancel.
+type BackupJobCancel struct {
+	ID        string `json:"id"`
+	Status    string `json:"status"`
+	Cancelled bool   `json:"cancelled"`
+}
+
+// BackupPeerSummary is one peer's row in the global backups
+// summary (WP-7 §3.4): the status-only slice of GET /backup
+// (password_set/initialized/snapshots/last_backup_at). A peer
+// that could not be reached answers reachable:false with an
+// error; its zero fields then mean "unknown because offline",
+// never a real zero — the UI distinguishes on reachable (s3.8).
+// A reachable password_set:false row means backups are off on
+// that peer (no password configured), which is honest data.
+type BackupPeerSummary struct {
+	Peer         string `json:"peer"`
+	Hostname     string `json:"hostname,omitempty"`
+	Reachable    bool   `json:"reachable"`
+	PasswordSet  bool   `json:"password_set"`
+	Initialized  bool   `json:"initialized"`
+	Snapshots    int    `json:"snapshots"`
+	LastBackupAt string `json:"last_backup_at,omitempty"`
+	Error        string `json:"error,omitempty"`
+	// RepoBytes is restic raw-data stored bytes (WP-7 Dash1 §3.1).
+	// Pointer so a genuinely-empty initialized repo can report a
+	// real 0; nil/omitted = unknown (pw unset, uninitialized,
+	// stats fail/timeout). Plain int64 omitempty cannot tell
+	// known-0 from unknown, so *int64 is required for honesty.
+	RepoBytes *int64 `json:"repo_bytes,omitempty"`
+}
+
+// BackupSummaryResponse is the body of
+// GET /peer/mesh/backups/summary (WP-7 §3.4): self first, then
+// one row per configured mesh peer.
+type BackupSummaryResponse struct {
+	Peers []BackupPeerSummary `json:"peers"`
+}
+
+// BackupListPeer is one repo peer's section of the mesh-wide
+// backups list (WP-7 Dash1 §3.2): the peer ref verbatim, its
+// snapshots newest first. Unreachable peers keep an honest
+// error section with no rows (partial data is the contract).
+type BackupListPeer struct {
+	Peer        string           `json:"peer"`
+	Hostname    string           `json:"hostname,omitempty"`
+	Reachable   bool             `json:"reachable"`
+	PasswordSet bool             `json:"password_set"`
+	Error       string           `json:"error,omitempty"`
+	Snapshots   []BackupSnapshot `json:"snapshots"`
+}
+
+// BackupMeshListResponse is the body of
+// GET /peer/mesh/backups/list (WP-7 Dash1 §3.2): self first,
+// then configured peers in order; 200 overall even when some
+// peer sections carry errors.
+type BackupMeshListResponse struct {
+	Peers []BackupListPeer `json:"peers"`
+}
+
+// BackupResult is one run/restore/forget outcome. Phase uses
+// the WP-7 §3.3 names (safety|stop|files|volumes|deploy|done)
+// plus Slice A's run phases (capture|done); SafetySnapshot is
+// the overwrite-restore safety copy (Slice B) — both additive
+// and empty on today's paths. DataAddedBytes/
+// TotalBytesProcessed come from the restic backup --json
+// summary captured at run time (0 = unknown).
 type BackupResult struct {
-	Scope    string `json:"scope"`
-	Stack    string `json:"stack,omitempty"`
-	Snapshot string `json:"snapshot,omitempty"`
-	Healthy  bool   `json:"healthy,omitempty"`
-	Detail   string `json:"detail,omitempty"`
-	Pruned   int    `json:"pruned,omitempty"`
+	Scope               string `json:"scope"`
+	Stack               string `json:"stack,omitempty"`
+	Snapshot            string `json:"snapshot,omitempty"`
+	Healthy             bool   `json:"healthy,omitempty"`
+	Detail              string `json:"detail,omitempty"`
+	Pruned              int    `json:"pruned,omitempty"`
+	Phase               string `json:"phase,omitempty"`
+	SafetySnapshot      string `json:"safety_snapshot,omitempty"`
+	DataAddedBytes      int64  `json:"data_added_bytes,omitempty"`
+	TotalBytesProcessed int64  `json:"total_bytes_processed,omitempty"`
+	StagedKept          bool   `json:"staged_kept,omitempty"`
+	// Destination (E1, ADR 0057) echoes where a destination
+	// backup actually landed; empty on local runs.
+	Destination string `json:"destination,omitempty"`
+	// SnapshotPeer (E2, ADR 0057) echoes the peer a cross-host
+	// restore fetched its snapshot from; empty on local runs.
+	SnapshotPeer string `json:"snapshot_peer,omitempty"`
+}
+
+// BackupScheduleSettings is the schedule block of the backup
+// settings surface (WP-7 schedule §3.1/§3.4, S2).
+type BackupScheduleSettings struct {
+	Enabled       bool   `json:"enabled"`
+	Kind          string `json:"kind"`
+	Time          string `json:"time"`
+	IntervalHours int    `json:"interval_hours"`
+}
+
+// BackupScopeSettings is the scope block of the backup settings
+// surface (WP-7 schedule §3.1/§3.4, S2). Mode "services" +
+// Services is the volumes-only scope.
+type BackupScopeSettings struct {
+	Mode             string   `json:"mode"`
+	Services         []string `json:"services"`
+	IncludeVolumes   bool     `json:"include_volumes"`
+	StopDuringBackup bool     `json:"stop_during_backup"`
+}
+
+// BackupLastRun echoes the scheduler-state per-stack entry
+// (§4.3, S3-owned) when present; absent = never scheduled-ran on
+// this host. S3 writes the file; the peek aliases (§4.3 names
+// last_attempt_at/... map onto attempted_at/... here).
+type BackupLastRun struct {
+	AttemptedAt string `json:"attempted_at,omitempty"`
+	SucceededAt string `json:"succeeded_at,omitempty"`
+	Snapshot    string `json:"snapshot,omitempty"`
+	Error       string `json:"error,omitempty"`
+}
+
+// BackupSettingsResponse is the flattened §3.4 settings surface:
+// the §3.1 config fields plus effective_keep (precedence-resolved
+// §3.5), password_set (host fact), services_known (scope-picker
+// union), and last_run (scheduler-state echo, absent until S3
+// writes it), and schedule_disabled (§4.1: true only when
+// FERRIAGE_BACKUP_SCHEDULE_DISABLE=1 stopped the loop).
+// Unknown/absent config answers defaults.
+type BackupSettingsResponse struct {
+	Stack            string                 `json:"stack"`
+	RetentionKeep    int                    `json:"retention_keep"`
+	Schedule         BackupScheduleSettings `json:"schedule"`
+	Scope            BackupScopeSettings    `json:"scope"`
+	Destination      string                 `json:"destination"`
+	EffectiveKeep    int                    `json:"effective_keep"`
+	PasswordSet      bool                   `json:"password_set"`
+	ServicesKnown    []string               `json:"services_known"`
+	LastRun          *BackupLastRun         `json:"last_run,omitempty"`
+	ScheduleDisabled bool                   `json:"schedule_disabled,omitempty"`
+}
+
+// BackupSettingsRequest is the POST body of
+// /stacks/{name}/backup-settings (WP-7 schedule §3.4, S2): the
+// full config write (payload in body per ADR 0033). Validation
+// rules are §3.4's table; nothing is written on any failure.
+type BackupSettingsRequest struct {
+	RetentionKeep int                    `json:"retention_keep"`
+	Schedule      BackupScheduleSettings `json:"schedule"`
+	Scope         BackupScopeSettings    `json:"scope"`
+	Destination   string                 `json:"destination"`
+}
+
+// SnapshotDeleteResult is the body of
+// POST /stacks/{name}/backups/{id}/delete (WP-7 snapshot
+// controls): the deleted snapshot id, its stack, detail =
+// "deleted" on success.
+type SnapshotDeleteResult struct {
+	Snapshot string `json:"snapshot"`
+	Stack    string `json:"stack"`
+	Detail   string `json:"detail"`
+}
+
+// BackupPeerForgetRequest is the body of
+// POST /peer/mesh/backups/forget (WP-7 snapshot controls,
+// reporting peer): peer is the mesh ref (configured URL or
+// peer id, resolved via Aggregator.ResolveTarget — unknown
+// peers are never dialed).
+type BackupPeerForgetRequest struct {
+	Peer string `json:"peer"`
 }
 
 // MCPRequest is one JSON-RPC 2.0 request to POST /mcp
