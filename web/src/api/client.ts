@@ -1,4 +1,4 @@
-import type { AdoptPlan, AdoptStateResponse, Audit, AuditSearchResponse, BackupEstimateRequest, BackupEstimateResponse, BackupJob, BackupJobAccepted, BackupJobCancel, BackupJobStartRequest, BackupList, BackupPeerForgetRequest, BackupResult, BackupMeshListResponse, BackupSettingsRequest, BackupSettingsResponse, BackupSummaryResponse, ComposeFile, DeployJob, DeployJobAccepted, DeployJobCancel, DeployResult, Error as ApiError, ExecResult, KnownHostsResponse, Logs, MigrateAccepted, MigratePreviewResponse, Migration, MigrationList, MigrationPlan, MigrationSettings, MigrationSummaryList, NotifyStatus, NotifyTest, OnboardResponse, Peer, PeerConfig, PeerMesh, PeerMeshStacks, PeerStats, RemoveResponse, ServiceAction, ServiceDetails, SnapshotDeleteResult, SnapshotManifest, Stacks, Stats, UpdateList, UpdatePolicyResponse, UpdateRun, UpdateStatus } from "./types";
+import type { AdoptPlan, AdoptStateResponse, Audit, AuditSearchResponse, BackupDefaults, BackupDefaultsRequest, BackupEstimateRequest, BackupEstimateResponse, BackupJob, BackupJobAccepted, BackupJobCancel, BackupJobStartRequest, BackupList, BackupPeerForgetRequest, BackupResult, BackupMeshListResponse, BackupSettingsRequest, BackupSettingsResponse, BackupPeerDefaultsRequest, BackupSummaryResponse, ComposeFile, DeployJob, DeployJobAccepted, DeployJobCancel, DeployResult, Error as ApiError, ExecResult, KnownHostsResponse, Logs, MigrateAccepted, MigratePreviewResponse, Migration, MigrationList, MigrationPlan, MigrationSettings, MigrationSummaryList, NotifyStatus, NotifyTest, OnboardResponse, Peer, PeerConfig, PeerMesh, PeerMeshStacks, PeerStats, RemoveResponse, ServiceAction, ServiceDetails, SnapshotDeleteResult, SnapshotManifest, Stacks, Stats, UpdateList, UpdatePolicyResponse, UpdateRun, UpdateStatus } from "./types";
 
 // The UI talks to the BFF at /api/*, which proxies to the peer.
 // The peer API is typed by the OpenAPI contract served at
@@ -169,6 +169,25 @@ export const api = {
     if (!res.ok) {
       const body = (await res.json().catch(() => null)) as ApiError | null;
       throw new Error(`/peer/mesh/backups/forget: ${res.status} ${body?.error ?? res.statusText}`);
+    }
+    return (await res.json()) as BackupResult;
+  },
+  // WP-7 prune-all (517): delete EVERY snapshot on ONE peer via
+  // the reporting forget-all relay. Body carries the peer ref
+  // (ADR 0033); owner BackupResult (detail "deleted all
+  // snapshots (N before)") rides back verbatim.
+  forgetAllPeerBackups: async (peer: string): Promise<BackupResult> => {
+    const session = await getSession();
+    if (!session) throw new Error(`/peer/mesh/backups/forget-all: 401 Unauthorized`);
+    const req: BackupPeerForgetRequest = { peer };
+    const res = await fetch(`/api/peer/mesh/backups/forget-all`, {
+      method: "POST",
+      headers: { "x-csrf-token": session.csrf, "content-type": "application/json" },
+      body: JSON.stringify(req),
+    });
+    if (!res.ok) {
+      const body = (await res.json().catch(() => null)) as ApiError | null;
+      throw new Error(`/peer/mesh/backups/forget-all: ${res.status} ${body?.error ?? res.statusText}`);
     }
     return (await res.json()) as BackupResult;
   },
@@ -498,6 +517,38 @@ export const api = {
       throw new Error(`/stacks/${name}/backup-settings: ${res.status} ${body?.error ?? res.statusText}`);
     }
     return (await res.json()) as BackupSettingsResponse;
+  },
+  // WP-7 per-peer backup defaults (518): GET echoes the
+  // peer-local defaults file resolved against env
+  // (retention_keep 0=unset, destination ""=self,
+  // include_volumes absent=unset, env_keep, effective_keep).
+  // Self rides the owner route; a named peer rides the
+  // reporting route (?peer= is a routing key, ADR 0033).
+  getBackupDefaults: (peer?: string) =>
+    request<BackupDefaults>(
+      "GET",
+      peer ? `/peer/mesh/backups/defaults?peer=${encodeURIComponent(peer)}` : "/backup/defaults",
+    ),
+  // POST writes the FULL defaults (all-unset removes the file
+  // owner-side); server 400s are field-named verbatim strings.
+  saveBackupDefaults: async (
+    req: BackupDefaultsRequest,
+    peer?: string,
+  ): Promise<BackupDefaults> => {
+    const session = await getSession();
+    const path = peer ? "/peer/mesh/backups/defaults" : "/backup/defaults";
+    if (!session) throw new Error(`${path}: 401 Unauthorized`);
+    const body: BackupPeerDefaultsRequest | BackupDefaultsRequest = peer ? { peer, ...req } : req;
+    const res = await fetch(`/api${path}`, {
+      method: "POST",
+      headers: { "x-csrf-token": session.csrf, "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) {
+      const b = (await res.json().catch(() => null)) as ApiError | null;
+      throw new Error(`${path}: ${res.status} ${b?.error ?? res.statusText}`);
+    }
+    return (await res.json()) as BackupDefaults;
   },
   // Per-stack snapshot list (WP-7 UI-2): the peer SERVING this
   // path is the repo host for its rows (owner list direct or
@@ -874,6 +925,21 @@ export const api = {
     if (!res.ok) {
       const body = (await res.json().catch(() => null)) as ApiError | null;
       throw new Error(`/backup/forget: ${res.status} ${body?.error ?? res.statusText}`);
+    }
+    return (await res.json()) as BackupResult;
+  },
+  // WP-7 prune-all (517) self leg: owner route directly (505
+  // self-prune precedent); detail rides back verbatim.
+  forgetAllBackups: async (): Promise<BackupResult> => {
+    const session = await getSession();
+    if (!session) throw new Error(`/backup/forget-all: 401 Unauthorized`);
+    const res = await fetch(`/api/backup/forget-all`, {
+      method: "POST",
+      headers: { "x-csrf-token": session.csrf },
+    });
+    if (!res.ok) {
+      const body = (await res.json().catch(() => null)) as ApiError | null;
+      throw new Error(`/backup/forget-all: ${res.status} ${body?.error ?? res.statusText}`);
     }
     return (await res.json()) as BackupResult;
   },

@@ -9,6 +9,10 @@ const deleteStackBackupMock = vi.fn();
 const exportStackBackupMock = vi.fn();
 const startBackupJobMock = vi.fn();
 const backupJobMock = vi.fn();
+const forgetAllPeerBackupsMock = vi.fn();
+const forgetAllBackupsMock = vi.fn();
+const getBackupDefaultsMock = vi.fn();
+const saveBackupDefaultsMock = vi.fn();
 
 vi.mock("../api/client", () => ({
   api: {
@@ -20,11 +24,36 @@ vi.mock("../api/client", () => ({
     exportStackBackup: (...a: unknown[]) => exportStackBackupMock(...a),
     startBackupJob: (...a: unknown[]) => startBackupJobMock(...a),
     backupJob: (...a: unknown[]) => backupJobMock(...a),
+    forgetAllPeerBackups: (...a: unknown[]) => forgetAllPeerBackupsMock(...a),
+    forgetAllBackups: (...a: unknown[]) => forgetAllBackupsMock(...a),
+    getBackupDefaults: (...a: unknown[]) => getBackupDefaultsMock(...a),
+    saveBackupDefaults: (...a: unknown[]) => saveBackupDefaultsMock(...a),
   },
 }));
 
-import { Backups, byStackCounts, flattenMeshList, perDayBuckets, resolveRestoreOwner, rowSearchText, sizeLabel, storageCopy, storageTotals } from "./Backups";
+import { Backups, byStackCounts, defaultsFormFrom, defaultsRequestFrom, flattenMeshList, forgetConsequences, perDayBuckets, resolveRestoreOwner, rowSearchText, sizeLabel, storageCopy, storageTotals } from "./Backups";
 import { MockEventSource } from "../tests/setup";
+
+// 519: jsdom has no layout/media — drive the same
+// matchMedia stub StackDetail/PeerList tests use. Narrow
+// (matches:false) is the default in beforeEach so a wide
+// stub never leaks into a narrow test.
+function mockViewportWide(wide: boolean) {
+  Object.defineProperty(window, "matchMedia", {
+    value: (query: string) => ({
+      matches: wide, media: query, onchange: null,
+      addEventListener: () => {}, removeEventListener: () => {},
+      addListener: () => {}, removeListener: () => {}, dispatchEvent: () => false,
+    }),
+    writable: true, configurable: true,
+  });
+}
+
+function switchTab(index: number) {
+  const tabs = document.body.querySelectorAll('[role="tab"]');
+  fireEvent.keyDown(tabs[Math.max(0, index - 1)], { key: "ArrowRight", code: "ArrowRight" });
+  fireEvent.click(tabs[index]);
+}
 
 const SELF_PEER = "c3e3070125b56c4bc80cdd0f1c13e7ee0565785527dd18cffd919fd09815ffc4";
 const P1_PEER = "13258f4bca2d972673e2c8fd44b6363f49e36a88c8a82b41f67fb12a81b2e0e2";
@@ -110,6 +139,7 @@ describe("Dash2 pure helpers", () => {
 describe("Backups Dash2 page", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockViewportWide(false);
     backupsSummaryMock.mockResolvedValue({ peers: [SELF, P1, P2, GHOST] });
     backupsMeshListMock.mockResolvedValue(meshList());
     prunePeerBackupsMock.mockResolvedValue({ scope: "forget", detail: "kept last 7", pruned: 3 });
@@ -118,6 +148,17 @@ describe("Backups Dash2 page", () => {
     exportStackBackupMock.mockResolvedValue({ blob: new Blob(["x"], { type: "application/gzip" }), filename: "ferriage-backup-costs-aaaa1111.tar.gz" });
     startBackupJobMock.mockResolvedValue({ id: "job-1" });
     backupJobMock.mockResolvedValue({ id: "job-1", stack: "costs", kind: "restore", phase: "done", status: "done", started_at: "2026-12-25T18:00:00Z", result: { snapshot: SNAP_LOCAL.id, healthy: true, safety_snapshot: "eeee5555" } });
+    forgetAllPeerBackupsMock.mockResolvedValue({ scope: "forget", detail: "deleted all snapshots (1 before)", pruned: 1 });
+    forgetAllBackupsMock.mockResolvedValue({ scope: "forget", detail: "deleted all snapshots (3 before)", pruned: 3 });
+    getBackupDefaultsMock.mockImplementation(async (peer?: string) =>
+      peer === P1_PEER
+        ? { retention_keep: 3, destination: "", env_keep: 7, effective_keep: 3 }
+        : { retention_keep: 0, destination: "", env_keep: 7, effective_keep: 7 });
+    saveBackupDefaultsMock.mockImplementation(async (req: { retention_keep: number; destination: string; include_volumes?: boolean }) => ({
+      retention_keep: req.retention_keep, destination: req.destination,
+      ...(req.include_volumes === undefined ? {} : { include_volumes: req.include_volumes }),
+      env_keep: 7, effective_keep: req.retention_keep > 0 ? req.retention_keep : 7,
+    }));
     MockEventSource.instances = [];
     vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:x");
     vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => undefined);
@@ -126,6 +167,13 @@ describe("Backups Dash2 page", () => {
   it("renders storage header, unknown grey bars, graphs, per-stack rows", async () => {
     render(<Backups />);
     await waitFor(() => expect(screen.getByTestId("backups-storage-total")).toBeInTheDocument());
+    // Dash-layout (516): one stats rail + list region, DOM structure only
+    expect(screen.getByTestId("backup-stats-box")).toContainElement(screen.getByTestId("backups-storage-total"));
+    expect(screen.getByTestId("backup-stats-box")).toContainElement(screen.getByTestId("backups-perday"));
+    expect(screen.getByTestId("backup-stats-box")).toContainElement(screen.getByTestId("backups-bystack"));
+    expect(screen.getByTestId("backup-stats-box")).toContainElement(screen.getByTestId("backups-retention"));
+    expect(screen.getByTestId("backup-list-box")).toContainElement(screen.getByTestId("backupdash-search"));
+    expect(screen.getByTestId("backup-list-box")).toContainElement(screen.getByTestId("backups-rows"));
     expect(screen.getByTestId("backups-storage-total")).toHaveTextContent(/31|32/);
     expect(screen.getByTestId("backups-storage-copy")).toHaveTextContent("stored on 2 of 4 peers — 2 unknown");
     // known bars have data testids; unknown peers are grey unknown rows, never zero data
@@ -296,7 +344,7 @@ describe("Backups Dash2 page", () => {
     fireEvent.click(screen.getByTestId("backup-prune-confirm-ack"));
     fireEvent.click(screen.getByTestId("backup-prune-confirm-btn"));
     await waitFor(() => expect(prunePeerBackupsMock).toHaveBeenCalledWith(P1_PEER));
-    await waitFor(() => expect(screen.getByTestId("backup-prune-done")).toHaveTextContent("Pruned 3 from test-p1"));
+    await waitFor(() => expect(screen.getByTestId("backup-prune-done")).toHaveTextContent("kept last 7 — test-p1"));
     await waitFor(() => expect(backupsSummaryMock.mock.calls.length).toBeGreaterThan(before));
   });
 
@@ -314,7 +362,7 @@ describe("Backups Dash2 page", () => {
     fireEvent.click(screen.getByTestId("backup-prune-confirm-btn"));
     await waitFor(() => expect(forgetBackupsMock).toHaveBeenCalled());
     expect(prunePeerBackupsMock).not.toHaveBeenCalled();
-    await waitFor(() => expect(screen.getByTestId("backup-prune-done")).toHaveTextContent("Pruned 2"));
+    await waitFor(() => expect(screen.getByTestId("backup-prune-done")).toHaveTextContent("kept last 7"));
   });
 
   it("empty states: no snapshots at all", async () => {
@@ -352,5 +400,151 @@ describe("Backups Dash2 page", () => {
     const sum2 = backupsSummaryMock.mock.calls.length;
     await act(async () => { MockEventSource.instances[0].emit({ topic: "audit", rev: 8, ts: "2026-12-25T17:02:01Z" }); });
     expect(backupsSummaryMock.mock.calls.length).toBe(sum2);
+  });
+  it("519 pure helpers: forget consequences name count+host; defaults form/request tri-state", () => {
+    const p1 = { ...P1, isSelf: false } as never;
+    const lines = forgetConsequences(p1);
+    expect(lines[0]).toContain("all 1 stored snapshots on test-p1");
+    const f = defaultsFormFrom({ retention_keep: 5, destination: P1_PEER, include_volumes: false, env_keep: 7, effective_keep: 5 });
+    expect(f).toEqual({ keep: "5", dest: P1_PEER, inc: "no" });
+    expect(defaultsRequestFrom(f)).toEqual({ retention_keep: 5, destination: P1_PEER, include_volumes: false });
+    expect(defaultsRequestFrom({ keep: "", dest: "", inc: "unset" })).toEqual({ retention_keep: 0, destination: "" });
+    expect(defaultsFormFrom({ retention_keep: 0, destination: "", env_keep: 7, effective_keep: 7 })).toEqual({ keep: "", dest: "", inc: "unset" });
+  });
+
+  it("519 narrow: tabs order Stats(default)/Backups/Pruning/Defaults, stats panel is the default surface", async () => {
+    render(<Backups />);
+    await waitFor(() => expect(screen.getByTestId("backupdash-row-aaaa1111")).toBeInTheDocument());
+    const tabs = document.body.querySelectorAll('[role="tab"]');
+    expect([...tabs].map((t) => t.textContent?.trim())).toEqual(["Stats", "Backups", "Pruning", "Defaults"]);
+    expect(screen.getByTestId("backup-tab-stats")).toHaveAttribute("data-state", "active");
+    expect(screen.getByTestId("backup-stats-box")).toContainElement(screen.getByTestId("backups-storage-total"));
+    expect(screen.getByTestId("backup-list-box")).toBeInTheDocument();
+  });
+
+  it("519 wide: rail pinned left, tabs Backups(default)/Pruning/Defaults — no Stats tab", async () => {
+    mockViewportWide(true);
+    render(<Backups />);
+    await waitFor(() => expect(screen.getByTestId("backupdash-row-aaaa1111")).toBeInTheDocument());
+    const tabs = document.body.querySelectorAll('[role="tab"]');
+    expect([...tabs].map((t) => t.textContent?.trim())).toEqual(["Backups", "Pruning", "Defaults"]);
+    expect(screen.getByTestId("backup-tab-backups")).toHaveAttribute("data-state", "active");
+    expect(screen.queryByTestId("backup-tab-stats")).toBeNull();
+    expect(screen.getByTestId("backup-stats-box")).toContainElement(screen.getByTestId("backups-storage-total"));
+    await waitFor(() => expect(screen.getByTestId("backupdash-row-aaaa1111")).toBeInTheDocument());
+  });
+
+  it("519 pruning tab: explainer + per-peer cards (self first), prune flow passthrough detail", async () => {
+    render(<Backups />);
+    await waitFor(() => expect(screen.getByTestId("backupdash-row-aaaa1111")).toBeInTheDocument());
+    expect(screen.getByTestId("backup-pruning-explainer")).toBeInTheDocument();
+    expect(screen.getByTestId("backup-pruning")).toHaveTextContent("Safety copies made before a restore count toward keep-last");
+    expect(screen.getByTestId("backup-pruning")).toHaveTextContent("governed by the peer storing them");
+    const cards = screen.getAllByTestId(/backup-pruning-card-/);
+    expect(cards[0]).toHaveAttribute("data-testid", "backup-pruning-card-f61bac9be516");
+    expect(screen.getByTestId("backup-pruning-card-test-p1")).toHaveTextContent("1 snapshot stored");
+    expect(screen.getByTestId("backup-pruning-state-test-p2")).toHaveTextContent("no password");
+    expect(screen.getByTestId("backup-pruning-state-ghost")).toHaveTextContent("offline");
+    switchTab(2);
+    await waitFor(() => expect(screen.getByTestId("backup-tab-pruning")).toHaveAttribute("data-state", "active"));
+    fireEvent.click(screen.getByTestId("backup-prune-test-p1"));
+    const modal = await screen.findByTestId("backup-prune-confirm");
+    expect(modal).toHaveTextContent("Prune backups on test-p1?");
+    fireEvent.click(screen.getByTestId("backup-prune-confirm-ack"));
+    fireEvent.click(screen.getByTestId("backup-prune-confirm-btn"));
+    await waitFor(() => expect(prunePeerBackupsMock).toHaveBeenCalledWith(P1_PEER));
+    await waitFor(() => expect(screen.getByTestId("backup-prune-done")).toHaveTextContent("kept last 7 — test-p1"));
+  });
+
+  it("519 delete-all: disabled states+titles, heavy confirm names count+host, ack gates, verbatim detail + self leg", async () => {
+    render(<Backups />);
+    await waitFor(() => expect(screen.getByTestId("backup-forgetall-test-p1")).toBeEnabled());
+    const p2 = screen.getByTestId("backup-forgetall-test-p2");
+    expect(p2).toBeDisabled();
+    expect(p2).toHaveAttribute("title", "no backup password on test-p2");
+    const ghost = screen.getByTestId("backup-forgetall-ghost");
+    expect(ghost).toBeDisabled();
+    expect(ghost).toHaveAttribute("title", "offline");
+    fireEvent.click(screen.getByTestId("backup-forgetall-test-p1"));
+    const modal = await screen.findByTestId("backup-forgetall-confirm");
+    expect(modal).toHaveTextContent("Delete every backup on test-p1?");
+    expect(modal).toHaveTextContent("Deletes all 1 stored snapshots on test-p1");
+    expect(modal).toHaveTextContent("cannot be restored afterwards");
+    expect(modal).toHaveTextContent("I understand — delete every backup stored on test-p1.");
+    expect(screen.getByTestId("backup-forgetall-confirm-btn")).toBeDisabled();
+    fireEvent.click(screen.getByTestId("backup-forgetall-confirm-ack"));
+    expect(screen.getByTestId("backup-forgetall-confirm-btn")).toBeEnabled();
+    const before = backupsSummaryMock.mock.calls.length;
+    fireEvent.click(screen.getByTestId("backup-forgetall-confirm-btn"));
+    await waitFor(() => expect(forgetAllPeerBackupsMock).toHaveBeenCalledWith(P1_PEER));
+    await waitFor(() => expect(screen.getByTestId("backup-forgetall-done")).toHaveTextContent("deleted all snapshots (1 before) — test-p1"));
+    await waitFor(() => expect(backupsSummaryMock.mock.calls.length).toBeGreaterThan(before));
+    // self leg rides the owner route (505 precedent)
+    fireEvent.click(screen.getByTestId("backup-forgetall-f61bac9be516"));
+    await screen.findByTestId("backup-forgetall-confirm");
+    fireEvent.click(screen.getByTestId("backup-forgetall-confirm-ack"));
+    fireEvent.click(screen.getByTestId("backup-forgetall-confirm-btn"));
+    await waitFor(() => expect(forgetAllBackupsMock).toHaveBeenCalled());
+    expect(forgetAllPeerBackupsMock.mock.calls.length).toBe(1);
+    await waitFor(() => expect(screen.getByTestId("backup-forgetall-done")).toHaveTextContent("deleted all snapshots (3 before)"));
+  });
+
+  it("519 delete-all error verbatim (409 active job naming id)", async () => {
+    forgetAllPeerBackupsMock.mockRejectedValue(new Error("/peer/mesh/backups/forget-all: 409 backup job job-9 already running"));
+    render(<Backups />);
+    await waitFor(() => expect(screen.getByTestId("backup-forgetall-test-p1")).toBeEnabled());
+    fireEvent.click(screen.getByTestId("backup-forgetall-test-p1"));
+    await screen.findByTestId("backup-forgetall-confirm");
+    fireEvent.click(screen.getByTestId("backup-forgetall-confirm-ack"));
+    fireEvent.click(screen.getByTestId("backup-forgetall-confirm-btn"));
+    await waitFor(() => expect(screen.getByTestId("backup-forgetall-error")).toHaveTextContent("409 backup job job-9 already running"));
+  });
+
+  it("519 defaults: load echoes effective/env, save per-peer (reporting leg) + reset all-unset, pw-unset note, dest discipline", async () => {
+    render(<Backups />);
+    await waitFor(() => expect(screen.getByTestId("backup-defaults-echo-test-p1")).toHaveTextContent("effective 3 (host env 7)"));
+    expect(screen.getByTestId("backup-defaults-keepnote-test-p1")).toHaveTextContent("keeping 3 when saved");
+    expect(screen.getByTestId("backup-defaults-pwoff-test-p2")).toHaveTextContent("Backups are off on this host until a password is set — defaults apply once set");
+    // pw-unset peer fields still editable/savable (backend not pw-gated)
+    expect(screen.getByTestId("backup-defaults-keep-test-p2")).not.toBeDisabled();
+    expect(screen.getByTestId("backup-defaults-save-test-p2")).not.toBeDisabled();
+    // destination options: pw-unset/offline peers disabled-with-title
+    const opts = [...(screen.getByTestId("backup-defaults-dest-f61bac9be516") as HTMLSelectElement).options];
+    const p2opt = opts.find((o) => o.value === P2_PEER)!;
+    expect(p2opt.disabled).toBe(true);
+    expect(p2opt.getAttribute("title")).toContain("no backup password on test-p2");
+    const ghostOpt = opts.find((o) => o.value === GHOST_PEER)!;
+    expect(ghostOpt.disabled).toBe(true);
+    expect(ghostOpt.getAttribute("title")).toContain("offline");
+    expect(opts[0].value).toBe("");
+    // save p1 with keep=5, volumes=yes
+    fireEvent.change(screen.getByTestId("backup-defaults-keep-test-p1"), { target: { value: "5" } });
+    fireEvent.click(screen.getByTestId("backup-defaults-inc-test-p1-yes"));
+    fireEvent.click(screen.getByTestId("backup-defaults-save-test-p1"));
+    await waitFor(() => expect(saveBackupDefaultsMock).toHaveBeenCalled());
+    expect(saveBackupDefaultsMock.mock.calls[0][0]).toEqual({ retention_keep: 5, destination: "", include_volumes: true });
+    expect(saveBackupDefaultsMock.mock.calls[0][1]).toBe(P1_PEER);
+    await waitFor(() => expect(screen.getByTestId("backup-defaults-done-test-p1")).toHaveTextContent("Saved on test-p1 — effective keep 5."));
+    expect(screen.getByTestId("backup-defaults-echo-test-p1")).toHaveTextContent("keep 5");
+    // reset = all-unset save
+    fireEvent.click(screen.getByTestId("backup-defaults-reset-test-p1"));
+    await waitFor(() => expect(saveBackupDefaultsMock.mock.calls.length).toBe(2));
+    expect(saveBackupDefaultsMock.mock.calls[1][0]).toEqual({ retention_keep: 0, destination: "" });
+    await waitFor(() => expect(screen.getByTestId("backup-defaults-done-test-p1")).toHaveTextContent("Defaults cleared on test-p1"));
+  });
+
+  it("519 defaults: self leg rides owner route (undefined peer); server 400 verbatim inline", async () => {
+    render(<Backups />);
+    await waitFor(() => expect(screen.getByTestId("backup-defaults-echo-f61bac9be516")).toBeInTheDocument());
+    expect(getBackupDefaultsMock).toHaveBeenCalledWith(undefined);
+    fireEvent.change(screen.getByTestId("backup-defaults-keep-f61bac9be516"), { target: { value: "999" } });
+    saveBackupDefaultsMock.mockRejectedValue(new Error("/backup/defaults: 400 retention_keep must be 0 (unset) or 1-365, got 999"));
+    fireEvent.click(screen.getByTestId("backup-defaults-save-f61bac9be516"));
+    await waitFor(() => expect(saveBackupDefaultsMock).toHaveBeenCalledWith({ retention_keep: 999, destination: "" }, undefined));
+    await waitFor(() => expect(screen.getByTestId("backup-defaults-error-f61bac9be516")).toHaveTextContent("retention_keep must be 0 (unset) or 1-365, got 999"));
+    // offline peer: honest note, controls disabled
+    expect(screen.getByTestId("backup-defaults-offline-ghost")).toHaveTextContent("offline");
+    expect(screen.getByTestId("backup-defaults-keep-ghost")).toBeDisabled();
+    expect(screen.getByTestId("backup-defaults-save-ghost")).toBeDisabled();
   });
 });

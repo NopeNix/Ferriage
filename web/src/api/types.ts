@@ -211,6 +211,20 @@ export interface AuditSearchResponse {
   total: number;
 }
 
+export interface BackupDefaults {
+  retention_keep: number;
+  destination: string;
+  include_volumes?: boolean;
+  env_keep: number;
+  effective_keep: number;
+}
+
+export interface BackupDefaultsRequest {
+  retention_keep: number;
+  destination: string;
+  include_volumes?: boolean;
+}
+
 export interface BackupEstimateRequest {
   include_volumes?: boolean;
   services?: string[];
@@ -346,6 +360,13 @@ export interface BackupListPeer {
 
 export interface BackupMeshListResponse {
   peers: BackupListPeer[];
+}
+
+export interface BackupPeerDefaultsRequest {
+  peer: string;
+  retention_keep: number;
+  destination: string;
+  include_volumes?: boolean;
 }
 
 export interface BackupPeerForgetRequest {
