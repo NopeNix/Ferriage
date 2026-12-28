@@ -2638,6 +2638,61 @@ func peerStreamHTTPBody(ctx context.Context, base, method, path string, headers 
 // verbatim minus hop-by-hop ones; the returned status
 // and body are the owning peer's, verbatim, so an
 // honest 409 stays a 409. Callers close resp.Body.
+
+// evictRoute drops one learned Routes entry (locked). The
+// loop-relearn in peerCall uses it: a known-but-cyclic entry is
+// evicted so the bounded relearn walk below can re-learn it
+// through the genuine frontier instead of the first-writer
+// attribution that created the cycle (WP-7 session 567, spec 566).
+func (a *Aggregator) evictRoute(peer string) {
+	a.routesLock().Lock()
+	if a.Routes != nil {
+		delete(a.Routes, peer)
+	}
+	a.routesLock().Unlock()
+}
+
+// relearnAfterLoop runs ONE bounded route relearn for a
+// loop-tripped target (WP-7 session 567, spec 566 section 3):
+// evict the offending Routes entry, run one
+// refreshRoutesForTarget walk, re-resolve, and re-check the
+// loop guard against the SAME trail. It returns the fresh
+// (direct, via) resolution plus whether the loop guard still
+// trips. Callers return the ORIGINAL loopError when it does --
+// never a second relearn (no recursion), never a dial to an
+// unknown peer (SSRF guard intact).
+func (a *Aggregator) relearnAfterLoop(ctx context.Context, peer string, trail []string, origErr error) (direct, via string, ok bool, loopErr error) {
+	if a == nil || ctx == nil {
+		return "", "", false, origErr
+	}
+	a.evictRoute(peer)
+	wtimeout := a.Timeout
+	if wtimeout <= 0 {
+		wtimeout = Timeout
+	}
+	wctx, wcancel := context.WithTimeout(ctx, totalWalkBudget(wtimeout))
+	a.refreshRoutesForTarget(wctx, peer)
+	wcancel()
+	direct, via, ok = a.ResolveTarget(peer)
+	if !ok || (direct == "" && via == "") {
+		return direct, via, ok, origErr
+	}
+	if direct != "" {
+		// Relearned as direct-configured: no loop guard
+		// applies (the caller dials it itself).
+		return direct, via, ok, nil
+	}
+	if len(trail) >= MaxRouteHops {
+		return direct, via, ok, origErr
+	}
+	for _, t := range trail {
+		if t == via || t == peer {
+			return direct, via, ok, origErr
+		}
+	}
+	return direct, via, ok, nil
+}
+
 func (a *Aggregator) peerCall(ctx context.Context, peer, method, path string, body io.Reader, headers http.Header, timeout time.Duration) (*http.Response, error) {
 	// ADR 0046 next-hop routing: unknown-to-us peers are
 	// routed via the next hop that learned them. Direct
@@ -2650,10 +2705,31 @@ func (a *Aggregator) peerCall(ctx context.Context, peer, method, path string, bo
 		if len(trail) >= MaxRouteHops {
 			return nil, &loopError{msg: fmt.Sprintf("mesh route to %s exceeded %d hops", peer, MaxRouteHops)}
 		}
+		looping := false
 		for _, t := range trail {
 			if t == via || t == peer {
-				return nil, &loopError{msg: fmt.Sprintf("mesh route loop at %s (via %s)", peer, via)}
+				looping = true
+				break
 			}
+		}
+		if looping {
+			// WP-7 session 567 (spec 566 section 3): a
+			// known-but-looping route is relearned ONCE --
+			// evict the cyclic entry, one bounded walk,
+			// re-resolve. Still looping/unknown returns the
+			// original honest loopError; a second trip never
+			// re-enters this arm (no recursion), and unknown
+			// is never dialed (SSRF guard intact).
+			origErr := &loopError{msg: fmt.Sprintf("mesh route loop at %s (via %s)", peer, via)}
+			ndirect, nvia, nok, lerr := a.relearnAfterLoop(ctx, peer, trail, origErr)
+			if lerr != nil || !nok || (ndirect == "" && nvia == "") {
+				return nil, origErr
+			}
+			if ndirect != "" {
+				peer = ndirect
+				goto peerCallDirect
+			}
+			via = nvia
 		}
 		if a.NextHop == nil {
 			return nil, fmt.Errorf("peer %s: no next-hop router wired (via %s)", peer, via)
@@ -2714,6 +2790,7 @@ func (a *Aggregator) peerCall(ctx context.Context, peer, method, path string, bo
 			}
 		}
 	}
+peerCallDirect:
 	if a.CarrierFetch != nil && carrier.IsPeerID(peer) {
 		return a.carrierCall(ctx, peer, method, path, body, headers, timeout)
 	}
