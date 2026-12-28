@@ -323,23 +323,22 @@ check() {
         n_unknown=$((n_unknown+1))
         continue
       fi
-      local ph ih pv iv frozen=""
+      local ph ih pv iv
       ph="$(proc_exe_hash "$name" ferriage-peer)"
       ih="$(proc_exe_hash "$name" ferriage-iroh)"
-      case "$name" in ferriage-snake-*) frozen=" (frozen snake — reported, not refreshed)" ;; esac
       if [ -z "$ph" ] || [ "$peer_hash" = "-" ]; then
         pv="unknown"
       elif [ "$ph" = "$peer_hash" ]; then
         pv="fresh ($ph)"
       else
-        pv="STALE ($ph != bindir $peer_hash)$frozen"
+        pv="STALE ($ph != bindir $peer_hash)"
       fi
       if [ -z "$ih" ] || [ "$iroh_hash" = "-" ]; then
         iv="unknown"
       elif [ "$ih" = "$iroh_hash" ]; then
         iv="fresh ($ih)"
       else
-        iv="STALE ($ih != bindir $iroh_hash)$frozen"
+        iv="STALE ($ih != bindir $iroh_hash)"
       fi
       # Unknown prints no guessed hash: bare "unknown" token only (pv/iv above).
       echo "  $name: peer $pv iroh $iv"

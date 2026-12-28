@@ -1476,7 +1476,7 @@ export function PeerList() {
                       <TableCell colSpan={4} className="whitespace-normal break-words bg-muted/30 p-3">
                         <div data-testid="peer-detail-expanded">
                           <h3 data-testid="peer-detail-title" className="mb-1 font-medium">{row.title}</h3>
-                          <p className="mb-3 text-sm text-muted-foreground">{row.subtitle}{row.latest?.hostname ? ` \u00b7 ${row.latest.hostname}` : ""} \u2014 live from stored peer history.</p>
+                          <p className="mb-3 text-sm text-muted-foreground">{row.subtitle}{row.latest?.hostname ? ` \u00b7 ${row.latest.hostname}` : ""} — live from stored peer history.</p>
                           <PeerDetail row={row} syncStatus={mesh.self.sync_status} meshPeers={mesh.peers} />
                         </div>
                       </TableCell>

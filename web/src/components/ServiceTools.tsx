@@ -1200,7 +1200,7 @@ export function ServiceTools({ stack, service, peer, tool, onChange, onClose, ke
             </div>
             <div className="flex w-10 shrink-0 flex-col items-center gap-1 py-1">
               <Button
-                size="sm"
+                size="icon"
                 variant={searchOpen ? "secondary" : "ghost"}
                 onClick={() => setSearchOpen((v) => !v)}
                 data-testid="console-search-toggle"

@@ -439,6 +439,8 @@ describe("ServiceTools", () => {
     render(<ServiceTools stack="demo" service="app" tool="console" onChange={() => {}} onClose={() => {}} />);
     fireEvent.click(screen.getByTestId("console-new-tab"));
     await waitFor(() => expect(tabEls()).toHaveLength(2));
+    // WP-7 (571): search toggle uses the 40px icon size token.
+    expect(screen.getByTestId("console-search-toggle").className).toContain("h-10 w-10");
     fireEvent.click(screen.getByTestId("console-search-toggle"));
     const input = screen.getByTestId("console-search-input");
     fireEvent.change(input, { target: { value: "needle" } });

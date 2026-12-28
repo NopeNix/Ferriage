@@ -181,6 +181,10 @@ describe("PeerList", () => {
     // it inside peer-detail-expanded — asserted right after.
     expect(document.body.querySelector('[data-testid="peer-detail-title"]')).toHaveTextContent("nbg-edge-01");
     expect(document.body.querySelector('[data-testid="peer-detail-expanded"]')).toHaveTextContent("peerb1234567");
+    // WP-7 (571): expanded subtitle renders a literal em-dash, never
+    // the six-character JSX-text escape sequence.
+    expect(document.body.querySelector('[data-testid="peer-detail-expanded"]')).toHaveTextContent("— live from stored peer history.");
+    expect(document.body.querySelector('[data-testid="peer-detail-expanded"]')!.textContent).not.toContain("\\u2014");
     // Session 347 REWRITE (operator round-3): Sheet sidepanel replaced by
     // inline expanded row — peer-detail-title now lives in-flow inside the
     // expanded TableRow cell inside the peers table (old Sheet rendered a

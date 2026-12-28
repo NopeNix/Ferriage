@@ -250,9 +250,9 @@ func (h *Handler) adoptedComposeContent(ctx context.Context, name string) ([]byt
 // exportAdopted serves a read-only export of an external
 // (label-adopted) stack (ADR 0045): the labelled compose is
 // materialised into a hidden temp dir and exported through
-// the same Export path (volumes resolved by daemon mounts,
-// same v1/v2 negotiation as managed). The temp dir is
-// removed on return; the checkout is never written; no
+// the v1 tar Export path only (volumes resolved by daemon
+// mounts; no v2 negotiation, unlike managed). The temp dir
+// is removed on return; the checkout is never written; no
 // state dir for the stack is created.
 func (h *Handler) exportAdopted(w http.ResponseWriter, r *http.Request, name string) error {
 	content, err := h.adoptedComposeContent(r.Context(), name)
