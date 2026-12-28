@@ -69,6 +69,32 @@ container). Pixels are the product.
   and your DOM check says it is, the user is right. Reconcile against
   their report; don't argue with `outerHTML`.
 
+### Backup wording (user copy only)
+
+- **Backup** = ONE saved copy of a stack (exactly one list row) AND the
+  action ("Back up", "Backing up…", "Backed up: …"). Rows are always
+  called backups: "Restore backup", "Delete this backup",
+  "3 backups stored on this host", "Backup from Dec 26, 11:25 AM".
+- A backup consists of **parts**. Today: stack files and data volumes.
+  Restore picks parts. Future parts may be added without renaming the
+  whole. Part labels in copy: "stack files", "data volumes",
+  "files only" (a backup holding only the files part).
+- **Safety backup** = the automatic backup taken before a restore.
+  Always introduce it once per surface ("Safety backup: a copy of the
+  current state, saved automatically before restoring — you can
+  restore that instead"); never bare "safety copy"/"pre-restore".
+- **Restore** buttons say "Restore backup" (row buttons name the row;
+  confirm headlines: "Restore backup from <date>?"). Consequences say,
+  in order: what is restored (per part, §C), the safety backup, where
+  it is fetched from.
+- The word **"snapshot" does not appear in user copy.** Internal names,
+  API fields, restic tags, testids, and on-disk names are not user copy
+  and are never renamed for this rule. Backend detail strings shown
+  verbatim to users follow this rule too (§A.4); specs/docs may use
+  "snapshot" technically.
+- **Slogan test:** a first-time user must parse every string from
+  adjacent context (date, size, stack/host name, part names).
+
 ## 3. Mesh-first contract
 
 The load-bearing rule of the whole project (see `CONCEPT.md`):

@@ -57,6 +57,8 @@ disk are the truth; there is no database to lose or get locked into.
    and log it; if undoing is expensive/impossible, that's an
    operator packet (veto-or-proceed), never a tech question.
 
+5. **One word for a saved stack copy: backup** (parts: stack files + data volumes; safety backup before restore; never the other word in user copy — full rule in `AGENTS.md` §2 "Backup wording").
+
 ## Decision rights (PM v2 summary)
 
 - **Operator decides:** journeys like the above, anti-goals,
