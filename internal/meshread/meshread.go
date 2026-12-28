@@ -2001,6 +2001,73 @@ func (a *Aggregator) ResolveTarget(peer string) (direct, via string, ok bool) {
 	return "", "", false
 }
 
+// RoutedPeers returns the sorted routed-only peer keys in
+// the live routing table (WP-7 snake-backup enumeration,
+// session 560): keys learned from mesh walks that are not
+// already direct-configured, excluding self / self-routes
+// (hop == the peer itself or this peer's own id/URL) and
+// empty hops. The read is locked; the enumeration source
+// is Routes ∪ configured only — unknown peers are never
+// invented (ADR 0022), and PeerCall's "target unknown"
+// refusal stays the backstop for each probed peer.
+func (a *Aggregator) RoutedPeers() []string {
+	if a == nil {
+		return nil
+	}
+	direct := map[string]bool{}
+	for _, u := range a.PeerListURLs() {
+		direct[strings.TrimSpace(u)] = true
+	}
+	a.routesLock().RLock()
+	out := make([]string, 0, len(a.Routes))
+	for peer, hop := range a.Routes {
+		peer = strings.TrimSpace(peer)
+		hop = strings.TrimSpace(hop)
+		if peer == "" || hop == "" || direct[peer] {
+			continue
+		}
+		if peer == a.Self.PeerID || peer == a.SelfURL || hop == peer || hop == a.Self.PeerID || (a.SelfURL != "" && hop == a.SelfURL) {
+			continue
+		}
+		out = append(out, peer)
+	}
+	a.routesLock().RUnlock()
+	sort.Strings(out)
+	return out
+}
+
+// RoutedCallBudget is the exported form of
+// routedCallBudget for cross-package fan-outs (WP-7
+// session 560): the budget for a target that resolves
+// via a next hop. Direct targets keep the caller's
+// Timeout byte-identically (see routedCallBudget).
+func RoutedCallBudget(timeout time.Duration) time.Duration {
+	return routedCallBudget(timeout)
+}
+
+// EnsureRoutes repopulates the routing table with one
+// bounded walk when it is empty (WP-7 session 560;
+// mirrors StacksHandler.serve's empty-table refresh).
+// A non-empty table is left untouched — no extra fan-out
+// on the steady-state path.
+func (a *Aggregator) EnsureRoutes(ctx context.Context) {
+	if a == nil {
+		return
+	}
+	a.routesLock().RLock()
+	n := len(a.Routes)
+	a.routesLock().RUnlock()
+	if n > 0 {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	wctx, wcancel := context.WithTimeout(ctx, totalWalkBudget(a.Timeout))
+	defer wcancel()
+	_ = a.refreshRoutesForTarget(wctx, "")
+}
+
 // refreshRoutesForTarget runs one full walk on this
 // aggregator (its own cache/single-flight bound it —
 // Aggregate already shares the package-level walk

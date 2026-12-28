@@ -19,14 +19,19 @@ import (
 // /peer/mesh/backups/summary on the reporting peer fans out
 // GET /backup (status only — password_set/initialized/
 // snapshots/last_*, never a snapshot listing) to self + every
-// configured peer via meshread's Aggregator.PeerCall, which is
-// the ADR 0022/0046 configured-peer-only dial path (unknown
-// peers are never dialed). Self is always first; remote rows
-// ride the configured peer list in list order (deduplicated,
-// self-colliding entries dropped), each under its own bounded
-// context (10s class — meshread.Timeout, or the routed budget
-// for next-hop peers) and failure-isolated: an unreachable
-// peer is reachable:false + error text, its zero fields mean
+// configured peer plus routed-only peers (learned in the
+// long-lived meshread routing table, ADR 0046) via
+// meshread's Aggregator.PeerCall, which is the ADR 0022/0046
+// dial path (unknown peers are never dialed; routed peers
+// ride the next hop that learned them). Self is always
+// first; remote rows ride the configured peer list in list
+// order first (deduplicated, self-colliding entries
+// dropped), then routed-only peers sorted (WP-7 snake-b/c/d
+// enumeration, session 560), each under its own bounded
+// context (10s class — meshread.Timeout for direct peers,
+// or meshread's routed budget for next-hop peers) and
+// failure-isolated: an unreachable peer is
+// reachable:false + error text, its zero fields mean
 // "unknown because offline" (s3.8), never a real zero. A
 // reachable password_set:false row is honest data (backups
 // off on that peer). No cache: live fan-out per request.
@@ -361,26 +366,57 @@ func (h *SummaryHandler) selfIdentity() (string, string) {
 	return selfName, selfHost
 }
 
-// filteredPeers mirrors collect()'s dedup/self-skip.
-func (h *SummaryHandler) filteredPeers() []string {
+// fanOutPeers is the one shared enumeration helper for
+// collect() and collectList() (WP-7 session 560): configured
+// peers in list order (deduplicated, self-colliding entries
+// dropped), then routed-only peers sorted by
+// Aggregator.RoutedPeers (excluding self, self-routes and
+// already-configured peers, deduped against the configured
+// set). When the routing table is empty, one bounded
+// EnsureRoutes walk repopulates it first (the stacks
+// handler's empty-table precedent — refresh ONLY in that
+// case); a non-empty table never triggers a walk here.
+// Enumeration source is Routes ∪ configured only — unknown
+// peers are never dialed (ADR 0022).
+func (h *SummaryHandler) fanOutPeers(ctx context.Context) []string {
 	if h.Aggregator == nil {
 		return nil
 	}
+	h.Aggregator.EnsureRoutes(ctx)
 	selfID := h.Aggregator.Self.PeerID
 	out := make([]string, 0)
 	seen := map[string]bool{}
-	for _, p := range h.Aggregator.PeerListURLs() {
+	add := func(p string) {
 		p = strings.TrimSpace(p)
 		if p == "" || seen[p] {
-			continue
+			return
 		}
 		if (h.SelfURL != "" && p == h.SelfURL) || (h.Aggregator.SelfURL != "" && p == h.Aggregator.SelfURL) || (selfID != "" && p == selfID) {
-			continue
+			return
 		}
 		seen[p] = true
 		out = append(out, p)
 	}
+	for _, p := range h.Aggregator.PeerListURLs() {
+		add(p)
+	}
+	for _, p := range h.Aggregator.RoutedPeers() {
+		add(p)
+	}
 	return out
+}
+
+// peerBudget returns the per-peer budget: the routed
+// budget when the peer resolves via a next hop
+// (ResolveTarget via != ""), else the flat timeout
+// byte-identically (WP-7 session 560).
+func (h *SummaryHandler) peerBudget(peer string, timeout time.Duration) time.Duration {
+	if h.Aggregator != nil {
+		if _, via, ok := h.Aggregator.ResolveTarget(peer); ok && via != "" {
+			return meshread.RoutedCallBudget(timeout)
+		}
+	}
+	return timeout
 }
 
 func (h *SummaryHandler) collectList(ctx context.Context) []api.BackupListPeer {
@@ -413,7 +449,7 @@ func (h *SummaryHandler) collectList(ctx context.Context) []api.BackupListPeer {
 	if timeout <= 0 {
 		timeout = meshread.Timeout
 	}
-	filtered := h.filteredPeers()
+	filtered := h.fanOutPeers(ctx)
 	remote := make([]api.BackupListPeer, len(filtered))
 	var wg sync.WaitGroup
 	for i, peer := range filtered {
@@ -451,9 +487,13 @@ func snapshotsToAPI(snaps []Snapshot) []api.BackupSnapshot {
 
 func (h *SummaryHandler) probePeerList(ctx context.Context, peer string, timeout time.Duration) api.BackupListPeer {
 	row := api.BackupListPeer{Peer: peer, Snapshots: []api.BackupSnapshot{}}
-	pctx, cancel := context.WithTimeout(ctx, timeout)
+	// Routed peers (via != "") get the routed budget on
+	// BOTH probes below; direct peers keep timeout
+	// byte-identically (WP-7 session 560).
+	budget := h.peerBudget(peer, timeout)
+	pctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
-	resp, err := h.Aggregator.PeerCall(pctx, peer, http.MethodGet, "/backup", nil, nil, timeout)
+	resp, err := h.Aggregator.PeerCall(pctx, peer, http.MethodGet, "/backup", nil, nil, budget)
 	if err != nil {
 		row.Error = fmt.Sprintf("peer unreachable: %v", err)
 		return row
@@ -484,9 +524,9 @@ func (h *SummaryHandler) probePeerList(ctx context.Context, peer string, timeout
 		row.Snapshots = []api.BackupSnapshot{}
 	}
 	// Best-effort hostname like probePeer (stats probe).
-	sctx, scancel := context.WithTimeout(ctx, timeout)
+	sctx, scancel := context.WithTimeout(ctx, budget)
 	defer scancel()
-	if sresp, serr := h.Aggregator.PeerCall(sctx, peer, http.MethodGet, "/peer/stats", nil, nil, timeout); serr == nil && sresp != nil {
+	if sresp, serr := h.Aggregator.PeerCall(sctx, peer, http.MethodGet, "/peer/stats", nil, nil, budget); serr == nil && sresp != nil {
 		var st api.PeerStatsResponse
 		if sb, berr := io.ReadAll(io.LimitReader(sresp.Body, 4<<20)); berr == nil && sresp.StatusCode == http.StatusOK {
 			if json.Unmarshal(sb, &st) == nil {
@@ -542,35 +582,12 @@ func (h *SummaryHandler) collect(ctx context.Context) []api.BackupPeerSummary {
 	if timeout <= 0 {
 		timeout = meshread.Timeout
 	}
-	peers := h.Aggregator.PeerListURLs()
-	// Drop self-colliding entries (stale seed / own peer_id):
-	// probing ourselves re-enters this handler. Mirrors
-	// meshread's Aggregate self-skip.
-	selfID := h.Aggregator.Self.PeerID
-	filtered := make([]string, 0, len(peers))
-	seen := map[string]bool{}
-	for _, p := range peers {
-		p = strings.TrimSpace(p)
-		if p == "" || seen[p] {
-			continue
-		}
-		if (h.SelfURL != "" && p == h.SelfURL) || (h.Aggregator.SelfURL != "" && p == h.Aggregator.SelfURL) || (selfID != "" && p == selfID) {
-			continue
-		}
-		seen[p] = true
-		filtered = append(filtered, p)
-	}
-	// ADR 0046 routed far peers join the fan-out too (the
-	// stacks-aggregate precedent): PeerCall resolves them
-	// via the next hop, still never dialing unknowns.
-	// Aggregator has no exported Routes accessor; the
-	// routed set is reachable through ResolveTarget only
-	// for a named peer, so — like the stacks handler's
-	// direct slice — v1 fans out to configured peers only.
-	// (Routed peers appear once a mesh walk learns them
-	// as configured entries in PeerListURLs consumers'
-	// UI via /peer/mesh; the summary stays honest about
-	// the configured set it actually probed.)
+	// Configured peers in list order, then routed-only
+	// peers sorted — one shared helper with collectList
+	// (WP-7 session 560, stacks-handler precedent: ADR 0046
+	// routed far peers join the fan-out via the next hop,
+	// still never dialing unknowns).
+	filtered := h.fanOutPeers(ctx)
 	remote := make([]api.BackupPeerSummary, len(filtered))
 	var wg sync.WaitGroup
 	for i, peer := range filtered {
@@ -586,17 +603,10 @@ func (h *SummaryHandler) collect(ctx context.Context) []api.BackupPeerSummary {
 
 func (h *SummaryHandler) probePeer(ctx context.Context, peer string, timeout time.Duration) api.BackupPeerSummary {
 	row := api.BackupPeerSummary{Peer: peer}
-	budget := timeout
-	if h.Aggregator != nil {
-		if _, via, ok := h.Aggregator.ResolveTarget(peer); ok && via != "" {
-			// RoutedCallBudget is unexported in meshread;
-			// a routed peer's hop still runs under the
-			// caller's ctx below, so the 10s-class budget
-			// stands (carrier/network timeouts inside
-			// peerCall also honour it).
-			_ = via
-		}
-	}
+	// Routed peers (via != "") get the routed budget on
+	// BOTH probes below; direct peers keep timeout
+	// byte-identically (WP-7 session 560).
+	budget := h.peerBudget(peer, timeout)
 	pctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 	resp, err := h.Aggregator.PeerCall(pctx, peer, http.MethodGet, "/backup", nil, nil, budget)

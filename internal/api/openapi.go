@@ -1817,7 +1817,7 @@ const Document = `{
     "/peer/mesh/backups/summary": {
       "get": {
         "operationId": "getMeshBackupSummary",
-        "summary": "Per-peer backup status fan-out (WP-7 §3.4): self first, then one status-only row per configured mesh peer (password_set/initialized/snapshots/last_backup_at from GET /backup, plus hostname). Unreachable peer = reachable:false + error (zero fields then mean unknown, never a real zero); reachable password_set:false means backups are off on that peer. No snapshot listing, no cache; audit-exempt (GET read).",
+        "summary": "Per-peer backup status fan-out (WP-7 §3.4): self first, then one status-only row per configured mesh peer plus routed-only (next-hop) peers (password_set/initialized/snapshots/last_backup_at from GET /backup, plus hostname). Unreachable peer = reachable:false + error (zero fields then mean unknown, never a real zero); reachable password_set:false means backups are off on that peer. No snapshot listing, no cache; audit-exempt (GET read).",
         "responses": {
           "200": {
             "description": "Self + per-peer backup status rows",
@@ -1833,7 +1833,7 @@ const Document = `{
     "/peer/mesh/backups/list": {
       "get": {
         "operationId": "getMeshBackupList",
-        "summary": "Mesh-wide backups list fan-out (WP-7 Dash1 §3.2): self first, then one section per configured peer with its snapshots newest first (stack decoded server-side, sidecar sizes merged by the owner). Per-peer failure = reachable:false + error section, HTTP 200 overall (partial data is the contract); audit-exempt (GET read).",
+        "summary": "Mesh-wide backups list fan-out (WP-7 Dash1 §3.2): self first, then one section per configured peer plus routed-only (next-hop) peers with its snapshots newest first (stack decoded server-side, sidecar sizes merged by the owner). Per-peer failure = reachable:false + error section, HTTP 200 overall (partial data is the contract); audit-exempt (GET read).",
         "responses": {
           "200": {
             "description": "Self + per-peer backup list sections (mixed reachable/error)",

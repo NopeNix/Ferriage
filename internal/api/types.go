@@ -819,7 +819,8 @@ type BackupPeerSummary struct {
 
 // BackupSummaryResponse is the body of
 // GET /peer/mesh/backups/summary (WP-7 §3.4): self first, then
-// one row per configured mesh peer.
+// one row per configured mesh peer plus routed-only
+// (next-hop) peers.
 type BackupSummaryResponse struct {
 	Peers []BackupPeerSummary `json:"peers"`
 }
@@ -839,8 +840,9 @@ type BackupListPeer struct {
 
 // BackupMeshListResponse is the body of
 // GET /peer/mesh/backups/list (WP-7 Dash1 §3.2): self first,
-// then configured peers in order; 200 overall even when some
-// peer sections carry errors.
+// then configured peers in order plus routed-only
+// (next-hop) peers; 200 overall even when some peer
+// sections carry errors.
 type BackupMeshListResponse struct {
 	Peers []BackupListPeer `json:"peers"`
 }
