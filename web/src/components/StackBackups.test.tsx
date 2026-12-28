@@ -37,8 +37,20 @@ import {
   settingsFormFromResponse,
   settingsRequestFromForm,
   settingsValidationErrors,
+  restoreBeforeAfterLines,
+  restoreDefaultItems,
+  restoreItemSizeLine,
+  restoreManifestItems,
+  restorePartAvailability,
+  restorePartMasterLabel,
+  restorePartsTokens,
+  restoreTickedCount,
+  restoreWholeBackupLine,
   snapshotShortId,
   snapshotSizeLabel,
+  snapshotWholeSizeLabel,
+  pwHostWord,
+  backupPwBannerCopy,
 } from "./StackBackups";
 import { MockEventSource } from "../tests/setup";
 
@@ -78,7 +90,8 @@ function estimate(over: Record<string, unknown> = {}) {
     stack: "donly",
     include_volumes: true,
     files_bytes: 4096,
-    volumes: [{ name: "data", full: "donly_data", bytes: 0 }],
+    files: [{ name: "compose.yaml", bytes: 3072 }, { name: "extra.conf", bytes: 1024 }],
+    volumes: [{ name: "data", full: "donly_data", bytes: 2097152 }],
     volumes_bytes: 0,
     total_bytes: 4096,
     complete: false,
@@ -108,7 +121,7 @@ function settingsResp(over: Record<string, unknown> = {}) {
     stack: "donly",
     retention_keep: 0,
     schedule: { enabled: false, kind: "daily", time: "", interval_hours: 0 },
-    scope: { mode: "stack", services: [], include_volumes: true, stop_during_backup: false },
+    scope: { mode: "stack", services: [], include_volumes: true, stop_during_backup: false, selection_mode: "all", files: [], volumes: [], future_files: "include", future_volumes: "include" },
     destination: "",
     effective_keep: 7,
     password_set: true,
@@ -150,10 +163,92 @@ function wireDefaults() {
 }
 
 describe("StackBackups helpers", () => {
-  it("size 0/absent reads unknown, never 0 B", () => {
+  it("size 0/absent reads unknown, never 0 B; 552b falls back to total_bytes_processed", () => {
     expect(snapshotSizeLabel({ size: 0 })).toBe("unknown");
     expect(snapshotSizeLabel({})).toBe("unknown");
     expect(snapshotSizeLabel({ size: 2048 })).toBe("2 KiB");
+    expect(snapshotSizeLabel({ total_bytes_processed: 4096 })).toBe("4 KiB");
+    expect(snapshotSizeLabel({ size: 0, total_bytes_processed: 4096 })).toBe("4 KiB");
+  });
+
+  it("552b pwHostWord/banner: hostname passes, hex/this-peer read this host, no env var", () => {
+    expect(pwHostWord("snake-a")).toBe("snake-a");
+    expect(pwHostWord("0a5525bd…")).toBe("this host");
+    expect(pwHostWord("13258f4bca2d972673e2c8fd44b6363f49e36a88c8a82b41f67fb12a81b2e0e2")).toBe("this host");
+    expect(pwHostWord("this peer")).toBe("this host");
+    expect(pwHostWord("")).toBe("this host");
+    expect(backupPwBannerCopy("this host")).toBe("No backup password configured on this host — backups are off until one is set.");
+    expect(backupPwBannerCopy("snake-a")).not.toContain("FERRIAGE");
+  });
+
+  it("snapshotWholeSizeLabel: total_bytes_processed wins, labelled whole backup", () => {
+    expect(snapshotWholeSizeLabel({ total_bytes_processed: 79000, size: 100 } as never)).toBe("77.1 KiB (whole backup)");
+    expect(snapshotWholeSizeLabel({ size: 2048 } as never)).toBe("2 KiB (whole backup)");
+    expect(snapshotWholeSizeLabel({} as never)).toBeNull();
+    expect(snapshotWholeSizeLabel({ total_bytes_processed: 0, size: 0 } as never)).toBeNull();
+  });
+
+  it("restoreBeforeAfterLines: managed full arm states before/after + honest volume unknown", () => {
+    const lines = restoreBeforeAfterLines(
+      { id: "aa11bb22cc33dd44", time: "2026-12-25T09:16:18.926283675Z", total_bytes_processed: 79000 } as never,
+      { volumeNames: ["data"], currentFilesBytes: 4096 },
+    );
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toContain("your current files (4 KiB) will be replaced by the copies from");
+    expect(lines[0]).toContain("(aa11bb22)");
+    expect(lines[1]).toContain("data will be replaced by the version from");
+    expect(lines[1]).toContain("except in the safety backup");
+    expect(lines[1]).toContain("Current volume size: unknown (it can't be measured without copying it)");
+    expect(restoreWholeBackupLine({ id: "aa11bb22cc33dd44", time: "2026-12-25T09:16:18.926283675Z", total_bytes_processed: 79000 } as never)).toContain("The last backup of this whole stack was 77.1 KiB (files and volumes together)");
+  });
+
+  it("552b U1-4/U1-5: per-item sizes omit unknown sentence; partial heading names only payload volumes", () => {
+    const partial = restoreBeforeAfterLines(
+      { id: "aa11bb22cc33dd44", time: "2026-12-25T09:16:18Z", partial: true, manifest_recorded: true, volumes: [{ name: "vol-a", bytes: 300010 }] } as never,
+      { volumeNames: ["vol-a", "vol-b"], currentVolumes: [{ name: "vol-a", full: "x_vol-a", bytes: 300010 }, { name: "vol-b", full: "x_vol-b", bytes: 150010 }] as never },
+    );
+    expect(partial[1]).toContain("vol-a will be replaced by the version from");
+    expect(partial[1]).not.toContain("vol-b will be replaced");
+    expect(partial[1]).not.toContain("Current volume size: unknown");
+    const noSizes = restoreBeforeAfterLines(
+      { id: "aa11bb22cc33dd44", time: "2026-12-25T09:16:18Z" } as never,
+      { volumeNames: ["data"] },
+    );
+    expect(noSizes[1]).toContain("Current volume size: unknown (it can't be measured without copying it)");
+  });
+
+  it("restoreBeforeAfterLines: skip-safety drops the safety exception; files-only keeps volumes", () => {
+    const full = restoreBeforeAfterLines(
+      { id: "aa11bb22cc33dd44", time: "2026-12-25T09:16:18Z" } as never,
+      { skipSafety: true },
+    );
+    expect(full[1]).toContain("will no longer be there afterwards.");
+    expect(full[1]).not.toContain("except in the safety backup");
+    expect(full[1]).not.toContain("The last backup of this whole stack");
+    const fo = restoreBeforeAfterLines(
+      { id: "aa11bb22cc33dd44", time: "2026-12-25T09:16:18Z", files_only: true } as never,
+      {},
+    );
+    expect(fo[1]).toContain("NOT in this backup — your volumes stay exactly as they are");
+    expect(fo[1]).not.toContain("will be replaced by the version from");
+  });
+
+  it("539 v3: deselected parts read as kept (managed + adopted files, volumes)", () => {
+    const full = { id: "aa11bb22cc33dd44", time: "2026-12-25T09:16:18Z" } as never;
+    const noVol = restoreBeforeAfterLines(full, { volumesSelected: false });
+    expect(noVol[1]).toContain("Data volumes: kept exactly as they are — you chose not to restore them (nothing about volume data changes). Volume data changed since the backup stays changed.");
+    const noFiles = restoreBeforeAfterLines(full, { filesSelected: false });
+    expect(noFiles[0]).toContain("Compose stack files: kept exactly as they are — you chose not to restore them, so nothing about your current files changes.");
+    const noFilesAdopted = restoreBeforeAfterLines(full, { filesSelected: false, adopted: true, checkoutPath: "/x/docker-compose.yml" });
+    expect(noFilesAdopted[0]).toContain("Compose file at /x/docker-compose.yml: kept exactly as it is — you chose not to restore it. Other files in the checkout stay as they are.");
+    // defaults byte-identical to selected wording
+    expect(restoreBeforeAfterLines(full, {})[0]).toContain("will be replaced by the copies from");
+  });
+
+  it("539 v3: restorePartAvailability defaults per flavour", () => {
+    expect(restorePartAvailability({} as never)).toEqual({ filesAvailable: true, volumesAvailable: true, filesDefault: true, volumesDefault: true });
+    expect(restorePartAvailability({ files_only: true } as never)).toEqual({ filesAvailable: true, volumesAvailable: false, filesDefault: true, volumesDefault: false });
+    expect(restorePartAvailability({ scope_services: ["db"] } as never)).toEqual({ filesAvailable: false, volumesAvailable: true, filesDefault: false, volumesDefault: true });
   });
 
   it("short id prefers wire short_id, falls back to 8 of id", () => {
@@ -216,7 +311,7 @@ describe("StackBackups panel", () => {
     await waitFor(() => expect(screen.getByTestId(`backuptab-section-error-${P1_ID}`)).toHaveTextContent("boom"));
   });
 
-  it("empty state: no snapshots anywhere", async () => {
+  it("empty state: no backups anywhere", async () => {
     stackBackupsMock.mockResolvedValue(list([]));
     render(<StackBackups stackName="donly" />);
     await waitFor(() => expect(screen.getByTestId("backuptab-empty")).toBeInTheDocument());
@@ -233,6 +328,7 @@ describe("StackBackups panel", () => {
     expect(peer).toBeUndefined();
     expect(req.kind).toBe("backup");
     expect(req.include_volumes).toBe(true);
+    expect(req.restore_parts).toBeUndefined();
     expect(req.destination).toBeUndefined();
     await waitFor(() => expect(screen.getByTestId("backuptab-backup-done")).toBeInTheDocument());
   });
@@ -251,7 +347,8 @@ describe("StackBackups panel", () => {
   it("pw-unset owner: calm panel + Backup now disabled for this-host; dest=X still runnable", async () => {
     backupEstimateMock.mockResolvedValue(estimate({ password_set: false }));
     render(<StackBackups stackName="donly" />);
-    await waitFor(() => expect(screen.getByTestId("backuptab-nopassword")).toHaveTextContent("FERRIAGE_RESTIC_PASSWORD"));
+    await waitFor(() => expect(screen.getByTestId("backuptab-nopassword")).toHaveTextContent("No backup password configured on"));
+    expect(screen.getByTestId("backuptab-nopassword")).not.toHaveTextContent("FERRIAGE_RESTIC_PASSWORD");
     expect(screen.getByTestId("backuptab-backup-now")).toBeDisabled();
     fireEvent.click(screen.getByTestId(`backuptab-dest-${P1_ID}`));
     await waitFor(() => expect(screen.getByTestId("backuptab-backup-now")).toBeEnabled());
@@ -276,7 +373,7 @@ describe("StackBackups panel", () => {
     await waitFor(() => expect(screen.getByTestId("backup-row-3701a9fd")).toBeInTheDocument());
   });
 
-  it("adopted restore confirm: checkout path + volumes + Portainer warning; job args overwrite/include_volumes", async () => {
+  it("adopted restore confirm: checkout path + volumes + Portainer warning; job args overwrite/restore_parts", async () => {
     const note = "external stack — compose file read from /home/user/costs/docker-compose.yml on this host; other checkout files (such as .env) are not backed up";
     backupEstimateMock.mockResolvedValue(estimate({ adopted: true, files_bytes: 1205, volumes: [{ name: "costs-db-data", full: "costs-db-data", bytes: 0 }], notes: [note] }));
     stackBackupsMock.mockResolvedValue(list([snap({ id: "3701a9fde34b5a9f9753e6e1" })], { adopted: true }));
@@ -286,8 +383,13 @@ describe("StackBackups panel", () => {
     const modal = await screen.findByTestId("backup-restore-confirm");
     expect(modal).toHaveTextContent("/home/user/costs/docker-compose.yml");
     expect(modal).toHaveTextContent("costs-db-data");
-    expect(modal).toHaveTextContent("if another tool manages this stack (e.g. Portainer), it may overwrite this restore");
-    expect(modal).toHaveTextContent("A safety copy of the current state is saved first — you can restore that instead.");
+    expect(modal).toHaveTextContent("If another tool (e.g. Portainer) manages this stack, it may overwrite this restore later.");
+    expect(modal).toHaveTextContent("Safety backup: a copy of the current state is saved automatically before restoring — you can restore that instead if anything goes wrong.");
+    // 536d before/after: checkout compose replaced (current size known), volumes replaced.
+    expect(modal).toHaveTextContent("your current compose file (1.2 KiB) will be replaced by the copy from");
+    expect(modal).toHaveTextContent("costs-db-data will be replaced by the version from");
+    expect(modal).toHaveTextContent("except in the safety backup");
+    expect(modal).toHaveTextContent("Current volume size: unknown (it can't be measured without copying it)");
     // Ack required: confirm disabled until ticked.
     expect(screen.getByTestId("backup-restore-confirm-btn")).toBeDisabled();
     fireEvent.click(screen.getByTestId("backup-restore-confirm-ack"));
@@ -296,12 +398,13 @@ describe("StackBackups panel", () => {
     const req = startBackupJobMock.mock.calls[0][1];
     expect(req.kind).toBe("restore");
     expect(req.overwrite).toBe(true);
-    expect(req.include_volumes).toBe(true);
+    expect(req.include_volumes).toBeUndefined();
+    expect(req.restore_parts).toEqual(["files", "volumes"]);
     expect(req.snapshot).toBe("3701a9fde34b5a9f9753e6e1");
     expect(req.snapshot_peer).toBeUndefined();
   });
 
-  it("cross-host restore confirm + snapshot_peer arg + result names safety copy", async () => {
+  it("cross-host restore confirm + snapshot_peer arg + result names safety backup", async () => {
     backupJobMock.mockResolvedValue(doneJob({
       kind: "restore",
       snapshot: "a2fded1c9df9dd8ae873bd85c",
@@ -313,6 +416,9 @@ describe("StackBackups panel", () => {
     fireEvent.click(screen.getByTestId("backup-restore-a2fded1c"));
     const modal = await screen.findByTestId("backup-restore-confirm");
     expect(modal).toHaveTextContent("stored on Stored on test-p1");
+    expect(modal).toHaveTextContent("it will be fetched to this host first. The safety backup is saved on this host.");
+    expect(modal).toHaveTextContent("will be replaced by the copies from");
+    expect(modal).toHaveTextContent("data will be replaced by the version from");
     fireEvent.click(screen.getByTestId("backup-restore-confirm-ack"));
     fireEvent.click(screen.getByTestId("backup-restore-confirm-btn"));
     await waitFor(() => expect(startBackupJobMock).toHaveBeenCalled());
@@ -320,20 +426,24 @@ describe("StackBackups panel", () => {
     expect(req.kind).toBe("restore");
     expect(req.snapshot_peer).toBe(P1_ID);
     const done = await screen.findByTestId("backuptab-restore-done");
-    expect(done).toHaveTextContent("Safety copy feedface… saved first");
+    expect(done).toHaveTextContent("Safety backup feedface… saved first");
     expect(done).toHaveTextContent("healthy");
   });
 
-  it("skip-safety: default unchecked, safety copy verbatim, payload carries no skip_safety", async () => {
+  it("skip-safety: default unchecked, safety backup verbatim, payload carries no skip_safety", async () => {
     render(<StackBackups stackName="donly" />);
     await waitFor(() => expect(screen.getByTestId("backup-restore-05249b46")).toBeInTheDocument());
     fireEvent.click(screen.getByTestId("backup-restore-05249b46"));
     const modal = await screen.findByTestId("backup-restore-confirm");
     const skip = screen.getByTestId("backup-restore-skip-safety");
     expect(skip).toHaveAttribute("aria-checked", "false");
-    expect(screen.getByTestId("backup-restore-skip-label")).toHaveTextContent("Skip safety backup");
+    expect(screen.getByTestId("backup-restore-skip-label")).toHaveTextContent("Skip the safety backup");
     expect(screen.queryByTestId("backup-restore-skip-warning")).toBeNull();
-    expect(modal).toHaveTextContent("A safety copy of the current state is saved first — you can restore that instead.");
+    expect(modal).toHaveTextContent("Safety backup: a copy of the current state is saved automatically before restoring — you can restore that instead if anything goes wrong.");
+    // 536d managed-full before/after (default estimate: files 4 KiB, volume "data").
+    expect(modal).toHaveTextContent("your current files (4 KiB) will be replaced by the copies from");
+    expect(modal).toHaveTextContent("data will be replaced by the version from");
+    expect(modal).toHaveTextContent("except in the safety backup");
     fireEvent.click(screen.getByTestId("backup-restore-confirm-ack"));
     fireEvent.click(screen.getByTestId("backup-restore-confirm-btn"));
     await waitFor(() => expect(startBackupJobMock).toHaveBeenCalled());
@@ -352,9 +462,11 @@ describe("StackBackups panel", () => {
     await screen.findByTestId("backup-restore-confirm");
     fireEvent.click(screen.getByTestId("backup-restore-skip-safety"));
     expect(screen.getByTestId("backup-restore-skip-safety")).toHaveAttribute("aria-checked", "true");
-    expect(screen.getByTestId("backup-restore-skip-warning")).toHaveTextContent("No safety copy will be taken — the current state is overwritten without recovery.");
+    expect(screen.getByTestId("backup-restore-skip-warning")).toHaveTextContent("No safety backup will be taken — the current state is overwritten and cannot be brought back.");
     const modal = screen.getByTestId("backup-restore-confirm");
-    expect(modal).not.toHaveTextContent("A safety copy of the current state is saved first");
+    expect(modal).not.toHaveTextContent("a copy of the current state is saved automatically before restoring");
+    expect(modal).not.toHaveTextContent("except in the safety backup");
+    expect(modal).toHaveTextContent("will no longer be there afterwards.");
     expect(screen.getByTestId("backup-restore-confirm-btn")).toBeDisabled();
     fireEvent.click(screen.getByTestId("backup-restore-confirm-ack"));
     fireEvent.click(screen.getByTestId("backup-restore-confirm-btn"));
@@ -363,8 +475,8 @@ describe("StackBackups panel", () => {
     expect(req.skip_safety).toBe(true);
     expect(req.snapshot_peer).toBeUndefined();
     const done = await screen.findByTestId("backuptab-restore-done");
-    expect(done).toHaveTextContent("safety backup skipped by operator choice");
-    expect(done).not.toHaveTextContent("Safety copy");
+    expect(done).toHaveTextContent("Safety backup skipped (you chose to skip it).");
+    expect(done).not.toHaveTextContent("saved first");
   });
 
   it("skip-safety ticked (cross-host): skip_safety=true rides with snapshot_peer", async () => {
@@ -393,8 +505,8 @@ describe("StackBackups panel", () => {
     fireEvent.click(screen.getByTestId("backup-restore-skip-safety"));
     const modal = screen.getByTestId("backup-restore-confirm");
     expect(modal).toHaveTextContent("/home/user/costs/docker-compose.yml");
-    expect(modal).toHaveTextContent("if another tool manages this stack (e.g. Portainer), it may overwrite this restore");
-    expect(modal).toHaveTextContent("No safety copy will be taken");
+    expect(modal).toHaveTextContent("If another tool (e.g. Portainer) manages this stack, it may overwrite this restore later.");
+    expect(modal).toHaveTextContent("No safety backup will be taken");
     fireEvent.click(screen.getByTestId("backup-restore-confirm-ack"));
     fireEvent.click(screen.getByTestId("backup-restore-confirm-btn"));
     await waitFor(() => expect(startBackupJobMock).toHaveBeenCalled());
@@ -488,11 +600,11 @@ describe("StackBackups panel", () => {
     // wait for mockImplementation rows? initial render used new impl - rows are 21a6... only; re-mock flow: first load may differ
     fireEvent.click(screen.getByTestId("backup-delete-05249b46"));
     const modal = await screen.findByTestId("backup-delete-confirm");
-    expect(modal).toHaveTextContent("Delete snapshot 05249b46 of donly?");
+    expect(modal).toHaveTextContent("Delete the backup from");
     expect(modal).toHaveTextContent("stored on this host");
-    expect(modal).toHaveTextContent("permanently deleted from this host's backup history. It cannot be restored afterwards.");
-    expect(modal).not.toHaveTextContent("safety copy taken before a restore");
-    expect(modal).toHaveTextContent("I understand — delete snapshot 05249b46.");
+    expect(modal).toHaveTextContent("permanently deleted from this host. It cannot be restored afterwards.");
+    expect(modal).not.toHaveTextContent("a copy saved automatically before a restore");
+    expect(modal).toHaveTextContent("I understand — delete the backup from");
     expect(screen.getByTestId("backup-delete-confirm-btn")).toBeDisabled();
     fireEvent.click(screen.getByTestId("backup-delete-confirm-ack"));
     fireEvent.click(screen.getByTestId("backup-delete-confirm-btn"));
@@ -506,12 +618,12 @@ describe("StackBackups panel", () => {
     expect(calls).toBeGreaterThan(0);
   });
 
-  it("delete safety snapshot: extra recovery-point consequence line", async () => {
+  it("delete safety backup: extra recovery-point consequence line", async () => {
     render(<StackBackups stackName="donly" />);
     await waitFor(() => expect(screen.getByTestId("backup-delete-21a6a0e2")).toBeInTheDocument());
     fireEvent.click(screen.getByTestId("backup-delete-21a6a0e2"));
     const modal = await screen.findByTestId("backup-delete-confirm");
-    expect(modal).toHaveTextContent("This is a safety copy taken before a restore — deleting it removes that recovery point.");
+    expect(modal).toHaveTextContent("This is a safety backup — a copy saved automatically before a restore. Deleting it removes that way back.");
   });
 
   it("delete foreign row: repo peer passed (proxy), host named in copy", async () => {
@@ -562,6 +674,12 @@ describe("StackBackups settings helpers (S4)", () => {
     includeVolumes: true,
     stopDuringBackup: false,
     destination: "",
+    selectionMode: "all" as const,
+    selectionFiles: [] as string[],
+    selectionVolumes: [] as string[],
+    futureFilesInclude: true,
+    futureVolumesInclude: true,
+    predeployBackup: "compose-only" as const,
   };
 
   it("form from defaults: empty keep (effective echo is placeholder), stack mode", () => {
@@ -580,6 +698,13 @@ describe("StackBackups settings helpers (S4)", () => {
     expect(f.mode).toBe("services");
     expect(f.includeVolumes).toBe(true);
     expect(f.stopDuringBackup).toBe(true);
+  });
+
+  it("549 form maps predeploy_backup (absent/unknown => compose-only) and writes it", () => {
+    expect(settingsFormFromResponse(settingsResp() as never).predeployBackup).toBe("compose-only");
+    expect(settingsFormFromResponse(settingsResp({ scope: { mode: "stack", services: [], include_volumes: true, stop_during_backup: false, selection_mode: "all", files: [], volumes: [], future_files: "include", future_volumes: "include", predeploy_backup: "ask" } }) as never).predeployBackup).toBe("ask");
+    expect(settingsFormFromResponse(settingsResp({ scope: { mode: "stack", services: [], include_volumes: true, stop_during_backup: false, selection_mode: "all", files: [], volumes: [], future_files: "include", future_volumes: "include", predeploy_backup: "bogus" } }) as never).predeployBackup).toBe("compose-only");
+    expect(settingsRequestFromForm({ ...baseForm, predeployBackup: "none" }).scope.predeploy_backup).toBe("none");
   });
 
   it("validation mirrors §3.4 client pre-checks", () => {
@@ -610,18 +735,19 @@ describe("StackBackups settings helpers (S4)", () => {
     expect(settingsErrorField('schedule.time must be strict HH:MM (00-23:00-59) for kind daily, got "9am"')).toBe("time");
     expect(settingsErrorField("schedule.interval_hours must be 1-168 for kind interval, got 0")).toBe("interval");
     expect(settingsErrorField("scope.services names unknown service \"x\" for this stack")).toBe("services");
+    expect(settingsErrorField("scope.predeploy_backup must be compose-only, full, ask or none")).toBe("predeploy");
     expect(settingsErrorField("boom")).toBe("form");
   });
 
   it("last_run lines: success, error (pw-unset skip), attempted-only, absent", () => {
     expect(lastRunLine(undefined)).toBeNull();
     expect(lastRunLine({} as never)).toBeNull();
-    expect(lastRunLine({ attempted_at: "2026-12-25T02:30:00Z", succeeded_at: "2026-12-25T02:31:00Z", snapshot: "deadbeefcafe1234" } as never)).toContain("snapshot deadbeef");
+    expect(lastRunLine({ attempted_at: "2026-12-25T02:30:00Z", succeeded_at: "2026-12-25T02:31:00Z", snapshot: "deadbeefcafe1234" } as never)).toContain("backup deadbeef");
     expect(lastRunLine({ attempted_at: "2026-12-25T02:30:00Z", error: "no backup password set on this host" } as never)).toContain("no backup password set on this host");
     expect(lastRunLine({ attempted_at: "2026-12-25T02:30:00Z" } as never)).toContain("Last automatic backup attempted");
   });
 
-  it("scope chip: one service 'db only', many 'db + N more', whole-stack null", () => {
+  it("scope chip: one service 'db only', many 'db + N more', whole stack null", () => {
     expect(scopeChipLabel({ scope_services: ["db"] } as never)).toBe("db only");
     expect(scopeChipLabel({ scope_services: ["db", "cache", "web"] } as never)).toBe("db + 2 more");
     expect(scopeChipLabel({} as never)).toBeNull();
@@ -665,12 +791,27 @@ describe("StackBackups settings panel (S4)", () => {
     expect(name).toBe("donly");
     expect(req.retention_keep).toBe(3);
     expect(req.schedule).toEqual({ enabled: true, kind: "interval", time: "", interval_hours: 1 });
-    expect(req.scope).toEqual({ mode: "services", services: ["db"], include_volumes: true, stop_during_backup: false });
+    expect(req.scope).toEqual({ mode: "services", services: ["db"], include_volumes: true, stop_during_backup: false, selection_mode: "all", files: [], volumes: [], future_files: "include", future_volumes: "include", predeploy_backup: "compose-only" });
     expect(req.destination).toBe("");
     await waitFor(() => expect(screen.getByTestId("backupsettings-saved")).toBeInTheDocument());
     // Saved echo re-baselines: Save disabled again, keep shows 3.
     expect(screen.getByTestId("backupsettings-save")).toBeDisabled();
     expect((screen.getByTestId("backupsettings-keep") as HTMLInputElement).value).toBe("3");
+  });
+
+  it("549 predeploy radio: changing ONLY the radio un-pristines Save and round-trips", async () => {
+    render(<StackBackups stackName="donly" />);
+    await waitFor(() => expect(screen.getByTestId("backupsettings-save")).toBeInTheDocument());
+    expect(screen.getByTestId("backupsettings-predeploy-compose-only")).toBeChecked();
+    expect(screen.getByTestId("backupsettings-save")).toBeDisabled();
+    fireEvent.click(screen.getByTestId("backupsettings-predeploy-full"));
+    expect(screen.getByTestId("backupsettings-predeploy-full")).toBeChecked();
+    expect(screen.getByTestId("backupsettings-save")).toBeEnabled();
+    fireEvent.click(screen.getByTestId("backupsettings-save"));
+    await waitFor(() => expect(saveBackupSettingsMock).toHaveBeenCalled());
+    const req = saveBackupSettingsMock.mock.calls[0][1] as { scope: { predeploy_backup: string } };
+    expect(req.scope.predeploy_backup).toBe("full");
+    await waitFor(() => expect(screen.getByTestId("backupsettings-save")).toBeDisabled());
   });
 
   it("server 400 string renders verbatim under its field; client pre-check blocks the call", async () => {
@@ -701,6 +842,7 @@ describe("StackBackups settings panel (S4)", () => {
     const req = startBackupJobMock.mock.calls[0][1];
     expect(req.services).toEqual(["db"]);
     expect(req.include_volumes).toBe(true);
+    expect(req.restore_parts).toBeUndefined();
   });
 
   it("destination prefill: saved config destination preselects the manual chip", async () => {
@@ -714,7 +856,7 @@ describe("StackBackups settings panel (S4)", () => {
     backupSettingsMock.mockResolvedValue(settingsResp({ password_set: false, schedule_disabled: true }));
     render(<StackBackups stackName="donly" />);
     await waitFor(() => expect(screen.getByTestId("backupsettings-nopassword")).toBeInTheDocument());
-    expect(screen.getByTestId("backupsettings-nopassword")).toHaveTextContent("No password configured on this peer");
+    expect(screen.getByTestId("backupsettings-nopassword")).toHaveTextContent("No backup password configured on devhost");
     expect(screen.getByTestId("backupsettings-schedule-disabled")).toHaveTextContent("turned off on this host");
     expect(screen.getByTestId("backupsettings-schedule-switch")).toBeDisabled();
     expect(screen.getByTestId("backupsettings-schedule-state")).toHaveTextContent("off on this host");
@@ -727,7 +869,7 @@ describe("StackBackups settings panel (S4)", () => {
     }));
     render(<StackBackups stackName="donly" />);
     await waitFor(() => expect(screen.getByTestId("backupsettings-last-run")).toBeInTheDocument());
-    expect(screen.getByTestId("backupsettings-last-run")).toHaveTextContent("snapshot cafebabe");
+    expect(screen.getByTestId("backupsettings-last-run")).toHaveTextContent("backup cafebabe");
   });
 
   it("service with no volumes note: checkbox disabled with the backend reason verbatim", async () => {
@@ -760,7 +902,67 @@ describe("StackBackups settings panel (S4)", () => {
     await waitFor(() => expect(screen.getByTestId("backup-row-05249b46")).toBeInTheDocument());
   });
 
-  it("scoped snapshot row carries the '<svc> only' chip", async () => {
+  it("files-only row carries the 'files only' badge and hides the raw tag", async () => {
+    stackBackupsMock.mockResolvedValue(list([
+      snap({ id: "abcdef1234567890abcd", files_only: true, tags: ["ferriage", "stack", "stack=donly", "files-only", "customtag"] }),
+    ]));
+    render(<StackBackups stackName="donly" />);
+    await waitFor(() => expect(screen.getByTestId("backup-filesonly-abcdef12")).toBeInTheDocument());
+    expect(screen.getByTestId("backup-filesonly-abcdef12")).toHaveTextContent("Files only — no data volumes");
+    // Generic muted span keeps other tags but never the raw files-only.
+    expect(screen.getByTestId("backup-row-abcdef12")).toHaveTextContent("customtag");
+    expect(screen.getByTestId("backup-row-abcdef12")).not.toHaveTextContent("files-only");
+  });
+
+  it("files-only restore confirm (managed): files-only lines first, no volume-replaced claim, safety line kept", async () => {
+    stackBackupsMock.mockResolvedValue(list([
+      snap({ id: "abcdef1234567890abcd", files_only: true, tags: ["ferriage", "stack", "stack=donly", "files-only"] }),
+    ]));
+    render(<StackBackups stackName="donly" />);
+    await waitFor(() => expect(screen.getByTestId("backup-restore-abcdef12")).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId("backup-restore-abcdef12"));
+    const modal = await screen.findByTestId("backup-restore-confirm");
+    // 536d: explicit before/after rows; volumes explicitly KEPT (absence of any replaced claim).
+    expect(modal).toHaveTextContent("your current files (4 KiB) will be replaced by the copies from");
+    expect(modal).toHaveTextContent("Not in this backup — this backup holds no data volumes.");
+    expect(modal).toHaveTextContent("Safety backup: a copy of the current state is saved automatically before restoring — you can restore that instead if anything goes wrong.");
+    expect(modal).not.toHaveTextContent("will be replaced by the version from");
+    expect(modal).not.toHaveTextContent("data volumes in this backup replace");
+    expect(modal).not.toHaveTextContent("Portainer");
+  });
+
+  it("files-only restore confirm (adopted): same lines plus Portainer line verbatim", async () => {
+    const note = "external stack — compose file read from /home/user/costs/docker-compose.yml on this host; other checkout files (such as .env) are not backed up";
+    backupEstimateMock.mockResolvedValue(estimate({ adopted: true, files_bytes: 1205, volumes: [{ name: "costs-db-data", full: "costs-db-data", bytes: 0 }], notes: [note] }));
+    stackBackupsMock.mockResolvedValue(list([snap({ id: "3701a9fde34b5a9f9753e6e1", files_only: true, tags: ["ferriage", "stack", "stack=costs", "files-only"] })], { adopted: true }));
+    render(<StackBackups stackName="costs" origin="adopted" />);
+    await waitFor(() => expect(screen.getByTestId("backup-restore-3701a9fd")).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId("backup-restore-3701a9fd"));
+    const modal = await screen.findByTestId("backup-restore-confirm");
+    expect(modal).toHaveTextContent("your current compose file (1.2 KiB) will be replaced by the copy from");
+    expect(modal).toHaveTextContent("Not in this backup — this backup holds no data volumes.");
+    expect(modal).not.toHaveTextContent("will be replaced by the version from");
+    expect(modal).toHaveTextContent("If another tool (e.g. Portainer) manages this stack, it may overwrite this restore later.");
+    expect(modal).not.toHaveTextContent("costs-db-data");
+    expect(modal).not.toHaveTextContent("data volumes in this backup replace");
+  });
+
+  it("scoped restore confirm (536d): files kept, only scoped volumes replaced", async () => {
+    stackBackupsMock.mockResolvedValue(list([
+      snap({ id: "1234567890abcdef1234", scope_services: ["db"], tags: ["ferriage", "stack", "stack=donly", "scope=service:db"], total_bytes_processed: 2048 }),
+    ]));
+    render(<StackBackups stackName="donly" />);
+    await waitFor(() => expect(screen.getByTestId("backup-restore-12345678")).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId("backup-restore-12345678"));
+    const modal = await screen.findByTestId("backup-restore-confirm");
+    expect(modal).toHaveTextContent("Not in this backup — this backup holds only data volumes.");
+    expect(modal).toHaveTextContent("only the volumes of db (data) will be replaced by the version from");
+    expect(modal).toHaveTextContent("All other volumes and files stay as they are.");
+    expect(modal).toHaveTextContent("The last backup of this whole stack was 2 KiB (files and volumes together)");
+    expect(modal).not.toHaveTextContent("your current files (4 KiB) will be replaced");
+  });
+
+  it("scoped backup row carries the '<svc> only' chip", async () => {
     stackBackupsMock.mockResolvedValue(list([
       snap({ id: "1234567890abcdef1234", scope_services: ["db"], tags: ["ferriage", "stack", "stack=donly", "scope=service:db"] }),
     ]));
@@ -768,4 +970,155 @@ describe("StackBackups settings panel (S4)", () => {
     await waitFor(() => expect(screen.getByTestId("backup-scope-12345678")).toBeInTheDocument());
     expect(screen.getByTestId("backup-scope-12345678")).toHaveTextContent("db only");
   });
+
+  it("539 v3 stack tab: full backup defaults both parts, volumes deselect keeps wording + payload files only", async () => {
+    render(<StackBackups stackName="donly" />);
+    await waitFor(() => expect(screen.getByTestId("backup-restore-05249b46")).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId("backup-restore-05249b46"));
+    const modal = await screen.findByTestId("backup-restore-confirm");
+    expect(screen.getByTestId("backup-restore-parts-part-files")).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByTestId("backup-restore-parts-part-volumes")).toHaveAttribute("aria-checked", "true");
+    expect(modal).toHaveTextContent("The last backup of this whole stack");
+    fireEvent.click(screen.getByTestId("backup-restore-parts-part-volumes"));
+    expect(modal).toHaveTextContent("you chose not to restore them (nothing about volume data changes)");
+    fireEvent.click(screen.getByTestId("backup-restore-confirm-ack"));
+    fireEvent.click(screen.getByTestId("backup-restore-confirm-btn"));
+    await waitFor(() => expect(startBackupJobMock).toHaveBeenCalled());
+    const req = startBackupJobMock.mock.calls[0][1];
+    expect(req.restore_parts).toEqual(["files"]);
+    expect(req.include_volumes).toBeUndefined();
+  });
+
+  it("539 v3 stack tab: none selected gates confirm + hint; files-only volumes row disabled with reason", async () => {
+    stackBackupsMock.mockResolvedValue(list([snap({ id: "3701a9fde34b5a9f9753e6e1", files_only: true, tags: ["ferriage", "stack", "stack=costs", "files-only"] })]));
+    render(<StackBackups stackName="costs" />);
+    await waitFor(() => expect(screen.getByTestId("backup-restore-3701a9fd")).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId("backup-restore-3701a9fd"));
+    const modal = await screen.findByTestId("backup-restore-confirm");
+    expect(screen.getByTestId("backup-restore-parts-part-volumes")).toBeDisabled();
+    expect(screen.getByTestId("backup-restore-parts-part-volumes")).toHaveAttribute("aria-checked", "false");
+    expect(modal).toHaveTextContent("Not in this backup — this backup holds no data volumes.");
+    fireEvent.click(screen.getByTestId("backup-restore-parts-part-files"));
+    expect(screen.getByTestId("backup-restore-parts-hint")).toHaveTextContent("Select at least one part to restore.");
+    fireEvent.click(screen.getByTestId("backup-restore-confirm-ack"));
+    expect(screen.getByTestId("backup-restore-confirm-btn")).toBeDisabled();
+    expect(startBackupJobMock).not.toHaveBeenCalled();
+  });
+
+  it("539 v3 stack tab: scoped files row disabled with reason, volumes default checked", async () => {
+    stackBackupsMock.mockResolvedValue(list([snap({ id: "1234567890abcdef1234", scope_services: ["db"], tags: ["ferriage", "stack", "stack=donly", "scope=service:db"] })]));
+    render(<StackBackups stackName="donly" />);
+    await waitFor(() => expect(screen.getByTestId("backup-restore-12345678")).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId("backup-restore-12345678"));
+    const modal = await screen.findByTestId("backup-restore-confirm");
+    expect(screen.getByTestId("backup-restore-parts-part-files")).toBeDisabled();
+    expect(modal).toHaveTextContent("Not in this backup — this backup holds only data volumes.");
+    expect(screen.getByTestId("backup-restore-parts-part-volumes")).toHaveAttribute("aria-checked", "true");
+  });
+
+  it("544 v4 stack tab: manifest items, one file unticked -> file: tokens + indeterminate master", async () => {
+    stackBackupsMock.mockResolvedValue(list([snap({
+      id: "54454454444444444444", manifest_recorded: true, total_bytes_processed: 6144,
+      files: [{ name: "extra.conf", bytes: 1024 }, { name: "compose.yaml", bytes: 2048 }],
+      volumes: [{ name: "data", bytes: 3072 }],
+    })]));
+    backupEstimateMock.mockResolvedValue(estimate({ files: [{ name: "compose.yaml", bytes: 3072 }, { name: "extra.conf", bytes: 1024 }], volumes: [{ name: "data", full: "donly_data", bytes: 2097152 }] }));
+    render(<StackBackups stackName="donly" />);
+    await waitFor(() => expect(screen.getByTestId("backup-restore-54454454")).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId("backup-restore-54454454"));
+    const modal = await screen.findByTestId("backup-restore-confirm");
+    expect(screen.getByTestId("backup-restore-parts-files-item-0")).toHaveAttribute("data-item-name", "compose.yaml");
+    expect(screen.getByTestId("backup-restore-parts-files-item-1-label")).toHaveTextContent("extra.conf");
+    expect(modal).toHaveTextContent("now 3 KiB → backup 2 KiB");
+    expect(modal).toHaveTextContent("now 2 MiB (host-reported) → backup 3 KiB");
+    fireEvent.click(screen.getByTestId("backup-restore-parts-files-item-1"));
+    expect(screen.getByTestId("backup-restore-parts-part-files")).toHaveAttribute("aria-checked", "mixed");
+    expect(screen.getByTestId("backup-restore-parts-part-files-label")).toHaveTextContent("Stack files (1 of 2 selected)");
+    expect(screen.getByTestId("backup-restore-parts-files-item-1-label")).toHaveTextContent("kept as-is — your current copy stays");
+    fireEvent.click(screen.getByTestId("backup-restore-confirm-ack"));
+    fireEvent.click(screen.getByTestId("backup-restore-confirm-btn"));
+    await waitFor(() => expect(startBackupJobMock).toHaveBeenCalled());
+    expect(startBackupJobMock.mock.calls[0][1].restore_parts).toEqual(["file:compose.yaml", "volumes"]);
+  });
+
+  it("544 v4 stack tab: volumes master uncheck clears items -> files bare only", async () => {
+    stackBackupsMock.mockResolvedValue(list([snap({
+      id: "54454454444444444444", manifest_recorded: true, total_bytes_processed: 6144,
+      files: [{ name: "compose.yaml", bytes: 2048 }, { name: "extra.conf", bytes: 1024 }],
+      volumes: [{ name: "data", bytes: 3072 }],
+    })]));
+    render(<StackBackups stackName="donly" />);
+    await waitFor(() => expect(screen.getByTestId("backup-restore-54454454")).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId("backup-restore-54454454"));
+    fireEvent.click(screen.getByTestId("backup-restore-parts-part-volumes"));
+    const modal = await screen.findByTestId("backup-restore-confirm");
+    await waitFor(() => expect(modal).toHaveTextContent("Data volumes (none selected)"));
+    fireEvent.click(screen.getByTestId("backup-restore-confirm-ack"));
+    fireEvent.click(screen.getByTestId("backup-restore-confirm-btn"));
+    await waitFor(() => expect(startBackupJobMock).toHaveBeenCalled());
+    expect(startBackupJobMock.mock.calls[0][1].restore_parts).toEqual(["files"]);
+  });
+
+  it("544 v4 stack tab: manifest absent -> honest lines, no item rows, part behaviour", async () => {
+    render(<StackBackups stackName="donly" />);
+    await waitFor(() => expect(screen.getByTestId("backup-restore-05249b46")).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId("backup-restore-05249b46"));
+    const modal = await screen.findByTestId("backup-restore-confirm");
+    expect(modal).toHaveTextContent("File list not recorded for this backup — restore all stack files or none.");
+    expect(modal).toHaveTextContent("Volume list not recorded for this backup — restore all data volumes or none.");
+    expect(screen.queryByTestId("backup-restore-parts-files-item-0")).toBeNull();
+    expect(screen.queryByTestId("backup-restore-parts-volumes-item-0")).toBeNull();
+  });
+
+  it("544 pure helpers: tokens/count/labels/size lines", () => {
+    const man = { manifest_recorded: true, files: [{ name: "b.conf", bytes: 1 }, { name: "a.yaml", bytes: 2 }], volumes: [{ name: "v1", bytes: 3 }] } as never;
+    expect(restoreManifestItems(man, "files")!.map((i) => i.name)).toEqual(["a.yaml", "b.conf"]);
+    expect(restoreManifestItems({} as never, "files")).toBeNull();
+    expect(restoreDefaultItems(man)).toEqual({ files: ["a.yaml", "b.conf"], volumes: ["v1"] });
+    expect(restorePartsTokens(man, ["a.yaml"], ["v1"])).toEqual(["file:a.yaml", "volumes"]);
+    expect(restorePartsTokens(man, [], [])).toEqual([]);
+    expect(restorePartsTokens({} as never, null, null)).toEqual(["files", "volumes"]);
+    expect(restoreTickedCount(man, true, true, ["a.yaml"], [])).toBe(1);
+    expect(restoreTickedCount({} as never, true, false, null, null)).toBe(1);
+    expect(restorePartMasterLabel("files", restoreManifestItems(man, "files"), ["a.yaml"])).toBe("Stack files (1 of 2 selected)");
+    expect(restorePartMasterLabel("volumes", restoreManifestItems(man, "volumes"), [])).toBe("Data volumes (none selected)");
+    expect(restoreItemSizeLine("files", { name: "a.yaml", bytes: 2048 }, { files: [{ name: "a.yaml", bytes: 1024 }] })).toBe("now 1 KiB → backup 2 KiB");
+    expect(restoreItemSizeLine("files", { name: "z", bytes: 2048 }, { files: [] })).toBe("now unknown → backup 2 KiB");
+    expect(restoreItemSizeLine("volumes", { name: "v1", bytes: 2048 }, { volumes: [{ name: "v1", full: "s_v1", bytes: 0 }] })).toBe("now unknown → backup 2 KiB");
+    expect(restoreItemSizeLine("volumes", { name: "v1", bytes: 2048 }, { volumes: [{ name: "v1", full: "s_v1", bytes: 1048576 }] })).toBe("now 1 MiB (host-reported) → backup 2 KiB");
+  });
+
+  it("544 settings scope: selected seed + future toggles save; stale name ticked; legacy services disables radio", async () => {
+    backupSettingsMock.mockResolvedValue(settingsResp({
+      scope: { mode: "stack", services: [], include_volumes: true, stop_during_backup: false, selection_mode: "selected", files: ["compose.yaml", "gone.conf"], volumes: ["data"], future_files: "exclude", future_volumes: "include" },
+    }));
+    render(<StackBackups stackName="donly" />);
+    await waitFor(() => expect(screen.getByTestId("backup-settings-scope-selected")).toBeInTheDocument());
+    expect(screen.getByTestId("backup-settings-scope-selected")).toBeChecked();
+    expect(screen.getByTestId("backup-settings-future-files")).toHaveAttribute("aria-checked", "false");
+    expect(screen.getByTestId("backup-settings-future-volumes")).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByTestId("backup-settings-item-2-check")).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByTestId("backup-settings-item-2")).toHaveTextContent("not present now");
+    fireEvent.click(screen.getByTestId("backup-settings-future-files"));
+    expect(screen.getByTestId("backupsettings-save")).toBeEnabled();
+    fireEvent.click(screen.getByTestId("backupsettings-save"));
+    await waitFor(() => expect(saveBackupSettingsMock).toHaveBeenCalled());
+    const req = saveBackupSettingsMock.mock.calls[0][1];
+    expect(req.scope.selection_mode).toBe("selected");
+    expect(req.scope.files).toContain("gone.conf");
+    expect(req.scope.future_files).toBe("include");
+    expect(req.scope.future_volumes).toBe("include");
+  });
+
+  it("544 settings legacy services: radio disabled with pointer subline", async () => {
+    backupSettingsMock.mockResolvedValue(settingsResp({
+      services_known: ["db"],
+      scope: { mode: "services", services: ["db"], include_volumes: true, stop_during_backup: false, selection_mode: "all", files: [], volumes: [], future_files: "include", future_volumes: "include" },
+    }));
+    render(<StackBackups stackName="donly" />);
+    await waitFor(() => expect(screen.getByTestId("backup-settings-scope-all")).toBeInTheDocument());
+    expect(screen.getByTestId("backup-settings-scope-all")).toBeDisabled();
+    expect(screen.getByTestId("backup-settings-scope-services-note")).toHaveTextContent("certain-containers setting");
+  });
+
 });

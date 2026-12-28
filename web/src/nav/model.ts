@@ -44,7 +44,7 @@ export const NAV: NavSection[] = [
     children: [
       { id: "stacks-list", label: "Stacks", icon: Container, hint: "Mesh stacks table — every peer's adopted stacks with filters/sort (ADR 0021). Status, logs, console, and settings are per stack: open a stack (StackDetail) for ServiceTools logs/console, StatsPanel, and ComposeEditor.", wired: true },
       { id: "stacks-migrations", label: "Migrations", icon: ArrowRight, hint: "Async stack moves orchestrated by this peer, peer-to-peer (ADR 0025). Start one from the Stacks table (checkboxes → Migrate); progress here.", wired: true },
-      { id: "stacks-backups", label: "Backups", icon: DatabaseBackup, hint: "Snapshots stored on each peer this host talks to (incl. foreign-origin snapshots) — restore lives on each stack's Backups tab.", wired: true },
+      { id: "stacks-backups", label: "Backups", icon: DatabaseBackup, hint: "Every backup stored on any host this host talks to — find, restore, export or delete a backup here, or on each stack's Backups tab.", wired: true },
     ],
   },
   {
@@ -62,7 +62,7 @@ export const NAV: NavSection[] = [
     icon: Settings,
     children: [
       { id: "settings-audit", label: "Audit Log", icon: History, hint: "Who did what, when — append-only JSONL (ADR 0008).", wired: true },
-      { id: "settings-defaults", label: "Defaults", icon: ListTree, hint: "Backups (restic, ADR 0011) + Notifications (Shoutrrr, ADR 0007) + Auto-Update (ADR 0009) — stacked cards on one page, not separate menu entries.", wired: true },
+      { id: "settings-defaults", label: "Defaults", icon: ListTree, hint: "Automatic backups, notifications and auto-update settings — stacked cards on one page, not separate menu entries.", wired: true },
       { id: "settings-about", label: "About", icon: CircleDot, hint: "Peer version/commit, UI version, build info.", wired: true },
     ],
   },

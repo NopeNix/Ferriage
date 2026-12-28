@@ -530,11 +530,11 @@ export function MigrateDialog({ open, rows, mesh, onClose, onStarted }: { open: 
                 />
                 <span className="hidden h-5 w-px bg-border md:block" aria-hidden />
                 <Chip label="Volumes" title="Include volume data. Off = compose-only; the target gets fresh empty volumes." checked={settings.include_volumes} onChange={(v) => set({ include_volumes: v })} testId="migrate-include-volumes" />
-                <Chip label="Stop first" title="Stop source before snapshot. Off = live snapshot — databases may be inconsistent." checked={settings.stop_before_snapshot} onChange={(v) => set({ stop_before_snapshot: v })} testId="migrate-stop-before" />
+                <Chip label="Stop first" title="Stop source before taking the copy. Off = live copy — databases may be inconsistent." checked={settings.stop_before_snapshot} onChange={(v) => set({ stop_before_snapshot: v })} testId="migrate-stop-before" />
                 <Chip label="Only if healthy" title="Only remove source if target is healthy. A failed health gate leaves the source up." checked={settings.remove_source_only_if_healthy} onChange={(v) => set({ remove_source_only_if_healthy: v })} testId="migrate-only-if-healthy" />
                 <Chip label="Verify render" title="Check the compose file renders on the target. Renders only; catches bad YAML / env / extends. Starts nothing." checked={settings.verify_render === true} onChange={(v) => set({ verify_render: v })} testId="migrate-verify-render" />
                 <Chip label="Pull images" title="Pull images on the target. Downloads every image; catches missing/private images. Starts nothing." checked={settings.pull_images} onChange={(v) => set({ pull_images: v })} testId="migrate-pull-images" />
-                <Chip label="Backup source" title="Snapshot backup of source before migrating. Kept on this peer under .ferriage/snapshots/ as a rollback net." checked={settings.backup_source_first} onChange={(v) => set({ backup_source_first: v })} testId="migrate-backup-first" />
+                <Chip label="Backup source" title="Save a backup of the source stack before migrating, kept on this host as a way back if the move goes wrong." checked={settings.backup_source_first} onChange={(v) => set({ backup_source_first: v })} testId="migrate-backup-first" />
                 <label className="inline-flex min-h-6 cursor-pointer items-center gap-1.5 text-xs text-muted-foreground max-md:min-h-10 [@media(pointer:coarse)]:min-h-10" title="Notify on completion">
                   <Bell className="size-3.5" aria-hidden />
                   <Checkbox checked={settings.notify} onCheckedChange={(v) => set({ notify: v === true })} data-testid="migrate-notify" className="size-3.5" />

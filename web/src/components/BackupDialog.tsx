@@ -72,7 +72,7 @@ export function backupEstimateLine(est: BackupEstimateResponse): string {
     return `First backup copies everything — ${total}.`;
   }
   const last = est.last_total_bytes > 0 ? fmtBytes(est.last_total_bytes) : "size unknown";
-  return `Last whole-stack size ${last}; a new backup only stores what changed since (usually far smaller).`;
+  return `The last backup of this whole stack was ${last}. This backup only stores what's new or changed since then — usually far smaller.`;
 }
 
 /** §3.1 after-run wording: snapshot short id + data_added shape.
@@ -81,12 +81,11 @@ export function backupEstimateLine(est: BackupEstimateResponse): string {
  *  client-side; a local run (echo absent) reads exactly as before. */
 export function backupDoneLine(job: BackupJob, destLabel?: string): string {
   const res = job.result;
-  const snap = res?.snapshot ? ` · snapshot ${res.snapshot.slice(0, 8)}…` : "";
+  const snap = res?.snapshot ? ` · backup ${res.snapshot.slice(0, 8)}…` : "";
   const on = res?.destination ? ` on ${destLabel ?? res.destination}` : "";
   if (!res || res.data_added_bytes === undefined) return `Backed up${snap}${on}`;
   const added = res.data_added_bytes;
-  const scanned = res.total_bytes_processed ?? 0;
-  return `Backed up: ${added === 0 ? "~0 new data" : `${fmtBytes(added)} new data`} stored (${fmtBytes(scanned)} scanned)${snap}${on}`;
+  return `Backed up: ${added === 0 ? "almost no new data" : `${fmtBytes(added)} new data`} stored${snap}${on}`;
 }
 
 /** UI-1.6 destination-picker label discipline (§5): summary
@@ -140,6 +139,48 @@ interface RowState {
   /** Destination this row's job was requested with (UI-1.6);
    *  "" = this-host/local. Frozen at run start for echo checks. */
   requestedDestination: string;
+  /** 544 §6.2: explicit per-item selection; null = untouched
+   *  (today's body byte-identical). */
+  pickFiles: string[] | null;
+  pickVolumes: string[] | null;
+  pickTouched: boolean;
+}
+
+/** 544 §6.2 wire build: untouched ⇒ null (caller sends
+ *  include_volumes as today); touched ⇒ backup_parts tokens
+ *  INSTEAD of include_volumes (bare per fully-ticked kind,
+ *  `file:`/`volume:` tokens partial, kind omitted if none). */
+export function backupPartsTokens(
+  est: BackupEstimateResponse | null | undefined,
+  files: string[] | null,
+  volumes: string[] | null,
+  touched: boolean,
+): string[] | null {
+  if (!touched || !est) return null;
+  const fItems = (est.files ?? []).filter((f) => f.name);
+  const vItems = (est.volumes ?? []).map((v) => v.name || v.full).filter(Boolean) as string[];
+  const kind = (k: "files" | "volumes", items: string[], ticked: string[] | null): string[] => {
+    if (items.length === 0) return [];
+    const sel = new Set(ticked ?? items);
+    const hit = items.filter((n) => sel.has(n));
+    if (hit.length === 0) return [];
+    if (hit.length === items.length) return [k];
+    return hit.map((n) => `${k === "files" ? "file" : "volume"}:${n}`);
+  };
+  return [...kind("files", fItems.map((f) => f.name), files), ...kind("volumes", vItems, volumes)];
+}
+
+/** 544 §6.2 empty-selection guard: a touched row with no ticked
+ *  item (across the kinds its estimate knows) cannot run. */
+export function backupPickEmpty(s: Pick<RowState, "estimate" | "pickFiles" | "pickVolumes" | "pickTouched">): boolean {
+  if (!s.pickTouched || !s.estimate) return false;
+  const est = s.estimate;
+  const fItems = (est.files ?? []).map((f) => f.name).filter(Boolean);
+  const vItems = (est.volumes ?? []).map((v) => v.name || v.full).filter(Boolean) as string[];
+  if (fItems.length === 0 && vItems.length === 0) return false;
+  const fSel = new Set(s.pickFiles ?? fItems);
+  const vSel = new Set(s.pickVolumes ?? vItems);
+  return fItems.filter((n) => fSel.has(n)).length + vItems.filter((n) => vSel.has(n)).length === 0;
 }
 
 /* Compact checkbox chip — same language as MigrateDialog's Chip:
@@ -232,7 +273,7 @@ export function BackupDialog({ open, rows, onClose, onAllSucceeded }: { open: bo
     if (!open) return;
     cancelledRef.current = false;
     setDestination("");
-    setStates(displayRows.map((row) => ({ row, estimate: null, estimateError: null, estimating: true, phase: "idle", job: null, error: null, requestedDestination: "" })));
+    setStates(displayRows.map((row) => ({ row, estimate: null, estimateError: null, estimating: true, phase: "idle", job: null, error: null, requestedDestination: "", pickFiles: null, pickVolumes: null, pickTouched: false })));
     let cancelled = false;
     for (const row of displayRows) {
       api
@@ -302,6 +343,7 @@ export function BackupDialog({ open, rows, onClose, onAllSucceeded }: { open: bo
   const pwBlocked = (s: RowState) => (destination === "" ? noPassword(s) : destPwBlocked);
   const runnable = (s: RowState) => {
     if (s.phase === "running" || s.estimating) return false;
+    if (backupPickEmpty(s)) return false;
     if (isAdopted(s)) {
       // Adopted rows wait for their estimate to settle; readable rows
       // are runnable, unreadable rows never fire.
@@ -326,8 +368,8 @@ export function BackupDialog({ open, rows, onClose, onAllSucceeded }: { open: bo
         : states.some((s) => !runnable(s) && s.phase === "idle" && !s.estimating)
           ? "Some stacks are skipped — unreadable external stacks need their compose file restored, password-less peers need a password. The rest can run."
           : destination && destPeer
-            ? `Ready — one backup job per stack, stored on ${destPeerLabel(destPeer)}.`
-            : "Ready — one backup job per stack, run by its owning peer.";
+            ? `Ready — one backup per stack, stored on ${destPeerLabel(destPeer)}.`
+            : "Ready — one backup per stack, run by the host that owns the stack.";
 
   const cancelRow = useCallback(async (s: RowState) => {
     const id = jobIdRef.current.get(s.row.key);
@@ -344,10 +386,13 @@ export function BackupDialog({ open, rows, onClose, onAllSucceeded }: { open: bo
       if (cancelledRef.current) { allDone = false; break; }
       patch(s.row.key, (cur) => ({ ...cur, phase: "running", error: null, job: null, requestedDestination: destination }));
       try {
+        const parts = backupPartsTokens(s.estimate, s.pickFiles, s.pickVolumes, s.pickTouched);
         const job = await runBackupJobToSettled(
           s.row.stack.name,
           s.row.peerUrl,
-          { kind: "backup", include_volumes: includeVolumes, stop_during_backup: pauseStack, ...(destination ? { destination } : {}) },
+          parts !== null
+            ? { kind: "backup", backup_parts: parts, stop_during_backup: pauseStack, ...(destination ? { destination } : {}) }
+            : { kind: "backup", include_volumes: includeVolumes, stop_during_backup: pauseStack, ...(destination ? { destination } : {}) },
           (j) => {
             jobIdRef.current.set(s.row.key, j.id);
             patch(s.row.key, (cur) => ({ ...cur, job: j }));
@@ -390,10 +435,10 @@ export function BackupDialog({ open, rows, onClose, onAllSucceeded }: { open: bo
                 <HardDriveDownload className="size-4 shrink-0" aria-hidden /> Back up stack{displayRows.length === 1 ? "" : "s"}
               </DialogTitle>
               <p className="mt-0.5 truncate text-sm font-medium text-foreground" data-testid="backup-rows" title={stackNames}>{stackNames}</p>
-              <DialogDescription className="text-xs">{destination && destPeer ? <>One backup job per stack, stored on {destPeerLabel(destPeer)} — incremental snapshots, deduplicated. Closing this dialog does not stop a running job.</> : <>One backup job per stack, run by its owning peer — incremental snapshots, deduplicated. Closing this dialog does not stop a running job.</>}</DialogDescription>
+              <DialogDescription className="text-xs">{destination && destPeer ? <>One backup per stack, stored on {destPeerLabel(destPeer)}. A backup is one saved copy of a stack, with its stack files and data volumes. Later backups only store what changed, so they are usually much smaller. Closing this dialog does not stop a running backup.</> : <>One backup per stack, run by the host that owns it. A backup is one saved copy of a stack, with its stack files and data volumes. Later backups only store what changed, so they are usually much smaller. Closing this dialog does not stop a running backup.</>}</DialogDescription>
             </div>
             <span className="ml-auto hidden shrink-0 items-center gap-1.5 text-xs text-muted-foreground sm:flex" title="Each stack is backed up on the peer that owns it">
-              <ShieldCheck className="size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden /> owning-peer jobs
+              <ShieldCheck className="size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden /> runs on each stack's own host
             </span>
           </div>
         </div>
@@ -476,6 +521,98 @@ export function BackupDialog({ open, rows, onClose, onAllSucceeded }: { open: bo
                             <li data-testid={`backup-storedon-${s.row.key}`} className="flex items-start gap-2 px-2.5 py-1.5 text-xs leading-snug text-muted-foreground">
                               <HardDrive className="mt-px size-3.5 shrink-0" aria-hidden />
                               <span>Stored on {destPeerLabel(destPeer)}</span>
+                            </li>
+                          )}
+                          {!unreadable && !s.estimating && s.phase === "idle" && (vols.length > 0 || (est.files ?? []).length > 1) && (
+                            <li className="px-2.5 py-1.5">
+                              <details data-testid={`backup-pick-${s.row.key}`}>
+                                <summary className="flex min-h-10 cursor-pointer list-none items-center gap-1.5 text-xs font-medium max-md:min-h-11 [@media(pointer:coarse)]:min-h-11">
+                                  <span>Choose files &amp; volumes</span>
+                                </summary>
+                                <div className="mt-1 flex flex-col gap-2 pb-1">
+                                  {(() => {
+                                    const fItems = est.files ?? [];
+                                    const vItems = vols;
+                                    const fSel = new Set(s.pickFiles ?? fItems.map((f) => f.name));
+                                    const vSel = new Set(s.pickVolumes ?? vItems.map((v) => v.name || v.full));
+                                    const toggleFile = (name: string, v: boolean) => {
+                                      const next = new Set(fSel);
+                                      if (v) next.add(name); else next.delete(name);
+                                      patch(s.row.key, (cur) => ({ ...cur, pickTouched: true, pickFiles: fItems.filter((f) => next.has(f.name)).map((f) => f.name) }));
+                                    };
+                                    const toggleVol = (name: string, v: boolean) => {
+                                      const next = new Set(vSel);
+                                      if (v) next.add(name); else next.delete(name);
+                                      patch(s.row.key, (cur) => ({ ...cur, pickTouched: true, pickVolumes: vItems.map((x) => x.name || x.full).filter((n) => next.has(n)) }));
+                                    };
+                                    const master = (kind: "files" | "volumes", on: boolean) => {
+                                      patch(s.row.key, (cur) => kind === "files"
+                                        ? { ...cur, pickTouched: true, pickFiles: on ? fItems.map((f) => f.name) : [] }
+                                        : { ...cur, pickTouched: true, pickVolumes: on ? vItems.map((x) => x.name || x.full) : [] });
+                                    };
+                                    const allOn = fItems.every((f) => fSel.has(f.name)) && vItems.every((v) => vSel.has(v.name || v.full));
+                                    const someOn = fItems.some((f) => fSel.has(f.name)) || vItems.some((v) => vSel.has(v.name || v.full));
+                                    return (
+                                      <>
+                                        <div data-testid={`backup-pick-${s.row.key}-files`}>
+                                          <label className="flex min-h-10 cursor-pointer items-center gap-2 text-xs max-md:min-h-11 [@media(pointer:coarse)]:min-h-11">
+                                            <Checkbox checked={fItems.length > 0 && fItems.every((f) => fSel.has(f.name)) ? true : fItems.some((f) => fSel.has(f.name)) ? "indeterminate" : false} onCheckedChange={(v) => master("files", v === true)} data-testid={`backup-pick-${s.row.key}-files-master`} className="mt-0.5" />
+                                            <span className="font-medium">Files</span>
+                                          </label>
+                                          <ul className="ml-7 flex flex-col">
+                                            {fItems.map((f, idx) => (
+                                              <li key={f.name}>
+                                                <label className="flex min-h-10 cursor-pointer items-start gap-2 py-1 text-xs max-md:min-h-11 [@media(pointer:coarse)]:min-h-11" data-testid={`backup-pick-${s.row.key}-item-${idx}-label`}>
+                                                  <Checkbox checked={fSel.has(f.name)} onCheckedChange={(v) => toggleFile(f.name, v === true)} data-testid={`backup-pick-${s.row.key}-item-${idx}`} data-item-name={f.name} className="mt-0.5" />
+                                                  <span className="min-w-0 flex-1">
+                                                    <span className="block truncate font-mono">{adopted && fItems.length === 1 ? "Compose file" : f.name}</span>
+                                                    <span className="block text-right text-muted-foreground">{fmtBytes(f.bytes || 0)}</span>
+                                                  </span>
+                                                </label>
+                                              </li>
+                                            ))}
+                                          </ul>
+                                        </div>
+                                        <div data-testid={`backup-pick-${s.row.key}-volumes`}>
+                                          <label className="flex min-h-10 cursor-pointer items-center gap-2 text-xs max-md:min-h-11 [@media(pointer:coarse)]:min-h-11">
+                                            <Checkbox checked={vItems.length > 0 && vItems.every((v) => vSel.has(v.name || v.full)) ? true : vItems.some((v) => vSel.has(v.name || v.full)) ? "indeterminate" : false} onCheckedChange={(v) => master("volumes", v === true)} data-testid={`backup-pick-${s.row.key}-volumes-master`} className="mt-0.5" />
+                                            <span className="font-medium">Volumes</span>
+                                          </label>
+                                          <ul className="ml-7 flex flex-col">
+                                            {vItems.map((v, vi) => {
+                                              const name = v.name || v.full;
+                                              const idx = fItems.length + vi;
+                                              return (
+                                                <li key={`${v.full}-${name}`}>
+                                                  <label className="flex min-h-10 cursor-pointer items-start gap-2 py-1 text-xs max-md:min-h-11 [@media(pointer:coarse)]:min-h-11" data-testid={`backup-pick-${s.row.key}-item-${idx}-label`}>
+                                                    <Checkbox checked={vSel.has(name)} onCheckedChange={(x) => toggleVol(name, x === true)} data-testid={`backup-pick-${s.row.key}-item-${idx}`} data-item-name={name} className="mt-0.5" />
+                                                    <span className="min-w-0 flex-1">
+                                                      <span className="block truncate font-mono">{name}</span>
+                                                      <span className="block text-right text-muted-foreground">{v.bytes > 0 ? fmtBytes(v.bytes) : "size unknown"}</span>
+                                                    </span>
+                                                  </label>
+                                                </li>
+                                              );
+                                            })}
+                                          </ul>
+                                        </div>
+                                        <button
+                                          type="button"
+                                          onClick={() => patch(s.row.key, (cur) => ({ ...cur, pickTouched: false, pickFiles: null, pickVolumes: null }))}
+                                          disabled={!someOn || allOn}
+                                          data-testid={`backup-pick-${s.row.key}-all`}
+                                          className="self-start text-xs text-primary underline-offset-2 hover:underline disabled:no-underline disabled:opacity-50"
+                                        >
+                                          All files &amp; volumes
+                                        </button>
+                                        {backupPickEmpty(s) && (
+                                          <p data-testid={`backup-pick-${s.row.key}-hint`} className="text-xs font-medium text-destructive">Select at least one file or volume.</p>
+                                        )}
+                                      </>
+                                    );
+                                  })()}
+                                </div>
+                              </details>
                             </li>
                           )}
                         </ul>
@@ -567,7 +704,7 @@ export function BackupDialog({ open, rows, onClose, onAllSucceeded }: { open: bo
               </div>
               <p className="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] leading-snug text-muted-foreground">
                 <span className="inline-flex items-center gap-1"><Pause className="size-3" aria-hidden /> Pause is recommended for databases — it stops, backs up, then starts again. Without it the stack keeps running as-is.</span>
-                <span className="inline-flex items-center gap-1"><Camera className="size-3" aria-hidden /> Backups are incremental — later runs only store what changed.</span>
+                <span className="inline-flex items-center gap-1"><Camera className="size-3" aria-hidden /> Later backups only store what changed — that's why they're usually much smaller than the first.</span>
               </p>
             </div>
 

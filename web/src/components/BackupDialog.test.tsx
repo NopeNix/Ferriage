@@ -17,7 +17,7 @@ vi.mock("../api/client", () => ({
   },
 }));
 
-import { BackupDialog, adoptedEstimateNote, backupEstimateLine, backupDoneLine, destChipState, destPeerLabel, destinationEchoWarning, destinationPwBlocked } from "./BackupDialog";
+import { BackupDialog, adoptedEstimateNote, backupEstimateLine, backupDoneLine, backupPartsTokens, backupPickEmpty, destChipState, destPeerLabel, destinationEchoWarning, destinationPwBlocked } from "./BackupDialog";
 import type { MeshStackRow } from "./StacksTable";
 
 const svc = (name: string) => ({ name, container: `c-${name}`, image: `${name}:1`, state: "running", running: true });
@@ -73,6 +73,7 @@ function estimate(overrides: Record<string, unknown> = {}) {
     stack: "donly",
     include_volumes: true,
     files_bytes: 4096,
+    files: [{ name: "compose.yaml", bytes: 3072 }, { name: "extra.conf", bytes: 1024 }],
     volumes: [{ name: "data", full: "donly_data", bytes: 0 }],
     volumes_bytes: 0,
     total_bytes: 4096,
@@ -124,11 +125,11 @@ describe("BackupDialog", () => {
     expect(screen.getByTestId("backup-row-http://peer-b:8080:web").textContent).toContain("edge-01");
   });
 
-  it("estimate wording: incremental arm names last whole-stack size", async () => {
+  it("estimate wording: incremental arm names last whole stack size", async () => {
     backupEstimateMock.mockResolvedValue(estimate({ has_snapshots: true, snapshot_count: 2, last_total_bytes: 5242880, complete: true, volumes: [] }));
     render(<BackupDialog open rows={[SELF_ROW]} onClose={vi.fn()} />);
     await waitFor(() => expect(screen.getByTestId("backup-estimate-self:donly")).toBeInTheDocument());
-    expect(screen.getByTestId("backup-estimate-self:donly").textContent).toContain("Last whole-stack size 5 MiB; a new backup only stores what changed since (usually far smaller).");
+    expect(screen.getByTestId("backup-estimate-self:donly").textContent).toContain("The last backup of this whole stack was 5 MiB. This backup only stores what's new or changed since then — usually far smaller.");
   });
 
   it("estimate wording: pure helper first-backup without unknowns names files total", () => {
@@ -359,7 +360,7 @@ describe("BackupDialog", () => {
     fireEvent.click(screen.getByTestId("backup-submit"));
     await waitFor(() => expect(screen.getByTestId("backup-done-self:donly")).toBeInTheDocument());
     const done = screen.getByTestId("backup-done-self:donly").textContent ?? "";
-    expect(done).toContain("snapshot abcdef12… on test-p1");
+    expect(done).toContain("backup abcdef12… on test-p1");
     expect(screen.queryByTestId("backup-echo-warn-self:donly")).toBeNull();
   });
 
@@ -386,7 +387,7 @@ describe("BackupDialog", () => {
     expect(destinationPwBlocked("http://p1:8080", [P1_SUMMARY, P2_SUMMARY] as never)).toBe(false);
     expect(destinationPwBlocked("", [P2_SUMMARY] as never)).toBe(false);
     expect(backupDoneLine({ result: { snapshot: "abcdef1234567890", data_added_bytes: 10, total_bytes_processed: 20, destination: "http://p1:8080" } } as never, "test-p1"))
-      .toContain("snapshot abcdef12… on test-p1");
+      .toContain("backup abcdef12… on test-p1");
     expect(backupDoneLine({ result: { snapshot: "abcdef1234567890", data_added_bytes: 10, total_bytes_processed: 20 } } as never))
       .not.toContain(" on ");
     expect(destinationEchoWarning("http://p1:8080", { result: { destination: "http://p1:8080" } } as never)).toBeNull();
@@ -397,10 +398,10 @@ describe("BackupDialog", () => {
   it("dest picked: status/footer copy names the destination host, not owning-peer wording", async () => {
     render(<BackupDialog open rows={[SELF_ROW]} onClose={vi.fn()} />);
     await waitFor(() => expect(screen.getByTestId("backup-dest-http://p1:8080")).toBeInTheDocument());
-    expect(screen.getByTestId("backup-status")).toHaveTextContent("run by its owning peer");
+    expect(screen.getByTestId("backup-status")).toHaveTextContent("run by the host that owns the stack");
     fireEvent.click(screen.getByTestId("backup-dest-http://p1:8080"));
     await waitFor(() => expect(screen.getByTestId("backup-status")).toHaveTextContent("stored on test-p1"));
-    expect(screen.getByTestId("backup-status").textContent).not.toContain("run by its owning peer");
+    expect(screen.getByTestId("backup-status").textContent).not.toContain("run by the host that owns the stack");
   });
 
   it("chips default volumes ON and pause OFF, and reach the job request", async () => {
@@ -429,7 +430,7 @@ describe("BackupDialog", () => {
     fireEvent.click(screen.getByTestId("backup-submit"));
     await waitFor(() => expect(screen.getByTestId("backup-done-self:donly")).toBeInTheDocument());
     const done = screen.getByTestId("backup-done-self:donly").textContent ?? "";
-    expect(done).toContain("Backed up: 1 MiB new data stored (2 MiB scanned)");
+    expect(done).toContain("Backed up: 1 MiB new data stored");
     expect(done).toContain("abcdef12");
     await waitFor(() => expect(onAllSucceeded).toHaveBeenCalledTimes(1));
   });
@@ -450,6 +451,36 @@ describe("BackupDialog", () => {
     render(<BackupDialog open rows={[SELF_ROW, REMOTE_ROW]} onClose={vi.fn()} />);
     await waitFor(() => expect(screen.getByTestId("backup-estimate-error-self:donly")).toBeInTheDocument());
     await waitFor(() => expect(screen.getByTestId("backup-estimate-http://peer-b:8080:web")).toBeInTheDocument());
+  });
+
+  it("544 picker: untick one file -> backup_parts tokens instead of include_volumes; reset restores untouched body", async () => {
+    render(<BackupDialog open rows={[SELF_ROW]} onClose={vi.fn()} />);
+    await waitFor(() => expect(screen.getByTestId("backup-pick-self:donly")).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId("backup-pick-self:donly-item-1"));
+    expect(screen.getByTestId("backup-pick-self:donly-item-1")).toHaveAttribute("data-item-name", "extra.conf");
+    expect(screen.getByTestId("backup-pick-self:donly-files-master")).toHaveAttribute("aria-checked", "mixed");
+    fireEvent.click(screen.getByTestId("backup-submit"));
+    await waitFor(() => expect(startBackupJobMock).toHaveBeenCalled());
+    expect(startBackupJobMock.mock.calls[0][1]).toEqual({ kind: "backup", backup_parts: ["file:compose.yaml", "volumes"], stop_during_backup: false });
+  });
+
+  it("544 picker: empty selection disables Back up + hint; untick file+volume masters", async () => {
+    render(<BackupDialog open rows={[SELF_ROW]} onClose={vi.fn()} />);
+    await waitFor(() => expect(screen.getByTestId("backup-pick-self:donly")).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId("backup-pick-self:donly-files-master"));
+    fireEvent.click(screen.getByTestId("backup-pick-self:donly-volumes-master"));
+    expect(screen.getByTestId("backup-pick-self:donly-hint")).toHaveTextContent("Select at least one file or volume.");
+    expect(screen.getByTestId("backup-submit")).toBeDisabled();
+    expect(startBackupJobMock).not.toHaveBeenCalled();
+  });
+
+  it("544 pure helpers", () => {
+    const est = estimate() as never;
+    expect(backupPartsTokens(est, null, null, false)).toBeNull();
+    expect(backupPartsTokens(est, ["compose.yaml"], ["data"], true)).toEqual(["file:compose.yaml", "volumes"]);
+    expect(backupPartsTokens(est, [], [], true)).toEqual([]);
+    expect(backupPickEmpty({ estimate: est, pickFiles: [], pickVolumes: [], pickTouched: true })).toBe(true);
+    expect(backupPickEmpty({ estimate: est, pickFiles: null, pickVolumes: null, pickTouched: false })).toBe(false);
   });
 
   it("NO restore control anywhere in UI-1", async () => {

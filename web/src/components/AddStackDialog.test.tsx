@@ -4,12 +4,16 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 const saveComposeMock = vi.fn();
 const deployMock = vi.fn();
 const removeStackMock = vi.fn();
+const backupSettingsMock = vi.fn();
+const saveBackupSettingsMock = vi.fn();
 
 vi.mock("../api/client", () => ({
   api: {
     saveCompose: (...args: unknown[]) => saveComposeMock(...args),
     deploy: (...args: unknown[]) => deployMock(...args),
     removeStack: (...args: unknown[]) => removeStackMock(...args),
+    backupSettings: (...args: unknown[]) => backupSettingsMock(...args),
+    saveBackupSettings: (...args: unknown[]) => saveBackupSettingsMock(...args),
   },
 }));
 
@@ -59,6 +63,10 @@ describe("AddStackDialog", () => {
     deployMock.mockResolvedValue({ stack: "watchtower", services: [], healthy: true });
     removeStackMock.mockReset();
     removeStackMock.mockResolvedValue({ service: "watchtower", action: "remove", ok: true });
+    backupSettingsMock.mockReset();
+    backupSettingsMock.mockResolvedValue({ stack: "watchtower", retention_keep: 0, schedule: { enabled: false, kind: "daily", time: "", interval_hours: 0 }, scope: { mode: "stack", services: [], include_volumes: true, stop_during_backup: false, selection_mode: "all", files: [], volumes: [], future_files: "include", future_volumes: "include" }, destination: "", effective_keep: 7, password_set: true, services_known: ["web"] });
+    saveBackupSettingsMock.mockReset();
+    saveBackupSettingsMock.mockResolvedValue({});
   });
 
   // Session 105 #8: nothing is preselected — tests tick the
@@ -112,6 +120,43 @@ describe("AddStackDialog", () => {
     expect(screen.getByTestId("add-stack-result-self")).toHaveTextContent("failed");
     // The second host is still attempted.
     expect(saveComposeMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("549 default predeploy writes nothing (no settings GET/POST)", async () => {
+    render(<AddStackDialog open mesh={MESH} onClose={() => {}} />);
+    expect(screen.getByTestId("add-stack-predeploy-compose-only")).toBeChecked();
+    fireEvent.change(screen.getByTestId("add-stack-name"), { target: { value: "watchtower" } });
+    tickSelf();
+    fireEvent.click(screen.getByTestId("add-stack-submit"));
+    await waitFor(() => expect(screen.getByTestId("add-stack-result-self")).toHaveTextContent("created + deployed"));
+    expect(backupSettingsMock).not.toHaveBeenCalled();
+    expect(saveBackupSettingsMock).not.toHaveBeenCalled();
+  });
+
+  it("549 nondefault predeploy: GET+patch+POST per host after deploy", async () => {
+    render(<AddStackDialog open mesh={MESH} onClose={() => {}} />);
+    fireEvent.change(screen.getByTestId("add-stack-name"), { target: { value: "watchtower" } });
+    tickSelf();
+    fireEvent.click(screen.getByTestId("add-stack-predeploy-full"));
+    fireEvent.click(screen.getByTestId("add-stack-submit"));
+    await waitFor(() => expect(screen.getByTestId("add-stack-result-self")).toHaveTextContent("created + deployed"));
+    expect(backupSettingsMock).toHaveBeenCalledWith("watchtower", undefined);
+    expect(saveBackupSettingsMock).toHaveBeenCalledTimes(1);
+    const [nm, req] = saveBackupSettingsMock.mock.calls[0];
+    expect(nm).toBe("watchtower");
+    expect(req.scope.predeploy_backup).toBe("full");
+    expect(req.scope.future_files).toBe("include");
+  });
+
+  it("549 predeploy write failure never fails creation (detail line)", async () => {
+    saveBackupSettingsMock.mockRejectedValue(new Error("boom-settings"));
+    render(<AddStackDialog open mesh={MESH} onClose={() => {}} />);
+    fireEvent.change(screen.getByTestId("add-stack-name"), { target: { value: "watchtower" } });
+    tickSelf();
+    fireEvent.click(screen.getByTestId("add-stack-predeploy-none"));
+    fireEvent.click(screen.getByTestId("add-stack-submit"));
+    await waitFor(() => expect(screen.getByTestId("add-stack-result-self")).toHaveTextContent("couldn't save the backup setting: boom-settings"));
+    expect(screen.getByTestId("add-stack-result-self")).toHaveTextContent("ok");
   });
 
   it("disables submit for an invalid name or no hosts", () => {

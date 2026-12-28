@@ -26,6 +26,9 @@ export interface ConfirmDestructiveProps {
   /** Optional extra content rendered between the irreversible
    *  line and the acknowledgement (e.g. a skip-safety tick). */
   extra?: React.ReactNode;
+  /** Additive (539): also disables the confirm button — e.g. a
+   *  restore with no part selected. All other callers unaffected. */
+  confirmDisabled?: boolean;
   /** Called with true only after the checkbox is ticked and the confirm button pressed. */
   onConfirm: () => void;
   /** Called on Cancel / Esc / backdrop / X (close without confirming). */
@@ -55,6 +58,7 @@ export function ConfirmDestructive({
   confirmTestId,
   cancelTestId,
   extra,
+  confirmDisabled = false,
   onConfirm,
   onCancel,
 }: ConfirmDestructiveProps) {
@@ -75,7 +79,7 @@ export function ConfirmDestructive({
     >
       <DialogContent
         data-testid={testId}
-        className="max-w-[500px] gap-0 overflow-hidden p-0 shadow-2xl [&>button]:-m-3 [&>button]:p-3"
+        className="flex max-h-[92dvh] max-w-[500px] flex-col gap-0 overflow-hidden p-0 shadow-2xl [&>button]:-m-3 [&>button]:p-3"
         onOpenAutoFocus={(e) => {
           e.preventDefault();
           cancelRef.current?.focus();
@@ -99,7 +103,7 @@ export function ConfirmDestructive({
           </div>
         </div>
 
-        <div className="px-5 py-4">
+        <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
           {consequences.length > 0 && (
             <ul className="grid gap-1.5 text-sm leading-snug" data-testid={`${testId}-consequences`}>
               {consequences.map((c) => (
@@ -110,9 +114,11 @@ export function ConfirmDestructive({
               ))}
             </ul>
           )}
+          {irreversible && (
           <p className="mt-3.5 rounded-md border border-destructive/25 bg-destructive/5 px-3 py-2 text-sm font-medium text-destructive" data-testid={`${testId}-irreversible`}>
             {irreversible}
           </p>
+          )}
 
           {extra}
           <label className="mt-4 flex min-h-10 cursor-pointer items-center gap-2.5 rounded-md px-2 py-2 text-sm max-md:min-h-11 [@media(pointer:coarse)]:min-h-11" data-testid={`${testId}-ack-label`}>
@@ -121,16 +127,16 @@ export function ConfirmDestructive({
           </label>
         </div>
 
-        <div className="flex items-center justify-end gap-2 border-t bg-muted/40 px-5 py-3">
+        <div className="flex shrink-0 items-center justify-end gap-2 border-t bg-muted/40 px-5 py-3">
           <Button ref={cancelRef} type="button" variant="ghost" onClick={onCancel} data-testid={cancelTestId ?? `${testId}-cancel`} className="h-9 px-4 max-md:h-11 [@media(pointer:coarse)]:h-11">
             Cancel
           </Button>
           <Button
             type="button"
             variant="destructive"
-            disabled={!ack}
+            disabled={!ack || confirmDisabled}
             onClick={() => {
-              if (ack) onConfirm();
+              if (ack && !confirmDisabled) onConfirm();
             }}
             data-testid={confirmTestId}
             className="h-9 px-4 max-md:h-11 [@media(pointer:coarse)]:h-11"

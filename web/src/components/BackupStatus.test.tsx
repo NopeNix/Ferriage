@@ -34,7 +34,7 @@ describe("BackupStatus", () => {
     } as never);
     render(<BackupStatus />);
     await waitFor(() => expect(screen.getByTestId("backup-status")).toBeInTheDocument());
-    expect(screen.getByText(/1 snapshot/)).toBeInTheDocument();
+    expect(screen.getByText(/1 backup/)).toBeInTheDocument();
     expect(screen.getByTestId("backup-snapshot")).toBeInTheDocument();
     expect(document.body.textContent).not.toMatch(/password["']\s*:/);
   });
@@ -45,7 +45,7 @@ describe("BackupStatus", () => {
       snapshots: [],
     } as never);
     render(<BackupStatus />);
-    await waitFor(() => expect(screen.getByText(/Repo not initialized/)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText(/No backups stored yet/)).toBeInTheDocument());
   });
 
   it("disables run/forget when no password is configured", async () => {
@@ -57,6 +57,6 @@ describe("BackupStatus", () => {
     await waitFor(() => expect(screen.getByText(/No password configured/)).toBeInTheDocument());
     expect(screen.getByTestId("backup-run-node")).toBeDisabled();
     expect(screen.getByTestId("backup-forget")).toBeDisabled();
-    expect(screen.queryByText(/Repo not initialized/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/No backups stored yet/)).not.toBeInTheDocument();
   });
 });

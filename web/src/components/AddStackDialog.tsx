@@ -11,6 +11,7 @@ import { Checkbox } from "./ui/checkbox";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "./ui/dialog";
 import { Input } from "./ui/input";
 import { ConfirmDestructive } from "./ConfirmDestructive";
+import { settingsFormFromResponse, settingsRequestFromForm } from "./StackBackups";
 
 export interface AddStackHost {
   // "" = this peer (self); otherwise the peer's configured URL.
@@ -105,6 +106,7 @@ export function AddStackDialog({
   // ticked in the dialog on open. Many hosts allowed.
   const [defaults, setDefaults] = useState<ReadonlySet<string>>(() => readDefaultHosts());
   const [dontStart, setDontStart] = useState(false);
+  const [predeployBackup, setPredeployBackup] = useState<"compose-only" | "full" | "ask" | "none">("compose-only");
   const [busy, setBusy] = useState(false);
   const [results, setResults] = useState<HostResult[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -169,6 +171,23 @@ export function AddStackDialog({
 
 
 
+  // 549: write the chosen predeploy behaviour only when
+  // non-default (absent config == compose-only). GET-then-patch-
+  // only-scope.predeploy_backup -> POST preserves every other
+  // field. Failure never fails creation — per-host detail only.
+  const writePredeploySetting = async (stackName: string, host: AddStackHost): Promise<string | null> => {
+    if (predeployBackup === "compose-only") return null;
+    try {
+      const cur = await api.backupSettings(stackName, host.value || undefined);
+      const req = settingsRequestFromForm(settingsFormFromResponse(cur));
+      req.scope.predeploy_backup = predeployBackup;
+      await api.saveBackupSettings(stackName, req, host.value || undefined);
+      return null;
+    } catch (err) {
+      return err instanceof Error ? err.message : String(err);
+    }
+  };
+
   const saveAndDeploy = async (stackName: string, host: AddStackHost, overwrite: boolean): Promise<HostResult> => {
     const label = host.label;
     try {
@@ -183,11 +202,13 @@ export function AddStackDialog({
       return { host: host.value, label, ok: false, detail: `create: ${msg}` };
     }
     if (dontStart) {
-      return { host: host.value, label, ok: true, detail: "created, not started" };
+      const werr = await writePredeploySetting(stackName, host);
+      return { host: host.value, label, ok: true, detail: werr ? `created, not started — couldn't save the backup setting: ${werr}` : "created, not started" };
     }
     try {
       await api.deploy(stackName, host.value || undefined);
-      return { host: host.value, label, ok: true, detail: "created + deployed" };
+      const werr = await writePredeploySetting(stackName, host);
+      return { host: host.value, label, ok: true, detail: werr ? `created + deployed — couldn't save the backup setting: ${werr}` : "created + deployed" };
     } catch (err) {
       return { host: host.value, label, ok: false, detail: `created, deploy failed: ${err instanceof Error ? err.message : String(err)}` };
     }
@@ -347,6 +368,38 @@ export function AddStackDialog({
                       {isDefault ? "Unset default" : "Set as default"}
                     </button>
                   </div>
+                );
+              })}
+            </div>
+          </fieldset>
+
+          <fieldset>
+            <legend className="mb-1.5 text-sm font-medium">Before Save &amp; Deploy</legend>
+            <p className="mb-1 text-xs text-muted-foreground">Automatic (scheduled) backups are not affected.</p>
+            <div className="flex flex-col gap-1" role="radiogroup" aria-label="Before Save & Deploy">
+              {([
+                { value: "compose-only" as const, tid: "add-stack-predeploy-compose-only", label: "Files-only backup first (default)", sub: "Save & Deploy first saves a files-only backup of the stack's files only — no data volumes — then saves and deploys. No question asked." },
+                { value: "full" as const, tid: "add-stack-predeploy-full", label: "Full backup first", sub: "Save & Deploy first saves a full backup (files + data volumes), then saves and deploys. Slower on big volumes." },
+                { value: "ask" as const, tid: "add-stack-predeploy-ask", label: "Ask every time", sub: "Show the choice dialog on every Save & Deploy." },
+                { value: "none" as const, tid: "add-stack-predeploy-none", label: "No backup", sub: "Save & Deploy without saving a backup first. Your edits have no way back through Backups." },
+              ]).map((opt) => {
+                const selected = predeployBackup === opt.value;
+                return (
+                  <label key={opt.value} className="inline-flex min-h-10 cursor-pointer items-start gap-2 text-sm">
+                    <input
+                      type="radio"
+                      name="add-stack-predeploy"
+                      data-testid={opt.tid}
+                      checked={selected}
+                      disabled={busy}
+                      onChange={() => setPredeployBackup(opt.value)}
+                      className="mt-0.5 size-4 shrink-0"
+                    />
+                    <span className="min-w-0">
+                      <span className="font-medium leading-snug">{opt.label}</span>
+                      <span className={opt.value === "none" && selected ? "block text-xs leading-snug text-destructive" : "block text-xs leading-snug text-muted-foreground"}>{opt.sub}</span>
+                    </span>
+                  </label>
                 );
               })}
             </div>
