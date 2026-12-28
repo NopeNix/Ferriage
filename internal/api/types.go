@@ -527,6 +527,11 @@ type UpdatePolicyResponse struct {
 }
 
 // BackupSnapshot is one restic snapshot in the repo (ADR 0011).
+type BackupManifestItem struct {
+	Name  string `json:"name"`
+	Bytes int64  `json:"bytes"`
+}
+
 type BackupSnapshot struct {
 	ID      string   `json:"id"`
 	ShortID string   `json:"short_id,omitempty"`
@@ -548,11 +553,24 @@ type BackupSnapshot struct {
 	// Stack is the stack= tag decoded server-side (WP-7 Dash1,
 	// §3.2): empty = node-scope snapshot. Additive.
 	Stack string `json:"stack,omitempty"`
+	// EffectiveKeep is this row's lane server-resolved keep-last
+	// (forecast v3 §2.2): 0/absent = unknown (pre-v3 peer); a real
+	// keep is always >=1. Additive.
+	EffectiveKeep int `json:"effective_keep,omitempty"`
 	// ScopeServices are the scope=service:<svc> tags decoded
 	// server-side (WP-7 schedule §3.2, S2), sorted: the services a
 	// volumes-only snapshot was scoped to. Absent = whole-stack.
 	// Additive.
 	ScopeServices []string `json:"scope_services,omitempty"`
+	// FilesOnly is the files-only tag decoded server-side
+	// (WP-7 §5.2): true = whole-stack snapshot captured without
+	// volumes. Absent/false = full snapshot. Additive.
+	FilesOnly        bool                 `json:"files_only,omitempty"`
+	Partial          bool                 `json:"partial,omitempty"`
+	VolumesOnly      bool                 `json:"volumes_only,omitempty"`
+	Files            []BackupManifestItem `json:"files,omitempty"`
+	Volumes          []BackupManifestItem `json:"volumes,omitempty"`
+	ManifestRecorded bool                 `json:"manifest_recorded,omitempty"`
 }
 
 // BackupStatus is the repo status part of GET /backup. Password
@@ -572,6 +590,17 @@ type BackupStatus struct {
 	// peer's summary probe can carry the owner's value home in
 	// GET /backup; omitted = unknown.
 	RepoBytes *int64 `json:"repo_bytes,omitempty"`
+	// RepoBytesHistory (WP-7 forecast v2 §D4): daily measured
+	// repo sizes (tail ≤90 distinct days, ascending). Omitted =
+	// pw unset / uninitialized / no points; a real bytes:0 point
+	// for an empty initialized repo is served.
+	RepoBytesHistory []RepoBytesPoint `json:"repo_bytes_history,omitempty"`
+}
+
+// RepoBytesPoint is one day of the §D2 sampler series.
+type RepoBytesPoint struct {
+	Day   string `json:"day"`   // peer-local YYYY-MM-DD
+	Bytes int64  `json:"bytes"` // measured raw-data repo size that day
 }
 
 // BackupList is the body of GET /backup (newest first). Adopted
@@ -589,9 +618,10 @@ type BackupList struct {
 // Pointer bools preserve absent-vs-false: nil IncludeVolumes =
 // true (today's behaviour), nil StopDuringBackup = false.
 type BackupRunRequest struct {
-	Stack            string `json:"stack,omitempty"`
-	IncludeVolumes   *bool  `json:"include_volumes,omitempty"`
-	StopDuringBackup *bool  `json:"stop_during_backup,omitempty"`
+	Stack            string    `json:"stack,omitempty"`
+	IncludeVolumes   *bool     `json:"include_volumes,omitempty"`
+	StopDuringBackup *bool     `json:"stop_during_backup,omitempty"`
+	BackupParts      *[]string `json:"backup_parts,omitempty"`
 }
 
 // BackupEstimateRequest is the body of POST
@@ -627,6 +657,7 @@ type BackupEstimateResponse struct {
 	Stack          string                 `json:"stack"`
 	IncludeVolumes bool                   `json:"include_volumes"`
 	FilesBytes     int64                  `json:"files_bytes"`
+	Files          []BackupManifestItem   `json:"files"`
 	Volumes        []BackupEstimateVolume `json:"volumes"`
 	VolumesBytes   int64                  `json:"volumes_bytes"`
 	TotalBytes     int64                  `json:"total_bytes"`
@@ -656,6 +687,13 @@ type BackupRestoreRequest struct {
 	Snapshot       string `json:"snapshot,omitempty"`
 	Overwrite      *bool  `json:"overwrite,omitempty"`
 	IncludeVolumes *bool  `json:"include_volumes,omitempty"`
+	// RestoreParts (WP-7 one-word §A.1, session 538): optional part
+	// selection (e.g. ["files"], ["volumes"]). Pointer mirrors the
+	// absent-vs-false bool precedent: nil = absent (derive from
+	// include_volumes, today's behaviour); pointer to [] = explicit
+	// empty list (400). When present, include_volumes is ignored for
+	// step selection.
+	RestoreParts *[]string `json:"restore_parts,omitempty"`
 	// SkipSafety skips the pre-restore safety snapshot
 	// (overwrite only); nil/false = safety-first (today).
 	SkipSafety *bool `json:"skip_safety,omitempty"`
@@ -680,11 +718,12 @@ type BackupRestoreError struct {
 // restores one snapshot (overwrite?, include_volumes?). Absent
 // kind = backup. Pointer bools preserve absent-vs-false.
 type BackupJobStartRequest struct {
-	Kind             string `json:"kind,omitempty"`
-	Snapshot         string `json:"snapshot,omitempty"`
-	IncludeVolumes   *bool  `json:"include_volumes,omitempty"`
-	StopDuringBackup *bool  `json:"stop_during_backup,omitempty"`
-	Overwrite        *bool  `json:"overwrite,omitempty"`
+	BackupParts      *[]string `json:"backup_parts,omitempty"`
+	Kind             string    `json:"kind,omitempty"`
+	Snapshot         string    `json:"snapshot,omitempty"`
+	IncludeVolumes   *bool     `json:"include_volumes,omitempty"`
+	StopDuringBackup *bool     `json:"stop_during_backup,omitempty"`
+	Overwrite        *bool     `json:"overwrite,omitempty"`
 	// SkipSafety skips the pre-restore safety snapshot
 	// (restore kind only; backup kind ignores it); nil/false =
 	// safety-first (today).
@@ -705,6 +744,10 @@ type BackupJobStartRequest struct {
 	// services. Set on restore kind → 400. Absent/empty =
 	// whole-stack (today). Config scope is never auto-applied.
 	Services []string `json:"services,omitempty"`
+	// RestoreParts (WP-7 one-word §A.1): restore kind only — optional
+	// part selection; set on backup kind → 400. Nil = absent (derive
+	// from include_volumes); pointer to [] = explicit empty (400).
+	RestoreParts *[]string `json:"restore_parts,omitempty"`
 }
 
 // BackupJobAccepted is the 202 body of
@@ -764,6 +807,14 @@ type BackupPeerSummary struct {
 	// stats fail/timeout). Plain int64 omitempty cannot tell
 	// known-0 from unknown, so *int64 is required for honesty.
 	RepoBytes *int64 `json:"repo_bytes,omitempty"`
+	// RepoBytesHistory (WP-7 forecast v2 §D4): owner's daily
+	// sampler points (tail ≤90, ascending); omitted = unknown.
+	RepoBytesHistory []RepoBytesPoint `json:"repo_bytes_history,omitempty"`
+	// DiskUsedBytes/DiskTotalBytes (WP-7 forecast v2 §C1): host
+	// filesystem the reporting peer probes for itself (*int64
+	// mirrors RepoBytes pointer honesty: absent = unknown).
+	DiskUsedBytes  *int64 `json:"disk_used_bytes,omitempty"`
+	DiskTotalBytes *int64 `json:"disk_total_bytes,omitempty"`
 }
 
 // BackupSummaryResponse is the body of
@@ -838,6 +889,12 @@ type BackupScopeSettings struct {
 	Services         []string `json:"services"`
 	IncludeVolumes   bool     `json:"include_volumes"`
 	StopDuringBackup bool     `json:"stop_during_backup"`
+	SelectionMode    string   `json:"selection_mode"`
+	Files            []string `json:"files"`
+	Volumes          []string `json:"volumes"`
+	FutureFiles      string   `json:"future_files"`
+	FutureVolumes    string   `json:"future_volumes"`
+	PredeployBackup  string   `json:"predeploy_backup"`
 }
 
 // BackupLastRun echoes the scheduler-state per-stack entry

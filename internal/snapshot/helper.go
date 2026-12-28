@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/docker/docker/api/types"
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/image"
 	"github.com/docker/docker/api/types/volume"
@@ -243,4 +244,20 @@ func copyTarRebase(r io.Reader, w io.Writer) error {
 		}
 	}
 	return tw.Close()
+}
+
+// VolumeSizes implements the backup volumeSizer seam (§2.2).
+func (d *dockerBackend) VolumeSizes(ctx context.Context) (map[string]int64, error) {
+	du, err := d.cli.DiskUsage(ctx, types.DiskUsageOptions{Types: []types.DiskUsageObject{types.VolumeObject}})
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]int64{}
+	for _, v := range du.Volumes {
+		if v == nil || v.UsageData == nil {
+			continue
+		}
+		out[v.Name] = v.UsageData.Size
+	}
+	return out, nil
 }

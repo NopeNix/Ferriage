@@ -127,10 +127,10 @@ overlay() {
       # PATH ahead of /usr/bin, so `restic` resolves with no env.
       echo "      - $bindir/restic:/usr/local/bin/restic:ro"
       # WP-7 stack-backup (§3.5): ONE conditional — when the
-      # throwaway restic pw file exists, mount it into p1
-      # ONLY (file-password arm; secret never in env/argv).
+      # throwaway restic pw file exists, mount it into every test
+      # peer (file-password arm; secret never in env/argv).
       # Absent file ⇒ emits nothing (byte-identical behaviour).
-      if [ "$p" = "p1" ] && [ -f "$HOME/.config/ferriage-wp7-test/restic.pw" ]; then
+      if [ -f "$HOME/.config/ferriage-wp7-test/restic.pw" ]; then
         echo "      - $HOME/.config/ferriage-wp7-test/restic.pw:/run/secrets/restic.pw:ro"
       fi
       # Pinned bridge IP (p1=.20 … p5=.24 on
@@ -157,8 +157,8 @@ overlay() {
       # peer's env is written by this overlay.
       echo "      GOMEMLIMIT: 1152MiB"
       # WP-7 stack-backup (§3.5, same conditional as the mount
-      # above): p1 only, file arm only, absent ⇒ nothing.
-      if [ "$p" = "p1" ] && [ -f "$HOME/.config/ferriage-wp7-test/restic.pw" ]; then
+      # above): every test peer, file arm only, absent ⇒ nothing.
+      if [ -f "$HOME/.config/ferriage-wp7-test/restic.pw" ]; then
         echo "      FERRIAGE_RESTIC_PASSWORD_FILE: /run/secrets/restic.pw"
       fi
       # Bootstrap-address map (peer_id=host:port for every

@@ -118,7 +118,12 @@ func (h *Handler) runDestBackupJob(ctx context.Context, j *Job, stack string, vo
 	_ = res
 	j.setPhase(PhaseTransferring)
 	origin := h.originPeerValue()
-	manifest, dirs, merr := manifestForStage(stageRoot, stack, origin, h.originNameValue(), req.Services)
+	// Jobs resolve IncludeVolumes non-nil (resolveJobDefaults) before
+	// capture, so this deref is exact; nil stays safe for direct callers.
+	selD, expD := RunOptions{BackupParts: req.BackupParts, IncludeVolumes: req.IncludeVolumes}.backupSelection()
+	filesOnlyLegacy := req.IncludeVolumes != nil && !*req.IncludeVolumes
+	foD, voD, partD := effectiveSelectionTags(selD, expD, filesOnlyLegacy)
+	manifest, dirs, merr := manifestForStage(stageRoot, stack, origin, h.originNameValue(), stageManifestOptions{Services: req.Services, FilesOnly: foD, Partial: partD, VolumesOnly: voD})
 	if merr != nil {
 		fail(fmt.Sprintf("backup destination %s: build manifest: %v", dest, merr))
 		return
@@ -301,10 +306,16 @@ type destManifest struct {
 	// Additive — old dest binaries ignore the unknown JSON field
 	// (Go stdlib decode default), new dests reading an old
 	// manifest see nil and stamp no scope tags (byte-identical).
-	ScopeServices []string        `json:"scope_services,omitempty"`
-	CreatedAt     string          `json:"created_at"`
-	Files         []destFileEntry `json:"files"`
-	TotalBytes    int64           `json:"total_bytes"`
+	ScopeServices []string `json:"scope_services,omitempty"`
+	// FilesOnly (WP-7 §5.1): whole-stack run captured with
+	// include_volumes=false; absent/false = full run. Additive,
+	// same tolerance as ScopeServices above.
+	FilesOnly   bool            `json:"files_only,omitempty"`
+	Partial     bool            `json:"partial,omitempty"`
+	VolumesOnly bool            `json:"volumes_only,omitempty"`
+	CreatedAt   string          `json:"created_at"`
+	Files       []destFileEntry `json:"files"`
+	TotalBytes  int64           `json:"total_bytes"`
 }
 
 var destNonTagChar = regexp.MustCompile(`[^A-Za-z0-9._-]`)
@@ -325,23 +336,49 @@ func originTagValue(tags []string) string {
 	return ""
 }
 
+// stageManifestOptions is the ONE trailing options struct for
+// manifestForStage/backupReceivedTree (WP-7 §5.1: two variadics
+// cannot coexist in Go). Zero value = whole-stack full run,
+// field omitted on the wire (pre-fix byte shape).
+type stageManifestOptions struct {
+	Services    []string
+	FilesOnly   bool
+	Partial     bool
+	VolumesOnly bool
+}
+
 // manifestForStage walks a staged ferriage-backup-* tree and
 // returns its manifest entries (tar-relative paths incl. the
 // root prefix, sha256+size per regular file). Optional trailing
-// services (511b) are the run's service scope, normalized exactly
-// as the job layer does (trim/dedupe/sort); empty = whole-stack
-// (field omitted on the wire). Variadic so existing whole-stack
-// and payload/export callers compile unchanged; the destination
-// writer (runDestBackupJob) and the export writer pass them.
-func manifestForStage(stageRoot, stack, originPeer, originName string, services ...[]string) (*destManifest, []string, error) {
+// options carry the run's service scope (511b, normalized exactly
+// as the job layer does: trim/dedupe/sort) and files-only flag
+// (§5.1); empty = whole-stack (fields omitted on the wire).
+// Variadic so existing whole-stack and payload/export callers
+// compile unchanged; the destination writer passes them.
+func manifestForStage(stageRoot, stack, originPeer, originName string, opts ...stageManifestOptions) (*destManifest, []string, error) {
 	var scope []string
-	for _, s := range services {
-		scope = append(scope, s...)
+	filesOnly := false
+	partial := false
+	volumesOnly := false
+	for _, o := range opts {
+		scope = append(scope, o.Services...)
+		filesOnly = filesOnly || o.FilesOnly
+		partial = partial || o.Partial
+		volumesOnly = volumesOnly || o.VolumesOnly
 	}
 	scope = normalizeServices(scope)
 	m := &destManifest{Format: 1, Stack: stack, Scope: ScopeStack, OriginPeer: originPeer, OriginName: originName, CreatedAt: time.Now().UTC().Format(time.RFC3339)}
 	if len(scope) > 0 {
 		m.ScopeServices = scope
+	}
+	if filesOnly {
+		m.FilesOnly = true
+	}
+	if partial {
+		m.Partial = true
+	}
+	if volumesOnly {
+		m.VolumesOnly = true
 	}
 	rootName := filepath.Base(stageRoot)
 	files := []destFileEntry{}
@@ -636,14 +673,19 @@ func extractAndVerifyDest(r io.Reader, destDir string, m *destManifest) (string,
 	}
 	root := filepath.Join(destDir, rootName)
 	if st, err := os.Stat(filepath.Join(root, "stack")); err != nil || !st.IsDir() {
-		// 511b: a service-scoped transfer legitimately has no
-		// stack/ dir (volumes-only staging, §3.2) — accept it
-		// when the manifest carried scope_services (the source
-		// asserts the scope) so the dest can stamp the tags and
-		// the volumes-only payload stays findable. Old manifests
-		// without the field keep the pre-fix refusal byte-shape.
-		if len(m.ScopeServices) == 0 {
-			return "", fmt.Errorf("backup receive: payload root %s holds no stack/ dir", rootName)
+		// Volumes-only transfer legitimately has no stack/ dir
+		// (§3.2 service scope, 511b; §4.3 backup_parts volumes
+		// selection, 543/551b): accept a root holding volumes/
+		// content so the dest can stamp the manifest's
+		// volumes-only+partial tags (backupReceivedTree) and the
+		// payload stays findable for a cross-host volumes restore.
+		// A root with NEITHER stack/ nor volumes/ content is junk
+		// and keeps the honest refusal (named for both).
+		// ScopeServices/VolumesOnly flags are the source's
+		// assertion; volumes/ content is the verified ground truth
+		// (every extracted file was manifest-verified above).
+		if !classifyVolumesOnly(root) {
+			return "", fmt.Errorf("backup receive: payload root %s holds neither stack/ nor volumes/ content", rootName)
 		}
 		if findVolumesOnlyPayload(destDir) == "" {
 			return "", fmt.Errorf("backup receive: payload not found under staging")
@@ -881,7 +923,7 @@ func (h *Handler) runReceiveJob(ctx context.Context, j *receiveJob, m *destManif
 	// destination tags (§1.3) + scoped forget (§1.4).
 	j.setPhase(PhaseAwaitingDestination)
 	mgr := h.receiveMgr()
-	destRes, err := mgr.backupReceivedTree(ctx, root, m.Stack, m.OriginPeer, m.ScopeServices)
+	destRes, err := mgr.backupReceivedTree(ctx, root, m.Stack, m.OriginPeer, stageManifestOptions{Services: m.ScopeServices, FilesOnly: m.FilesOnly, Partial: m.Partial, VolumesOnly: m.VolumesOnly})
 	if err != nil {
 		if ctx.Err() != nil {
 			j.settle(JobCancelled, nil, ctx.Err().Error())
@@ -899,15 +941,15 @@ func (h *Handler) runReceiveJob(ctx context.Context, j *receiveJob, m *destManif
 
 // backupReceivedTree runs restic on an extracted ferriage-
 // backup-* root (dest side): tags ferriage,stack,stack=<n>,
-// [scope=service:<svc>…],origin=<src>; then scoped forget (§1.4).
-// Tag order mirrors the local arm (backup.go RunOpts): scope
-// tags sit between stack= and ExtraTags (pre-restore); the dest
-// arm has no pre-restore, so scope precedes origin=. Optional
-// trailing services (511b) come from the manifest's
-// scope_services, normalized here too (defense against a
-// hand-built manifest); empty/absent = whole-stack tag set
-// byte-identical to pre-fix.
-func (m *Manager) backupReceivedTree(ctx context.Context, root, stack, origin string, services ...[]string) (*Result, error) {
+// [scope=service:<svc>…],[files-only],origin=<src>; then scoped
+// forget (§1.4). Tag order mirrors the local arm (backup.go
+// RunOpts): scope tags sit between stack= and ExtraTags
+// (pre-restore), files-only (§5.1) follows them; the dest arm
+// has no pre-restore, so both precede origin=. Optional trailing
+// options come from the manifest's scope_services/files_only,
+// normalized here too (defense against a hand-built manifest);
+// empty/absent = whole-stack tag set byte-identical to pre-fix.
+func (m *Manager) backupReceivedTree(ctx context.Context, root, stack, origin string, opts ...stageManifestOptions) (*Result, error) {
 	if m.pw() == "" {
 		return nil, unconfigured("restic password not configured (set FERRIAGE_RESTIC_PASSWORD or FERRIAGE_RESTIC_PASSWORD_FILE on the peer)")
 	}
@@ -915,12 +957,27 @@ func (m *Manager) backupReceivedTree(ctx context.Context, root, stack, origin st
 		return nil, err
 	}
 	var scope []string
-	for _, s := range services {
-		scope = append(scope, s...)
+	filesOnly := false
+	partial := false
+	volumesOnly := false
+	for _, o := range opts {
+		scope = append(scope, o.Services...)
+		filesOnly = filesOnly || o.FilesOnly
+		partial = partial || o.Partial
+		volumesOnly = volumesOnly || o.VolumesOnly
 	}
 	tags := []string{"ferriage", ScopeStack, "stack=" + stack}
 	for _, svc := range normalizeServices(scope) {
 		tags = append(tags, "scope=service:"+svc)
+	}
+	if filesOnly {
+		tags = append(tags, "files-only")
+	}
+	if volumesOnly {
+		tags = append(tags, "volumes-only")
+	}
+	if partial {
+		tags = append(tags, "partial")
 	}
 	tags = append(tags, "origin="+origin)
 	args := []string{"backup", "--json", "--tag", strings.Join(tags, ","), "--host", "ferriage", root}
@@ -939,7 +996,8 @@ func (m *Manager) backupReceivedTree(ctx context.Context, root, stack, origin st
 	}
 	// WP-7 Dash1 §3.3: DESTINATION writes its own sidecar (owns repo).
 	if snapID != "" {
-		m.appendSizeRecord(snapID, sum.DataAdded, sum.TotalBytesProcessed, origin)
+		mf, mv := stageManifest(root)
+		m.appendSizeRecord(snapID, sum.DataAdded, sum.TotalBytesProcessed, origin, mf, mv)
 		m.invalidateRepoBytes()
 	}
 	return &Result{

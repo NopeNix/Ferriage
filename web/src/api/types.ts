@@ -230,6 +230,11 @@ export interface BackupEstimateRequest {
   services?: string[];
 }
 
+export interface BackupManifestItem {
+  name: string;
+  bytes: number;
+}
+
 export interface BackupEstimateVolume {
   name: string;
   full: string;
@@ -240,6 +245,7 @@ export interface BackupEstimateResponse {
   stack: string;
   include_volumes: boolean;
   files_bytes: number;
+  files: BackupManifestItem[];
   volumes: BackupEstimateVolume[];
   volumes_bytes: number;
   total_bytes: number;
@@ -308,6 +314,8 @@ export interface BackupJobStartRequest {
   destination?: string;
   snapshot_peer?: string;
   services?: string[];
+  restore_parts?: string[];
+  backup_parts?: string[];
 }
 
 export interface BackupLastRun {
@@ -315,6 +323,11 @@ export interface BackupLastRun {
   succeeded_at?: string;
   snapshot?: string;
   error?: string;
+}
+
+export interface RepoBytesPoint {
+  day: string;
+  bytes: number;
 }
 
 export interface BackupStatus {
@@ -327,6 +340,7 @@ export interface BackupStatus {
   last_backup_ok?: boolean;
   last_error?: string;
   repo_bytes?: number;
+  repo_bytes_history?: RepoBytesPoint[];
 }
 
 export interface BackupSnapshot {
@@ -340,7 +354,14 @@ export interface BackupSnapshot {
   total_bytes_processed?: number;
   origin_peer?: string;
   stack?: string;
+  effective_keep?: number;
   scope_services?: string[];
+  files_only?: boolean;
+  partial?: boolean;
+  volumes_only?: boolean;
+  files?: BackupManifestItem[];
+  volumes?: BackupManifestItem[];
+  manifest_recorded?: boolean;
 }
 
 export interface BackupList {
@@ -383,6 +404,9 @@ export interface BackupPeerSummary {
   last_backup_at?: string;
   error?: string;
   repo_bytes?: number;
+  repo_bytes_history?: RepoBytesPoint[];
+  disk_used_bytes?: number;
+  disk_total_bytes?: number;
 }
 
 export interface BackupRestoreError {
@@ -399,6 +423,7 @@ export interface BackupRestoreRequest {
   snapshot?: string;
   overwrite?: boolean;
   include_volumes?: boolean;
+  restore_parts?: string[];
   skip_safety?: boolean;
 }
 
@@ -406,6 +431,7 @@ export interface BackupRunRequest {
   stack?: string;
   include_volumes?: boolean;
   stop_during_backup?: boolean;
+  backup_parts?: string[];
 }
 
 export interface BackupScheduleSettings {
@@ -420,6 +446,12 @@ export interface BackupScopeSettings {
   services: string[];
   include_volumes: boolean;
   stop_during_backup: boolean;
+  selection_mode: string;
+  files: string[];
+  volumes: string[];
+  future_files: string;
+  future_volumes: string;
+  predeploy_backup?: string;
 }
 
 export interface BackupSettingsRequest {

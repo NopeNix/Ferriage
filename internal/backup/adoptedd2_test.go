@@ -269,7 +269,7 @@ func TestD2WritebackHappy(t *testing.T) {
 	if got := readFileStr(t, filepath.Join(f.vols.volumes["ext_extra"], "extra.txt")); got != "keepme" {
 		t.Fatalf("live-only volume touched: %q", got)
 	}
-	if !strings.Contains(res.Detail, "volume extra is not in the snapshot") {
+	if !strings.Contains(res.Detail, "volume extra is not in this backup") {
 		t.Fatalf("live-only warning missing: %q", res.Detail)
 	}
 	if !strings.Contains(res.Detail, "if another tool manages this stack (e.g. Portainer), it may overwrite this restore") {
@@ -487,7 +487,7 @@ func TestD2VolumeFailAsymmetric(t *testing.T) {
 	if got := readFileStr(t, f.compose); got != d2PayloadCompose {
 		t.Fatalf("compose must stay replaced (asymmetric): %q", got)
 	}
-	if !strings.Contains(err.Error(), "restore the safety snapshot") {
+	if !strings.Contains(err.Error(), "restore the safety backup") {
 		t.Fatalf("err = %q, want safety recovery wording", err.Error())
 	}
 }

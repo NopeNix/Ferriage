@@ -368,6 +368,143 @@ func TestDashListWarmCacheNoStatsExec(t *testing.T) {
 
 // --- mesh list fan-out ---
 
+func dashOwnerMuxHist(snaps []api.BackupSnapshot, pw bool, repoBytes *int64, hist []api.RepoBytesPoint, diskUsed, diskTotal uint64) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/backup":
+			st := api.BackupStatus{Repo: "r", Initialized: pw, Snapshots: len(snaps), PasswordSet: pw, RepoBytes: repoBytes}
+			if len(hist) > 0 {
+				st.RepoBytesHistory = hist
+			}
+			_ = json.NewEncoder(w).Encode(api.BackupList{Status: st, Snapshots: snaps})
+		case "/peer/stats":
+			_ = json.NewEncoder(w).Encode(api.PeerStatsResponse{Latest: api.PeerStatsSample{Hostname: "owner-host", DiskUsedBytes: diskUsed, DiskTotalBytes: diskTotal}})
+		default:
+			w.WriteHeader(404)
+		}
+	})
+}
+
+// D5.6+D5.7: summary history present/absent + disk remote/self/nil rules.
+func TestDashSummaryHistoryAndDisk(t *testing.T) {
+	repoBytes := int64(32869843)
+	hist := []api.RepoBytesPoint{{Day: "2026-12-25", Bytes: 111}, {Day: "2026-12-26", Bytes: 222}, {Day: "2026-12-27", Bytes: 333}}
+	okSrv := httptest.NewServer(dashOwnerMuxHist(nil, true, &repoBytes, hist, 1111, 2222))
+	defer okSrv.Close()
+	zeroSrv := httptest.NewServer(dashOwnerMuxHist(nil, true, &repoBytes, hist, 0, 0))
+	defer zeroSrv.Close()
+	nopwSrv := httptest.NewServer(dashOwnerMuxHist(nil, false, nil, nil, 0, 0))
+	defer nopwSrv.Close()
+
+	agg := &meshread.Aggregator{
+		Self:    meshread.Self{PeerID: "self-peer-id"},
+		Peers:   []string{okSrv.URL, zeroSrv.URL, nopwSrv.URL},
+		Timeout: 2 * time.Second,
+	}
+	selfHist := []api.RepoBytesPoint{{Day: "2026-12-27", Bytes: 32869843}}
+	mk := func(selfStats func() (uint64, uint64, bool)) *SummaryHandler {
+		return &SummaryHandler{
+			Aggregator:   agg,
+			SelfHostname: func() string { return "self-host" },
+			SelfStatus: func(ctx context.Context) (Status, error) {
+				return Status{Initialized: true, PasswordSet: true, RepoBytes: 32869843, RepoBytesKnown: true, RepoBytesHistory: selfHist}, nil
+			},
+			SelfStats: selfStats,
+			Timeout:   2 * time.Second,
+		}
+	}
+	fetch := func(h *SummaryHandler) api.BackupSummaryResponse {
+		mux := http.NewServeMux()
+		RegisterSummary(mux, h)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest("GET", "/peer/mesh/backups/summary", nil))
+		var sum api.BackupSummaryResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &sum); err != nil {
+			t.Fatal(err)
+		}
+		return sum
+	}
+	byPeer := func(sum api.BackupSummaryResponse, peer string) api.BackupPeerSummary {
+		for _, r := range sum.Peers {
+			if r.Peer == peer {
+				return r
+			}
+		}
+		t.Fatalf("row %q missing in %+v", peer, sum.Peers)
+		return api.BackupPeerSummary{}
+	}
+
+	// Self via injected SelfStats + history via applyStatus.
+	sum := fetch(mk(func() (uint64, uint64, bool) { return 500, 2000, true }))
+	self := byPeer(sum, "self-peer-id")
+	if len(self.RepoBytesHistory) != 1 || self.RepoBytesHistory[0].Bytes != 32869843 {
+		t.Fatalf("self history = %+v", self.RepoBytesHistory)
+	}
+	if self.DiskUsedBytes == nil || *self.DiskUsedBytes != 500 || self.DiskTotalBytes == nil || *self.DiskTotalBytes != 2000 {
+		t.Fatalf("self disk = %v/%v want 500/2000", self.DiskUsedBytes, self.DiskTotalBytes)
+	}
+	// Remote ok: history passthrough + disk copied.
+	okRow := byPeer(sum, okSrv.URL)
+	if len(okRow.RepoBytesHistory) != 3 || okRow.RepoBytesHistory[2].Day != "2026-12-27" || okRow.RepoBytesHistory[2].Bytes != 333 {
+		t.Fatalf("ok history = %+v", okRow.RepoBytesHistory)
+	}
+	if okRow.DiskUsedBytes == nil || *okRow.DiskUsedBytes != 1111 || okRow.DiskTotalBytes == nil || *okRow.DiskTotalBytes != 2222 {
+		t.Fatalf("ok disk = %v/%v want 1111/2222", okRow.DiskUsedBytes, okRow.DiskTotalBytes)
+	}
+	// Zero-total remote stats: disk absent, history still present.
+	zeroRow := byPeer(sum, zeroSrv.URL)
+	if zeroRow.DiskUsedBytes != nil || zeroRow.DiskTotalBytes != nil {
+		t.Fatalf("zero-total disk = %v/%v want absent", zeroRow.DiskUsedBytes, zeroRow.DiskTotalBytes)
+	}
+	if len(zeroRow.RepoBytesHistory) != 3 {
+		t.Fatalf("zero history = %+v want 3", zeroRow.RepoBytesHistory)
+	}
+	// nopw remote: history field omitted on wire.
+	nopwRow := byPeer(sum, nopwSrv.URL)
+	if len(nopwRow.RepoBytesHistory) != 0 {
+		t.Fatalf("nopw history = %+v want absent", nopwRow.RepoBytesHistory)
+	}
+	raw, _ := json.Marshal(sum)
+	// nopw row is the only row without history that is reachable+pw=false;
+	// assert via decoding the raw map for its peer entry.
+	var rawDoc struct {
+		Peers []map[string]json.RawMessage `json:"peers"`
+	}
+	if err := json.Unmarshal(raw, &rawDoc); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range rawDoc.Peers {
+		var peer string
+		_ = json.Unmarshal(p["peer"], &peer)
+		_, hasHist := p["repo_bytes_history"]
+		if peer == nopwSrv.URL && hasHist {
+			t.Fatalf("nopw wire carries repo_bytes_history: %s", raw)
+		}
+		if peer == okSrv.URL && !hasHist {
+			t.Fatalf("ok wire missing repo_bytes_history: %s", raw)
+		}
+		if peer == "self-peer-id" {
+			if _, hasDisk := p["disk_total_bytes"]; !hasDisk {
+				t.Fatalf("self wire missing disk_total_bytes: %s", raw)
+			}
+		}
+	}
+
+	// Nil SelfStats ⇒ self disk absent.
+	sum2 := fetch(mk(nil))
+	self2 := byPeer(sum2, "self-peer-id")
+	if self2.DiskUsedBytes != nil || self2.DiskTotalBytes != nil {
+		t.Fatalf("nil-hook self disk = %v/%v want absent", self2.DiskUsedBytes, self2.DiskTotalBytes)
+	}
+	// ok=false hook ⇒ absent too.
+	sum3 := fetch(mk(func() (uint64, uint64, bool) { return 0, 0, false }))
+	self3 := byPeer(sum3, "self-peer-id")
+	if self3.DiskTotalBytes != nil {
+		t.Fatalf("ok=false self disk present: %v", *self3.DiskTotalBytes)
+	}
+}
+
 func dashOwnerMux(snaps []api.BackupSnapshot, pw bool, repoBytes *int64, capExceed bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

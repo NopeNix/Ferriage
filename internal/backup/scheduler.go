@@ -305,6 +305,11 @@ func (h *Handler) scheduleTickInterval() time.Duration {
 // CommandContext path.
 func (h *Handler) scheduleTick(ctx context.Context) {
 	now := h.scheduleNow()
+	// §D3 primary sample: boot tick (first tick is immediate) and
+	// day-rollover ticks; day-check inside returns before any
+	// restic call once today has a point (nil known = shared
+	// cached RepoBytes, at most one stats exec per day).
+	h.mgr().maybeSampleRepoHistory(ctx, nil, now)
 	for _, cf := range h.readScheduleConfigs() {
 		if ctx.Err() != nil {
 			return
@@ -399,6 +404,7 @@ func (h *Handler) scheduleDueStack(ctx context.Context, cf scheduleConfigFile, c
 	}
 	req := jobRequest{
 		Kind:             JobKindBackup,
+		FromConfig:       true,
 		IncludeVolumes:   &includeVolumes,
 		StopDuringBackup: &stopDuring,
 		Destination:      dest,

@@ -691,7 +691,7 @@ func TestDestViaRealAggregator(t *testing.T) {
 // (raw, unnormalized) services through the real writer.
 func archiveStageScoped(t *testing.T, root, stack, origin string, services []string) []byte {
 	t.Helper()
-	m, dirs, err := manifestForStage(root, stack, origin, "srcname", services)
+	m, dirs, err := manifestForStage(root, stack, origin, "srcname", stageManifestOptions{Services: services})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -891,13 +891,138 @@ func TestDestScopeVolumesOnlyReceive(t *testing.T) {
 		t.Fatalf("scoped volumes-only argv missing scope tag:\n%s", log)
 	}
 	// Same volumes-only payload WITHOUT the field (old writer /
-	// stripped manifest): pre-fix refusal, restic never runs.
+	// stripped manifest): 551b accepts it on volumes/ content
+	// alone (verified files), no scope tags, restic runs.
 	rootOld := makeStage(t, "demo", map[string]string{"volumes/dbdata/marker.txt": "v1"})
 	if err := os.RemoveAll(filepath.Join(rootOld, "stack")); err != nil {
 		t.Fatal(err)
 	}
 	stOld, logOld := receive(t, archiveStage(t, rootOld, "demo", "peer-src-1"))
-	if stOld != JobFailed || !strings.Contains(logOld, "holds no stack/ dir") || strings.Contains(logOld, "backup --json") {
-		t.Fatalf("old volumes-only receive must refuse pre-restic: status=%s log=%s", stOld, logOld)
+	if stOld != JobDone || strings.Contains(logOld, "scope=service:") {
+		t.Fatalf("old volumes-only receive must accept without scope tags: status=%s log=%s", stOld, logOld)
+	}
+}
+
+// --- 551b: volumes-only (backup_parts) destination receive ---
+
+// manifestWithVolumesOnlyOpts archives a stage through the real
+// writer with the §4.3 selection flags (volumes-only+partial are
+// what runDestBackupJob mints for backup_parts ["volume:<v>"]).
+func manifestWithVolumesOnlyOpts(t *testing.T, root, stack, origin string) []byte {
+	t.Helper()
+	sel, explicit := RunOptions{BackupParts: []string{"volume:dbdata"}}.backupSelection()
+	fo, vo, part := effectiveSelectionTags(sel, explicit, false)
+	if fo || !vo || !part {
+		t.Fatalf("selection tags fo=%v vo=%v part=%v, want volumes-only+partial", fo, vo, part)
+	}
+	m, dirs, err := manifestForStage(root, stack, origin, "srcname", stageManifestOptions{FilesOnly: fo, Partial: part, VolumesOnly: vo})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !m.VolumesOnly || !m.Partial || m.FilesOnly || len(m.ScopeServices) != 0 {
+		t.Fatalf("manifest flags vo=%v partial=%v fo=%v scope=%v", m.VolumesOnly, m.Partial, m.FilesOnly, m.ScopeServices)
+	}
+	var buf bytes.Buffer
+	if err := writeDestArchive(&buf, root, m, dirs); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestDestVolumesOnlyPartsReceive(t *testing.T) {
+	receive := func(t *testing.T, arc []byte) (string, string, string) {
+		t.Helper()
+		destState := t.TempDir()
+		rlog := filepath.Join(t.TempDir(), "rlog")
+		t.Setenv("FAKE_RLOG", rlog)
+		h := destTestHandler(t, destState, fakeRestic(t, "[]"), "pw")
+		mux := destMux(h)
+		req := httptest.NewRequest(http.MethodPost, "/stacks/demo/backup-receive-jobs", bytes.NewReader(arc))
+		req.Header.Set("Content-Type", "application/gzip")
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != 202 {
+			t.Fatalf("receive status=%d body=%s", rec.Code, rec.Body.String())
+		}
+		var acc struct{ ID string }
+		if err := json.Unmarshal(rec.Body.Bytes(), &acc); err != nil || acc.ID == "" {
+			t.Fatalf("bad 202 body %s", rec.Body.String())
+		}
+		job := pollReceive(t, mux, "demo", acc.ID)
+		b, _ := os.ReadFile(rlog)
+		sidecar, _ := os.ReadFile(filepath.Join(destState, ".ferriage", "backup-sizes.jsonl"))
+		return job.Status, string(b) + "|" + job.Error, string(sidecar)
+	}
+	// Volumes-only payload (no stack/ dir — backup_parts shape):
+	// received, restic tags carry volumes-only+partial, no
+	// files-only/scope, scoped forget unchanged, sidecar records
+	// the volume with empty files (stageManifest on stack-less).
+	root := makeStage(t, "demo", map[string]string{"volumes/dbdata/marker.txt": "v1-vol"})
+	if err := os.RemoveAll(filepath.Join(root, "stack")); err != nil {
+		t.Fatal(err)
+	}
+	st, log, sidecar := receive(t, manifestWithVolumesOnlyOpts(t, root, "demo", "peer-src-1"))
+	if st != JobDone {
+		t.Fatalf("volumes-only-parts receive status=%s log=%s", st, log)
+	}
+	want := "backup --json --tag ferriage,stack,stack=demo,volumes-only,partial,origin=peer-src-1"
+	if !strings.Contains(log, want) || strings.Contains(log, "files-only") || strings.Contains(log, "scope=service:") {
+		t.Fatalf("volumes-only argv missing %q (or carries files-only/scope):\n%s", want, log)
+	}
+	if !strings.Contains(log, "--tag stack=demo --tag origin=peer-src-1") {
+		t.Fatalf("scoped forget must stay (stack+origin):\n%s", log)
+	}
+	if !strings.Contains(sidecar, `"name":"dbdata"`) || !strings.Contains(sidecar, `"manifest_v":1`) || strings.Contains(sidecar, `"name":"marker.txt"`) {
+		t.Fatalf("sidecar must record volumes only (files empty): %s", sidecar)
+	}
+	// Junk root (NEITHER stack/ nor volumes/ content): still
+	// refused pre-restic with the refined both-named error.
+	rootJunk := makeStage(t, "demo", map[string]string{"README.txt": "junk"})
+	if err := os.RemoveAll(filepath.Join(rootJunk, "stack")); err != nil {
+		t.Fatal(err)
+	}
+	stJ, logJ, _ := receive(t, manifestWithVolumesOnlyOpts(t, rootJunk, "demo", "peer-src-1"))
+	if stJ != JobFailed || !strings.Contains(logJ, "holds neither stack/ nor volumes/ content") || strings.Contains(logJ, "backup --json") {
+		t.Fatalf("junk receive must refuse pre-restic: status=%s log=%s", stJ, logJ)
+	}
+	// Full payload unchanged: stack/ present, no selection tags.
+	rootFull := makeStage(t, "demo", map[string]string{"stack/compose.yaml": "services: {}\n", "volumes/dbdata/marker.txt": "v1"})
+	stF, logF, _ := receive(t, archiveStage(t, rootFull, "demo", "peer-src-1"))
+	if stF != JobDone || !strings.Contains(logF, "backup --json --tag ferriage,stack,stack=demo,origin=peer-src-1") || strings.Contains(logF, "volumes-only") || strings.Contains(logF, "partial") {
+		t.Fatalf("full receive drift: status=%s log=%s", stF, logF)
+	}
+}
+
+// TestDestVolumesOnlyDirectStageManifest pins stageManifest +
+// backupReceivedTree on a stack-less root: files nil->empty,
+// volumes recorded, no panic, tags from opts verbatim.
+func TestDestVolumesOnlyDirectStageManifest(t *testing.T) {
+	root := makeStage(t, "demo", map[string]string{"volumes/dbdata/a.txt": "aa", "volumes/dbdata/sub/b.txt": "bbb"})
+	if err := os.RemoveAll(filepath.Join(root, "stack")); err != nil {
+		t.Fatal(err)
+	}
+	files, vols := stageManifest(root)
+	if len(files) != 0 || len(vols) != 1 || vols[0].Name != "dbdata" || vols[0].Bytes != 5 {
+		t.Fatalf("stageManifest stack-less files=%+v vols=%+v", files, vols)
+	}
+	destState := t.TempDir()
+	rlog := filepath.Join(t.TempDir(), "rlog")
+	t.Setenv("FAKE_RLOG", rlog)
+	dm := &Manager{StateDir: destState, Password: "pw", Restic: fakeRestic(t, "[]"), Now: time.Now, Keep: 3}
+	res, err := dm.backupReceivedTree(context.Background(), root, "demo", "peer-src-1", stageManifestOptions{VolumesOnly: true, Partial: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Snapshot == "" {
+		t.Fatalf("direct volumes-only receive res=%+v", res)
+	}
+	b, _ := os.ReadFile(rlog)
+	if !strings.Contains(string(b), "stack=demo,volumes-only,partial,origin=peer-src-1") {
+		t.Fatalf("direct argv missing volumes-only tags:\n%s", b)
+	}
+	recs := dm.loadSizeRecords()
+	rec, ok := recs[res.Snapshot]
+	if !ok || !rec.ManifestRecorded || len(rec.Files) != 0 || len(rec.Volumes) != 1 {
+		t.Fatalf("sidecar rec ok=%v rec=%+v", ok, rec)
 	}
 }

@@ -439,6 +439,10 @@ func main() {
 		SelfList: func(ctx context.Context) (*backup.List, error) {
 			return selfMgr().List(ctx)
 		},
+		SelfStats: func() (used, total uint64, ok bool) {
+			latest := sampler.Snapshot().Latest
+			return latest.DiskUsedBytes, latest.DiskTotalBytes, latest.DiskTotalBytes > 0
+		},
 		SelfName: func() string { n, _ := peername.Load(stateDir); return n },
 		SelfURL:  selfURL,
 	})

@@ -1394,7 +1394,7 @@ const Document = `{
     "/backup/restore": {
       "post": {
         "operationId": "restoreBackup",
-        "summary": "Restore a snapshot (empty id = latest of that stack) and deploy health-gated",
+        "summary": "Restore a snapshot (empty id = latest of that stack) and deploy health-gated; optional restore_parts (e.g. [\"files\"], [\"volumes\"]) selects which parts restore (absent = derive from include_volumes, today)",
         "requestBody": {
           "required": true,
           "content": {
@@ -1483,7 +1483,7 @@ const Document = `{
     "/stacks/{name}/backup-settings": {
       "get": {
         "operationId": "getStackBackupSettings",
-        "summary": "Per-stack backup settings read (WP-7 schedule §3.4, S2): the peer-local §3.1 config flattened (retention_keep, schedule, scope, destination) plus effective_keep (precedence-resolved), password_set, services_known (adopt+compose union), and last_run echo when the S3 scheduler-state file carries this stack. Absent config file = zero defaults with the same echoes (200, never an error). Stack name in path is routing (ADR 0033-clean).",
+        "summary": "Per-stack backup settings read (WP-7 schedule §3.4, S2): the peer-local §3.1 config flattened (retention_keep, schedule, scope, destination) plus effective_keep (precedence-resolved), password_set, services_known (adopt+compose union), and last_run echo when the S3 scheduler-state file carries this stack. Absent config file = zero defaults with the same echoes (200, never an error); scope.predeploy_backup always echoes the effective value (absent/stored-empty = compose-only). Stack name in path is routing (ADR 0033-clean).",
         "parameters": [{ "$ref": "#/components/parameters/StackName" }],
         "responses": {
           "200": {
@@ -1498,7 +1498,7 @@ const Document = `{
       },
       "post": {
         "operationId": "postStackBackupSettings",
-        "summary": "Per-stack backup settings write (WP-7 schedule §3.4, S2): full config body (payload in body per ADR 0033); every validation rule field-named 400 with NOTHING written on failure (retention 0|1-365; daily strict HH:MM / interval 1-168 even when disabled; mode=services ≥1 known service + volumes on; destination shape only). All-defaults save removes the config file. Audited backup.run on the owner peer only.",
+        "summary": "Per-stack backup settings write (WP-7 schedule §3.4, S2): full config body (payload in body per ADR 0033); every validation rule field-named 400 with NOTHING written on failure (retention 0|1-365; daily strict HH:MM / interval 1-168 even when disabled; mode=services ≥1 known service + volumes on; destination shape only). All-defaults save removes the config file (predeploy_backup compose-only/empty counts as default; full/ask/none are non-default). Audited backup.run on the owner peer only.",
         "parameters": [{ "$ref": "#/components/parameters/StackName" }],
         "requestBody": {
           "required": true,
@@ -1575,7 +1575,7 @@ const Document = `{
     "/stacks/{name}/backup-jobs": {
       "post": {
         "operationId": "startBackupJob",
-        "summary": "Start an async backup or restore job (WP-7 s3.4, ADR 0044 shape): 202 {id}; poll GET /stacks/{name}/backup-jobs/{id} or cancel via POST .../cancel. Body kind=backup (include_volumes?, stop_during_backup?) or kind=restore (snapshot, overwrite?, include_volumes?); absent kind = backup. One active job per stack: 409 carries the running job id. Worker runs detached from the request context; cancel kills the restic child via ctx.",
+        "summary": "Start an async backup or restore job (WP-7 s3.4, ADR 0044 shape): 202 {id}; poll GET /stacks/{name}/backup-jobs/{id} or cancel via POST .../cancel. Body kind=backup (include_volumes?, stop_during_backup?) or kind=restore (snapshot, overwrite?, include_volumes?, restore_parts?); absent kind = backup. restore_parts selects restore parts (absent = derive from include_volumes). One active job per stack: 409 carries the running job id. Worker runs detached from the request context; cancel kills the restic child via ctx.",
         "parameters": [{ "$ref": "#/components/parameters/StackName" }],
         "requestBody": {
           "required": false,
@@ -2629,7 +2629,22 @@ const Document = `{
           "total_bytes_processed": { "type": "integer", "format": "int64" },
           "origin_peer": { "type": "string" },
           "stack": { "type": "string" },
-          "scope_services": { "type": "array", "items": { "type": "string" } }
+          "effective_keep": { "type": "integer" },
+          "scope_services": { "type": "array", "items": { "type": "string" } },
+          "files_only": { "type": "boolean" },
+          "partial": { "type": "boolean" },
+          "volumes_only": { "type": "boolean" },
+          "files": { "type": "array", "items": { "$ref": "#/components/schemas/BackupManifestItem" } },
+          "volumes": { "type": "array", "items": { "$ref": "#/components/schemas/BackupManifestItem" } },
+          "manifest_recorded": { "type": "boolean" }
+        }
+      },
+      "BackupManifestItem": {
+        "type": "object",
+        "required": ["name", "bytes"],
+        "properties": {
+          "name": { "type": "string" },
+          "bytes": { "type": "integer", "format": "int64" }
         }
       },
       "BackupStatus": {
@@ -2644,7 +2659,16 @@ const Document = `{
           "last_backup_at": { "type": "string" },
           "last_backup_ok": { "type": "boolean" },
           "last_error": { "type": "string" },
-          "repo_bytes": { "type": "integer", "format": "int64" }
+          "repo_bytes": { "type": "integer", "format": "int64" },
+          "repo_bytes_history": { "type": "array", "items": { "$ref": "#/components/schemas/RepoBytesPoint" } }
+        }
+      },
+      "RepoBytesPoint": {
+        "type": "object",
+        "required": ["day", "bytes"],
+        "properties": {
+          "day": { "type": "string" },
+          "bytes": { "type": "integer", "format": "int64" }
         }
       },
       "BackupList": {
@@ -2661,7 +2685,8 @@ const Document = `{
         "properties": {
           "stack": { "type": "string" },
           "include_volumes": { "type": "boolean" },
-          "stop_during_backup": { "type": "boolean" }
+          "stop_during_backup": { "type": "boolean" },
+          "backup_parts": { "type": "array", "items": { "type": "string" } }
         }
       },
       "BackupEstimateRequest": {
@@ -2682,11 +2707,12 @@ const Document = `{
       },
       "BackupEstimateResponse": {
         "type": "object",
-        "required": ["stack", "include_volumes", "files_bytes", "volumes", "volumes_bytes", "total_bytes", "complete", "has_snapshots", "last_added_bytes", "last_total_bytes", "notes", "password_set", "initialized", "snapshot_count"],
+        "required": ["stack", "include_volumes", "files_bytes", "files", "volumes", "volumes_bytes", "total_bytes", "complete", "has_snapshots", "last_added_bytes", "last_total_bytes", "notes", "password_set", "initialized", "snapshot_count"],
         "properties": {
           "stack": { "type": "string" },
           "include_volumes": { "type": "boolean" },
           "files_bytes": { "type": "integer", "format": "int64" },
+          "files": { "type": "array", "items": { "$ref": "#/components/schemas/BackupManifestItem" } },
           "volumes": { "type": "array", "items": { "$ref": "#/components/schemas/BackupEstimateVolume" } },
           "volumes_bytes": { "type": "integer", "format": "int64" },
           "total_bytes": { "type": "integer", "format": "int64" },
@@ -2714,6 +2740,7 @@ const Document = `{
           "snapshot": { "type": "string" },
           "overwrite": { "type": "boolean" },
           "include_volumes": { "type": "boolean" },
+          "restore_parts": { "type": "array", "items": { "type": "string" } },
           "skip_safety": { "type": "boolean" }
         }
       },
@@ -2740,7 +2767,9 @@ const Document = `{
           "skip_safety": { "type": "boolean" },
           "destination": { "type": "string" },
           "snapshot_peer": { "type": "string" },
-          "services": { "type": "array", "items": { "type": "string" } }
+          "services": { "type": "array", "items": { "type": "string" } },
+          "restore_parts": { "type": "array", "items": { "type": "string" } },
+          "backup_parts": { "type": "array", "items": { "type": "string" } }
         }
       },
       "BackupScheduleSettings": {
@@ -2755,12 +2784,18 @@ const Document = `{
       },
       "BackupScopeSettings": {
         "type": "object",
-        "required": ["mode", "services", "include_volumes", "stop_during_backup"],
+        "required": ["mode", "services", "include_volumes", "stop_during_backup", "selection_mode", "files", "volumes", "future_files", "future_volumes"],
         "properties": {
           "mode": { "type": "string" },
           "services": { "type": "array", "items": { "type": "string" } },
           "include_volumes": { "type": "boolean" },
-          "stop_during_backup": { "type": "boolean" }
+          "stop_during_backup": { "type": "boolean" },
+          "selection_mode": { "type": "string" },
+          "files": { "type": "array", "items": { "type": "string" } },
+          "volumes": { "type": "array", "items": { "type": "string" } },
+          "future_files": { "type": "string" },
+          "future_volumes": { "type": "string" },
+          "predeploy_backup": { "type": "string" }
         }
       },
       "BackupLastRun": {
@@ -2861,7 +2896,10 @@ const Document = `{
           "snapshots": { "type": "integer" },
           "last_backup_at": { "type": "string" },
           "error": { "type": "string" },
-          "repo_bytes": { "type": "integer", "format": "int64" }
+          "repo_bytes": { "type": "integer", "format": "int64" },
+          "repo_bytes_history": { "type": "array", "items": { "$ref": "#/components/schemas/RepoBytesPoint" } },
+          "disk_used_bytes": { "type": "integer", "format": "int64" },
+          "disk_total_bytes": { "type": "integer", "format": "int64" }
         }
       },
       "BackupSummaryResponse": {

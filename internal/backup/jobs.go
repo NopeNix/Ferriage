@@ -7,6 +7,8 @@ import (
 	"encoding/hex"
 	"fmt"
 	"github.com/NopeNix/Ferriage/internal/notify"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -174,6 +176,10 @@ type jobRequest struct {
 	// scope is NOT auto-applied to manual jobs (the picker value
 	// is the job's own field; S4 UI defaults it from config).
 	Services []string
+	// RestoreParts (§A.1, 538): restore kind only; nil = absent
+	// (derived). resolveJobDefaults never touches it.
+	RestoreParts []string
+	BackupParts  []string
 	// FromConfig (session 518): true for config-sourced internal
 	// starts (the scheduler builds its req ONLY from the saved
 	// config — scheduler.go is out of fence but passes IncludeVolumes
@@ -181,7 +187,8 @@ type jobRequest struct {
 	// layer — see resolveJobDefaults). Internal starts that set
 	// FromConfig without an explicit IncludeVolumes resolve the
 	// saved config's scope.include_volumes before peer defaults.
-	FromConfig bool
+	FromConfig     bool
+	ConfigResolved bool
 }
 
 // resolveJobDefaults is the session-518 job-start seam: destination
@@ -258,6 +265,7 @@ func (h *Handler) runJob(ctx context.Context, j *Job, stack string, req jobReque
 		res, err := m.RestoreOpts(ctx, stack, req.Snapshot, vols, h.deployFn(), RestoreOptions{
 			Overwrite:      overwrite,
 			IncludeVolumes: req.IncludeVolumes,
+			RestoreParts:   req.RestoreParts,
 			SkipSafety:     req.SkipSafety != nil && *req.SkipSafety,
 		})
 		if err != nil {
@@ -284,6 +292,16 @@ func (h *Handler) runJob(ctx context.Context, j *Job, stack string, req jobReque
 		return
 	}
 	j.setPhase(PhaseCapturing)
+	if req.FromConfig && req.BackupParts == nil && len(req.Services) == 0 {
+		if tok, failed := h.resolveConfigSelection(ctx, m, stack, vols, req); failed != "" {
+			j.settle(JobFailed, nil, failed)
+			h.Notifier.Notify(ctx, notify.EventBackupFailed, stackName(stack), failed)
+			h.publish()
+			return
+		} else if tok != nil {
+			req.BackupParts = tok
+		}
+	}
 	if dest := strings.TrimSpace(req.Destination); dest != "" && !h.isSelfDestination(dest) {
 		h.runDestBackupJob(ctx, j, stack, vols, m, req, dest)
 		return
@@ -292,6 +310,7 @@ func (h *Handler) runJob(ctx context.Context, j *Job, stack string, req jobReque
 		IncludeVolumes:   req.IncludeVolumes,
 		StopDuringBackup: req.StopDuringBackup,
 		Services:         req.Services,
+		BackupParts:      req.BackupParts,
 	})
 	if err != nil {
 		if ctx.Err() != nil {
@@ -308,4 +327,130 @@ func (h *Handler) runJob(ctx context.Context, j *Job, stack string, req jobReque
 		h.Notifier.Notify(ctx, notify.EventBackupOK, stackName(stack), "snapshot "+res.Snapshot)
 	}
 	h.publish()
+}
+
+// resolveConfigSelection implements §5.3. Returns (nil,"") for legacy/all arms (no tokens), (tokens,"") for selected, (nil,detail) for empty-match FAILED.
+func (h *Handler) resolveConfigSelection(ctx context.Context, m *Manager, stack string, vols volumeBackend, req jobRequest) ([]string, string) {
+	cfg := m.loadBackupConfig(stack)
+	if cfg.Scope.Mode == "services" && len(cfg.Scope.Services) > 0 {
+		return nil, ""
+	}
+	if cfg.Scope.SelectionMode != "selected" {
+		return nil, ""
+	}
+	// live files
+	var liveFiles []string
+	if _, err := os.Stat(filepath.Join(m.StateDir, stack)); err == nil {
+		items, _, _ := listFiles(filepath.Join(m.StateDir, stack))
+		for _, it := range items {
+			liveFiles = append(liveFiles, it.Name)
+		}
+	} else {
+		liveFiles = []string{"compose.yaml"}
+	}
+	refs := resolveBackupVolumes(ctx, vols, stack)
+	liveVolsSet := map[string]bool{}
+	for _, r := range refs {
+		liveVolsSet[r.name] = true
+	}
+	resolveKind := func(stored []string, live []string, future string, liveSet map[string]bool) []string {
+		storedSet := map[string]bool{}
+		for _, n := range normalizeServices(stored) {
+			storedSet[n] = true
+		}
+		outSet := map[string]bool{}
+		for _, n := range stored {
+			if liveSet != nil {
+				if liveSet[n] {
+					outSet[n] = true
+				}
+			}
+		}
+		if future != "exclude" {
+			for _, n := range live {
+				if !storedSet[n] {
+					outSet[n] = true
+				}
+			}
+			// future include: all live (stored intersect + rest)
+			for _, n := range live {
+				outSet[n] = true
+			}
+		}
+		out := []string{}
+		for n := range outSet {
+			out = append(out, n)
+		}
+		sortStrings(out)
+		return out
+	}
+	liveFileSet := map[string]bool{}
+	for _, n := range liveFiles {
+		liveFileSet[n] = true
+	}
+	files := resolveKind(cfg.Scope.Files, liveFiles, cfg.Scope.FutureFiles, liveFileSet)
+	volsList := []string{}
+	for n := range liveVolsSet {
+		volsList = append(volsList, n)
+	}
+	sortStrings(volsList)
+	volsSel := resolveKind(cfg.Scope.Volumes, volsList, cfg.Scope.FutureVolumes, liveVolsSet)
+	if !cfg.Scope.IncludeVolumes {
+		volsSel = []string{}
+	}
+	if len(files) == 0 && len(volsSel) == 0 {
+		return nil, "configured selection matches nothing on this host \u2014 no backup taken"
+	}
+	var tokens []string
+	if len(files) > 0 {
+		if len(files) == len(liveFiles) && cfg.Scope.FutureFiles != "exclude" {
+			// check equality as sets
+			eq := true
+			for _, n := range liveFiles {
+				found := false
+				for _, f := range files {
+					if f == n {
+						found = true
+					}
+				}
+				if !found {
+					eq = false
+				}
+			}
+			if eq {
+				tokens = append(tokens, "files")
+			} else {
+				for _, f := range files {
+					tokens = append(tokens, "file:"+f)
+				}
+			}
+		} else {
+			eqAll := len(files) == len(liveFiles)
+			if eqAll {
+				tokens = append(tokens, "files")
+			} else {
+				for _, f := range files {
+					tokens = append(tokens, "file:"+f)
+				}
+			}
+		}
+	}
+	if len(volsSel) > 0 {
+		if len(volsSel) == len(volsList) && len(volsList) > 0 {
+			tokens = append(tokens, "volumes")
+		} else {
+			for _, v := range volsSel {
+				tokens = append(tokens, "volume:"+v)
+			}
+		}
+	}
+	return tokens, ""
+}
+
+func sortStrings(s []string) {
+	for i := 1; i < len(s); i++ {
+		for j := i; j > 0 && s[j] < s[j-1]; j-- {
+			s[j], s[j-1] = s[j-1], s[j]
+		}
+	}
 }

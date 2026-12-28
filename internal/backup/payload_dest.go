@@ -219,6 +219,13 @@ func (h *Handler) runPayloadJob(ctx context.Context, j *payloadJob, mgr *Manager
 	}
 	root := findStackPayload(tmp)
 	if root == "" {
+		// 551b: a dest-received volumes-only snapshot (no stack/)
+		// restores volumes-only on the source (§3.2 finder
+		// precedent, handler export) — serve its volumes/ payload
+		// instead of refusing. Junk (neither) keeps the refusal.
+		root = findVolumesOnlyPayload(tmp)
+	}
+	if root == "" {
 		j.cleanupTemp()
 		j.settle(JobFailed, nil, "backup payload: restored snapshot has no stack payload")
 		h.publish()
@@ -284,6 +291,9 @@ func (h *Handler) servePayload(w http.ResponseWriter, r *http.Request) {
 	root := j.Root
 	if root == "" {
 		root = findStackPayload(j.TmpRoot)
+		if root == "" {
+			root = findVolumesOnlyPayload(j.TmpRoot)
+		}
 	}
 	j.mu.Unlock()
 	if root == "" {
@@ -452,13 +462,14 @@ stream:
 		cancelDest()
 		return nil, fmt.Errorf("backup payload from %s: %v", destPeer, err)
 	}
-	// Stack payload must be findable + manifest stack must match.
+	// Payload must be findable (stack/ OR volumes-only, 551b) +
+	// manifest stack must match.
 	if manifest.Stack != "" && manifest.Stack != stack {
 		_ = os.RemoveAll(tmpDir)
 		cancelDest()
 		return nil, fmt.Errorf("backup payload from %s: payload stack %q does not match %q", destPeer, manifest.Stack, stack)
 	}
-	if findStackPayload(tmpDir) == "" {
+	if findStackPayload(tmpDir) == "" && findVolumesOnlyPayload(tmpDir) == "" {
 		_ = os.RemoveAll(tmpDir)
 		cancelDest()
 		return nil, fmt.Errorf("backup payload from %s: fetched payload has no stack payload", destPeer)
@@ -650,6 +661,7 @@ func (h *Handler) runCrossHostRestoreJob(ctx context.Context, j *Job, stack stri
 	res, rerr := m.RestoreOpts(ctx, stack, snapID, vols, h.deployFn(), RestoreOptions{
 		Overwrite:          overwrite,
 		IncludeVolumes:     req.IncludeVolumes,
+		RestoreParts:       req.RestoreParts,
 		SkipSafety:         req.SkipSafety != nil && *req.SkipSafety,
 		PrefetchedRoot:     fetched.TmpDir,
 		PrefetchedSnapshot: snapID,

@@ -170,7 +170,7 @@ func TestOverwriteSafetyFirstAbort(t *testing.T) {
 	if res == nil || res.Phase != "safety" {
 		t.Fatalf("res = %+v, want phase safety", res)
 	}
-	if !strings.Contains(res.Detail, "safety snapshot failed") || !strings.Contains(res.Detail, "nothing was touched") {
+	if !strings.Contains(res.Detail, "safety backup failed") || !strings.Contains(res.Detail, "nothing was touched") {
 		t.Fatalf("detail = %q", res.Detail)
 	}
 	if *f.stopped || *f.deployed {
@@ -336,7 +336,7 @@ func TestOverwriteVolumeReplaceAndWarn(t *testing.T) {
 	if err != nil {
 		t.Fatalf("restore: %v", err)
 	}
-	if !strings.Contains(res.Detail, "not in the snapshot") {
+	if !strings.Contains(res.Detail, "not in this backup") {
 		t.Fatalf("detail = %q, want not-in-payload warning", res.Detail)
 	}
 	// demo_data replaced (new mountpoint with snap.txt), extra kept.

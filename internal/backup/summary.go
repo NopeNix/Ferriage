@@ -46,6 +46,10 @@ type SummaryHandler struct {
 	// in-process for /peer/mesh/backups/list (WP-7 Dash1 §3.2).
 	// Nil falls back to SelfStatus (status-only, no rows).
 	SelfList func(ctx context.Context) (*List, error)
+	// SelfStats (WP-7 forecast v2 §C1) supplies this peer's own
+	// host-disk used/total for the self summary row; nil (tests,
+	// unwired) or ok=false ⇒ disk fields absent.
+	SelfStats func() (used, total uint64, ok bool)
 	// SelfHostname overrides the self row's hostname;
 	// empty = os.Hostname.
 	SelfHostname func() string
@@ -432,7 +436,14 @@ func snapshotsToAPI(snaps []Snapshot) []api.BackupSnapshot {
 			TotalBytesProcessed: s.TotalBytesProcessed,
 			OriginPeer:          originTagValue(s.Tags),
 			Stack:               stackTagValue(s.Tags),
+			EffectiveKeep:       s.EffectiveKeep,
 			ScopeServices:       scopeServicesTagValue(s.Tags),
+			FilesOnly:           filesOnlyTagValue(s.Tags),
+			Partial:             hasTag(s.Tags, "partial"),
+			VolumesOnly:         hasTag(s.Tags, "volumes-only"),
+			Files:               manifestToAPI(s.Files),
+			Volumes:             manifestToAPI(s.Volumes),
+			ManifestRecorded:    s.ManifestRecorded,
 		})
 	}
 	return out
@@ -506,6 +517,13 @@ func (h *SummaryHandler) collect(ctx context.Context) []api.BackupPeerSummary {
 		selfHost, _ = os.Hostname()
 	}
 	selfRow := api.BackupPeerSummary{Peer: selfName, Hostname: selfHost}
+	if h.SelfStats != nil {
+		if used, total, ok := h.SelfStats(); ok {
+			u, t := int64(used), int64(total)
+			selfRow.DiskUsedBytes = &u
+			selfRow.DiskTotalBytes = &t
+		}
+	}
 	if h.SelfStatus != nil {
 		if st, err := h.SelfStatus(ctx); err != nil {
 			selfRow.Error = fmt.Sprintf("peer unreachable: %v", err)
@@ -610,6 +628,12 @@ func (h *SummaryHandler) probePeer(ctx context.Context, peer string, timeout tim
 	})
 	// WP-7 Dash1 §3.1: owner's repo_bytes rides GET /backup status.
 	row.RepoBytes = list.Status.RepoBytes
+	// WP-7 forecast v2 §D4: owner's daily history rides the same
+	// already-probed GET /backup (zero new dials); nopw owners
+	// omit it there, so the row omits it here.
+	if len(list.Status.RepoBytesHistory) > 0 {
+		row.RepoBytesHistory = list.Status.RepoBytesHistory
+	}
 	// Hostname: best-effort /peer/stats probe under the
 	// same budget (the stacks-aggregate precedent); a
 	// stats failure never degrades the backup row.
@@ -620,6 +644,13 @@ func (h *SummaryHandler) probePeer(ctx context.Context, peer string, timeout tim
 		if sb, berr := io.ReadAll(io.LimitReader(sresp.Body, 4<<20)); berr == nil && sresp.StatusCode == http.StatusOK {
 			if json.Unmarshal(sb, &st) == nil {
 				row.Hostname = st.Latest.Hostname
+				// §C1: copy disk fields only when total>0
+				// (zero-total = unknown/never-sampled ⇒ absent).
+				if st.Latest.DiskTotalBytes > 0 {
+					u, t := int64(st.Latest.DiskUsedBytes), int64(st.Latest.DiskTotalBytes)
+					row.DiskUsedBytes = &u
+					row.DiskTotalBytes = &t
+				}
 			}
 		}
 		_ = sresp.Body.Close()
@@ -632,6 +663,9 @@ func applyStatus(row *api.BackupPeerSummary, st Status) {
 	row.Initialized = st.Initialized
 	row.Snapshots = st.Snapshots
 	row.LastBackupAt = st.LastBackupAt
+	if len(st.RepoBytesHistory) > 0 {
+		row.RepoBytesHistory = st.RepoBytesHistory
+	}
 	if st.RepoBytesKnown {
 		v := st.RepoBytes
 		row.RepoBytes = &v

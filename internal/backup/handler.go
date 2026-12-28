@@ -364,7 +364,16 @@ func (h *Handler) runBackup(w http.ResponseWriter, r *http.Request) {
 	if r.Body != nil {
 		_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req)
 	}
+	bparts2, bperr2 := normalizeBackupParts(req.BackupParts)
+	if bperr2 != nil {
+		writeErr(w, http.StatusBadRequest, bperr2.Error())
+		return
+	}
 	stack := stringsTrim(req.Stack)
+	if stack == "" && (hasPrefixed(bparts2, "file:") || hasPrefixed(bparts2, "volume:")) {
+		writeErr(w, http.StatusBadRequest, "per-item backup selection needs a single stack")
+		return
+	}
 	vols, done, err := h.backend()
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
@@ -374,6 +383,7 @@ func (h *Handler) runBackup(w http.ResponseWriter, r *http.Request) {
 	res, err := h.mgr().RunOpts(r.Context(), stack, vols, RunOptions{
 		IncludeVolumes:   req.IncludeVolumes,
 		StopDuringBackup: req.StopDuringBackup,
+		BackupParts:      bparts2,
 	})
 	if err != nil {
 		h.Notifier.Notify(r.Context(), notify.EventBackupFailed, stackName(stack), err.Error())
@@ -471,6 +481,11 @@ func (h *Handler) restore(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "restore needs a stack name (use snapshot id of a node backup for stacks)")
 		return
 	}
+	parts, perr := normalizeRestoreParts(req.RestoreParts)
+	if perr != nil {
+		writeErr(w, http.StatusBadRequest, perr.Error())
+		return
+	}
 	vols, done, err := h.backend()
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
@@ -480,6 +495,7 @@ func (h *Handler) restore(w http.ResponseWriter, r *http.Request) {
 	res, err := h.mgr().RestoreOpts(r.Context(), stack, stringsTrim(req.Snapshot), vols, h.deployFn(), RestoreOptions{
 		Overwrite:      req.Overwrite != nil && *req.Overwrite,
 		IncludeVolumes: req.IncludeVolumes,
+		RestoreParts:   parts,
 		SkipSafety:     req.SkipSafety != nil && *req.SkipSafety,
 	})
 	if err != nil {
@@ -565,6 +581,28 @@ func (h *Handler) startBackupJob(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "single-container backup needs data volumes on (include_volumes=false cannot carry a service-scoped snapshot)")
 		return
 	}
+	if kind == JobKindRestore && req.BackupParts != nil {
+		writeErr(w, http.StatusBadRequest, "backup_parts is a backup option \u2014 a restore job cannot carry it")
+		return
+	}
+	if kind == JobKindBackup && len(req.Services) > 0 && req.BackupParts != nil {
+		writeErr(w, http.StatusBadRequest, "backup_parts cannot combine with services scope \u2014 a single-container backup already selects volumes by service")
+		return
+	}
+	if kind == JobKindBackup && req.RestoreParts != nil {
+		writeErr(w, http.StatusBadRequest, "restore_parts is a restore option — a backup job cannot carry it")
+		return
+	}
+	parts, perr := normalizeRestoreParts(req.RestoreParts)
+	if perr != nil {
+		writeErr(w, http.StatusBadRequest, perr.Error())
+		return
+	}
+	bparts, bperr := normalizeBackupParts(req.BackupParts)
+	if bperr != nil {
+		writeErr(w, http.StatusBadRequest, bperr.Error())
+		return
+	}
 	jobID, activeID := h.startBackupJobInternal(context.Background(), stack, jobRequest{
 		Kind:             kind,
 		Snapshot:         stringsTrim(req.Snapshot),
@@ -575,6 +613,8 @@ func (h *Handler) startBackupJob(w http.ResponseWriter, r *http.Request) {
 		Destination:      destRef,
 		SnapshotPeer:     snapPeerRef,
 		Services:         normalizeServices(req.Services),
+		RestoreParts:     parts,
+		BackupParts:      bparts,
 	})
 	if activeID != "" {
 		writeErr(w, http.StatusConflict, "backup job "+activeID+" already running for stack \""+stack+"\"")
@@ -636,6 +676,30 @@ func (h *Handler) startBackupJobInternal(ctx context.Context, stack string, req 
 // settingsResponse builds the flattened §3.4 response for cfg:
 // effective_keep resolved, password_set host fact, services_known
 // union, last_run echo (S3 state file peek; absent until present).
+func effectiveSelectionMode(v string) string {
+	if v == "" {
+		return "all"
+	}
+	return v
+}
+func effectiveFuture(v string) string {
+	if v == "" {
+		return "include"
+	}
+	return v
+}
+func effectivePredeploy(v string) string {
+	if v == "" {
+		return "compose-only"
+	}
+	return v
+}
+func strSliceOrEmpty(v []string) []string {
+	if v == nil {
+		return []string{}
+	}
+	return v
+}
 func (h *Handler) settingsResponse(ctx context.Context, mgr *Manager, stack string, cfg BackupConfig) api.BackupSettingsResponse {
 	services := cfg.Scope.Services
 	if services == nil {
@@ -655,6 +719,12 @@ func (h *Handler) settingsResponse(ctx context.Context, mgr *Manager, stack stri
 			Services:         services,
 			IncludeVolumes:   cfg.Scope.IncludeVolumes,
 			StopDuringBackup: cfg.Scope.StopDuringBackup,
+			SelectionMode:    effectiveSelectionMode(cfg.Scope.SelectionMode),
+			Files:            strSliceOrEmpty(cfg.Scope.Files),
+			Volumes:          strSliceOrEmpty(cfg.Scope.Volumes),
+			FutureFiles:      effectiveFuture(cfg.Scope.FutureFiles),
+			FutureVolumes:    effectiveFuture(cfg.Scope.FutureVolumes),
+			PredeployBackup:  effectivePredeploy(cfg.Scope.PredeployBackup),
 		},
 		Destination:   cfg.Destination,
 		EffectiveKeep: mgr.effectiveKeep(stack),
@@ -868,6 +938,12 @@ func (h *Handler) postBackupSettings(w http.ResponseWriter, r *http.Request) {
 			Services:         normalizeServices(req.Scope.Services),
 			IncludeVolumes:   req.Scope.IncludeVolumes,
 			StopDuringBackup: req.Scope.StopDuringBackup,
+			SelectionMode:    strings.TrimSpace(req.Scope.SelectionMode),
+			Files:            normalizeServices(req.Scope.Files),
+			Volumes:          normalizeServices(req.Scope.Volumes),
+			FutureFiles:      strings.TrimSpace(req.Scope.FutureFiles),
+			FutureVolumes:    strings.TrimSpace(req.Scope.FutureVolumes),
+			PredeployBackup:  strings.TrimSpace(req.Scope.PredeployBackup),
 		},
 		Destination: strings.TrimSpace(req.Destination),
 	}
@@ -1276,7 +1352,14 @@ func toList(l *List) api.BackupList {
 			TotalBytesProcessed: s.TotalBytesProcessed,
 			OriginPeer:          originTagValue(s.Tags),
 			Stack:               stackTagValue(s.Tags),
+			EffectiveKeep:       s.EffectiveKeep,
 			ScopeServices:       scopeServicesTagValue(s.Tags),
+			FilesOnly:           filesOnlyTagValue(s.Tags),
+			Partial:             hasTag(s.Tags, "partial"),
+			VolumesOnly:         hasTag(s.Tags, "volumes-only"),
+			Files:               manifestToAPI(s.Files),
+			Volumes:             manifestToAPI(s.Volumes),
+			ManifestRecorded:    s.ManifestRecorded,
 		})
 	}
 	st := api.BackupStatus{
@@ -1292,6 +1375,9 @@ func toList(l *List) api.BackupList {
 	if l.Status.RepoBytesKnown {
 		v := l.Status.RepoBytes
 		st.RepoBytes = &v
+	}
+	if len(l.Status.RepoBytesHistory) > 0 {
+		st.RepoBytesHistory = l.Status.RepoBytesHistory
 	}
 	return api.BackupList{
 		Status:    st,
@@ -1313,6 +1399,7 @@ func toEstimate(e *Estimate) api.BackupEstimateResponse {
 		Stack:          e.Statement,
 		IncludeVolumes: e.IncludeVolumes,
 		FilesBytes:     e.FilesBytes,
+		Files:          estimateFilesToAPI(e.Files),
 		Volumes:        vols,
 		VolumesBytes:   e.VolumesBytes,
 		TotalBytes:     e.TotalBytes,
@@ -1333,6 +1420,22 @@ func toEstimate(e *Estimate) api.BackupEstimateResponse {
 	}
 }
 
+func manifestToAPI(items []manifestItem) []api.BackupManifestItem {
+	if items == nil {
+		return nil
+	}
+	out := make([]api.BackupManifestItem, 0, len(items))
+	for _, it := range items {
+		out = append(out, api.BackupManifestItem{Name: it.Name, Bytes: it.Bytes})
+	}
+	return out
+}
+func estimateFilesToAPI(items []manifestItem) []api.BackupManifestItem {
+	if items == nil {
+		return []api.BackupManifestItem{}
+	}
+	return manifestToAPI(items)
+}
 func toResult(r *Result) api.BackupResult {
 	return api.BackupResult{
 		Scope:               r.Scope,

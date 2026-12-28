@@ -31,6 +31,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -41,6 +42,7 @@ import (
 	"github.com/docker/docker/client"
 
 	"github.com/NopeNix/Ferriage/internal/adopt"
+	"github.com/NopeNix/Ferriage/internal/api"
 	"github.com/NopeNix/Ferriage/internal/compose"
 	"github.com/NopeNix/Ferriage/internal/state"
 )
@@ -53,6 +55,14 @@ const (
 	// volumes) — the disaster-recovery unit.
 	ScopeNode = "node"
 )
+
+// manifestItem is one recorded staged file/volume (§1.1): slash-
+// relative name under stack/ (files) or short archive name
+// (volumes), with its staged regular-file byte size.
+type manifestItem struct {
+	Name  string `json:"name"`
+	Bytes int64  `json:"bytes"`
+}
 
 // Snapshot is one restic snapshot in the repo. The JSON shape
 // is restic's `snapshots --json` output: "summary" is an object
@@ -73,6 +83,15 @@ type Snapshot struct {
 	// 0 = unknown. List rows leave them 0 (spec Appendix A).
 	DataAddedBytes      int64 `json:"data_added_bytes,omitempty"`
 	TotalBytesProcessed int64 `json:"total_bytes_processed,omitempty"`
+	// EffectiveKeep is stamped by List per lane (forecast v3
+	// §2.2): 0/absent = unknown; a real keep is always >=1.
+	EffectiveKeep int `json:"effective_keep,omitempty"`
+	// Files/Volumes/ManifestRecorded (§1.1): filled by List's sidecar
+	// merge only (restic decode leaves them zero; absent/false = not
+	// recorded, e.g. pre-543 backups or node-scope runs).
+	Files            []manifestItem `json:"files,omitempty"`
+	Volumes          []manifestItem `json:"volumes,omitempty"`
+	ManifestRecorded bool           `json:"manifest_recorded,omitempty"`
 }
 
 // Status is one backup surface's answer (GET /backup body).
@@ -90,6 +109,10 @@ type Status struct {
 	// (pw unset / uninitialized / stats fail-or-timeout).
 	RepoBytes      int64 `json:"-"`
 	RepoBytesKnown bool  `json:"-"`
+	// RepoBytesHistory (WP-7 forecast v2 §D4): daily repo-size
+	// points (tail ≤90, ascending) from the §D2 sampler file;
+	// nil = absent on wire (pw unset / uninitialized / no points).
+	RepoBytesHistory []api.RepoBytesPoint `json:"-"`
 }
 
 // List is the body of GET /backup (newest first). Adopted is set
@@ -141,6 +164,11 @@ type RunOptions struct {
 	// staging (no stack/ dir) of the selected services' volumes,
 	// tagged scope=service:<svc> per service (sorted).
 	Services []string
+	// BackupParts (§4.1, 543): raw backup tokens ("files", "volumes",
+	// "file:<rel>", "volume:<short>"); nil = absent (today's behaviour:
+	// all files, volumes per IncludeVolumes). Present wins over
+	// IncludeVolumes for step selection. Parsed by parsePartTokens.
+	BackupParts []string
 }
 
 func (o RunOptions) includeVolumes() bool {
@@ -280,6 +308,8 @@ type Manager struct {
 	// repoCacheMu guards lazy creation of repoCache when nil. The
 	// TTL value itself lives inside repoBytesCache (mutex there).
 	repoCacheMu sync.Mutex
+	// repoHistMu guards the §D2 history file's append+rotation.
+	repoHistMu sync.Mutex
 }
 
 // repoBytesCache is the shared 30s TTL cache for raw-data stored
@@ -575,6 +605,14 @@ type BackendFunc func(ctx context.Context) (volumeBackend, func(), error)
 // silent full capture.
 type serviceVolumeLister interface {
 	ListServiceVolumes(ctx context.Context, stack string) (map[string][]string, error)
+}
+
+// volumeSizer is optional (§2.2): a backend MAY report daemon disk
+// usage per FULL volume name (snapshot's dockerBackend via
+// /system/df?type=volume). Absent seam or call failure = sizes
+// unknown (Bytes 0 + existing note), never an error.
+type volumeSizer interface {
+	VolumeSizes(ctx context.Context) (map[string]int64, error)
 }
 
 // scopeRefusalNoSeam is the §3.2 backend-without-seam refusal.
@@ -881,6 +919,292 @@ type bytesBuffer struct{ b []byte }
 func (b *bytesBuffer) Write(p []byte) (int, error) { b.b = append(b.b, p...); return len(p), nil }
 func (b *bytesBuffer) Bytes() []byte               { return b.b }
 
+// copyDirFiltered copies only rel slash names in only (nil = copyDir verbatim).
+func copyDirFiltered(src, dst string, only []string) error {
+	if only == nil {
+		return copyDir(src, dst)
+	}
+	set := map[string]bool{}
+	for _, n := range only {
+		set[n] = true
+	}
+	return filepath.WalkDir(src, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(src, path)
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return nil
+		}
+		if d.Type()&fs.ModeSymlink != 0 {
+			return nil
+		}
+		if !set[filepath.ToSlash(rel)] {
+			return nil
+		}
+		dest := filepath.Join(dst, rel)
+		if err := os.MkdirAll(filepath.Dir(dest), 0755); err != nil {
+			return err
+		}
+		in, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = in.Close() }()
+		out, err := os.OpenFile(dest, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
+		if err != nil {
+			return err
+		}
+		_, cerr := io.Copy(out, in)
+		if cerr != nil {
+			_ = out.Close()
+			return cerr
+		}
+		return out.Close()
+	})
+}
+
+// resolveBackupSelection derives effective capture selection (§4.2).
+func (o RunOptions) backupSelection() (*partSelection, bool) {
+	if o.BackupParts != nil {
+		sel, err := parsePartTokens("backup_parts", o.BackupParts, true)
+		if err == nil && sel != nil {
+			return sel, true
+		}
+		return &partSelection{Files: true, Volumes: o.includeVolumes()}, true
+	}
+	return &partSelection{Files: true, Volumes: o.includeVolumes()}, false
+}
+
+// shortToFullFilter maps short token names to full names via live refs.
+func shortToFullFilter(refs []backupVolumeRef, shorts []string) (map[string]bool, []string) {
+	set := map[string]bool{}
+	shortsSet := map[string]bool{}
+	for _, n := range shorts {
+		shortsSet[n] = true
+	}
+	var missing []string
+	found := map[string]bool{}
+	for _, r := range refs {
+		if shortsSet[r.name] {
+			set[r.full] = true
+			found[r.name] = true
+		}
+	}
+	for _, n := range shorts {
+		if !found[n] {
+			missing = append(missing, n)
+		}
+	}
+	return set, missing
+}
+
+// captureTreeSel is captureTree with explicit selection.
+func captureTreeSel(ctx context.Context, stateDir, stack string, dir string, vols volumeBackend, sel *partSelection) error {
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return fmt.Errorf("backup: stage dir: %w", err)
+	}
+	if sel.Files {
+		src := filepath.Join(stateDir, stack)
+		if st, err := os.Stat(src); err != nil || !st.IsDir() {
+			return notFound("stack not found")
+		}
+		if sel.FileSet != nil {
+			if items, _, werr := listFiles(src); werr == nil {
+				have := map[string]bool{}
+				for _, it := range items {
+					have[it.Name] = true
+				}
+				for _, want := range sel.FileSet {
+					if !have[want] {
+						return badRequest(fmt.Sprintf("backup: selected file %s not present", want))
+					}
+				}
+			}
+		}
+		if err := copyDirFiltered(src, filepath.Join(dir, "stack"), sel.FileSet); err != nil {
+			return fmt.Errorf("backup: stage stack dir: %w", err)
+		}
+	}
+	if !sel.Volumes {
+		return nil
+	}
+	if sel.VolSet != nil {
+		refs := resolveBackupVolumes(ctx, vols, stack)
+		only, missing := shortToFullFilter(refs, sel.VolSet)
+		if len(missing) > 0 {
+			return badRequest(fmt.Sprintf("backup: selected volume %s not present", missing[0]))
+		}
+		return captureVolumesFiltered(ctx, stack, dir, vols, only)
+	}
+	return captureVolumes(ctx, stack, dir, vols)
+}
+
+func captureAdoptedSel(ctx context.Context, stack string, dir string, compose []byte, vols volumeBackend, sel *partSelection) error {
+	if sel.Files {
+		for _, f := range sel.FileSet {
+			if f != "compose.yaml" {
+				return badRequest(fmt.Sprintf("backup: selected file %s not present", f))
+			}
+		}
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			return fmt.Errorf("backup: stage dir: %w", err)
+		}
+		stackDir := filepath.Join(dir, "stack")
+		if err := os.MkdirAll(stackDir, 0755); err != nil {
+			return fmt.Errorf("backup: stage stack dir: %w", err)
+		}
+		if err := os.WriteFile(filepath.Join(stackDir, "compose.yaml"), compose, 0644); err != nil {
+			return fmt.Errorf("backup: stage stack dir: %w", err)
+		}
+	} else {
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			return fmt.Errorf("backup: stage dir: %w", err)
+		}
+	}
+	if !sel.Volumes {
+		return nil
+	}
+	if sel.VolSet != nil {
+		refs := resolveBackupVolumes(ctx, vols, stack)
+		only, missing := shortToFullFilter(refs, sel.VolSet)
+		if len(missing) > 0 {
+			return badRequest(fmt.Sprintf("backup: selected volume %s not present", missing[0]))
+		}
+		return captureVolumesFiltered(ctx, stack, dir, vols, only)
+	}
+	return captureVolumes(ctx, stack, dir, vols)
+}
+
+// effectiveSelectionTags (§4.3 single source).
+func effectiveSelectionTags(sel *partSelection, explicit bool, legacyFilesOnly bool) (filesOnly, volumesOnly, partial bool) {
+	if !explicit {
+		return legacyFilesOnly, false, false
+	}
+	if sel == nil {
+		sel = &partSelection{Files: true, Volumes: true}
+	}
+	if !sel.Volumes && sel.Files {
+		filesOnly = true
+	}
+	if !sel.Files && sel.Volumes {
+		volumesOnly = true
+	}
+	hasPrefixed := (sel.FileSet != nil) || (sel.VolSet != nil)
+	exactlyOneBare := (sel.Files && !sel.Volumes) || (sel.Volumes && !sel.Files)
+	// Bare {files,volumes} byte-identical: no new tags.
+	if sel.Files && sel.Volumes && !hasPrefixed {
+		return false, false, false
+	}
+	if hasPrefixed || exactlyOneBare {
+		partial = true
+	}
+	return filesOnly, volumesOnly, partial
+}
+
+// stageManifest walks staged root (§1.1).
+func stageManifest(root string) (files, vols []manifestItem) {
+	count := 0
+	failed := false
+	// files
+	stackRoot := filepath.Join(root, "stack")
+	if st, err := os.Stat(stackRoot); err == nil && st.IsDir() {
+		items, _, werr := listFiles(stackRoot)
+		if werr != nil {
+			failed = true
+		} else {
+			files = items
+			count += len(items)
+		}
+	}
+	// volumes: per-short sums
+	volRoot := filepath.Join(root, "volumes")
+	if entries, err := os.ReadDir(volRoot); err == nil {
+		for _, e := range entries {
+			if !e.IsDir() {
+				continue
+			}
+			items, total, werr := listFiles(filepath.Join(volRoot, e.Name()))
+			_ = items
+			if werr != nil {
+				failed = true
+				continue
+			}
+			// count entries roughly via items len for cap
+			count += len(items)
+			vols = append(vols, manifestItem{Name: e.Name(), Bytes: total})
+		}
+		sort.Slice(vols, func(i, j int) bool { return vols[i].Name < vols[j].Name })
+	}
+	if failed || count > 2048 {
+		// spec: walk error or >2048 => nil manifest
+		// But per-dir walk error above already; if only vols failed partially also nil.
+		// Re-check: if failed due to vols walk, still nil per spec (walk error).
+		if failed || count > 2048 {
+			return nil, nil
+		}
+	}
+	if files == nil {
+		files = []manifestItem{}
+	}
+	if vols == nil {
+		vols = []manifestItem{}
+	}
+	// manifest recorded distinction handled by caller via non-nil? Use empty slices; recorded flag = manifest present.
+	// To signal recorded, caller checks root exists; stageManifest returns empty(non-nil) when walk ok.
+	return files, vols
+}
+
+// payloadFileNames (§3.2): sorted regular-file rel slash names under payload/stack.
+func payloadFileNames(payload string) []string {
+	if payload == "" {
+		return []string{}
+	}
+	root := filepath.Join(payload, "stack")
+	items, _, err := listFiles(root)
+	if err != nil {
+		return []string{}
+	}
+	out := []string{}
+	for _, it := range items {
+		out = append(out, it.Name)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func listFiles(root string) ([]manifestItem, int64, error) {
+	items := []manifestItem{}
+	var total int64
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() || d.Type()&fs.ModeSymlink != 0 {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		items = append(items, manifestItem{Name: filepath.ToSlash(rel), Bytes: info.Size()})
+		total += info.Size()
+		return nil
+	})
+	if err != nil {
+		return nil, total, err
+	}
+	sort.Slice(items, func(i, j int) bool { return items[i].Name < items[j].Name })
+	return items, total, nil
+}
+
 func copyDir(src, dst string) error {
 	return filepath.WalkDir(src, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -1055,6 +1379,24 @@ func (m *Manager) RunOpts(ctx context.Context, stack string, vols volumeBackend,
 		}
 		target = stack
 	}
+	if opts.BackupParts != nil {
+		if _, perr := parsePartTokens("backup_parts", opts.BackupParts, true); perr != nil {
+			return nil, perr
+		}
+		if stack == "" && hasPrefixed(opts.BackupParts, "file:") || stack == "" && hasPrefixed(opts.BackupParts, "volume:") {
+			return nil, badRequest("per-item backup selection needs a single stack")
+		}
+		if adopted != nil {
+			sel0, _ := opts.backupSelection()
+			if sel0 != nil && sel0.FileSet != nil {
+				for _, f := range sel0.FileSet {
+					if f != "compose.yaml" {
+						return nil, badRequest(fmt.Sprintf("backup: selected file %s not present", f))
+					}
+				}
+			}
+		}
+	}
 	pw := m.pw()
 	if pw == "" {
 		return nil, unconfigured("restic password not configured (set FERRIAGE_RESTIC_PASSWORD or FERRIAGE_RESTIC_PASSWORD_FILE on the peer)")
@@ -1115,10 +1457,17 @@ func (m *Manager) RunOpts(ctx context.Context, stack string, vols volumeBackend,
 			scopeNote = note
 			return err
 		}
+		sel, explicit := opts.backupSelection()
 		if adopted != nil {
+			if explicit {
+				return captureAdoptedSel(ctx, stack, tmp, adoptedCompose, vols, sel)
+			}
 			return captureAdoptedTree(ctx, stack, tmp, adoptedCompose, vols, opts.includeVolumes())
 		}
 		if stack != "" {
+			if explicit {
+				return captureTreeSel(ctx, m.StateDir, stack, tmp, vols, sel)
+			}
 			return captureTree(ctx, m.StateDir, stack, tmp, vols, opts.includeVolumes())
 		}
 		// Node: every stack dir under the state dir (never
@@ -1161,6 +1510,25 @@ func (m *Manager) RunOpts(ctx context.Context, stack string, vols volumeBackend,
 		for _, svc := range normalizeServices(opts.Services) {
 			tags = append(tags, "scope=service:"+svc)
 		}
+		// WP-7 §5.1 files-only: whole-stack runs without volumes
+		// carry files-only so compose-only snapshots are
+		// distinguishable (services runs refuse false upstream
+		// and never mint it; node scope mints too).
+		{
+			selT, expT := opts.backupSelection()
+			legacyFO := !opts.includeVolumes() && len(opts.Services) == 0
+			fo, vo, part := effectiveSelectionTags(selT, expT, legacyFO)
+			// services runs: legacyFO false; explicit with services refused at handler, safety full.
+			if fo && len(opts.Services) == 0 {
+				tags = append(tags, "files-only")
+			}
+			if vo {
+				tags = append(tags, "volumes-only")
+			}
+			if part {
+				tags = append(tags, "partial")
+			}
+		}
 		tags = append(tags, opts.ExtraTags...)
 		// --json (WP-7 §3.1/§2.8): the summary line carries
 		// data_added/total_bytes_processed/snapshot_id — the
@@ -1200,7 +1568,11 @@ func (m *Manager) RunOpts(ctx context.Context, stack string, vols volumeBackend,
 	// + node runs): best-effort, never fails backup. Origin ""
 	// for local runs (tag-origin is the authoritative row source).
 	if snapID != "" {
-		m.appendSizeRecord(snapID, sum.DataAdded, sum.TotalBytesProcessed, "")
+		var mf, mv []manifestItem
+		if stack != "" {
+			mf, mv = stageManifest(tmp)
+		}
+		m.appendSizeRecord(snapID, sum.DataAdded, sum.TotalBytesProcessed, "", mf, mv)
 		m.invalidateRepoBytes()
 	}
 	if stoppedForBackup && wasRunning {
@@ -1242,7 +1614,7 @@ func (m *Manager) captureForDestination(ctx context.Context, stack string, vols 
 		adopted = &s
 		adoptedCompose = data
 	}
-	opts := RunOptions{IncludeVolumes: req.IncludeVolumes, StopDuringBackup: req.StopDuringBackup, Services: req.Services}
+	opts := RunOptions{IncludeVolumes: req.IncludeVolumes, StopDuringBackup: req.StopDuringBackup, Services: req.Services, BackupParts: req.BackupParts}
 	wasRunning := false
 	stoppedForBackup := false
 	if opts.stopDuring() {
@@ -1285,9 +1657,19 @@ func (m *Manager) captureForDestination(ctx context.Context, stack string, vols 
 			_, capErr = captureVolumesOnly(ctx, stack, tmp, vols, opts.Services)
 		}
 	} else if adopted != nil {
-		capErr = captureAdoptedTree(ctx, stack, tmp, adoptedCompose, vols, opts.includeVolumes())
+		if req.BackupParts != nil {
+			selD, _ := RunOptions{BackupParts: req.BackupParts, IncludeVolumes: req.IncludeVolumes}.backupSelection()
+			capErr = captureAdoptedSel(ctx, stack, tmp, adoptedCompose, vols, selD)
+		} else {
+			capErr = captureAdoptedTree(ctx, stack, tmp, adoptedCompose, vols, opts.includeVolumes())
+		}
 	} else {
-		capErr = captureTree(ctx, m.StateDir, stack, tmp, vols, opts.includeVolumes())
+		if req.BackupParts != nil {
+			selD, _ := RunOptions{BackupParts: req.BackupParts, IncludeVolumes: req.IncludeVolumes}.backupSelection()
+			capErr = captureTreeSel(ctx, m.StateDir, stack, tmp, vols, selD)
+		} else {
+			capErr = captureTree(ctx, m.StateDir, stack, tmp, vols, opts.includeVolumes())
+		}
 	}
 	if capErr != nil {
 		if stoppedForBackup {
@@ -1404,6 +1786,12 @@ func parseSnapshotID(out string) string {
 type RestoreOptions struct {
 	Overwrite      bool
 	IncludeVolumes *bool
+	// RestoreParts (WP-7 one-word §A.1, 538): optional explicit part
+	// selection ("files"/"volumes"); nil = absent (derive from
+	// include_volumes — today's byte-identical behaviour). A non-nil
+	// empty slice is the explicit-empty error; callers validate via
+	// normalizeRestoreParts before constructing opts.
+	RestoreParts []string
 	// SkipSafety (WP-7, operator requirement 2026-12-25) skips the
 	// pre-restore safety snapshot in every overwrite arm. False
 	// (absent/unchecked, the default) is today's safety-first
@@ -1423,11 +1811,353 @@ type RestoreOptions struct {
 // operator chose to skip the pre-restore safety snapshot.
 const safetySkippedNote = "safety backup skipped by operator choice"
 
+// truePtr pins an always-full safety capture (§A.3).
+func truePtr() *bool { v := true; return &v }
+
 func (o RestoreOptions) includeVolumes() bool {
 	if o.IncludeVolumes == nil {
 		return true
 	}
 	return *o.IncludeVolumes
+}
+
+// knownPartListText is the §3.1 token grammar spelled in 400s.
+const knownPartListText = "files, volumes, file:<name>, volume:<name>"
+
+// partSelection is the resolved token selection.
+type partSelection struct {
+	Files   bool
+	Volumes bool
+	FileSet []string
+	VolSet  []string
+}
+
+func parsePartTokens(subject string, parts []string, present bool) (*partSelection, error) {
+	if !present {
+		return nil, nil
+	}
+	sel := &partSelection{}
+	fileSet, volSet := map[string]bool{}, map[string]bool{}
+	bareFiles, bareVols := false, false
+	any := false
+	for _, raw := range parts {
+		tok := strings.TrimSpace(raw)
+		if tok == "" {
+			continue
+		}
+		any = true
+		switch {
+		case tok == "files":
+			bareFiles = true
+			sel.Files = true
+		case tok == "volumes":
+			bareVols = true
+			sel.Volumes = true
+		case strings.HasPrefix(tok, "file:"):
+			rel := strings.TrimPrefix(tok, "file:")
+			if rel == "" || !validRelToken(rel) {
+				return nil, badRequest(fmt.Sprintf("invalid %s token %q: file:<name> needs a slash-relative path without leading /, backslash or .. segments", subject, tok))
+			}
+			sel.Files = true
+			fileSet[rel] = true
+		case strings.HasPrefix(tok, "volume:"):
+			name := strings.TrimPrefix(tok, "volume:")
+			if name == "" || !validVolToken(name) {
+				return nil, badRequest(fmt.Sprintf("invalid %s token %q: volume:<name> needs a short volume name without /, \\ or being . or ..", subject, tok))
+			}
+			sel.Volumes = true
+			volSet[name] = true
+		default:
+			kind := strings.TrimSuffix(subject, "_parts")
+			return nil, badRequest(fmt.Sprintf("unknown %s part %q (known parts: %s)", kind, tok, knownPartListText))
+		}
+	}
+	if !any {
+		return nil, badRequest(fmt.Sprintf("%s must name at least one part (%s)", subject, knownPartListText))
+	}
+	if sel.Files && !bareFiles {
+		sel.FileSet = sortedKeys(fileSet)
+	}
+	if sel.Volumes && !bareVols {
+		sel.VolSet = sortedKeys(volSet)
+	}
+	return sel, nil
+}
+
+func sortedKeys(m map[string]bool) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func validRelToken(rel string) bool {
+	if rel == "" || strings.HasPrefix(rel, "/") || strings.Contains(rel, "\\") || strings.Contains(rel, "\x00") {
+		return false
+	}
+	for _, seg := range strings.Split(rel, "/") {
+		if seg == ".." || seg == "." || seg == "" {
+			return false
+		}
+	}
+	return safeRel(rel) == nil
+}
+
+func validVolToken(name string) bool {
+	return name != "" && !strings.ContainsAny(name, "/\\") && name != "." && name != ".."
+}
+
+func normalizeRestoreParts(parts *[]string) ([]string, error) {
+	if parts == nil {
+		return nil, nil
+	}
+	if _, err := parsePartTokens("restore_parts", *parts, true); err != nil {
+		return nil, err
+	}
+	out := []string{}
+	seen := map[string]bool{}
+	for _, p := range *parts {
+		p = strings.TrimSpace(p)
+		if p == "" || seen[p] {
+			continue
+		}
+		seen[p] = true
+		out = append(out, p)
+	}
+	return out, nil
+}
+
+func normalizeBackupParts(parts *[]string) ([]string, error) {
+	if parts == nil {
+		return nil, nil
+	}
+	if _, err := parsePartTokens("backup_parts", *parts, true); err != nil {
+		return nil, err
+	}
+	out := []string{}
+	seen := map[string]bool{}
+	for _, p := range *parts {
+		p = strings.TrimSpace(p)
+		if p == "" || seen[p] {
+			continue
+		}
+		seen[p] = true
+		out = append(out, p)
+	}
+	return out, nil
+}
+
+func validateRestorePartsOpts(opts RestoreOptions) error {
+	if opts.RestoreParts == nil {
+		return nil
+	}
+	_, err := parsePartTokens("restore_parts", opts.RestoreParts, true)
+	return err
+}
+
+func (o RestoreOptions) restoreSelection() *partSelection {
+	if o.RestoreParts != nil {
+		sel, err := parsePartTokens("restore_parts", o.RestoreParts, true)
+		if err == nil && sel != nil {
+			return sel
+		}
+		return &partSelection{Files: o.wantFilesBare(), Volumes: o.wantVolumesBare()}
+	}
+	return &partSelection{Files: true, Volumes: o.includeVolumes()}
+}
+
+func (o RestoreOptions) wantFilesBare() bool {
+	return slices.Contains(o.RestoreParts, "files") || hasPrefixed(o.RestoreParts, "file:")
+}
+func (o RestoreOptions) wantVolumesBare() bool {
+	return slices.Contains(o.RestoreParts, "volumes") || hasPrefixed(o.RestoreParts, "volume:")
+}
+func hasPrefixed(parts []string, prefix string) bool {
+	for _, p := range parts {
+		if strings.HasPrefix(p, prefix) {
+			return true
+		}
+	}
+	return false
+}
+func (o RestoreOptions) hasPrefixedTokens() bool {
+	return hasPrefixed(o.RestoreParts, "file:") || hasPrefixed(o.RestoreParts, "volume:")
+}
+
+func (o RestoreOptions) selectedParts() []string {
+	if o.RestoreParts != nil {
+		bareOnly := true
+		for _, p := range o.RestoreParts {
+			if p != "files" && p != "volumes" {
+				bareOnly = false
+			}
+		}
+		if bareOnly {
+			return o.RestoreParts
+		}
+	}
+	sel := o.restoreSelection()
+	out := []string{}
+	if sel.Files {
+		out = append(out, "files")
+	}
+	if sel.Volumes {
+		out = append(out, "volumes")
+	}
+	return out
+}
+
+func (o RestoreOptions) wantsPart(part string) bool {
+	sel := o.restoreSelection()
+	if part == "files" {
+		return sel.Files
+	}
+	return sel.Volumes
+}
+
+func (o RestoreOptions) wantFiles() bool     { return o.wantsPart("files") }
+func (o RestoreOptions) wantVolumes() bool   { return o.wantsPart("volumes") }
+func (o RestoreOptions) explicitParts() bool { return o.RestoreParts != nil }
+
+func inSubset(set []string, name string) bool {
+	if set == nil {
+		return true
+	}
+	return slices.Contains(set, name)
+}
+func intersectNames(payload, set []string) []string {
+	if set == nil {
+		return payload
+	}
+	out := []string{}
+	for _, n := range payload {
+		if inSubset(set, n) {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// payloadVolumeNames lists payload volumes/<child> dir names sorted.
+// A zero-volume full capture stages no children (stageRefs loops no
+// refs — measured 538), so len==0 is the volumes-absent fallback (§A.2).
+func payloadVolumeNames(payload string) []string {
+	names := []string{}
+	if payload == "" {
+		return names
+	}
+	if entries, err := os.ReadDir(filepath.Join(payload, "volumes")); err == nil {
+		for _, e := range entries {
+			if e.IsDir() {
+				names = append(names, e.Name())
+			}
+		}
+	}
+	sort.Strings(names)
+	return names
+}
+
+// explicitAbsentKind names an explicit selection absent from the
+// payload ("files"/"volumes"/""); both-selected + empty volumes dir
+// is the §A.2 exception (proceed, kept note), never an abort.
+func explicitAbsentKind(opts RestoreOptions, hasFiles bool, nVols int) string {
+	if !opts.explicitParts() {
+		return ""
+	}
+	if opts.wantFiles() && !hasFiles {
+		return "files"
+	}
+	if opts.wantVolumes() && !opts.wantFiles() && hasFiles && nVols == 0 {
+		return "volumes"
+	}
+	return ""
+}
+
+func explicitFilesAbsentDetail(adopted bool, safety string, running bool) string {
+	if adopted {
+		return "this backup holds only data volumes — restore it with the volumes part; stack untouched and still running; " + safety
+	}
+	if running {
+		return "this backup holds only data volumes — restore it with the volumes part; stack files untouched, stack still running; " + safety
+	}
+	return "this backup holds only data volumes — restore it with the volumes part; stack files untouched, stack stopped; " + safety
+}
+
+func explicitVolumesAbsentDetail(adopted bool, safety string, running bool) string {
+	if adopted {
+		return "this backup has no data volumes — nothing to restore; stack untouched and still running; " + safety
+	}
+	if running {
+		return "this backup has no data volumes — nothing to restore; stack files untouched, stack still running; " + safety
+	}
+	return "this backup has no data volumes — nothing to restore; stack files untouched, stack stopped; " + safety
+}
+
+func missingRestoreItems(opts RestoreOptions, payload string, volOnly bool) []string {
+	sel := opts.restoreSelection()
+	var missing []string
+	if sel.Files && sel.FileSet != nil && !volOnly {
+		have := map[string]bool{}
+		for _, n := range payloadFileNames(payload) {
+			have[n] = true
+		}
+		for _, want := range sel.FileSet {
+			if !have[want] {
+				missing = append(missing, "file "+want)
+			}
+		}
+	}
+	if sel.Volumes && sel.VolSet != nil {
+		have := map[string]bool{}
+		for _, n := range payloadVolumeNames(payload) {
+			have[n] = true
+		}
+		for _, want := range sel.VolSet {
+			if !have[want] {
+				missing = append(missing, "volume "+want)
+			}
+		}
+	}
+	return missing
+}
+
+func subsetNotes(opts RestoreOptions, adopted bool) []string {
+	sel := opts.restoreSelection()
+	var out []string
+	if sel.Files && sel.FileSet != nil && !adopted {
+		out = append(out, fmt.Sprintf("only %s restored; other stack files unchanged", strings.Join(sel.FileSet, ", ")))
+	}
+	if sel.Volumes && sel.VolSet != nil {
+		out = append(out, fmt.Sprintf("only volumes %s restored; other volumes unchanged", strings.Join(sel.VolSet, ", ")))
+	}
+	return out
+}
+
+func replacedClause(adopted, filesReplaced, volumesReplaced bool) string {
+	switch {
+	case filesReplaced && volumesReplaced:
+		if adopted {
+			return "compose file and volumes stay replaced"
+		}
+		return "files and volumes stay replaced"
+	case filesReplaced:
+		if adopted {
+			return "compose file stays replaced; volumes unchanged"
+		}
+		return "files stay replaced; volumes unchanged"
+	case volumesReplaced:
+		if adopted {
+			return "volumes stay replaced; compose file unchanged"
+		}
+		return "volumes stay replaced; stack files unchanged"
+	default:
+		if adopted {
+			return "compose file and volumes stay replaced"
+		}
+		return "files and volumes stay replaced"
+	}
 }
 
 func (m *Manager) now() time.Time {
@@ -1462,7 +2192,15 @@ func (m *Manager) Restore(ctx context.Context, stack, snapID string, vols volume
 // restoreOverwrite (steps 1-6). Step 0 (both modes) resolves the
 // target by stack tag — never the repo-wide newest — and an
 // explicit id must carry this stack's tag or it is a 400.
+const freshNoFilesPart409 = "restore without the stack files part needs an existing stack — open the stack and use Restore (overwrite), or restore with stack files selected"
+
 func (m *Manager) RestoreOpts(ctx context.Context, stack, snapID string, vols volumeBackend, deployFn func(ctx context.Context, stack string) (bool, string, error), opts RestoreOptions) (*Result, error) {
+	if err := validateRestorePartsOpts(opts); err != nil {
+		return nil, err
+	}
+	if stack == "" && opts.hasPrefixedTokens() {
+		return nil, badRequest("per-file/per-volume selection needs a single stack")
+	}
 	// §2.4 D1 restore refusal, as superseded for the overwrite
 	// arm only by D2 (ADR 0056): an adopted stack (no state dir +
 	// adoptedStack found) with overwrite absent/false is refused
@@ -1506,6 +2244,9 @@ func (m *Manager) RestoreOpts(ctx context.Context, stack, snapID string, vols vo
 			}
 			return res, err
 		}
+		if opts.explicitParts() && !opts.wantFiles() {
+			return nil, conflict(freshNoFilesPart409)
+		}
 		if vo := findVolumesOnlyPayload(opts.PrefetchedRoot); vo != "" && findStackPayload(opts.PrefetchedRoot) == "" {
 			// §3.2 fresh-install of a volumes-only snapshot is a
 			// 409, never a half-install (same branch cross-host).
@@ -1513,9 +2254,12 @@ func (m *Manager) RestoreOpts(ctx context.Context, stack, snapID string, vols vo
 		}
 		found := findStackPayload(opts.PrefetchedRoot)
 		if found == "" {
-			return nil, upstream("restored snapshot has no stack payload")
+			return nil, upstream("restored backup has no stack files")
 		}
-		if err := installStack(ctx, m.StateDir, stack, found, vols); err != nil {
+		if miss := missingRestoreItems(opts, found, false); len(miss) > 0 {
+			return nil, badRequest(fmt.Sprintf("selected item(s) not in this backup: %s; nothing installed", strings.Join(miss, ", ")))
+		}
+		if err := installStackSel(ctx, m.StateDir, stack, found, vols, freshInstallSelection(opts)); err != nil {
 			return nil, err
 		}
 		healthy := false
@@ -1568,6 +2312,9 @@ func (m *Manager) RestoreOpts(ctx context.Context, stack, snapID string, vols vo
 	// path; after restore it nests under <target>/tmp/... So
 	// always walk for the payload rather than checking the
 	// restore root.
+	if opts.explicitParts() && !opts.wantFiles() {
+		return nil, conflict(freshNoFilesPart409)
+	}
 	if vo := findVolumesOnlyPayload(tmp); vo != "" && findStackPayload(tmp) == "" && stack != "" {
 		// §3.2: fresh-install of a volumes-only snapshot refuses
 		// 409 — never a half-install. (Node-mode stacks== naming
@@ -1577,7 +2324,10 @@ func (m *Manager) RestoreOpts(ctx context.Context, stack, snapID string, vols vo
 	}
 	if found := findStackPayload(tmp); found != "" && stack != "" {
 		// single-stack payload (and the caller named it)
-		if err := installStack(ctx, m.StateDir, stack, found, vols); err != nil {
+		if miss := missingRestoreItems(opts, found, false); len(miss) > 0 {
+			return nil, badRequest(fmt.Sprintf("selected item(s) not in this backup: %s; nothing installed", strings.Join(miss, ", ")))
+		}
+		if err := installStackSel(ctx, m.StateDir, stack, found, vols, freshInstallSelection(opts)); err != nil {
 			return nil, err
 		}
 		stacks = []string{stack}
@@ -1586,14 +2336,17 @@ func (m *Manager) RestoreOpts(ctx context.Context, stack, snapID string, vols vo
 		// Node restore: each subdir under the restored tree…
 		roots, _ := findNodePayloads(tmp)
 		if len(roots) == 0 {
-			return nil, upstream("restored snapshot has no stack payload")
+			return nil, upstream("restored backup has no stack files")
 		}
 		for _, r := range roots {
 			name := filepath.Base(r)
 			if stack != "" && name != stack {
 				continue
 			}
-			if err := installStack(ctx, m.StateDir, name, r, vols); err != nil {
+			if opts.explicitParts() && !opts.wantFiles() {
+				return nil, conflict(freshNoFilesPart409)
+			}
+			if err := installStackSel(ctx, m.StateDir, name, r, vols, freshInstallSelection(opts)); err != nil {
 				return nil, err
 			}
 			stacks = append(stacks, name)
@@ -1741,12 +2494,12 @@ func (m *Manager) restoreAdoptedOverwrite(ctx context.Context, stack, target str
 	}
 	safetyNote := func() string {
 		if res.SafetySnapshot != "" {
-			return "safety snapshot " + res.SafetySnapshot + " exists"
+			return "safety backup " + res.SafetySnapshot + " exists"
 		}
 		if opts.SkipSafety {
 			return safetySkippedNote
 		}
-		return "no safety snapshot was taken"
+		return "no safety backup was taken"
 	}
 
 	// Extract+validate FIRST: a restic failure here leaves the
@@ -1783,8 +2536,11 @@ func (m *Manager) restoreAdoptedOverwrite(ctx context.Context, stack, target str
 			searchRoot = opts.PrefetchedRoot
 		}
 		if vo := findVolumesOnlyPayload(searchRoot); vo != "" {
-			if !opts.includeVolumes() {
+			if !opts.explicitParts() && !opts.includeVolumes() {
 				return abort("files", "this snapshot holds only data volumes — restore it with volumes on; stack untouched and still running; "+safetyNote(), badRequest("this snapshot holds only data volumes — restore it with volumes on"))
+			}
+			if opts.explicitParts() && opts.wantFiles() {
+				return abort("files", explicitFilesAbsentDetail(true, safetyNote(), true), badRequest("this backup holds only data volumes — restore it with the volumes part"))
 			}
 			volOnly = true
 			payload = vo
@@ -1796,10 +2552,26 @@ func (m *Manager) restoreAdoptedOverwrite(ctx context.Context, stack, target str
 		}
 	}
 	if payload == "" {
-		return abort("files", fmt.Sprintf("restore payload failed: restored snapshot has no stack payload; stack untouched and still running; %s", safetyNote()), nil)
+		return abort("files", fmt.Sprintf("restore payload failed: restored backup has no stack files; stack untouched and still running; %s", safetyNote()), nil)
 	}
+	// §A.2 explicit-absent check (adopted: stack still running).
+	payloadVolsEarly := payloadVolumeNames(payload)
+	hasFilesPayload := payload != "" && !volOnly
+	if opts.explicitParts() && opts.wantFiles() && !hasFilesPayload && !volOnly {
+		return abort("files", explicitFilesAbsentDetail(true, safetyNote(), true), badRequest("this backup holds only data volumes — restore it with the volumes part"))
+	}
+	if explicitAbsentKind(opts, hasFilesPayload, len(payloadVolsEarly)) == "volumes" {
+		return abort("files", explicitVolumesAbsentDetail(true, safetyNote(), true), badRequest("this backup has no data volumes — nothing to restore"))
+	}
+	if miss := missingRestoreItems(opts, payload, volOnly); len(miss) > 0 {
+		detail := fmt.Sprintf("selected item(s) not in this backup: %s; stack untouched and still running; %s", strings.Join(miss, ", "), safetyNote())
+		return abort("files", detail, badRequest(detail))
+	}
+	// Effective files gate: volOnly payloads never replace files;
+	// explicit files-deselected full payloads keep the compose.
+	effFiles := !volOnly && opts.wantFiles()
 	var pdata []byte
-	if !volOnly {
+	if effFiles {
 		payloadCompose := filepath.Join(payload, "stack", "compose.yaml")
 		var err error
 		pdata, err = os.ReadFile(payloadCompose)
@@ -1816,17 +2588,17 @@ func (m *Manager) restoreAdoptedOverwrite(ctx context.Context, stack, target str
 		// the preflight/stop steps; SafetySnapshot stays "".
 	} else {
 		if opts.PrefetchedRoot != "" && m.pw() == "" {
-			return abort("safety", "safety snapshot failed: restic password not configured on this source peer (set FERRIAGE_RESTIC_PASSWORD or FERRIAGE_RESTIC_PASSWORD_FILE on the source) — cross-host restore needs a source-local safety snapshot; nothing was touched", unconfigured("restic password not configured"))
+			return abort("safety", "safety backup failed: restic password not configured on this source peer (set FERRIAGE_RESTIC_PASSWORD or FERRIAGE_RESTIC_PASSWORD_FILE on the source) — cross-host restore needs a source-local safety backup; nothing was touched", unconfigured("restic password not configured"))
 		}
 		// Safety capture via the D1 adopted arm (extra tag
 		// pre-restore). Fail → abort untouched, phase safety.
 		res.Phase = "safety"
 		safety, err := m.RunOpts(ctx, stack, vols, RunOptions{
-			IncludeVolumes: opts.IncludeVolumes,
+			IncludeVolumes: truePtr(),
 			ExtraTags:      []string{"pre-restore"},
 		})
 		if err != nil {
-			return abort("safety", fmt.Sprintf("safety snapshot failed: %v; nothing was touched", err), err)
+			return abort("safety", fmt.Sprintf("safety backup failed: %v; nothing was touched", err), err)
 		}
 		res.SafetySnapshot = safety.Snapshot
 		res.DataAddedBytes = safety.DataAddedBytes
@@ -1839,7 +2611,7 @@ func (m *Manager) restoreAdoptedOverwrite(ctx context.Context, stack, target str
 	var coDir, coFile string
 	var coOk bool
 	var wp, labelPath string
-	if volOnly {
+	if !effFiles {
 		res.Phase = "files" // entered and immediately passed (§3.2 step 7)
 		if m.AdoptedStopFn == nil {
 			return abort("stop", fmt.Sprintf("stop failed: no stop seam wired on this peer; stack untouched; %s", safetyNote()), nil)
@@ -1881,7 +2653,7 @@ func (m *Manager) restoreAdoptedOverwrite(ctx context.Context, stack, target str
 		return abort("stop", fmt.Sprintf("stop failed: %v; stack left as it was; %s", err, safetyNote()), err)
 	}
 
-	if !volOnly {
+	if effFiles {
 		// Atomic compose replace at the labelled path: tmp file IN
 		// the checkout dir (same fs — never /tmp, EXDEV), rename,
 		// mode preserved. Basename = labelled basename (payload is
@@ -1931,23 +2703,23 @@ func (m *Manager) restoreAdoptedOverwrite(ctx context.Context, stack, target str
 		// §3.2 step 6 detail clause (both arms).
 		notes = append(notes, volOnlyDetail)
 	}
-	payloadVols := []string{}
+	if opts.explicitParts() && !opts.wantFiles() && !volOnly {
+		notes = append(notes, "compose file kept as-is")
+	}
+	payloadVolsAll := payloadVolumeNames(payload)
+	payloadVols := intersectNames(payloadVolsAll, opts.restoreSelection().VolSet)
 	volRoot := filepath.Join(payload, "volumes")
-	if entries, rerr := os.ReadDir(volRoot); rerr == nil {
-		for _, e := range entries {
-			if e.IsDir() {
-				payloadVols = append(payloadVols, e.Name())
-			}
-		}
-	}
-	sort.Strings(payloadVols)
+	wantVols := opts.wantVolumes()
 	switch {
-	case !opts.includeVolumes():
+	case !wantVols:
 		notes = append(notes, "volumes kept as-is")
-	case len(payloadVols) == 0:
-		notes = append(notes, "volumes kept as-is (snapshot has no volumes)")
+	case len(payloadVolsAll) == 0:
+		notes = append(notes, "volumes kept as-is (this backup has no data volumes)")
 	}
-	if opts.includeVolumes() && len(payloadVols) > 0 {
+	notes = append(notes, subsetNotes(opts, true)...)
+	volsReplaced := false
+	if wantVols && len(payloadVols) > 0 {
+		volsReplaced = true
 		// Stopped containers still pin their volumes — remove
 		// the project's containers daemon-direct first
 		// (downRemainder precedent; live smoke 494 measured
@@ -1961,7 +2733,7 @@ func (m *Manager) restoreAdoptedOverwrite(ctx context.Context, stack, target str
 		for _, ref := range resolveBackupVolumes(ctx, vols, stack) {
 			liveByShort[ref.name] = ref.full
 			if !inPayload[ref.name] {
-				notes = append(notes, fmt.Sprintf("warning: volume %s is not in the snapshot — left as-is", ref.name))
+				notes = append(notes, fmt.Sprintf("warning: volume %s is not in this backup — left as-is", ref.name))
 			}
 		}
 		for _, name := range payloadVols {
@@ -1970,7 +2742,7 @@ func (m *Manager) restoreAdoptedOverwrite(ctx context.Context, stack, target str
 				full = stack + "_" + name
 			}
 			fail := func(cause error) (*Result, error) {
-				return abort("volumes", fmt.Sprintf("replace volume %s failed: %v; stack stays stopped, new compose file in place with old/partial volumes; %s — restore the safety snapshot to recover", name, cause, safetyNote()), cause)
+				return abort("volumes", fmt.Sprintf("replace volume %s failed: %v; stack stays stopped, new compose file in place with old/partial volumes; %s — restore the safety backup to recover", name, cause, safetyNote()), cause)
 			}
 			if _, err := vols.VolumeInspect(ctx, full); err == nil {
 				if err := vols.VolumeRemove(ctx, full, true); err != nil {
@@ -2001,9 +2773,11 @@ func (m *Manager) restoreAdoptedOverwrite(ctx context.Context, stack, target str
 		if derr != nil || !h {
 			res.Healthy = false
 			res.Phase = "deploy"
-			detail := fmt.Sprintf("restored but deploy unhealthy (%s); compose file and volumes stay replaced; %s", deployDetail, safetyNote())
+			// files replaced only when the compose step ran (effFiles).
+			rc := replacedClause(true, effFiles, volsReplaced)
+			detail := fmt.Sprintf("restored but deploy unhealthy (%s); %s; %s", deployDetail, rc, safetyNote())
 			if derr != nil {
-				detail = fmt.Sprintf("restored but deploy failed: %v (%s); compose file and volumes stay replaced; %s", derr, d, safetyNote())
+				detail = fmt.Sprintf("restored but deploy failed: %v (%s); %s; %s", derr, d, rc, safetyNote())
 			}
 			if len(notes) > 0 {
 				detail += "; " + strings.Join(notes, "; ")
@@ -2049,21 +2823,59 @@ func (m *Manager) restoreOverwrite(ctx context.Context, stack, target string, vo
 	// capture: SafetySnapshot stays "" and the flow goes
 	// straight to stop.
 	safetyNote := safetySkippedNote
+	// §A.2 cross-host: payload fetched+verified before safety, so an
+	// explicit absent-part abort is pre-safety (stack still running).
+	if opts.PrefetchedRoot != "" && opts.explicitParts() {
+		prePayload := findStackPayload(opts.PrefetchedRoot)
+		preHasFiles := prePayload != ""
+		preRoot := prePayload
+		if preRoot == "" {
+			preRoot = findVolumesOnlyPayload(opts.PrefetchedRoot)
+		}
+		preN := 0
+		if preRoot != "" {
+			preN = len(payloadVolumeNames(preRoot))
+		}
+		if opts.wantFiles() && !preHasFiles && preRoot != "" {
+			note := safetySkippedNote
+			if opts.SkipSafety {
+				// safetySkippedNote already; keep.
+			} else {
+				note = "no safety backup was taken"
+			}
+			return abort("files", explicitFilesAbsentDetail(false, note, true), badRequest("this backup holds only data volumes — restore it with the volumes part"))
+		}
+		if explicitAbsentKind(opts, preHasFiles, preN) == "volumes" {
+			note := safetySkippedNote
+			if !opts.SkipSafety {
+				note = "no safety backup was taken"
+			}
+			return abort("files", explicitVolumesAbsentDetail(false, note, true), badRequest("this backup has no data volumes — nothing to restore"))
+		}
+		if miss := missingRestoreItems(opts, preRoot, false); len(miss) > 0 {
+			note := "no safety backup was taken"
+			if opts.SkipSafety {
+				note = safetySkippedNote
+			}
+			detail := fmt.Sprintf("selected item(s) not in this backup: %s; stack files untouched, stack still running; %s", strings.Join(miss, ", "), note)
+			return abort("files", detail, badRequest(detail))
+		}
+	}
 	if !opts.SkipSafety {
 		safety, err := m.RunOpts(ctx, stack, vols, RunOptions{
-			IncludeVolumes: opts.IncludeVolumes,
+			IncludeVolumes: truePtr(),
 			ExtraTags:      []string{"pre-restore"},
 		})
 		if err != nil {
 			if opts.PrefetchedRoot != "" && m.pw() == "" {
-				return abort("safety", "safety snapshot failed: restic password not configured on this source peer (set FERRIAGE_RESTIC_PASSWORD or FERRIAGE_RESTIC_PASSWORD_FILE on the source) — cross-host restore needs a source-local safety snapshot; nothing was touched", err)
+				return abort("safety", "safety backup failed: restic password not configured on this source peer (set FERRIAGE_RESTIC_PASSWORD or FERRIAGE_RESTIC_PASSWORD_FILE on the source) — cross-host restore needs a source-local safety backup; nothing was touched", err)
 			}
-			return abort("safety", fmt.Sprintf("safety snapshot failed: %v; nothing was touched", err), err)
+			return abort("safety", fmt.Sprintf("safety backup failed: %v; nothing was touched", err), err)
 		}
 		res.SafetySnapshot = safety.Snapshot
 		res.DataAddedBytes = safety.DataAddedBytes
 		res.TotalBytesProcessed = safety.TotalBytesProcessed
-		safetyNote = fmt.Sprintf("safety snapshot %s exists", safety.Snapshot)
+		safetyNote = fmt.Sprintf("safety backup %s exists", safety.Snapshot)
 	}
 
 	// Sweep this stack's crashed-restore staging older than this
@@ -2112,8 +2924,11 @@ func (m *Manager) restoreOverwrite(ctx context.Context, stack, target string, vo
 			searchRoot = tmp
 		}
 		if vo := findVolumesOnlyPayload(searchRoot); vo != "" {
-			if !opts.includeVolumes() {
+			if !opts.explicitParts() && !opts.includeVolumes() {
 				return abort("files", "this snapshot holds only data volumes — restore it with volumes on; stack files untouched, stack stopped; "+safetyNote, badRequest("this snapshot holds only data volumes — restore it with volumes on"))
+			}
+			if opts.explicitParts() && opts.wantFiles() {
+				return abort("files", explicitFilesAbsentDetail(false, safetyNote, false), badRequest("this backup holds only data volumes — restore it with the volumes part"))
 			}
 			volOnly = true
 			payload = vo
@@ -2125,8 +2940,19 @@ func (m *Manager) restoreOverwrite(ctx context.Context, stack, target string, vo
 		}
 	}
 	if payload == "" {
-		return abort("files", fmt.Sprintf("restored snapshot has no stack payload; stack files untouched, stack stopped; %s", safetyNote), nil)
+		return abort("files", fmt.Sprintf("restored backup has no stack files; stack files untouched, stack stopped; %s", safetyNote), nil)
 	}
+	// §A.2 explicit-absent (managed: stack already stopped, safety taken).
+	payloadVolsEarly := payloadVolumeNames(payload)
+	hasFilesPayload := payload != "" && !volOnly
+	if explicitAbsentKind(opts, hasFilesPayload, len(payloadVolsEarly)) == "volumes" {
+		return abort("files", explicitVolumesAbsentDetail(false, safetyNote, false), badRequest("this backup has no data volumes — nothing to restore"))
+	}
+	if miss := missingRestoreItems(opts, payload, volOnly); len(miss) > 0 {
+		detail := fmt.Sprintf("selected item(s) not in this backup: %s; stack files untouched, stack stopped; %s", strings.Join(miss, ", "), safetyNote)
+		return abort("files", detail, badRequest(detail))
+	}
+	effFiles := !volOnly && opts.wantFiles()
 
 	// Step 3: replace files via rename-aside to
 	// .ferriage/restore-staging-<stack>-<ts>/old (same FS —
@@ -2135,7 +2961,17 @@ func (m *Manager) restoreOverwrite(ctx context.Context, stack, target string, vo
 	stagingRoot := filepath.Join(m.StateDir, ".ferriage", fmt.Sprintf("restore-staging-%s-%s", stack, runStart.Format("20060102-150405")))
 	oldDir := filepath.Join(stagingRoot, "old")
 	liveDir := filepath.Join(m.StateDir, stack)
-	if !volOnly {
+	if effFiles && opts.restoreSelection().FileSet != nil {
+		if err := os.MkdirAll(stagingRoot, 0o755); err != nil {
+			return abort("files", fmt.Sprintf("restore staging dir failed: %v; live stack untouched, stack stopped; %s", err, safetyNote), err)
+		}
+		if err := restoreFilesSubset(payload, liveDir, stagingRoot, opts.restoreSelection().FileSet); err != nil {
+			res.StagedKept = pathExists(oldDir)
+			return abort("files", fmt.Sprintf("install restored files failed: %v; stack stopped; %s", err, safetyNote), err)
+		}
+		// old/ holds rolled-back originals of replaced files; keep staging semantics: deployed cleanup removes stagingRoot, failure keeps it.
+		// Mark effFilesSubset so step6 keeps old semantics via oldDir existence.
+	} else if effFiles {
 		if err := os.MkdirAll(stagingRoot, 0o755); err != nil {
 			return abort("files", fmt.Sprintf("restore staging dir failed: %v; live stack untouched, stack stopped; %s", err, safetyNote), err)
 		}
@@ -2166,22 +3002,22 @@ func (m *Manager) restoreOverwrite(ctx context.Context, stack, target string, vo
 	if volOnly {
 		notes = append(notes, volOnlyDetail)
 	}
-	payloadVols := []string{}
+	if opts.explicitParts() && !opts.wantFiles() && !volOnly {
+		notes = append(notes, "stack files kept as-is")
+	}
+	payloadVols := intersectNames(payloadVolsEarly, opts.restoreSelection().VolSet)
 	volRoot := filepath.Join(payload, "volumes")
-	if entries, err := os.ReadDir(volRoot); err == nil {
-		for _, e := range entries {
-			if e.IsDir() {
-				payloadVols = append(payloadVols, e.Name())
-			}
-		}
-	}
+	wantVols := opts.wantVolumes()
 	switch {
-	case !opts.includeVolumes():
+	case !wantVols:
 		notes = append(notes, "volumes kept as-is")
-	case len(payloadVols) == 0:
-		notes = append(notes, "volumes kept as-is (snapshot has no volumes)")
+	case len(payloadVolsEarly) == 0:
+		notes = append(notes, "volumes kept as-is (this backup has no data volumes)")
 	}
-	if opts.includeVolumes() && len(payloadVols) > 0 {
+	notes = append(notes, subsetNotes(opts, false)...)
+	volsReplaced := false
+	if wantVols && len(payloadVols) > 0 {
+		volsReplaced = true
 		// Stopped containers still pin their volumes — remove
 		// the project's containers daemon-direct first
 		// (downRemainder precedent; adopted arm 494 + managed
@@ -2189,19 +3025,25 @@ func (m *Manager) restoreOverwrite(ctx context.Context, stack, target string, vo
 		// against a stopped container, force notwithstanding).
 		_ = m.removeProjectContainers(ctx, stack)
 		inPayload := map[string]bool{}
-		for _, n := range payloadVols {
+		for _, n := range payloadVolsEarly {
 			inPayload[n] = true
 		}
 		for _, ref := range resolveBackupVolumes(ctx, vols, stack) {
 			if !inPayload[ref.name] {
-				notes = append(notes, fmt.Sprintf("warning: volume %s is not in the snapshot — left as-is", ref.name))
+				notes = append(notes, fmt.Sprintf("warning: volume %s is not in this backup — left as-is", ref.name))
 			}
 		}
 		for _, name := range payloadVols {
 			full := stack + "_" + name
 			fail := func(cause error) (*Result, error) {
-				res.StagedKept = true
-				return abort("volumes", fmt.Sprintf("replace volume %s failed: %v; stack stays stopped, files already replaced; %s; previous files kept at %s", name, cause, safetyNote, oldDir), cause)
+				res.StagedKept = effFiles
+				filesClause := "files already replaced"
+				prevClause := fmt.Sprintf("; previous files kept at %s", oldDir)
+				if !effFiles {
+					filesClause = "stack files unchanged"
+					prevClause = ""
+				}
+				return abort("volumes", fmt.Sprintf("replace volume %s failed: %v; stack stays stopped, %s; %s%s", name, cause, filesClause, safetyNote, prevClause), cause)
 			}
 			if _, err := vols.VolumeInspect(ctx, full); err == nil {
 				if err := vols.VolumeRemove(ctx, full, true); err != nil {
@@ -2231,9 +3073,14 @@ func (m *Manager) restoreOverwrite(ctx context.Context, stack, target string, vo
 		}
 		if derr != nil {
 			res.Healthy = false
-			res.StagedKept = true
+			res.StagedKept = effFiles
 			res.Phase = "deploy"
-			detail := fmt.Sprintf("restored but deploy failed: %v (%s); files and volumes stay replaced; %s; previous stack files kept at %s", derr, d, safetyNote, oldDir)
+			rc := replacedClause(false, effFiles, volsReplaced)
+			prevClause := ""
+			if effFiles {
+				prevClause = fmt.Sprintf("; previous stack files kept at %s", oldDir)
+			}
+			detail := fmt.Sprintf("restored but deploy failed: %v (%s); %s; %s%s", derr, d, rc, safetyNote, prevClause)
 			if len(notes) > 0 {
 				detail += "; " + strings.Join(notes, "; ")
 			}
@@ -2247,7 +3094,7 @@ func (m *Manager) restoreOverwrite(ctx context.Context, stack, target string, vo
 	// all; on deploy error (or no deploy step) keep it and say so.
 	// Volumes-only never created staging (files step skipped), so
 	// there is nothing to keep or sweep.
-	if volOnly {
+	if !effFiles {
 		if deployed {
 			_ = os.RemoveAll(stagingRoot)
 		}
@@ -2270,6 +3117,93 @@ func (m *Manager) restoreOverwrite(ctx context.Context, stack, target string, vo
 	}
 	res.Detail = deployDetail
 	return res, nil
+}
+
+// restoreFilesSubset per-file replace (§3.2): staging old/new, rollback placed on failure.
+func restoreFilesSubset(payload, liveDir, stagingRoot string, fileSet []string) error {
+	newRoot := filepath.Join(stagingRoot, "new")
+	oldRoot := filepath.Join(stagingRoot, "old")
+	if err := os.MkdirAll(newRoot, 0755); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(oldRoot, 0755); err != nil {
+		return err
+	}
+	type placed struct{ rel, live, old string }
+	var done []placed
+	rollback := func() {
+		for _, pl := range done {
+			_ = os.Remove(filepath.Join(liveDir, filepath.FromSlash(pl.rel)))
+			if pl.old != "" {
+				_ = os.MkdirAll(filepath.Dir(pl.live), 0755)
+				_ = os.Rename(pl.old, pl.live)
+			}
+		}
+	}
+	for _, rel := range fileSet {
+		if err := safeRel(rel); err != nil {
+			rollback()
+			return err
+		}
+		src := filepath.Join(payload, "stack", filepath.FromSlash(rel))
+		b, err := os.ReadFile(src)
+		if err != nil {
+			rollback()
+			return err
+		}
+		newPath := filepath.Join(newRoot, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(newPath), 0755); err != nil {
+			rollback()
+			return err
+		}
+		if err := os.WriteFile(newPath, b, 0644); err != nil {
+			rollback()
+			return err
+		}
+		livePath := filepath.Join(liveDir, filepath.FromSlash(rel))
+		oldPath := filepath.Join(oldRoot, filepath.FromSlash(rel))
+		hadOld := false
+		if _, err := os.Stat(livePath); err == nil {
+			if err := os.MkdirAll(filepath.Dir(oldPath), 0755); err != nil {
+				rollback()
+				return err
+			}
+			if err := os.Rename(livePath, oldPath); err != nil {
+				// cross-device fallback copy
+				ob, rerr := os.ReadFile(livePath)
+				if rerr != nil {
+					rollback()
+					return err
+				}
+				if werr := os.WriteFile(oldPath, ob, 0644); werr != nil {
+					rollback()
+					return werr
+				}
+			}
+			hadOld = true
+		}
+		if err := os.MkdirAll(filepath.Dir(livePath), 0755); err != nil {
+			rollback()
+			return err
+		}
+		if err := os.Rename(newPath, livePath); err != nil {
+			nb, rerr := os.ReadFile(newPath)
+			if rerr != nil {
+				rollback()
+				return err
+			}
+			if werr := os.WriteFile(livePath, nb, 0644); werr != nil {
+				rollback()
+				return werr
+			}
+		}
+		pl := placed{rel: rel, live: livePath}
+		if hadOld {
+			pl.old = oldPath
+		}
+		done = append(done, pl)
+	}
+	return nil
 }
 
 // rollbackRename attempts to put the previous stack dir back and
@@ -2471,7 +3405,67 @@ func findNodePayloads(root string) ([]string, string) {
 // installStack copies a restored payload root (holding "stack"
 // and "volumes") into the state dir and fresh volumes. Refuses an
 // existing stack dir (ADR 0002 discipline).
-func installStack(ctx context.Context, stateDir, stack, payloadRoot string, vols volumeBackend) error {
+func freshInstallSelection(opts RestoreOptions) *partSelection {
+	if !opts.explicitParts() {
+		return nil
+	}
+	sel := opts.restoreSelection()
+	out := &partSelection{Files: sel.Files, Volumes: sel.Volumes, FileSet: sel.FileSet, VolSet: sel.VolSet}
+	if !sel.Volumes {
+		out.VolSet = []string{}
+	}
+	return out
+}
+
+func installStackSel(ctx context.Context, stateDir, stack, payloadRoot string, vols volumeBackend, sel *partSelection) error {
+	if sel == nil {
+		return installStack(ctx, stateDir, stack, payloadRoot, vols)
+	}
+	skip := !sel.Volumes
+	stackDir := filepath.Join(stateDir, stack)
+	if _, err := os.Stat(stackDir); err == nil {
+		return badRequest("stack already exists")
+	}
+	srcStack := filepath.Join(payloadRoot, "stack")
+	if err := os.MkdirAll(filepath.Join(stateDir, stack), 0755); err != nil {
+		return fmt.Errorf("backup: create stack dir: %w", err)
+	}
+	if sel.Files {
+		if err := copyDirFiltered(srcStack, stackDir, sel.FileSet); err != nil {
+			return fmt.Errorf("backup: install stack files: %w", err)
+		}
+	}
+	if skip {
+		return nil
+	}
+	volDir := filepath.Join(payloadRoot, "volumes")
+	entries, _ := os.ReadDir(volDir)
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		name := e.Name()
+		if len(sel.VolSet) > 0 && !inSubset(sel.VolSet, name) {
+			continue
+		}
+		if sel.VolSet != nil && len(sel.VolSet) == 0 {
+			continue
+		}
+		full := stack + "_" + name
+		if _, err := vols.VolumeInspect(ctx, full); err == nil {
+			return badRequest("volume already exists: " + full)
+		}
+		if _, err := vols.VolumeCreate(ctx, volume.CreateOptions{Name: full}); err != nil {
+			return fmt.Errorf("backup: create volume %s: %w", full, err)
+		}
+		if err := populateVolume(ctx, vols, filepath.Join(volDir, name), full); err != nil {
+			return fmt.Errorf("backup: populate volume %s: %w", name, err)
+		}
+	}
+	return nil
+}
+
+func installStack(ctx context.Context, stateDir, stack, payloadRoot string, vols volumeBackend, skipVolumes ...bool) error {
 	stackDir := filepath.Join(stateDir, stack)
 	if _, err := os.Stat(stackDir); err == nil {
 		return badRequest("stack already exists")
@@ -2483,7 +3477,11 @@ func installStack(ctx context.Context, stateDir, stack, payloadRoot string, vols
 	if err := copyDir(srcStack, stackDir); err != nil {
 		return fmt.Errorf("backup: install stack files: %w", err)
 	}
-	// Volumes: create fresh and populate.
+	// Volumes: create fresh and populate (skipped only by an explicit
+	// files-only selection, §A.5; derived/absent installs verbatim).
+	if len(skipVolumes) > 0 && skipVolumes[0] {
+		return nil
+	}
 	volDir := filepath.Join(payloadRoot, "volumes")
 	entries, _ := os.ReadDir(volDir)
 	for _, e := range entries {
@@ -2851,6 +3849,7 @@ func (m *Manager) estimateScoped(ctx context.Context, stack string, vols volumeB
 			} else {
 				if !scoped {
 					est.FilesBytes = int64(len(data))
+					est.Files = []manifestItem{{Name: "compose.yaml", Bytes: int64(len(data))}}
 					est.Notes = append(est.Notes, fmt.Sprintf("external stack — compose file read from %s on this host; other checkout files (such as .env) are not backed up", adoptedStack.ComposeFile))
 				}
 				if includeVolumes && vols != nil {
@@ -2861,7 +3860,7 @@ func (m *Manager) estimateScoped(ctx context.Context, stack string, vols volumeB
 							est.Volumes = append(est.Volumes, EstimateVolume{Name: ref.name, Full: ref.full, Bytes: 0})
 						}
 						if len(est.Volumes) > 0 {
-							est.Notes = append(est.Notes, "volume sizes are not measurable without copying — shown as unknown")
+							m.fillEstVolumeSizes(ctx, vols, est)
 						}
 					}
 				}
@@ -2871,12 +3870,14 @@ func (m *Manager) estimateScoped(ctx context.Context, stack string, vols volumeB
 		if !scoped {
 			// files_bytes: symlink-skipping regular-file sum (copyDir
 			// discipline). Unreadable ⇒ 0 + note, never an error.
-			files, walkErr := dirFileBytes(filepath.Join(m.StateDir, stack))
+			items, files, walkErr := listFiles(filepath.Join(m.StateDir, stack))
 			if walkErr != nil {
 				filesMeasured = false
+				est.Files = nil
 				est.Notes = append(est.Notes, "stack files could not be fully measured — shown as unknown")
 			} else {
 				est.FilesBytes = files
+				est.Files = items
 			}
 		}
 		// Volumes (§2.5/§2.8): VolumeInspect omits UsageData outside
@@ -2890,7 +3891,7 @@ func (m *Manager) estimateScoped(ctx context.Context, stack string, vols volumeB
 					est.Volumes = append(est.Volumes, EstimateVolume{Name: ref.name, Full: ref.full, Bytes: 0})
 				}
 				if len(est.Volumes) > 0 {
-					est.Notes = append(est.Notes, "volume sizes are not measurable without copying — shown as unknown")
+					m.fillEstVolumeSizes(ctx, vols, est)
 				}
 			}
 		}
@@ -2925,9 +3926,57 @@ func (m *Manager) estimateScoped(ctx context.Context, stack string, vols volumeB
 	// Known-parts-only totals (§3.1): complete only when every
 	// part measured — files walked clean AND no unknown volume
 	// part remains (volumes excluded or none resolved).
-	est.TotalBytes = est.FilesBytes
-	est.Complete = filesMeasured && (!includeVolumes || len(est.Volumes) == 0)
+	{
+		var vb int64
+		for _, v := range est.Volumes {
+			vb += v.Bytes
+		}
+		est.VolumesBytes = vb
+		if includeVolumes && len(est.Volumes) > 0 && !est.volumesMeasured {
+			found := false
+			for _, n := range est.Notes {
+				if n == "volume sizes are not measurable without copying \u2014 shown as unknown" {
+					found = true
+				}
+			}
+			if !found {
+				est.Notes = append(est.Notes, "volume sizes are not measurable without copying \u2014 shown as unknown")
+			}
+		}
+		if includeVolumes {
+			est.TotalBytes = est.FilesBytes + est.VolumesBytes
+		} else {
+			est.TotalBytes = est.FilesBytes
+			est.VolumesBytes = 0
+		}
+		est.Complete = filesMeasured && (!includeVolumes || len(est.Volumes) == 0 || est.volumesMeasured)
+	}
 	return est, nil
+}
+
+func (m *Manager) fillEstVolumeSizes(ctx context.Context, vols volumeBackend, est *Estimate) {
+	if vols == nil || len(est.Volumes) == 0 {
+		return
+	}
+	sizer, ok := vols.(volumeSizer)
+	if !ok {
+		return
+	}
+	sizes, err := sizer.VolumeSizes(ctx)
+	if err != nil || sizes == nil {
+		return
+	}
+	all := true
+	for i := range est.Volumes {
+		if b, ok := sizes[est.Volumes[i].Full]; ok {
+			est.Volumes[i].Bytes = b
+		} else {
+			all = false
+		}
+	}
+	if all {
+		est.volumesMeasured = true
+	}
 }
 
 // estimateScopedVolumes fills est.Volumes with the attributed
@@ -2948,7 +3997,7 @@ func (m *Manager) estimateScopedVolumes(ctx context.Context, stack string, vols 
 		est.Volumes = append(est.Volumes, EstimateVolume{Name: ref.name, Full: ref.full, Bytes: 0})
 	}
 	if len(refs) > 0 {
-		est.Notes = append(est.Notes, "volume sizes are not measurable without copying — shown as unknown")
+		m.fillEstVolumeSizes(ctx, vols, est)
 	}
 	est.Notes = append(est.Notes, notes...)
 	// Per-service no-volume notes (containers-only truth, §3.2).
@@ -2967,26 +4016,28 @@ func (m *Manager) estimateScopedVolumes(ctx context.Context, stack string, vols 
 // Estimate is the manager-side estimate (mapped to
 // api.BackupEstimateResponse by the handler).
 type Estimate struct {
-	Statement      string
-	IncludeVolumes bool
-	FilesBytes     int64
-	Volumes        []EstimateVolume
-	VolumesBytes   int64
-	TotalBytes     int64
-	Complete       bool
-	HasSnapshots   bool
-	LastAddedBytes int64
-	LastTotalBytes int64
-	Notes          []string
-	PasswordSet    bool
-	Adopted        bool
-	Initialized    bool
-	SnapshotCount  int
-	Repo           string
-	Restic         string
-	LastBackupAt   string
-	LastBackupOK   bool
-	LastError      string
+	Statement       string
+	IncludeVolumes  bool
+	FilesBytes      int64
+	Files           []manifestItem
+	volumesMeasured bool
+	Volumes         []EstimateVolume
+	VolumesBytes    int64
+	TotalBytes      int64
+	Complete        bool
+	HasSnapshots    bool
+	LastAddedBytes  int64
+	LastTotalBytes  int64
+	Notes           []string
+	PasswordSet     bool
+	Adopted         bool
+	Initialized     bool
+	SnapshotCount   int
+	Repo            string
+	Restic          string
+	LastBackupAt    string
+	LastBackupOK    bool
+	LastError       string
 }
 
 // EstimateVolume is one volume row of an Estimate.
@@ -2994,27 +4045,6 @@ type EstimateVolume struct {
 	Name  string
 	Full  string
 	Bytes int64
-}
-
-// dirFileBytes sums regular-file sizes under root, skipping
-// symlinks (copyDir discipline).
-func dirFileBytes(root string) (int64, error) {
-	var total int64
-	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() || d.Type()&fs.ModeSymlink != 0 {
-			return nil
-		}
-		info, err := d.Info()
-		if err != nil {
-			return err
-		}
-		total += info.Size()
-		return nil
-	})
-	return total, err
 }
 
 // statsTotalBytes runs ONE `restic stats --json <id>` (restore-size
@@ -3090,14 +4120,20 @@ func (m *Manager) invalidateRepoBytes() {
 type sizeRecord struct {
 	DataAddedBytes      int64 `json:"data_added_bytes"`
 	TotalBytesProcessed int64 `json:"total_bytes_processed"`
+	Files               []manifestItem
+	Volumes             []manifestItem
+	ManifestRecorded    bool
 }
 
 type sidecarLine struct {
-	SnapshotID          string `json:"snapshot_id"`
-	DataAddedBytes      int64  `json:"data_added_bytes"`
-	TotalBytesProcessed int64  `json:"total_bytes_processed"`
-	OriginPeer          string `json:"origin_peer,omitempty"`
-	RunAt               string `json:"run_at"`
+	SnapshotID          string         `json:"snapshot_id"`
+	DataAddedBytes      int64          `json:"data_added_bytes"`
+	TotalBytesProcessed int64          `json:"total_bytes_processed"`
+	OriginPeer          string         `json:"origin_peer,omitempty"`
+	RunAt               string         `json:"run_at"`
+	ManifestV           int            `json:"manifest_v,omitempty"`
+	Files               []manifestItem `json:"files,omitempty"`
+	Volumes             []manifestItem `json:"volumes,omitempty"`
 }
 
 func (m *Manager) sidecarPath() string {
@@ -3106,9 +4142,23 @@ func (m *Manager) sidecarPath() string {
 
 // appendSizeRecord best-effort appends one line (0o644, single
 // write). Failure NEVER fails the backup (caller ignores/log).
-func (m *Manager) appendSizeRecord(snapID string, dataAdded, totalProcessed int64, originPeer string) {
+func (m *Manager) appendSizeRecord(snapID string, dataAdded, totalProcessed int64, originPeer string, manifests ...interface{}) {
 	if snapID == "" {
 		return
+	}
+	var files, vols []manifestItem
+	recorded := false
+	if len(manifests) >= 2 {
+		f, fok := manifests[0].([]manifestItem)
+		v, vok := manifests[1].([]manifestItem)
+		if fok && f != nil {
+			files = f
+			recorded = true
+		}
+		if vok && v != nil {
+			vols = v
+			recorded = true
+		}
 	}
 	now := m.now().UTC()
 	line := sidecarLine{
@@ -3118,20 +4168,76 @@ func (m *Manager) appendSizeRecord(snapID string, dataAdded, totalProcessed int6
 		OriginPeer:          originPeer,
 		RunAt:               now.Format(time.RFC3339),
 	}
+	if recorded {
+		line.ManifestV = 1
+		if files == nil {
+			files = []manifestItem{}
+		}
+		if vols == nil {
+			vols = []manifestItem{}
+		}
+		line.Files = files
+		line.Volumes = vols
+	}
 	b, err := json.Marshal(line)
 	if err != nil {
 		return
 	}
 	dir := filepath.Dir(m.sidecarPath())
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0755); err != nil {
 		return
 	}
-	f, err := os.OpenFile(m.sidecarPath(), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	f, err := os.OpenFile(m.sidecarPath(), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0644)
 	if err != nil {
 		return
 	}
-	defer func() { _ = f.Close() }()
 	_, _ = f.Write(append(b, '\n'))
+	_ = f.Close()
+	m.rotateSidecarIfNeeded(sidecarRotateAfterBytes)
+}
+
+var sidecarRotateAfterBytes int64 = 8 << 20
+
+const sidecarKeepLines = 1000
+
+func (m *Manager) rotateSidecarIfNeeded(threshold int64) {
+	path := m.sidecarPath()
+	st, err := os.Stat(path)
+	if err != nil || st.Size() <= threshold {
+		return
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	trimmed := strings.TrimSuffix(string(b), "\n")
+	if trimmed == "" {
+		return
+	}
+	lines := strings.Split(trimmed, "\n")
+	if len(lines) <= sidecarKeepLines {
+		return
+	}
+	keep := lines[len(lines)-sidecarKeepLines:]
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, ".backup-sizes-*")
+	if err != nil {
+		return
+	}
+	tmpName := tmp.Name()
+	defer func() { _ = os.Remove(tmpName) }()
+	if _, err := tmp.WriteString(strings.Join(keep, "\n") + "\n"); err != nil {
+		_ = tmp.Close()
+		return
+	}
+	if err := tmp.Chmod(0644); err != nil {
+		_ = tmp.Close()
+		return
+	}
+	if err := tmp.Close(); err != nil {
+		return
+	}
+	_ = os.Rename(tmpName, path)
 }
 
 // loadSizeRecords reads the sidecar into id→record, last-wins.
@@ -3158,9 +4264,171 @@ func (m *Manager) loadSizeRecords() map[string]sizeRecord {
 		if err := json.Unmarshal([]byte(ln), &rec); err != nil || rec.SnapshotID == "" {
 			continue
 		}
-		out[rec.SnapshotID] = sizeRecord{DataAddedBytes: rec.DataAddedBytes, TotalBytesProcessed: rec.TotalBytesProcessed}
+		out[rec.SnapshotID] = sizeRecord{DataAddedBytes: rec.DataAddedBytes, TotalBytesProcessed: rec.TotalBytesProcessed, Files: rec.Files, Volumes: rec.Volumes, ManifestRecorded: rec.ManifestV > 0}
 	}
 	return out
+}
+
+// --- daily repo-size sampler (WP-7 forecast v2 §D2/D3): peer-local
+// derived view, append-only JSONL beside the size sidecar. ---
+
+const (
+	repoHistoryFileName = "backup-repo-history.jsonl"
+	// repoHistoryMaxBytes mirrors loadSizeRecords' 16MiB cap.
+	repoHistoryMaxBytes     = 16 << 20
+	repoHistoryRotateAfter  = 182 // lines; rewrite keeping the last 180
+	repoHistoryKeep         = 180
+	repoHistoryWindowPoints = 90 // §D4 API tail window (distinct days)
+)
+
+type repoHistoryLine struct {
+	Day       string `json:"day"`
+	RepoBytes int64  `json:"repo_bytes"`
+	SampledAt string `json:"sampled_at"`
+}
+
+func (m *Manager) repoHistoryPath() string {
+	return filepath.Join(m.StateDir, ".ferriage", repoHistoryFileName)
+}
+
+// loadRepoHistory reads the §D2 file: missing ⇒ empty; torn/
+// malformed lines skipped; last line per day wins; >16MiB ⇒
+// empty (missing-treatment, never error — loadSizeRecords mirror).
+func (m *Manager) loadRepoHistory() map[string]int64 {
+	out := map[string]int64{}
+	f, err := os.Open(m.repoHistoryPath())
+	if err != nil {
+		return out
+	}
+	defer func() { _ = f.Close() }()
+	b, err := io.ReadAll(io.LimitReader(f, repoHistoryMaxBytes+1))
+	if err != nil || len(b) > repoHistoryMaxBytes {
+		return map[string]int64{}
+	}
+	for _, ln := range strings.Split(string(b), "\n") {
+		ln = strings.TrimSpace(ln)
+		if ln == "" {
+			continue
+		}
+		var rec repoHistoryLine
+		if err := json.Unmarshal([]byte(ln), &rec); err != nil || rec.Day == "" {
+			continue
+		}
+		out[rec.Day] = rec.RepoBytes
+	}
+	return out
+}
+
+// repoHistoryTail returns the last ≤90 distinct-day points ascending.
+func repoHistoryTail(byDay map[string]int64) []api.RepoBytesPoint {
+	if len(byDay) == 0 {
+		return nil
+	}
+	days := make([]string, 0, len(byDay))
+	for d := range byDay {
+		days = append(days, d)
+	}
+	sort.Strings(days)
+	if len(days) > repoHistoryWindowPoints {
+		days = days[len(days)-repoHistoryWindowPoints:]
+	}
+	out := make([]api.RepoBytesPoint, 0, len(days))
+	for _, d := range days {
+		out = append(out, api.RepoBytesPoint{Day: d, Bytes: byDay[d]})
+	}
+	return out
+}
+
+// maybeSampleRepoHistory is §D3's one writer: records today's
+// peer-local point iff the repo is initialized, a password is set,
+// and today has no point yet. Day-check BEFORE any restic call;
+// bytes from known when non-nil, else the shared-cache RepoBytes;
+// !ok ⇒ no point. All errors swallowed (best-effort, never fails
+// the caller). now is the sampling instant (scheduler clock seam via
+// the tick wrapper; List passes m.now()).
+func (m *Manager) maybeSampleRepoHistory(ctx context.Context, known *int64, now time.Time) {
+	if m.pw() == "" || !m.repoInitialized() {
+		return
+	}
+	day := now.Format("2006-01-02")
+	if _, has := m.loadRepoHistory()[day]; has {
+		return
+	}
+	var b int64
+	if known != nil {
+		b = *known
+	} else {
+		v, ok := m.RepoBytes(ctx)
+		if !ok {
+			return
+		}
+		b = v
+	}
+	m.appendRepoHistory(day, b, now)
+}
+
+func (m *Manager) appendRepoHistory(day string, b int64, now time.Time) {
+	m.repoHistMu.Lock()
+	defer m.repoHistMu.Unlock()
+	// Re-check under the mutex: a concurrent List/tick may have
+	// written today's point while we were in RepoBytes.
+	if _, has := m.loadRepoHistory()[day]; has {
+		return
+	}
+	path := m.repoHistoryPath()
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return
+	}
+	raw, err := json.Marshal(repoHistoryLine{Day: day, RepoBytes: b, SampledAt: now.UTC().Format(time.RFC3339)})
+	if err != nil {
+		return
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		return
+	}
+	if _, err := f.Write(append(raw, '\n')); err != nil {
+		_ = f.Close()
+		return
+	}
+	_ = f.Close()
+	m.rotateRepoHistoryLocked()
+}
+
+// rotateRepoHistoryLocked rewrites the file (tmp+rename,
+// saveScheduleStateLocked precedent) keeping the last 180 raw
+// lines once it holds >182. Best-effort: failure never blocks.
+func (m *Manager) rotateRepoHistoryLocked() {
+	path := m.repoHistoryPath()
+	b, err := os.ReadFile(path)
+	if err != nil || len(b) > repoHistoryMaxBytes {
+		return
+	}
+	lines := strings.Split(strings.TrimSuffix(string(b), "\n"), "\n")
+	if len(lines) <= repoHistoryRotateAfter {
+		return
+	}
+	keep := lines[len(lines)-repoHistoryKeep:]
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, ".backup-repo-history-*")
+	if err != nil {
+		return
+	}
+	tmpName := tmp.Name()
+	defer func() { _ = os.Remove(tmpName) }()
+	if _, err := tmp.WriteString(strings.Join(keep, "\n") + "\n"); err != nil {
+		_ = tmp.Close()
+		return
+	}
+	if err := tmp.Chmod(0o644); err != nil {
+		_ = tmp.Close()
+		return
+	}
+	if err := tmp.Close(); err != nil {
+		return
+	}
+	_ = os.Rename(tmpName, path)
 }
 
 // scopeServicesTagValue decodes scope=service:<svc> tags (§3.2):
@@ -3178,6 +4446,17 @@ func scopeServicesTagValue(tags []string) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// filesOnlyTagValue decodes the files-only tag (WP-7 §5.2):
+// exact match; false when absent (every pre-§5 snapshot).
+func filesOnlyTagValue(tags []string) bool {
+	for _, t := range tags {
+		if t == "files-only" {
+			return true
+		}
+	}
+	return false
 }
 
 // stackTagValue decodes stack= from restic tags (twin of
@@ -3225,11 +4504,41 @@ func (m *Manager) List(ctx context.Context) (*List, error) {
 		if rec, ok := sizes[snaps[i].ID]; ok {
 			snaps[i].DataAddedBytes = rec.DataAddedBytes
 			snaps[i].TotalBytesProcessed = rec.TotalBytesProcessed
+			if rec.ManifestRecorded {
+				snaps[i].ManifestRecorded = true
+				snaps[i].Files = rec.Files
+				snaps[i].Volumes = rec.Volumes
+			}
+		}
+	}
+	// Forecast v3 §2.2: stamp per-lane effective keep — one
+	// effectiveKeep call per distinct lane (node lane "" via the
+	// same call -> peerEffectiveKeep), then stamp all its rows.
+	// effectiveKeep is file-reads only; no compose exec here.
+	{
+		laneKeep := make(map[string]int)
+		for i := range snaps {
+			lane := stackTagValue(snaps[i].Tags)
+			k, ok := laneKeep[lane]
+			if !ok {
+				k = m.effectiveKeep(lane)
+				laneKeep[lane] = k
+			}
+			snaps[i].EffectiveKeep = k
 		}
 	}
 	// WP-7 Dash1 §3.1 DECIDED: List fills RepoBytes via cached
 	// helper only when pw set && initialized (gate above guarantees
 	// both here); else known=false (absent on wire).
 	st.RepoBytes, st.RepoBytesKnown = m.RepoBytes(ctx)
+	// §D3 secondary sample: pass the already-computed value so a
+	// summary/list read creates today's point with zero extra
+	// restic calls. Only a known value may write a point — an
+	// unknown (stats-failed) read must never fabricate one.
+	if st.RepoBytesKnown {
+		known := st.RepoBytes
+		m.maybeSampleRepoHistory(ctx, &known, m.now())
+	}
+	st.RepoBytesHistory = repoHistoryTail(m.loadRepoHistory())
 	return &List{Status: st, Snapshots: snaps}, nil
 }

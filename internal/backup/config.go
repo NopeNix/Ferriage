@@ -44,6 +44,12 @@ type BackupScopeConfig struct {
 	Services         []string `json:"services"`
 	IncludeVolumes   bool     `json:"include_volumes"`
 	StopDuringBackup bool     `json:"stop_during_backup"`
+	SelectionMode    string   `json:"selection_mode,omitempty"`
+	Files            []string `json:"files,omitempty"`
+	Volumes          []string `json:"volumes,omitempty"`
+	FutureFiles      string   `json:"future_files,omitempty"`
+	FutureVolumes    string   `json:"future_volumes,omitempty"`
+	PredeployBackup  string   `json:"predeploy_backup,omitempty"`
 }
 
 // BackupConfig is the on-disk §3.1 config (version 1). Zero value =
@@ -94,6 +100,12 @@ func (c BackupConfig) isDefaults() bool {
 		len(c.Scope.Services) == 0 &&
 		c.Scope.IncludeVolumes &&
 		!c.Scope.StopDuringBackup &&
+		(c.Scope.SelectionMode == "" || c.Scope.SelectionMode == "all") &&
+		len(c.Scope.Files) == 0 &&
+		len(c.Scope.Volumes) == 0 &&
+		(c.Scope.FutureFiles == "" || c.Scope.FutureFiles == "include") &&
+		(c.Scope.FutureVolumes == "" || c.Scope.FutureVolumes == "include") &&
+		(c.Scope.PredeployBackup == "" || c.Scope.PredeployBackup == "compose-only") &&
 		c.Destination == ""
 }
 
@@ -477,6 +489,45 @@ func validateBackupConfig(cfg BackupConfig, known map[string]bool) error {
 		}
 	default:
 		return badRequest(fmt.Sprintf("scope.mode must be stack or services, got %q", cfg.Scope.Mode))
+	}
+	switch cfg.Scope.SelectionMode {
+	case "", "all", "selected":
+	default:
+		return badRequest(fmt.Sprintf("scope.selection_mode must be all or selected, got %q", cfg.Scope.SelectionMode))
+	}
+	switch cfg.Scope.PredeployBackup {
+	case "", "compose-only", "full", "ask", "none":
+	default:
+		return badRequest(fmt.Sprintf("scope.predeploy_backup must be compose-only, full, ask or none, got %q", cfg.Scope.PredeployBackup))
+	}
+	for _, fv := range []struct{ name, v string }{{"future_files", cfg.Scope.FutureFiles}, {"future_volumes", cfg.Scope.FutureVolumes}} {
+		switch fv.v {
+		case "", "include", "exclude":
+		default:
+			return badRequest(fmt.Sprintf("scope.%s must be include or exclude, got %q", fv.name, fv.v))
+		}
+	}
+	if len(cfg.Scope.Files) > 512 {
+		return badRequest("scope.files must name at most 512 files")
+	}
+	for _, f := range normalizeServices(cfg.Scope.Files) {
+		if !validRelToken(f) {
+			return badRequest(fmt.Sprintf("scope.files names invalid file %q (slash-relative path without leading /, backslash or .. segments)", f))
+		}
+	}
+	if len(cfg.Scope.Volumes) > 512 {
+		return badRequest("scope.volumes must name at most 512 volumes")
+	}
+	for _, v := range normalizeServices(cfg.Scope.Volumes) {
+		if !validVolToken(v) {
+			return badRequest(fmt.Sprintf("scope.volumes names invalid volume %q (short name without /, backslash or being . or ..)", v))
+		}
+	}
+	if cfg.Scope.Mode == "services" && cfg.Scope.SelectionMode == "selected" {
+		return badRequest("scope.selection_mode selected cannot combine with mode services \u2014 certain-containers scope already selects by service")
+	}
+	if cfg.Scope.SelectionMode == "selected" && !cfg.Scope.IncludeVolumes && len(cfg.Scope.Volumes) > 0 {
+		return badRequest("scope.include_volumes=false excludes all volumes \u2014 clear scope.volumes or turn volumes on")
 	}
 	// destination: shape only (§3.4) — ""/"self" or a peer-ref
 	// string; reachability is a run-time fact, never validated here.

@@ -91,7 +91,7 @@ func TestSkipSafetyManagedNoSkipStillSafetys(t *testing.T) {
 }
 
 // Abort-after-skip (managed): stop failure Detail uses the skipped
-// wording, never "no safety snapshot was taken".
+// wording, never "no safety backup was taken".
 func TestSkipSafetyManagedAbortWording(t *testing.T) {
 	stateDir := t.TempDir()
 	mkStack(t, stateDir, "demo", map[string]string{"compose.yaml": "live\n", "marker.txt": "v2\n"})
@@ -105,7 +105,7 @@ func TestSkipSafetyManagedAbortWording(t *testing.T) {
 	if !strings.Contains(res.Detail, "safety backup skipped by operator choice") {
 		t.Fatalf("detail = %q, want skipped wording", res.Detail)
 	}
-	if strings.Contains(res.Detail, "no safety snapshot was taken") {
+	if strings.Contains(res.Detail, "no safety backup was taken") {
 		t.Fatalf("detail = %q, must not use misleading phrase", res.Detail)
 	}
 	if res.SafetySnapshot != "" {
@@ -160,7 +160,7 @@ func TestSkipSafetyAdoptedAbortWording(t *testing.T) {
 	if !strings.Contains(res.Detail, "safety backup skipped by operator choice") {
 		t.Fatalf("detail = %q, want skipped wording", res.Detail)
 	}
-	if strings.Contains(res.Detail, "no safety snapshot was taken") {
+	if strings.Contains(res.Detail, "no safety backup was taken") {
 		t.Fatalf("detail = %q, must not use misleading phrase", res.Detail)
 	}
 }

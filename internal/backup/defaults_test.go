@@ -228,6 +228,9 @@ func TestResolveJobDefaultsMatrix(t *testing.T) {
 			if got.IncludeVolumes != nil {
 				t.Errorf("%s: restore IncludeVolumes must stay nil, got %v", tc.name, *got.IncludeVolumes)
 			}
+			if got.RestoreParts != nil {
+				t.Errorf("%s: restore RestoreParts must stay nil (absent stays absent), got %v", tc.name, got.RestoreParts)
+			}
 			continue
 		}
 		if got.IncludeVolumes == nil {

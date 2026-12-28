@@ -140,7 +140,7 @@ func TestManagedRestoreRemovalErrorSurfacesVolumeAbort(t *testing.T) {
 	if !strings.Contains(res.Detail, "replace volume data failed: remove: volume is in use") {
 		t.Fatalf("detail=%q", res.Detail)
 	}
-	if !strings.Contains(res.Detail, "stack stays stopped, files already replaced") || !strings.Contains(res.Detail, "safety snapshot safety501bErr exists") {
+	if !strings.Contains(res.Detail, "stack stays stopped, files already replaced") || !strings.Contains(res.Detail, "safety backup safety501bErr exists") {
 		t.Fatalf("detail=%q, want unchanged abort shape + safety note", res.Detail)
 	}
 	if !res.StagedKept {
