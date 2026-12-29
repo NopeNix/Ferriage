@@ -516,3 +516,46 @@ func TestSnapCtlPruneReportingAuditExempt(t *testing.T) {
 		t.Fatalf("reporting audit after prune = %d, want 0 (owner records backup.forget)", n)
 	}
 }
+
+// TestSnapCtlExportScopedManifest (session 580, spec 579 §3.2):
+// export of a service-scoped + files-only snapshot must carry
+// scope_services/files_only in the manifest JSON (raw JSON +
+// peekDestManifest round-trip). RED before fix: fields absent.
+func TestSnapCtlExportScopedManifest(t *testing.T) {
+	const scopedSnaps = `[{"id":"demsnap0000000001","short_id":"demsnap0","time":"2026-12-25T02:00:00Z","tags":["ferriage","stack","stack=demo","scope=service:cache","scope=service:db","files-only","partial","volumes-only"]}]`
+	stateDir := t.TempDir()
+	mkRepo(t, stateDir)
+	bin, _ := fakeResticCtl(t, scopedSnaps)
+	h := snapCtlHandler(t, stateDir, bin, "pw")
+	mux := snapCtlMux(h)
+	payloadRoot := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(payloadRoot, "stack"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(payloadRoot, "stack", "compose.yaml"), []byte("services: {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FAKE_PAYLOAD_DIR", payloadRoot)
+	rec := doReq(mux, "GET", "/stacks/demo/backups/demsnap0000000001/export", nil)
+	if rec.Code != 200 {
+		t.Fatalf("export = %d (%s)", rec.Code, rec.Body.String())
+	}
+	_, peeked, err := peekDestManifest(bytes.NewReader(rec.Body.Bytes()))
+	if err != nil {
+		t.Fatalf("peekDestManifest: %v", err)
+	}
+	if len(peeked.ScopeServices) != 2 || peeked.ScopeServices[0] != "cache" || peeked.ScopeServices[1] != "db" {
+		t.Fatalf("ScopeServices = %v, want [cache db]", peeked.ScopeServices)
+	}
+	if !peeked.FilesOnly || !peeked.Partial || !peeked.VolumesOnly {
+		t.Fatalf("flags = filesOnly %v partial %v volumesOnly %v, want all true", peeked.FilesOnly, peeked.Partial, peeked.VolumesOnly)
+	}
+	// Raw JSON must contain the fields (omitempty would drop them pre-fix).
+	if !strings.Contains(rec.Body.String(), "scope_services") {
+		// body is gzipped; assert via re-marshal of peeked instead
+		raw, _ := json.Marshal(peeked)
+		if !strings.Contains(string(raw), `"scope_services":["cache","db"]`) {
+			t.Fatalf("manifest JSON lacks scope_services: %s", raw)
+		}
+	}
+}

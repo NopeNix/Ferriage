@@ -2,6 +2,7 @@ package carrier
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/binary"
@@ -146,7 +147,7 @@ func (c *Client) RoundTripStream(ctx context.Context, req *StreamRequest) (*Stre
 	// means the caller owns the write side (WS) — no
 	// pump, no immediate EOF; Close sends it.
 	if req.Body != nil {
-		go sb.pump(ctx, req.Body, req.OnProgress)
+		go sb.pump(ctx, req.Body, req.OnProgress, req.ContentLength < 0)
 	}
 	// ctx cancellation kills the stream at any phase
 	// until the caller owns it: once the response head
@@ -271,6 +272,23 @@ func streamHeadBytes(req *StreamRequest) []byte {
 	}
 	buf = append(buf, []byte("\r\n")...)
 	return buf
+}
+
+// KnownContentLength returns the exact length for
+// readers that expose it (*bytes.Reader/*bytes.Buffer/
+// *strings.Reader), else -1. Shared derivation for
+// meshread direct arm + cmd/peer next-hop arm (579 §3.1).
+func KnownContentLength(r io.Reader) int64 {
+	switch v := r.(type) {
+	case *bytes.Reader:
+		return int64(v.Len())
+	case *bytes.Buffer:
+		return int64(v.Len())
+	case *strings.Reader:
+		return int64(v.Len())
+	default:
+		return -1
+	}
 }
 
 // frameReader decodes IPC frames from the
@@ -408,8 +426,13 @@ func (s *streamBody) writeEOF() {
 // frames, then the EOF frame. Runs in its own
 // goroutine; a pump failure closes the connection,
 // which fails any pending head/body read.
-func (s *streamBody) pump(ctx context.Context, body io.Reader, onProgress func(int64)) {
-	defer s.writeEOF()
+func (s *streamBody) pump(ctx context.Context, body io.Reader, onProgress func(int64), chunked bool) {
+	defer func() {
+		if chunked && body != nil {
+			_, _ = s.Write([]byte("0\r\n\r\n"))
+		}
+		s.writeEOF()
+	}()
 	if body == nil {
 		return
 	}
@@ -424,7 +447,15 @@ func (s *streamBody) pump(ctx context.Context, body io.Reader, onProgress func(i
 		}
 		n, err := body.Read(buf)
 		if n > 0 {
-			if _, werr := s.Write(buf[:n]); werr != nil {
+			payload := buf[:n]
+			if chunked {
+				framed := make([]byte, 0, n+16)
+				framed = append(framed, []byte(fmt.Sprintf("%x\r\n", n))...)
+				framed = append(framed, payload...)
+				framed = append(framed, []byte("\r\n")...)
+				payload = framed
+			}
+			if _, werr := s.Write(payload); werr != nil {
 				_ = werr
 				_ = s.conn.Close()
 				return

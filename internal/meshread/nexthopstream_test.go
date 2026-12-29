@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -441,5 +442,68 @@ func TestStreamWatchdogStallKill(t *testing.T) {
 	case <-sb.closed:
 	default:
 		t.Fatal("stall body was not closed by the watchdog")
+	}
+}
+
+// clCaptureCarrier captures StreamRequests for the
+// PeerStreamBody direct-arm ContentLength test.
+type clCaptureCarrier struct {
+	mu   sync.Mutex
+	reqs []*carrier.StreamRequest
+}
+
+func (c *clCaptureCarrier) RoundTrip(_ context.Context, _ string, _ []byte) ([]byte, error) {
+	return nil, nil
+}
+func (c *clCaptureCarrier) RoundTripBudget(_ context.Context, _ string, _ []byte, _ time.Duration) ([]byte, error) {
+	return nil, nil
+}
+func (c *clCaptureCarrier) RoundTripStream(_ context.Context, req *carrier.StreamRequest) (*carrier.StreamResponse, error) {
+	c.mu.Lock()
+	cp := *req
+	c.reqs = append(c.reqs, &cp)
+	c.mu.Unlock()
+	if req.Body != nil {
+		_, _ = io.Copy(io.Discard, req.Body)
+	}
+	return &carrier.StreamResponse{Status: http.StatusOK, Header: http.Header{}, Body: &wsPipeBody{rd: strings.NewReader("ok"), rc: io.NopCloser(strings.NewReader("")), writes: new(bytes.Buffer)}}, nil
+}
+
+// TestPeerStreamBodyDirectContentLength (session 580, spec 579 §3.1):
+// direct arm must derive ContentLength (bytes.Reader -> len,
+// unknown -> -1, bodyless -> 0). RED before fix: 0/0/0.
+func TestPeerStreamBodyDirectContentLength(t *testing.T) {
+	capc := &clCaptureCarrier{}
+	agg := &Aggregator{Self: Self{PeerID: "self-peer"}, Peers: []string{carrierPeerID}, Timeout: 5 * time.Second}
+	agg.CarrierFetch = &CarrierFetcher{Carrier: capc}
+	cases := []struct {
+		name string
+		body io.Reader
+		want int64
+	}{
+		{"bytesReader", bytes.NewReader([]byte("hello")), 5},
+		{"unknown", io.LimitReader(strings.NewReader("hello"), 5), -1},
+		{"bodyless", nil, 0},
+	}
+	for _, tc := range cases {
+		capc.mu.Lock()
+		capc.reqs = nil
+		capc.mu.Unlock()
+		resp, err := agg.PeerStreamBody(context.Background(), carrierPeerID, http.MethodPost, "/x", nil, tc.body, nil, time.Second)
+		if err != nil {
+			t.Fatalf("%s: PeerStreamBody: %v", tc.name, err)
+		}
+		_ = resp.Body.Close()
+		capc.mu.Lock()
+		var got int64 = -999
+		if len(capc.reqs) == 1 {
+			got = capc.reqs[0].ContentLength
+		} else {
+			t.Fatalf("%s: captured %d reqs, want 1", tc.name, len(capc.reqs))
+		}
+		capc.mu.Unlock()
+		if got != tc.want {
+			t.Fatalf("%s: ContentLength = %d, want %d", tc.name, got, tc.want)
+		}
 	}
 }

@@ -1221,7 +1221,7 @@ func (h *Handler) exportSnapshot(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadGateway, "backup export: restored snapshot has no stack payload")
 		return
 	}
-	manifest, dirs, merr := manifestForStage(root, stack, originTagValue(snap.Tags), h.originNameValue())
+	manifest, dirs, merr := manifestForStage(root, stack, originTagValue(snap.Tags), h.originNameValue(), stageManifestOptions{Services: scopeServicesTagValue(snap.Tags), FilesOnly: filesOnlyTagValue(snap.Tags), Partial: hasTag(snap.Tags, "partial"), VolumesOnly: hasTag(snap.Tags, "volumes-only")})
 	if merr != nil {
 		writeErr(w, http.StatusInternalServerError, fmt.Sprintf("backup export: manifest: %v", merr))
 		return

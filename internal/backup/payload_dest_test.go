@@ -819,3 +819,53 @@ func TestPayloadDestCancelCleansTemp(t *testing.T) {
 		t.Fatalf("dest temp still exists after cancel (stat err=%v)", err)
 	}
 }
+
+// TestPayloadDestScopedManifest (session 580, spec 579 §3.2):
+// E2 servePayload for a tagged dest snapshot must stamp
+// scope_services + flags from the snapshot's tags (plumbed via
+// payloadJob.Tags). RED before fix: manifest fields absent.
+func TestPayloadDestScopedManifest(t *testing.T) {
+	const scopedDestSnaps = `[{"id":"newsrcsnap0001","time":"2026-12-25T02:00:00Z","tags":["ferriage","stack","stack=demo","origin=peer-src-9","scope=service:cache","scope=service:db","files-only","volumes-only"]}]`
+	destState := t.TempDir()
+	mkRepo(t, destState)
+	h := destTestHandler(t, destState, fakeResticB(t, scopedDestSnaps), "pw")
+	mux := payloadMux(h)
+	payloadRoot := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(payloadRoot, "stack"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(payloadRoot, "stack", "compose.yaml"), []byte("services: {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FAKE_PAYLOAD_DIR", payloadRoot)
+	code, _, body := startPayloadHTTP(t, mux, "demo", "", "peer-src-9")
+	if code != 202 {
+		t.Fatalf("start status=%d body=%s", code, body)
+	}
+	var acc struct{ ID string }
+	_ = json.Unmarshal(body, &acc)
+	job, _ := pollPayload(t, mux, "demo", acc.ID)
+	if job["status"] != JobDone {
+		t.Fatalf("job=%v", job)
+	}
+	req := httptest.NewRequest(http.MethodGet, "/stacks/demo/backup-payload-jobs/"+acc.ID+"/payload", nil)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("payload GET status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	_, peeked, err := peekDestManifest(bytes.NewReader(rec.Body.Bytes()))
+	if err != nil {
+		t.Fatalf("peekDestManifest: %v", err)
+	}
+	if len(peeked.ScopeServices) != 2 || peeked.ScopeServices[0] != "cache" || peeked.ScopeServices[1] != "db" {
+		t.Fatalf("ScopeServices = %v, want [cache db]", peeked.ScopeServices)
+	}
+	if !peeked.FilesOnly || !peeked.VolumesOnly {
+		t.Fatalf("flags = filesOnly %v volumesOnly %v, want true/true", peeked.FilesOnly, peeked.VolumesOnly)
+	}
+	raw, _ := json.Marshal(peeked)
+	if !strings.Contains(string(raw), `"scope_services":["cache","db"]`) {
+		t.Fatalf("manifest JSON lacks scope_services: %s", raw)
+	}
+}

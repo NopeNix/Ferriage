@@ -31,6 +31,7 @@ const (
 
 type payloadJob struct {
 	Job
+	Tags     []string
 	Origin   string
 	Snapshot string // resolved dest snapshot id (set at ready)
 	TmpRoot  string // dest restore target dir (holds ferriage-backup-*)
@@ -168,7 +169,7 @@ func (h *Handler) startPayloadJob(w http.ResponseWriter, r *http.Request) {
 	// the exact mismatch; missing latest → 404. Unknown explicit
 	// id defers to restic restore failure (resolveRestoreTarget
 	// precedent) so a degraded listing never guesses on tags.
-	target, rerr := mgr.resolvePayloadTarget(r.Context(), stack, req.Snapshot, req.OriginPeer)
+	target, targetTags, rerr := mgr.resolvePayloadTarget(r.Context(), stack, req.Snapshot, req.OriginPeer)
 	if rerr != nil {
 		writeErr(w, statusFor(rerr), rerr.Error())
 		return
@@ -179,7 +180,7 @@ func (h *Handler) startPayloadJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	j := &payloadJob{Origin: req.OriginPeer, Snapshot: target}
+	j := &payloadJob{Origin: req.OriginPeer, Snapshot: target, Tags: targetTags}
 	j.ID = newBackupJobID()
 	j.Stack = stack
 	j.Kind = payloadJobKind
@@ -300,7 +301,7 @@ func (h *Handler) servePayload(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusGone, "backup payload no longer available")
 		return
 	}
-	manifest, dirs, merr := manifestForStage(root, j.Stack, j.Origin, "")
+	manifest, dirs, merr := manifestForStage(root, j.Stack, j.Origin, "", stageManifestOptions{Services: scopeServicesTagValue(j.Tags), FilesOnly: filesOnlyTagValue(j.Tags), Partial: hasTag(j.Tags, "partial"), VolumesOnly: hasTag(j.Tags, "volumes-only")})
 	if merr != nil {
 		writeErr(w, http.StatusInternalServerError, fmt.Sprintf("backup payload: manifest: %v", merr))
 		return

@@ -435,3 +435,59 @@ func TestRoundTripStreamBodyOutlivesDialCtx(t *testing.T) {
 	_ = resp.Body.Close()
 	<-done
 }
+
+// TestRoundTripStreamChunkedPumpFraming (session 580, spec 579 §3.1):
+// a -1 ContentLength promises TE: chunked in the head; the pump
+// must emit HTTP chunked framing (not raw bytes) so the far Go
+// server can parse it. RED before fix: body arrives raw.
+func TestRoundTripStreamChunkedPumpFraming(t *testing.T) {
+	var gotHead, gotBody []byte
+	client, fs := startFakeSidecar(t, func(head, body []byte) []byte {
+		gotHead = append([]byte(nil), head...)
+		gotBody = append([]byte(nil), body...)
+		return []byte("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{}")
+	})
+	defer fs.close()
+	payload := "payload of unknown length"
+	resp, err := client.RoundTripStream(context.Background(), &carrier.StreamRequest{
+		PeerID:        testPeerID,
+		Method:        http.MethodPost,
+		Path:          "/stacks/web/import",
+		Body:          strings.NewReader(payload),
+		ContentLength: -1,
+	})
+	if err != nil {
+		t.Fatalf("RoundTripStream: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.Status != http.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.Status)
+	}
+	if !strings.Contains(string(gotHead), "Transfer-Encoding: chunked\r\n") {
+		t.Fatalf("chunked head missing: %q", gotHead)
+	}
+	want := fmt.Sprintf("%x\r\n%s\r\n0\r\n\r\n", len(payload), payload)
+	if string(gotBody) != want {
+		t.Fatalf("wire body = %q, want chunk-encoded %q", gotBody, want)
+	}
+}
+
+// TestKnownContentLengthHelper (session 580, spec 579 §3.1):
+// shared derivation for meshread direct arm + cmd/peer hop arm.
+func TestKnownContentLengthHelper(t *testing.T) {
+	if got := carrier.KnownContentLength(bytes.NewReader([]byte("abc"))); got != 3 {
+		t.Fatalf("KnownContentLength(bytes.Reader) = %d, want 3", got)
+	}
+	if got := carrier.KnownContentLength(bytes.NewBufferString("abcd")); got != 4 {
+		t.Fatalf("KnownContentLength(bytes.Buffer) = %d, want 4", got)
+	}
+	if got := carrier.KnownContentLength(strings.NewReader("abcde")); got != 5 {
+		t.Fatalf("KnownContentLength(strings.Reader) = %d, want 5", got)
+	}
+	if got := carrier.KnownContentLength(io.LimitReader(strings.NewReader("abcde"), 2)); got != -1 {
+		t.Fatalf("KnownContentLength(unknown) = %d, want -1", got)
+	}
+	if got := carrier.KnownContentLength(nil); got != -1 {
+		t.Fatalf("KnownContentLength(nil) = %d, want -1", got)
+	}
+}

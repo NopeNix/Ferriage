@@ -239,3 +239,33 @@ func TestStackProxyRoutedGETSlowHopSurvives(t *testing.T) {
 		t.Fatalf("mutation floor changed: peerCall timeout=%v want 180s", gotTimeout)
 	}
 }
+
+// TestStackProxyMigrationPlan (session 580, spec 579 §3.3):
+// GET /peer/mesh/stacks/{name}/migration-plan rewritten to the
+// owner's /stacks/{name}/migration-plan, verbatim passthrough.
+// RED before fix: route unregistered -> 404 from mux.
+func TestStackProxyMigrationPlan(t *testing.T) {
+	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/stacks/web/migration-plan" {
+			t.Errorf("unexpected path %q", r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusTeapot)
+		_, _ = w.Write([]byte(r.URL.Path))
+	}))
+	defer remote.Close()
+	agg := &Aggregator{Peers: []string{remote.URL}, Timeout: 5 * time.Second}
+	mux := http.NewServeMux()
+	RegisterStackProxy(mux, agg)
+	// Registered-route proof: unconfigured peer hits SSRF guard.
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/peer/mesh/stacks/web/migration-plan?peer=http://evil:8080", nil))
+	if rec.Code != 404 || !strings.Contains(rec.Body.String(), "peer not in this peer's mesh config") {
+		t.Fatalf("guard: got %d %q, want 404 SSRF guard (route registered)", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/peer/mesh/stacks/web/migration-plan?peer="+remote.URL, nil))
+	if rec.Code != http.StatusTeapot || rec.Body.String() != "/stacks/web/migration-plan" {
+		t.Fatalf("proxy: got %d %q, want 418 /stacks/web/migration-plan", rec.Code, rec.Body.String())
+	}
+}

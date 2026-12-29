@@ -367,6 +367,7 @@ func main() {
 			}
 			if body != nil {
 				req.Body = body
+				req.ContentLength = carrier.KnownContentLength(body)
 				req.OnProgress = onProgress
 			}
 			return quic.RoundTripStream(ctx, req)

@@ -2569,8 +2569,10 @@ func (a *Aggregator) PeerStreamBody(ctx context.Context, peer, method, path stri
 		}
 		if body != nil {
 			req.Body = body
+			req.ContentLength = carrier.KnownContentLength(body)
 			req.OnProgress = onProgress
 		} else {
+			req.ContentLength = 0
 			// Bodyless export: empty reader so the
 			// sidecar EOF-frames immediately.
 			req.Body = bytes.NewReader(nil)
@@ -3777,6 +3779,7 @@ func RegisterStackProxy(mux *http.ServeMux, agg *Aggregator) {
 	mux.HandleFunc("POST /peer/mesh/stacks/{name}/export", h.serve)
 	mux.HandleFunc("POST /peer/mesh/stacks/{name}/import", h.serve)
 	mux.HandleFunc("GET /peer/mesh/stacks/{name}/adopt-plan", h.serve)
+	mux.HandleFunc("GET /peer/mesh/stacks/{name}/migration-plan", h.serve)
 	mux.HandleFunc("POST /peer/mesh/stacks/{name}/adopt-state", h.serve)
 	mux.HandleFunc("GET /peer/mesh/stacks/{name}/stats", h.serve)
 	mux.HandleFunc("GET /peer/mesh/stacks/{name}/services", h.serve)

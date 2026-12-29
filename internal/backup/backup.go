@@ -2374,40 +2374,40 @@ func (m *Manager) RestoreOpts(ctx context.Context, stack, snapID string, vols vo
 // An explicit id must carry BOTH tags or it is a 400 naming which
 // mismatch. Unknown id (not in listing) lets restic restore fail
 // honestly downstream, mirroring resolveRestoreTarget.
-func (m *Manager) resolvePayloadTarget(ctx context.Context, stack, snapID, origin string) (string, error) {
+func (m *Manager) resolvePayloadTarget(ctx context.Context, stack, snapID, origin string) (string, []string, error) {
 	if origin == "" {
-		return "", badRequest("backup payload: origin_peer is required")
+		return "", nil, badRequest("backup payload: origin_peer is required")
 	}
 	tag := "stack=" + stack
 	originTag := "origin=" + origin
 	if snapID == "" {
 		snaps, err := m.List(ctx)
 		if err != nil {
-			return "", err
+			return "", nil, err
 		}
 		for _, s := range snaps.Snapshots {
 			if hasTag(s.Tags, tag) && hasTag(s.Tags, originTag) {
-				return s.ID, nil
+				return s.ID, s.Tags, nil
 			}
 		}
-		return "", notFound("no snapshots for stack " + stack + " from origin " + origin)
+		return "", nil, notFound("no snapshots for stack " + stack + " from origin " + origin)
 	}
 	snaps, err := m.List(ctx)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	for _, s := range snaps.Snapshots {
 		if s.ID == snapID || (s.ShortID != "" && s.ShortID == snapID) {
 			if !hasTag(s.Tags, tag) {
-				return "", badRequest("snapshot does not belong to stack " + stack)
+				return "", nil, badRequest("snapshot does not belong to stack " + stack)
 			}
 			if !hasTag(s.Tags, originTag) {
-				return "", badRequest("snapshot does not belong to origin " + origin + " (wrong origin for this payload request)")
+				return "", nil, badRequest("snapshot does not belong to origin " + origin + " (wrong origin for this payload request)")
 			}
-			return s.ID, nil
+			return s.ID, s.Tags, nil
 		}
 	}
-	return snapID, nil
+	return snapID, nil, nil
 }
 
 // resolveRestoreTarget is step 0 (WP-7 §3.3): empty id = latest BY

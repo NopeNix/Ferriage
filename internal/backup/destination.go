@@ -137,6 +137,8 @@ func (h *Handler) runDestBackupJob(ctx context.Context, j *Job, stack string, vo
 	// line" — both measured live, session 497; meshread is
 	// fenced). Count framing is the one shape every arm
 	// forwards correctly. Spool is deleted after transfer.
+	// Session 580: carrier CL/chunk bugs fixed (579); spool stays
+	// as exact-length fast path + progress counting, not workaround.
 	spool, serr2 := os.CreateTemp("", "ferriage-dest-archive-*")
 	if serr2 != nil {
 		fail(fmt.Sprintf("backup destination %s: spool archive: %v", dest, serr2))
