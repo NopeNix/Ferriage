@@ -13,6 +13,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"sort"
@@ -65,9 +66,52 @@ func DefaultConfig() Config {
 	return Config{Compose: "docker", Timeout: 120 * time.Second, Poll: 2 * time.Second}
 }
 
+// StackComposeFiles is the managed-stack resolver (WP-7
+// §2.2): exactly [compose.yaml], plus compose.override.yaml
+// iff a regular file with that exact name exists in the
+// stack dir at call time. No .yml variant, no other
+// auto-merge. Absent override ⇒ argv byte-identical to the
+// pre-587 single -f.
+func StackComposeFiles(dir string) []string {
+	files := []string{"compose.yaml"}
+	info, err := os.Lstat(filepath.Join(dir, "compose.override.yaml"))
+	if err == nil && info.Mode().IsRegular() {
+		files = append(files, "compose.override.yaml")
+	}
+	return files
+}
+
+// stackComposeFiles is the unexported twin for in-package use.
+func stackComposeFiles(dir string) []string { return StackComposeFiles(dir) }
+
+func composeFileArgs(files []string, project string) []string {
+	full := []string{"compose"}
+	for _, f := range files {
+		if f == "" {
+			f = "compose.yaml"
+		}
+		full = append(full, "-f", f)
+	}
+	return append(full, "-p", project)
+}
+
+// composeCmdManaged builds the invocation for a MANAGED stack
+// via StackComposeFiles (override-aware, §2.2).
+func composeCmdManaged(compose, project, stackDir string, args ...string) *exec.Cmd {
+	full := append(composeFileArgs(stackComposeFiles(stackDir), project), args...)
+	return exec.Command(compose, full...)
+}
+
+// composeCmdManagedContext is composeCmdManaged with a
+// cancellable context (deploy jobs).
+func composeCmdManagedContext(ctx context.Context, compose, project, stackDir string, args ...string) *exec.Cmd {
+	full := append(composeFileArgs(stackComposeFiles(stackDir), project), args...)
+	return exec.CommandContext(ctx, compose, full...)
+}
+
 // composeCmd builds the `docker compose` invocation for a stack dir.
 func composeCmd(compose, stackDir string, args ...string) *exec.Cmd {
-	return composeCmdProject(compose, filepath.Base(stackDir), "compose.yaml", stackDir, args...)
+	return composeCmdManaged(compose, filepath.Base(stackDir), stackDir, args...)
 }
 
 // composeCmdProject builds the invocation with an explicit
@@ -95,6 +139,23 @@ func composeCmdProjectContext(ctx context.Context, compose, project, file, stack
 }
 
 // errText caps captured CLI stderr for error messages.
+// composeCmdFor resolves the builder by managed intent:
+// managed stacks use the S2.2 resolver, adopted use single -f.
+func composeCmdFor(compose, project, file, stackDir string, managed bool, args ...string) *exec.Cmd {
+	if managed {
+		return composeCmdManaged(compose, project, stackDir, args...)
+	}
+	return composeCmdProject(compose, project, file, stackDir, args...)
+}
+
+// composeCmdForContext is composeCmdFor with a context.
+func composeCmdForContext(ctx context.Context, compose, project, file, stackDir string, managed bool, args ...string) *exec.Cmd {
+	if managed {
+		return composeCmdManagedContext(ctx, compose, project, stackDir, args...)
+	}
+	return composeCmdProjectContext(ctx, compose, project, file, stackDir, args...)
+}
+
 func errText(b []byte) string {
 	s := strings.TrimSpace(string(b))
 	if len(s) > 500 {
@@ -108,12 +169,16 @@ func errText(b []byte) string {
 // An unknown service fails the pull inside compose and surfaces
 // as the returned error — the scoped up is never reached.
 func PullServices(ctx context.Context, project, file, stackDir string, services []string, cfg Config) error {
+	return PullServicesManaged(ctx, project, file, stackDir, services, cfg, false)
+}
+
+func PullServicesManaged(ctx context.Context, project, file, stackDir string, services []string, cfg Config, managed bool) error {
 	if cfg.Compose == "" {
 		cfg.Compose = "docker"
 	}
 	var stderr bytes.Buffer
 	args := append([]string{"pull"}, services...)
-	cmd := composeCmdProject(cfg.Compose, project, file, stackDir, args...)
+	cmd := composeCmdFor(cfg.Compose, project, file, stackDir, managed, args...)
 	cmd.Dir = stackDir
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
@@ -129,7 +194,7 @@ func PullServices(ctx context.Context, project, file, stackDir string, services 
 // the returning services; the stack is left running (the operator
 // decides; Ferriage never tears down a failed deploy on its own).
 func Deploy(ctx context.Context, stackDir string, cfg Config) (*Result, error) {
-	return DeployProject(ctx, filepath.Base(stackDir), "compose.yaml", stackDir, cfg)
+	return DeployProjectManaged(ctx, filepath.Base(stackDir), "compose.yaml", stackDir, cfg, true)
 }
 
 // DeployServices is Deploy scoped to the named services (ADR 0043):
@@ -142,6 +207,10 @@ func Deploy(ctx context.Context, stackDir string, cfg Config) (*Result, error) {
 // they mean it, and the handler rejects an explicit empty list
 // before reaching here.
 func DeployServices(ctx context.Context, project, file, stackDir string, services []string, cfg Config) (*Result, error) {
+	return DeployServicesManaged(ctx, project, file, stackDir, services, cfg, false)
+}
+
+func DeployServicesManaged(ctx context.Context, project, file, stackDir string, services []string, cfg Config, managed bool) (*Result, error) {
 	if cfg.Compose == "" {
 		cfg.Compose = "docker"
 	}
@@ -152,16 +221,16 @@ func DeployServices(ctx context.Context, project, file, stackDir string, service
 		cfg.Poll = 2 * time.Second
 	}
 	if len(services) == 0 {
-		return DeployProject(ctx, project, file, stackDir, cfg)
+		return DeployProjectManaged(ctx, project, file, stackDir, cfg, managed)
 	}
-	if err := PullServices(ctx, project, file, stackDir, services, cfg); err != nil {
+	if err := PullServicesManaged(ctx, project, file, stackDir, services, cfg, managed); err != nil {
 		return nil, err
 	}
 	upCtx, cancel := context.WithTimeout(ctx, cfg.Timeout)
 	defer cancel()
 	var stderr bytes.Buffer
 	args := append([]string{"up", "-d", "--no-deps"}, services...)
-	cmd := composeCmdProject(cfg.Compose, project, file, stackDir, args...)
+	cmd := composeCmdFor(cfg.Compose, project, file, stackDir, managed, args...)
 	cmd.Dir = stackDir
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
@@ -178,6 +247,10 @@ func DeployServices(ctx context.Context, project, file, stackDir string, service
 // basename — keys the health gate and `-p`. file is the
 // compose file basename ("" = compose.yaml).
 func DeployProject(ctx context.Context, project, file, stackDir string, cfg Config) (*Result, error) {
+	return DeployProjectManaged(ctx, project, file, stackDir, cfg, false)
+}
+
+func DeployProjectManaged(ctx context.Context, project, file, stackDir string, cfg Config, managed bool) (*Result, error) {
 	if cfg.Compose == "" {
 		cfg.Compose = "docker"
 	}
@@ -207,7 +280,7 @@ func DeployProject(ctx context.Context, project, file, stackDir string, cfg Conf
 	// stopping (down -v semantics the operator did not
 	// ask for).
 	runUp := func() error {
-		cmd := composeCmdProject(cfg.Compose, project, file, stackDir, "up", "-d", "--remove-orphans")
+		cmd := composeCmdFor(cfg.Compose, project, file, stackDir, managed, "up", "-d", "--remove-orphans")
 		cmd.Dir = stackDir
 		var e bytes.Buffer
 		cmd.Stderr = &e
@@ -425,7 +498,7 @@ func Pull(ctx context.Context, stackDir string, cfg Config) error {
 // Stop runs `docker compose stop` for the stack (ADR
 // 0024): graceful down, containers kept (not removed).
 func Stop(ctx context.Context, stackDir string, cfg Config) error {
-	return StopProject(ctx, filepath.Base(stackDir), "compose.yaml", stackDir, cfg)
+	return StopProjectManaged(ctx, filepath.Base(stackDir), "compose.yaml", stackDir, cfg, true)
 }
 
 // StopProject is Stop with an explicit compose project
@@ -436,11 +509,15 @@ func Stop(ctx context.Context, stackDir string, cfg Config) error {
 // really means 0 running (session 102). Compose stop
 // alone left them running while answering ok.
 func StopProject(ctx context.Context, project, file, stackDir string, cfg Config) error {
+	return StopProjectManaged(ctx, project, file, stackDir, cfg, false)
+}
+
+func StopProjectManaged(ctx context.Context, project, file, stackDir string, cfg Config, managed bool) error {
 	if cfg.Compose == "" {
 		cfg.Compose = "docker"
 	}
 	var stderr bytes.Buffer
-	cmd := composeCmdProject(cfg.Compose, project, file, stackDir, "stop")
+	cmd := composeCmdFor(cfg.Compose, project, file, stackDir, managed, "stop")
 	cmd.Dir = stackDir
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
@@ -457,11 +534,15 @@ func StopProject(ctx context.Context, project, file, stackDir string, cfg Config
 // owns the start, which refuses to adopt orphans it
 // did not create.
 func RestartProject(ctx context.Context, project, file, stackDir string, cfg Config) error {
+	return RestartProjectManaged(ctx, project, file, stackDir, cfg, false)
+}
+
+func RestartProjectManaged(ctx context.Context, project, file, stackDir string, cfg Config, managed bool) error {
 	if cfg.Compose == "" {
 		cfg.Compose = "docker"
 	}
 	var stderr bytes.Buffer
-	cmd := composeCmdProject(cfg.Compose, project, file, stackDir, "restart")
+	cmd := composeCmdFor(cfg.Compose, project, file, stackDir, managed, "restart")
 	cmd.Dir = stackDir
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
@@ -473,11 +554,15 @@ func RestartProject(ctx context.Context, project, file, stackDir string, cfg Con
 // PullProject is Pull with an explicit compose project
 // (adopted checkouts, ADR 0041).
 func PullProject(ctx context.Context, project, file, stackDir string, cfg Config) error {
+	return PullProjectManaged(ctx, project, file, stackDir, cfg, false)
+}
+
+func PullProjectManaged(ctx context.Context, project, file, stackDir string, cfg Config, managed bool) error {
 	if cfg.Compose == "" {
 		cfg.Compose = "docker"
 	}
 	var stderr bytes.Buffer
-	cmd := composeCmdProject(cfg.Compose, project, file, stackDir, "pull")
+	cmd := composeCmdFor(cfg.Compose, project, file, stackDir, managed, "pull")
 	cmd.Dir = stackDir
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
@@ -489,11 +574,15 @@ func PullProject(ctx context.Context, project, file, stackDir string, cfg Config
 // RenderProject is Render with an explicit compose project
 // (adopted checkouts, ADR 0041).
 func RenderProject(ctx context.Context, project, file, stackDir string, cfg Config) error {
+	return RenderProjectManaged(ctx, project, file, stackDir, cfg, false)
+}
+
+func RenderProjectManaged(ctx context.Context, project, file, stackDir string, cfg Config, managed bool) error {
 	if cfg.Compose == "" {
 		cfg.Compose = "docker"
 	}
 	var stderr bytes.Buffer
-	cmd := composeCmdProject(cfg.Compose, project, file, stackDir, "config", "--format", "json")
+	cmd := composeCmdFor(cfg.Compose, project, file, stackDir, managed, "config", "--format", "json")
 	cmd.Dir = stackDir
 	cmd.Stdout = &bytes.Buffer{}
 	cmd.Stderr = &stderr

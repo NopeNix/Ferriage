@@ -366,6 +366,90 @@ type ComposeResponse struct {
 	Writable bool `json:"writable,omitempty"`
 }
 
+// StackFileInfo is one row of GET /stacks/{name}/files
+// (WP-7 stack-files §3.1 L1). Kind is "text", "binary", or
+// "text-too-large" (>1MiB, §2.6). SHA256 is present only for
+// text <=1MiB (and the compose file); omitted for binary and
+// text-too-large rows.
+type StackFileInfo struct {
+	Path string `json:"path"`
+	Size int64  `json:"size"`
+	// Modified is the file mtime, RFC 3339 UTC.
+	Modified string `json:"mtime"`
+	Kind     string `json:"kind"`
+	SHA256   string `json:"sha256,omitempty"`
+	Writable bool   `json:"writable"`
+	// Synced is true for state files (shared mesh-wide via
+	// sync) and false for adopted labelled files (this host
+	// only). Source mirrors it: "state" or "adopted".
+	Synced bool   `json:"synced"`
+	Source string `json:"source"`
+}
+
+// StackFilesList is the body of GET /stacks/{name}/files.
+type StackFilesList struct {
+	Name   string          `json:"name"`
+	Source string          `json:"source"`
+	Synced bool            `json:"synced"`
+	Files  []StackFileInfo `json:"files"`
+}
+
+// StackFileReadRequest is the body of
+// POST /stacks/{name}/files/read (ADR 0033: payload in the
+// body, never a GET query string).
+type StackFileReadRequest struct {
+	Path string `json:"path"`
+}
+
+// StackFileRead is the body of POST /stacks/{name}/files/read
+// (L2). Content is present only for kind "text" (<=1MiB,
+// valid UTF-8); binary and text-too-large carry no content.
+// SHA256 is the hex hash of the served bytes for text reads;
+// omitted otherwise.
+type StackFileRead struct {
+	Name     string `json:"name"`
+	Path     string `json:"path"`
+	Kind     string `json:"kind"`
+	Content  string `json:"content,omitempty"`
+	Size     int64  `json:"size"`
+	Modified string `json:"mtime"`
+	SHA256   string `json:"sha256,omitempty"`
+	Writable bool   `json:"writable"`
+	Synced   bool   `json:"synced"`
+	Source   string `json:"source"`
+}
+
+// StackFileWriteRequest is the body of
+// PUT /stacks/{name}/files/{file...} (WP-7 stack-files W1,
+// §2.6 base-hash guard). BaseSHA256 is the hex sha256 of the
+// bytes the caller read; required (non-empty) when the file
+// exists, must be absent/empty when creating.
+type StackFileWriteRequest struct {
+	Content    string `json:"content"`
+	BaseSHA256 string `json:"base_sha256,omitempty"`
+}
+
+// StackFileWrite is the body of a successful W1 PUT / W2
+// upload (WP-7 §3.1): path/size/sha256/mtime of the bytes now
+// on disk.
+type StackFileWrite struct {
+	Path     string `json:"path"`
+	Size     int64  `json:"size"`
+	SHA256   string `json:"sha256"`
+	Modified string `json:"mtime"`
+}
+
+// StackFileUploadConflict is the 409 body of a W2 collision
+// (WP-7 §2.5): the existing file's identity, so the UI can
+// name what an overwrite would replace.
+type StackFileUploadConflict struct {
+	Error    string `json:"error"`
+	Path     string `json:"path"`
+	SHA256   string `json:"sha256"`
+	Size     int64  `json:"size"`
+	Modified string `json:"mtime"`
+}
+
 // ComposeSaveRequest is the body of PUT /stacks/{name}/compose.
 type ComposeSaveRequest struct {
 	Content string `json:"content"`

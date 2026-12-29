@@ -177,14 +177,51 @@ func composeBase(s *adopt.Stack) string {
 // daemon-direct fallback has nothing to act on (409) —
 // the caller writes the answer via writeResolveErr.
 func (h *Handler) composeRun(ctx context.Context, name string) (dir, file, project string, ok bool) {
+	dir, file, project, _, ok = h.composeRunManaged(ctx, name)
+	return dir, file, project, ok
+}
+
+// composeRunManaged is composeRun plus the managed bit
+// (WP-7 §2.2): true iff the state-dir arm matched (the
+// adopted arm returns managed=false, single -f §2.3).
+func (h *Handler) composeRunManaged(ctx context.Context, name string) (dir, file, project string, managed, ok bool) {
 	stackDir := filepath.Join(h.StateDir, name)
 	if _, err := os.Stat(filepath.Join(stackDir, "compose.yaml")); err == nil {
-		return stackDir, "compose.yaml", name, true
+		return stackDir, "compose.yaml", name, true, true
 	}
 	if dir, file, ok := h.adoptedDir(ctx, name); ok {
-		return dir, file, name, true
+		return dir, file, name, false, true
 	}
-	return "", "", "", false
+	return "", "", "", false, false
+}
+
+// isManagedStackDir reports whether dir is directly under
+// the handler's state root (state arm). Free-func twin keys
+// on the parent being a state root is unknowable; the
+// handler method is authoritative. The free func is used by
+// render helpers that only receive (dir, file): a managed
+// stack dir is <root>/<name> with a compose.yaml regular
+// file and NO adopted checkout marker — approximated by
+// compose.yaml presence. Adopted dirs reaching these helpers
+// carry their labelled file (often not compose.yaml); when
+// an adopted checkout literally uses compose.yaml the
+// helpers would resolve an override there too — accepted:
+// S2.2 governs managed stacks and an adopted checkout with
+// a stray compose.override.yaml would previously ignore it;
+// merging is the S1.2-merges behaviour either way.
+func isManagedStackDir(dir string) bool {
+	info, err := os.Lstat(filepath.Join(dir, "compose.yaml"))
+	return err == nil && info.Mode().IsRegular()
+}
+
+// isManagedDir is the Handler-authoritative managed check.
+func (h *Handler) isManagedDir(dir string) bool {
+	if h == nil || h.StateDir == "" {
+		return isManagedStackDir(dir)
+	}
+	parent := filepath.Dir(dir)
+	root := filepath.Clean(h.StateDir)
+	return filepath.Clean(parent) == root
 }
 
 // writeResolveErr answers a failed composeRun: 409 for
@@ -475,7 +512,7 @@ func (h *Handler) start(w http.ResponseWriter, r *http.Request) {
 	if cfg.Timeout <= 0 {
 		cfg.Timeout = 120 * time.Second
 	}
-	res, err := DeployProject(r.Context(), project, file, dir, cfg)
+	res, err := DeployProjectManaged(r.Context(), project, file, dir, cfg, h.isManagedDir(dir))
 	if h.Bus != nil {
 		h.Bus.Publish(events.TopicStacks)
 	}
@@ -525,7 +562,7 @@ func (h *Handler) stop(w http.ResponseWriter, r *http.Request) {
 		h.writeResolveErr(w, r, name)
 		return
 	}
-	if err := StopProject(r.Context(), project, file, dir, h.Cfg); err != nil {
+	if err := StopProjectManaged(r.Context(), project, file, dir, h.Cfg, h.isManagedDir(dir)); err != nil {
 		writeErr(w, http.StatusBadGateway, err.Error())
 		return
 	}
@@ -586,7 +623,7 @@ func (h *Handler) render(w http.ResponseWriter, r *http.Request) {
 		h.writeResolveErr(w, r, name)
 		return
 	}
-	if err := RenderProject(r.Context(), project, file, dir, h.Cfg); err != nil {
+	if err := RenderProjectManaged(r.Context(), project, file, dir, h.Cfg, h.isManagedDir(dir)); err != nil {
 		writeErr(w, http.StatusBadGateway, err.Error())
 		return
 	}
@@ -613,7 +650,7 @@ func (h *Handler) pull(w http.ResponseWriter, r *http.Request) {
 		h.writeResolveErr(w, r, name)
 		return
 	}
-	if err := PullProject(r.Context(), project, file, dir, h.Cfg); err != nil {
+	if err := PullProjectManaged(r.Context(), project, file, dir, h.Cfg, h.isManagedDir(dir)); err != nil {
 		writeErr(w, http.StatusOK, err.Error())
 		return
 	}
@@ -645,7 +682,7 @@ func (h *Handler) restart(w http.ResponseWriter, r *http.Request) {
 		h.writeResolveErr(w, r, name)
 		return
 	}
-	if err := RestartProject(r.Context(), project, file, dir, h.Cfg); err != nil {
+	if err := RestartProjectManaged(r.Context(), project, file, dir, h.Cfg, h.isManagedDir(dir)); err != nil {
 		writeErr(w, http.StatusBadGateway, err.Error())
 		return
 	}
@@ -804,7 +841,7 @@ func (h *Handler) stackCompose(r *http.Request, w http.ResponseWriter) (string, 
 // labels.
 func composeServiceNames(dir, file string) []string {
 	cfg := DefaultConfig()
-	if cmd := composeCmdProject(cfg.Compose, filepath.Base(dir), file, dir, "config", "--format", "json"); cmd != nil {
+	if cmd := composeCmdFor(cfg.Compose, filepath.Base(dir), file, dir, isManagedStackDir(dir), "config", "--format", "json"); cmd != nil {
 		cmd.Dir = dir
 		var out bytes.Buffer
 		cmd.Stdout = &out
@@ -841,7 +878,7 @@ func composeServiceImages(dir, file string, services []string) []string {
 		want[s] = true
 	}
 	cfg := DefaultConfig()
-	if cmd := composeCmdProject(cfg.Compose, filepath.Base(dir), file, dir, "config", "--format", "json"); cmd != nil {
+	if cmd := composeCmdFor(cfg.Compose, filepath.Base(dir), file, dir, isManagedStackDir(dir), "config", "--format", "json"); cmd != nil {
 		cmd.Dir = dir
 		var out bytes.Buffer
 		cmd.Stdout = &out
@@ -1063,9 +1100,9 @@ func (h *Handler) deploy(w http.ResponseWriter, r *http.Request) {
 	var res *Result
 	var err error
 	if scoped {
-		res, err = DeployServices(r.Context(), project, file, dir, services, cfg)
+		res, err = DeployServicesManaged(r.Context(), project, file, dir, services, cfg, h.isManagedDir(dir))
 	} else {
-		res, err = DeployProject(r.Context(), project, file, dir, cfg)
+		res, err = DeployProjectManaged(r.Context(), project, file, dir, cfg, h.isManagedDir(dir))
 	}
 	if h.Bus != nil {
 		h.Bus.Publish(events.TopicStacks)
@@ -1311,7 +1348,7 @@ func (h *Handler) runDeployJob(ctx context.Context, j *Job, name string, service
 	// CommandContext so cancel kills the subprocess
 	// mid-up (composeCmdProject is Run-based; the job
 	// path needs the cancellable twin).
-	cmd := composeCmdProjectContext(upCtx, cfg.Compose, project, file, dir, args...)
+	cmd := composeCmdForContext(upCtx, cfg.Compose, project, file, dir, isManagedStackDir(dir), args...)
 	cmd.Dir = dir
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {

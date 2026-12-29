@@ -41,6 +41,7 @@ import (
 	"github.com/NopeNix/Ferriage/internal/peerstats"
 	"github.com/NopeNix/Ferriage/internal/services"
 	"github.com/NopeNix/Ferriage/internal/snapshot"
+	"github.com/NopeNix/Ferriage/internal/stackfiles"
 	"github.com/NopeNix/Ferriage/internal/stacks"
 	"github.com/NopeNix/Ferriage/internal/state"
 	"github.com/NopeNix/Ferriage/internal/stats"
@@ -186,6 +187,9 @@ func main() {
 	exec.RegisterWithStateDir(mux, stateDir)
 	services.RegisterWithStateDir(mux, stateDir, bus)
 	compose.RegisterWith(mux, stateDir, bus)
+	// WP-7 stack-files (585 reads + 587 writes): RegisterWith
+	// so successful writes publish TopicStacks (§3.1).
+	stackfiles.RegisterWith(mux, &stackfiles.Handler{StateDir: stateDir, Bus: bus})
 	console.RegisterWithStateDir(mux, stateDir)
 	onboardHandler := &onboard.Handler{StateDir: stateDir, SelfURL: selfURL, Notifier: notifier, Bus: bus, Config: peerCfg}
 	onboardHandler.RegisterHandler(mux)

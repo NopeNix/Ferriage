@@ -27,8 +27,13 @@ const (
 // project label, with the compose file and working directory it was
 // created from.
 type Stack struct {
-	Name           string    `json:"name"`
-	ComposeFile    string    `json:"compose_file,omitempty"`
+	Name        string `json:"name"`
+	ComposeFile string `json:"compose_file,omitempty"`
+	// ConfigFiles is the full comma-split labelled
+	// com.docker.compose.project.config_files list
+	// (WP-7 stack-files §2.3). ComposeFile remains the
+	// first entry (deploy stays single--f v1).
+	ConfigFiles    []string  `json:"config_files,omitempty"`
 	WorkingDir     string    `json:"working_dir,omitempty"`
 	Services       []Service `json:"services"`
 	RunningCount   int       `json:"running_count"`
@@ -73,6 +78,9 @@ func List(ctx context.Context, c Client) ([]Stack, error) {
 			s = &Stack{Name: project}
 			byProject[project] = s
 		}
+		if len(s.ConfigFiles) == 0 {
+			s.ConfigFiles = splitConfigFiles(c.Labels[labelConfigFile])
+		}
 		if s.ComposeFile == "" {
 			s.ComposeFile = firstConfigFile(c.Labels[labelConfigFile])
 		}
@@ -98,6 +106,16 @@ func List(ctx context.Context, c Client) ([]Stack, error) {
 	}
 	sort.Slice(stacks, func(i, j int) bool { return stacks[i].Name < stacks[j].Name })
 	return stacks, nil
+}
+
+func splitConfigFiles(v string) []string {
+	var out []string
+	for _, part := range strings.Split(v, ",") {
+		if part != "" {
+			out = append(out, part)
+		}
+	}
+	return out
 }
 
 func firstConfigFile(v string) string {

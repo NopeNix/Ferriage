@@ -163,6 +163,21 @@ func classify(r *http.Request) (Action, string, bool) {
 		// /update/{name}/check exemption below).
 		return "", "", false
 	}
+	if (strings.HasPrefix(p, "/stacks/") || strings.HasPrefix(p, "/peer/mesh/stacks/")) && strings.HasSuffix(p, "/files/read") {
+		// WP-7 stack-files 585 §3.3: POST files/read is a
+		// read-only POST (ADR 0033) — path in body, GET in
+		// nature, mutates nothing. Exempt owner-side and on
+		// the reporting peer (no double-audit; the generic
+		// unknown-route entry must not fire either).
+		return "", "", false
+	}
+	if strings.HasPrefix(p, "/peer/mesh/stacks/") && strings.Contains(p, "/files") {
+		// WP-7 stack-files 587 §3.3: proxy file writes
+		// (PUT/DELETE/upload) are recorded ONCE on the
+		// owning peer — the reporting peer records nothing
+		// (backup family shape).
+		return "", "", false
+	}
 	if strings.HasPrefix(p, "/peer/mesh/stacks/") && (strings.HasSuffix(p, "/backup-estimate") || strings.HasSuffix(p, "/backup-settings") || strings.HasSuffix(p, "/backups") || strings.Contains(p, "/backup-jobs") || (strings.Contains(p, "/backups/") && strings.HasSuffix(p, "/delete"))) {
 		// WP-7 Slice C do-not-double-audit (s3.4, ADR 0022
 		// "one entry per real action, recorded where it
@@ -366,6 +381,26 @@ func classify(r *http.Request) (Action, string, bool) {
 			return ActionExport, name, true
 		case "import":
 			return ActionImport, name, true
+		case "files":
+			// WP-7 stack-files writes (587 §3.3): target is
+			// "<stack>/<path>" (upload suffix stripped).
+			// parts[2] is the file tail (SplitN 3).
+			filePath := ""
+			if len(parts) == 3 {
+				filePath = parts[2]
+			}
+			switch r.Method {
+			case http.MethodPut:
+				return ActionStackfileWrite, name + "/" + filePath, true
+			case http.MethodDelete:
+				return ActionStackfileDelete, name + "/" + filePath, true
+			case http.MethodPost:
+				if strings.HasSuffix(filePath, "/upload") {
+					return ActionStackfileUpload, name + "/" + strings.TrimSuffix(filePath, "/upload"), true
+				}
+				return "", "", false
+			}
+			return "", "", false
 		case "compose":
 			if r.Method == http.MethodPut {
 				return ActionComposeSave, name, true

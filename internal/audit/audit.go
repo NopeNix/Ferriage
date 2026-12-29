@@ -58,6 +58,11 @@ const (
 	ActionBackupForget  Action = "backup.forget"
 	// ActionMigrate starts an async stack migration (ADR 0025).
 	ActionMigrate Action = "migrate"
+	// WP-7 stack-files writes (587 §3.3): owner-side only;
+	// the reporting proxy peer records nothing.
+	ActionStackfileWrite  Action = "stackfile.write"
+	ActionStackfileUpload Action = "stackfile.upload"
+	ActionStackfileDelete Action = "stackfile.delete"
 	// ActionRemove deletes a stack outright (ADR 0029):
 	// compose down [-v] + state dir gone + tombstone.
 	ActionRemove Action = "remove"

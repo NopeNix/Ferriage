@@ -21,6 +21,7 @@ import (
 
 	"github.com/NopeNix/Ferriage/internal/adopt"
 	"github.com/NopeNix/Ferriage/internal/api"
+	"github.com/NopeNix/Ferriage/internal/deploy"
 	"github.com/NopeNix/Ferriage/internal/events"
 	"github.com/NopeNix/Ferriage/internal/state"
 	"github.com/docker/docker/api/types/container"
@@ -650,7 +651,17 @@ func (h *Handler) validate(ctx context.Context, name, content string) error {
 	if err := os.WriteFile(filepath.Join(dir, "compose.yaml"), []byte(content), 0o644); err != nil {
 		return nil
 	}
-	cmd := exec.CommandContext(ctx, "docker", "compose", "-f", "compose.yaml", "-p", name, "config", "--format", "json")
+	// WP-7 §2.2 render-validate arm: same resolver as deploy.
+	// The scratch dir holds only the candidate compose.yaml,
+	// so StackComposeFiles(dir) == [compose.yaml] here by
+	// construction (no override is ever written to scratch);
+	// building argv through the resolver keeps one -f truth.
+	args := []string{"compose"}
+	for _, f := range stackComposeFilesForValidate(dir) {
+		args = append(args, "-f", f)
+	}
+	args = append(args, "-p", name, "config", "--format", "json")
+	cmd := exec.CommandContext(ctx, "docker", args...)
 	cmd.Dir = dir
 	var stdout, stderr strings.Builder
 	cmd.Stdout = &stdout
@@ -675,6 +686,12 @@ func (h *Handler) validate(ctx context.Context, name, content string) error {
 		return nil
 	}
 	return nil
+}
+
+// stackComposeFilesForValidate is the §2.2 resolver seam for
+// the scratch validate dir (deploy.StackComposeFiles).
+func stackComposeFilesForValidate(dir string) []string {
+	return deploy.StackComposeFiles(dir)
 }
 
 func validName(s string) bool {

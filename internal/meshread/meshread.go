@@ -3818,6 +3818,20 @@ func RegisterStackProxy(mux *http.ServeMux, agg *Aggregator) {
 	// ResponseWriter with no spooling beyond its restic temp.
 	mux.HandleFunc("POST /peer/mesh/stacks/{name}/backups/{id}/delete", h.serve)
 	mux.HandleFunc("GET /peer/mesh/stacks/{name}/backups/{id}/export", h.serve)
+	// WP-7 stack-files reads (585) + writes (587): owner
+	// routes in internal/stackfiles. Wildcard tail survives
+	// rewritePath prefix replace.
+	mux.HandleFunc("GET /peer/mesh/stacks/{name}/files", h.serve)
+	mux.HandleFunc("POST /peer/mesh/stacks/{name}/files/read", h.serve)
+	mux.HandleFunc("GET /peer/mesh/stacks/{name}/files/download/{file...}", h.serve)
+	// WP-7 stack-files 587 writes (W1-W3): same serve() —
+	// non-GET inherits the 180s floor (§1.6/§3.3), owner
+	// status/body verbatim, ?peer= SSRF guard. Upload rides
+	// the terminal POST wildcard (…/upload suffix; the
+	// literal files/read route above outranks it).
+	mux.HandleFunc("PUT /peer/mesh/stacks/{name}/files/{file...}", h.serve)
+	mux.HandleFunc("POST /peer/mesh/stacks/{name}/files/{file...}", h.serve)
+	mux.HandleFunc("DELETE /peer/mesh/stacks/{name}/files/{file...}", h.serve)
 }
 
 // allow prefixes the proxy will route to a configured peer.

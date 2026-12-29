@@ -304,6 +304,106 @@ const Document = `{
         }
       }
     },
+    "/peer/mesh/stacks/{name}/files": {
+      "get": {
+        "operationId": "getMeshStackFiles",
+        "summary": "Mesh stack proxy (ADR 0022): proxied StackFilesList from the owning peer; owner status/body verbatim",
+        "parameters": [
+          { "name": "name", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "name": "peer", "in": "query", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": { "description": "Proxied StackFilesList from the owning peer" },
+          "404": { "description": "peer not in this peer's mesh config" },
+          "409": { "description": "Proxied adopted-unreachable conflict from the owning peer" },
+          "502": { "description": "remote peer unreachable (error_kind classified, never 500)" }
+        }
+      }
+    },
+    "/peer/mesh/stacks/{name}/files/read": {
+      "post": {
+        "operationId": "postMeshStackFileRead",
+        "summary": "Mesh stack proxy (ADR 0022): proxied StackFileRead; owner status/body verbatim",
+        "parameters": [
+          { "name": "name", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "name": "peer", "in": "query", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": { "description": "Proxied StackFileRead from the owning peer" },
+          "404": { "description": "peer not in this peer's mesh config" },
+          "409": { "description": "Proxied adopted-unreachable conflict from the owning peer" },
+          "502": { "description": "remote peer unreachable (error_kind classified, never 500)" }
+        }
+      }
+    },
+    "/peer/mesh/stacks/{name}/files/download/{file...}": {
+      "get": {
+        "operationId": "getMeshStackFileDownload",
+        "summary": "Mesh stack proxy (ADR 0022): proxied raw download bytes; owner status/body verbatim",
+        "parameters": [
+          { "name": "name", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "name": "file", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "name": "peer", "in": "query", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": { "description": "Proxied raw bytes from the owning peer" },
+          "404": { "description": "peer not in this peer's mesh config or file not found" },
+          "413": { "description": "Proxied too-large from the owning peer" },
+          "502": { "description": "remote peer unreachable (error_kind classified, never 500)" }
+        }
+      }
+    },
+    "/peer/mesh/stacks/{name}/files/{file...}": {
+      "put": {
+        "operationId": "putMeshStackFile",
+        "summary": "Mesh stack proxy (ADR 0022): proxied stack-file write (W1); owner status/body verbatim",
+        "parameters": [
+          { "name": "name", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "name": "file", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "name": "peer", "in": "query", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": { "description": "Proxied StackFileWrite from the owning peer" },
+          "404": { "description": "peer not in this peer's mesh config" },
+          "409": { "description": "Proxied conflict from the owning peer" },
+          "413": { "description": "Proxied too-large from the owning peer" },
+          "502": { "description": "remote peer unreachable (error_kind classified, never 500)" }
+        }
+      },
+      "delete": {
+        "operationId": "deleteMeshStackFile",
+        "summary": "Mesh stack proxy (ADR 0022): proxied stack-file delete (W3); owner status/body verbatim",
+        "parameters": [
+          { "name": "name", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "name": "file", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "name": "peer", "in": "query", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "204": { "description": "Proxied delete from the owning peer" },
+          "404": { "description": "peer not in this peer's mesh config" },
+          "409": { "description": "Proxied conflict from the owning peer" },
+          "502": { "description": "remote peer unreachable (error_kind classified, never 500)" }
+        }
+      }
+    },
+    "/peer/mesh/stacks/{name}/files/{file...}/upload": {
+      "post": {
+        "operationId": "postMeshStackFileUpload",
+        "summary": "Mesh stack proxy (ADR 0022): proxied stack-file upload (W2, raw body, ?overwrite= routing); owner status/body verbatim",
+        "parameters": [
+          { "name": "name", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "name": "file", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "name": "peer", "in": "query", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": { "description": "Proxied StackFileWrite from the owning peer" },
+          "404": { "description": "peer not in this peer's mesh config" },
+          "409": { "description": "Proxied collision/conflict from the owning peer" },
+          "413": { "description": "Proxied too-large from the owning peer" },
+          "502": { "description": "remote peer unreachable (error_kind classified, never 500)" }
+        }
+      }
+    },
     "/peer/stats": {
       "get": {
         "operationId": "getPeerStats",
@@ -1026,6 +1126,147 @@ const Document = `{
             "content": {
               "application/json": {
                 "schema": { "$ref": "#/components/schemas/ComposeFile" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "413": { "$ref": "#/components/responses/TooLarge" }
+        }
+      }
+    },
+    "/stacks/{name}/files": {
+      "get": {
+        "operationId": "getStackFiles",
+        "summary": "List a stack's files (WP-7 stack-files L1): recursive sorted rows with kind/sha/writable/synced; adopted stacks list labelled config_files only",
+        "parameters": [{ "$ref": "#/components/parameters/StackName" }],
+        "responses": {
+          "200": {
+            "description": "Stack file list",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/StackFilesList" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" }
+        }
+      }
+    },
+    "/stacks/{name}/files/read": {
+      "post": {
+        "operationId": "postStackFileRead",
+        "summary": "Read one stack file (WP-7 stack-files L2; ADR 0033 read-only POST, path in body): text <=1MiB returns content+sha256; binary/text-too-large return no content",
+        "parameters": [{ "$ref": "#/components/parameters/StackName" }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/StackFileReadRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Stack file content",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/StackFileRead" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" }
+        }
+      }
+    },
+    "/stacks/{name}/files/download/{file...}": {
+      "get": {
+        "operationId": "getStackFileDownload",
+        "summary": "Download one stack file raw (WP-7 stack-files L3; 64MiB cap) with attachment disposition",
+        "parameters": [
+          { "$ref": "#/components/parameters/StackName" },
+          { "name": "file", "in": "path", "required": true, "description": "Stack-relative slash path", "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": { "description": "Raw file bytes (attachment)", "content": { "application/octet-stream": { "schema": { "type": "string", "format": "binary" } } } },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "413": { "$ref": "#/components/responses/TooLarge" }
+        }
+      }
+    },
+    "/stacks/{name}/files/{file...}": {
+      "put": {
+        "operationId": "putStackFile",
+        "summary": "Write one stack file (WP-7 stack-files W1, §2.6): JSON {content,base_sha256}; base must match the current disk hash (absent base only creates); root compose.yaml refused 409 (legacy compose editor owns it); adopted refused 409; 4MiB cap",
+        "parameters": [
+          { "$ref": "#/components/parameters/StackName" },
+          { "name": "file", "in": "path", "required": true, "description": "Stack-relative slash path", "schema": { "type": "string" } }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/StackFileWriteRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "File written",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/StackFileWrite" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "413": { "$ref": "#/components/responses/TooLarge" }
+        }
+      },
+      "delete": {
+        "operationId": "deleteStackFile",
+        "summary": "Delete one stack file (WP-7 stack-files W3): file only, dirs left; root compose.yaml refused 409; adopted refused 409; deletion tombstone propagates via normal sync mechanics",
+        "parameters": [
+          { "$ref": "#/components/parameters/StackName" },
+          { "name": "file", "in": "path", "required": true, "description": "Stack-relative slash path", "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "204": { "description": "File deleted" },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" }
+        }
+      }
+    },
+    "/stacks/{name}/files/{file...}/upload": {
+      "post": {
+        "operationId": "postStackFileUpload",
+        "summary": "Upload one stack file raw (WP-7 stack-files W2, §2.5): raw body streamed to a temp in the dest dir, renamed only on a complete body; ?overwrite=true replaces, otherwise collision 409 with the existing file identity; root compose.yaml refused 409; adopted refused 409; 16MiB cap",
+        "parameters": [
+          { "$ref": "#/components/parameters/StackName" },
+          { "name": "file", "in": "path", "required": true, "description": "Stack-relative slash path", "schema": { "type": "string" } },
+          { "name": "overwrite", "in": "query", "required": false, "description": "true replaces an existing file atomically", "schema": { "type": "boolean" } }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/octet-stream": { "schema": { "type": "string", "format": "binary" } }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "File uploaded",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/StackFileWrite" }
               }
             }
           },
@@ -2581,6 +2822,82 @@ const Document = `{
         "properties": {
           "content": { "type": "string" },
           "overwrite": { "type": "boolean", "description": "Replace an existing stack's compose file instead of the default 409 (session 100)" }
+        }
+      },
+      "StackFileInfo": {
+        "type": "object",
+        "required": ["path", "size", "mtime", "kind", "writable", "synced", "source"],
+        "properties": {
+          "path": { "type": "string" },
+          "size": { "type": "integer" },
+          "mtime": { "type": "string" },
+          "kind": { "type": "string", "enum": ["text", "binary", "text-too-large"] },
+          "sha256": { "type": "string" },
+          "writable": { "type": "boolean" },
+          "synced": { "type": "boolean" },
+          "source": { "type": "string", "enum": ["state", "adopted"] }
+        }
+      },
+      "StackFilesList": {
+        "type": "object",
+        "required": ["name", "source", "synced", "files"],
+        "properties": {
+          "name": { "type": "string" },
+          "source": { "type": "string", "enum": ["state", "adopted"] },
+          "synced": { "type": "boolean" },
+          "files": { "type": "array", "items": { "$ref": "#/components/schemas/StackFileInfo" } }
+        }
+      },
+      "StackFileReadRequest": {
+        "type": "object",
+        "required": ["path"],
+        "properties": {
+          "path": { "type": "string" }
+        }
+      },
+      "StackFileRead": {
+        "type": "object",
+        "required": ["name", "path", "kind", "size", "mtime", "writable", "synced", "source"],
+        "properties": {
+          "name": { "type": "string" },
+          "path": { "type": "string" },
+          "kind": { "type": "string", "enum": ["text", "binary", "text-too-large"] },
+          "content": { "type": "string" },
+          "size": { "type": "integer" },
+          "mtime": { "type": "string" },
+          "sha256": { "type": "string" },
+          "writable": { "type": "boolean" },
+          "synced": { "type": "boolean" },
+          "source": { "type": "string", "enum": ["state", "adopted"] }
+        }
+      },
+      "StackFileWriteRequest": {
+        "type": "object",
+        "required": ["content"],
+        "properties": {
+          "content": { "type": "string" },
+          "base_sha256": { "type": "string" }
+        }
+      },
+      "StackFileWrite": {
+        "type": "object",
+        "required": ["path", "size", "sha256", "mtime"],
+        "properties": {
+          "path": { "type": "string" },
+          "size": { "type": "integer" },
+          "sha256": { "type": "string" },
+          "mtime": { "type": "string" }
+        }
+      },
+      "StackFileUploadConflict": {
+        "type": "object",
+        "required": ["error", "path", "sha256", "size", "mtime"],
+        "properties": {
+          "error": { "type": "string" },
+          "path": { "type": "string" },
+          "sha256": { "type": "string" },
+          "size": { "type": "integer" },
+          "mtime": { "type": "string" }
         }
       },
       "McpRequest": {
