@@ -1,0 +1,13 @@
+---
+date: 2026-12-29
+session: 590
+slug: stackfiles-close
+topics: [wp7, stack-files, scribe, close, deviation, p1-sync]
+---
+
+- 584-590 WP-7 STACK-FILES CLOSED WITH DEVIATION (scribe 590 records+commits only, 3 local commits C1 backend + C2 web/baselines/spec + C3 records; ahead1->4 vs origin `4d17b44`, NO PUSH/tag/release, main untouched): 584 planner spec 377l md5 `497828badd306d7e3f6761380e7ed75f` NO-ADR §2.1 A1/A2; 585 BE-read Layer1 7/0 gen :18091 EXIT0; 586 explorer Layer1 7/0 PM vitest 43/43 + A3; 587 writes/upload/deploy-f Layer1 run1 5/2 disclosed -> run2 7/0 NO-ADR §2.2; 588 tabs A4 120->72px A5 chevron/pinned Layer1 7/0 A6 picker-clip CONFIRMED+portal fix, operator LIVE-TEST FAILED then sign-off `yea looks good!`.
+- 589 tester PASS-WITH-DEVIATION (PM ruling, 341 precedent; NEVER clean §5.5 PASS a/b/f): local arms PASS (escapes incl planted symlink, adopted refusals+costs sha `272e256b…` unchanged, conflict 409 API-level, Layer1 7/0, gen EXIT0, cleanup). Routed a/b/f FAIL-ENV x3: 589 mesh 0/6 carrier-dead cf=529; 589b p1 carrier closed-connection mid-run; 589c mesh 9/9 healthy yet p1 sync never lands 49 polls/232s ledger 0/120 while p2/p3/p4/p5/snake-a land ~9s incl 5MiB sha-match on p2. Root suspect isolated: `ferriage-test-p1` doc-join/state-sync health — NOT stackfiles code (sync untouched; routed proved live at 585/587 when p1 healthy). Owed legs carried OPEN: edit-on-p1, settled-delete-to-p1, 5MiB-to-p1.
+- PM ops (STATUS 589c, quoted honestly): dev iroh sidecar wedge 2h25 CPU spin EAGAIN dials; PM restarted test-p1 (no heal — wrong peer), then deploy-peer-1 (healed 9/9), then refresh-go recreate (p1 reachable but no-land).
+- Scribe fleet verbatim EXIT:0 bindir `8e719b8d84d52fc4c31a523fa54772a3` 10 fresh mesh 9/9; estate 63 rollbacks; 11 baselines sha256 scribe-measured (STATUS 590 row); spec frozen md5 verified before commit.
+- OPEN carried: p1-sync hunt (NEXT planner candidate: reachable err=false yet doc never lands, ledger 0/120 vs p2 3); iroh spin-wedge hunt (root unknown); spec §6 OPENs (adopted -f future gate, adopted write/browse own spec/ADR, subdir-create+rename/move, >22MiB streaming, compose-tab base-hash hardening, MCP OUT v1); 585 dev-1 binary/0 row wire-kind owed; 587 deviations (mux-suffix shape, render-helper edge); 588 deviations (stale popper copy, activeFile unused, 412 picker fixed r3); 583 carries (item-4 watch, dest-spool, 41 lock fragments, etc.).
+- Next 591: none queued (push packet to operator); p1-sync hunt planner candidate first. Memory precedent matched: one telegraphic log per close (latest prior `2026-12-29-583-wrapup-push.md`).
