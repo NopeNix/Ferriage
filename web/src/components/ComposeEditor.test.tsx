@@ -29,6 +29,7 @@ vi.mock("@monaco-editor/react", () => ({
 // loader at module scope; stub it (no editor in jsdom).
 vi.mock("../lib/composeMonaco", () => ({
   beforeMountComposeMonaco: () => {},
+  stackFileLanguage: (path: string) => (path.toLowerCase().endsWith(".yaml") || path.toLowerCase().endsWith(".yml") ? "yaml" : path.toLowerCase().endsWith(".json") ? "json" : "plaintext"),
 }));
 
 function mockFetch() {

@@ -1,4 +1,4 @@
-import type { AdoptPlan, AdoptStateResponse, Audit, AuditSearchResponse, BackupDefaults, BackupDefaultsRequest, BackupEstimateRequest, BackupEstimateResponse, BackupJob, BackupJobAccepted, BackupJobCancel, BackupJobStartRequest, BackupList, BackupPeerForgetRequest, BackupResult, BackupMeshListResponse, BackupSettingsRequest, BackupSettingsResponse, BackupPeerDefaultsRequest, BackupSummaryResponse, ComposeFile, DeployJob, DeployJobAccepted, DeployJobCancel, DeployResult, Error as ApiError, ExecResult, KnownHostsResponse, Logs, MigrateAccepted, MigratePreviewResponse, Migration, MigrationList, MigrationPlan, MigrationSettings, MigrationSummaryList, NotifyStatus, NotifyTest, OnboardResponse, Peer, PeerConfig, PeerMesh, PeerMeshStacks, PeerStats, RemoveResponse, ServiceAction, ServiceDetails, SnapshotDeleteResult, SnapshotManifest, Stacks, Stats, UpdateList, UpdatePolicyResponse, UpdateRun, UpdateStatus } from "./types";
+import type { AdoptPlan, AdoptStateResponse, Audit, AuditSearchResponse, BackupDefaults, BackupDefaultsRequest, BackupEstimateRequest, BackupEstimateResponse, BackupJob, BackupJobAccepted, BackupJobCancel, BackupJobStartRequest, BackupList, BackupPeerForgetRequest, BackupResult, BackupMeshListResponse, BackupSettingsRequest, BackupSettingsResponse, BackupPeerDefaultsRequest, BackupSummaryResponse, ComposeFile, DeployJob, DeployJobAccepted, DeployJobCancel, DeployResult, Error as ApiError, ExecResult, KnownHostsResponse, Logs, MigrateAccepted, MigratePreviewResponse, Migration, MigrationList, MigrationPlan, MigrationSettings, MigrationSummaryList, NotifyStatus, NotifyTest, OnboardResponse, Peer, PeerConfig, PeerMesh, PeerMeshStacks, PeerStats, RemoveResponse, ServiceAction, ServiceDetails, SnapshotDeleteResult, SnapshotManifest, StackFileRead, StackFilesList, StackFileWrite, Stacks, Stats, UpdateList, UpdatePolicyResponse, UpdateRun, UpdateStatus } from "./types";
 
 // The UI talks to the BFF at /api/*, which proxies to the peer.
 // The peer API is typed by the OpenAPI contract served at
@@ -721,6 +721,93 @@ export const api = {
     return (await res.json()) as ExecResult;
   },
   compose: (name: string, peer?: string) => request<ComposeFile>("GET", stackPath(name, peer, "/compose")),
+  // WP-7 stack-files reads (spec §3.1 L1-L3, slice 586):
+  // list (GET), read (POST-read, ADR 0033 body {path}),
+  // download (raw bytes). All via stackPath so a remote
+  // peer rides the mesh proxy with ?peer= routing.
+  stackFiles: (name: string, peer?: string) =>
+    request<StackFilesList>("GET", stackPath(name, peer, "/files")),
+  readStackFile: async (name: string, path: string, peer?: string): Promise<StackFileRead> => {
+    const session = await getSession();
+    if (!session) throw new Error(`/stacks/${name}/files/read: 401 Unauthorized`);
+    const res = await fetch(`/api${stackPath(name, peer, "/files/read")}`, {
+      method: "POST",
+      headers: { "x-csrf-token": session.csrf, "content-type": "application/json" },
+      body: JSON.stringify({ path }),
+    });
+    if (!res.ok) {
+      const body = (await res.json().catch(() => null)) as ApiError | null;
+      throw new Error(`${res.status} ${body?.error ?? res.statusText}`);
+    }
+    return (await res.json()) as StackFileRead;
+  },
+  // WP-7 stack-files writes (spec §3.1 W1-W3, slice 587;
+  // no drag-drop UI here — that is 588): PUT text with the
+  // base-hash guard, raw upload, DELETE one file. All via
+  // stackPath (remote rides the mesh proxy ?peer=).
+  writeStackFile: async (name: string, path: string, content: string, baseSha256?: string, peer?: string): Promise<StackFileWrite> => {
+    const session = await getSession();
+    if (!session) throw new Error(`/stacks/${name}/files/${path}: 401 Unauthorized`);
+    const leaf = `/files/${path.split("/").map(enc).join("/")}`;
+    const res = await fetch(`/api${stackPath(name, peer, leaf)}`, {
+      method: "PUT",
+      headers: { "x-csrf-token": session.csrf, "content-type": "application/json" },
+      body: JSON.stringify(baseSha256 ? { content, base_sha256: baseSha256 } : { content }),
+    });
+    if (!res.ok) {
+      const body = (await res.json().catch(() => null)) as ApiError | null;
+      throw new Error(`${res.status} ${body?.error ?? res.statusText}`);
+    }
+    return (await res.json()) as StackFileWrite;
+  },
+  uploadStackFile: async (name: string, path: string, body: Blob, peer?: string, overwrite = false): Promise<StackFileWrite> => {
+    const session = await getSession();
+    if (!session) throw new Error(`/stacks/${name}/files/${path}/upload: 401 Unauthorized`);
+    const leaf = `/files/${path.split("/").map(enc).join("/")}/upload${overwrite ? "?overwrite=true" : ""}`;
+    // stackPath appends ?peer= for remote rows; merge queries
+    // into one ?… string (removeStack precedent).
+    const remote = peer
+      ? `/peer/mesh/stacks/${enc(name)}${leaf}${leaf.includes("?") ? "&" : "?"}peer=${encodeURIComponent(peer)}`
+      : undefined;
+    const url = remote ?? stackPath(name, peer, leaf);
+    const res = await fetch(`/api${url}`, {
+      method: "POST",
+      headers: { "x-csrf-token": session.csrf },
+      body,
+    });
+    if (!res.ok) {
+      const text = await res.json().catch(() => null) as ApiError | null;
+      throw new Error(`${res.status} ${text?.error ?? res.statusText}`);
+    }
+    return (await res.json()) as StackFileWrite;
+  },
+  deleteStackFile: async (name: string, path: string, peer?: string): Promise<void> => {
+    const session = await getSession();
+    if (!session) throw new Error(`/stacks/${name}/files/${path}: 401 Unauthorized`);
+    const leaf = `/files/${path.split("/").map(enc).join("/")}`;
+    const res = await fetch(`/api${stackPath(name, peer, leaf)}`, {
+      method: "DELETE",
+      headers: { "x-csrf-token": session.csrf },
+    });
+    if (!res.ok) {
+      const body = (await res.json().catch(() => null)) as ApiError | null;
+      throw new Error(`${res.status} ${body?.error ?? res.statusText}`);
+    }
+  },
+  downloadStackFile: async (name: string, path: string, peer?: string): Promise<Blob> => {
+    const session = await getSession();
+    if (!session) throw new Error(`/stacks/${name}/files/download: 401 Unauthorized`);
+    const leaf = `/files/download/${path.split("/").map(enc).join("/")}`;
+    const res = await fetch(`/api${stackPath(name, peer, leaf)}`, {
+      method: "GET",
+      headers: { "x-csrf-token": session.csrf },
+    });
+    if (!res.ok) {
+      const body = (await res.json().catch(() => null)) as ApiError | null;
+      throw new Error(`${res.status} ${body?.error ?? res.statusText}`);
+    }
+    return await res.blob();
+  },
   saveCompose: async (name: string, content: string, peer?: string, overwrite = false): Promise<ComposeFile> => {
     const session = await getSession();
     if (!session) throw new Error("401 Unauthorized");

@@ -1,6 +1,6 @@
 import "@testing-library/jest-dom/vitest";
 import { cleanup } from "@testing-library/react";
-import { afterEach } from "vitest";
+import { afterEach, vi } from "vitest";
 
 afterEach(() => cleanup());
 
@@ -88,3 +88,14 @@ if (typeof window.ResizeObserver === "undefined") {
     configurable: true,
   });
 }
+
+// WP-7 588: ComposeEditor now imports stackFileLanguage from
+// lib/composeMonaco, whose module scope calls loader.config
+// on the REAL @monaco-editor/react. Suites that render
+// StackDetail without their own Monaco mock crashed at
+// import (loader needs a DOM worker). The stub matches the
+// per-file mocks' shape: a no-op config + default Editor.
+vi.mock("@monaco-editor/react", () => ({
+  loader: { config: () => {} },
+  default: () => null,
+}));

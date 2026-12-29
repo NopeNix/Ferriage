@@ -992,6 +992,61 @@ export interface SnapshotDeleteResult {
   detail: string;
 }
 
+export interface StackFileInfo {
+  path: string;
+  size: number;
+  mtime: string;
+  kind: string;
+  sha256?: string;
+  writable: boolean;
+  synced: boolean;
+  source: string;
+}
+
+export interface StackFileRead {
+  name: string;
+  path: string;
+  kind: string;
+  content?: string;
+  size: number;
+  mtime: string;
+  sha256?: string;
+  writable: boolean;
+  synced: boolean;
+  source: string;
+}
+
+export interface StackFileReadRequest {
+  path: string;
+}
+
+export interface StackFileUploadConflict {
+  error: string;
+  path: string;
+  sha256: string;
+  size: number;
+  mtime: string;
+}
+
+export interface StackFileWrite {
+  path: string;
+  size: number;
+  sha256: string;
+  mtime: string;
+}
+
+export interface StackFileWriteRequest {
+  content: string;
+  base_sha256?: string;
+}
+
+export interface StackFilesList {
+  name: string;
+  source: string;
+  synced: boolean;
+  files: StackFileInfo[];
+}
+
 export interface Stats {
   stats: ContainerStats[];
 }
