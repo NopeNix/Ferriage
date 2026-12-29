@@ -285,7 +285,9 @@ describe("Backups Dash2 page", () => {
     expect(modal).not.toHaveTextContent("Current volume size: unknown");
     expect(modal).toHaveTextContent("The last backup of this whole stack was 77.1 KiB (files and volumes together)");
     expect(backupEstimateMock).toHaveBeenCalledWith("costs", { include_volumes: true }, undefined);
-    expect(screen.queryByTestId("backup-restore-skip-safety")).toBeNull();
+    expect(screen.getByTestId("backupdash-restore-skip-safety")).toHaveAttribute("aria-checked", "false");
+    expect(screen.getByTestId("backupdash-restore-skip-label")).toHaveTextContent("Skip the safety backup");
+    expect(screen.queryByTestId("backupdash-restore-skip-warning")).toBeNull();
     const summaryBefore = backupsSummaryMock.mock.calls.length;
     fireEvent.click(screen.getByTestId("backupdash-restore-confirm-ack"));
     fireEvent.click(screen.getByTestId("backupdash-restore-confirm-btn"));
@@ -321,6 +323,47 @@ describe("Backups Dash2 page", () => {
     // the repo rides snapshot_peer (tab foreign-arm precedent).
     expect(peer).toBeUndefined();
     await waitFor(() => expect(screen.getByTestId("backupdash-action-done")).toBeInTheDocument());
+  });
+
+  it("576 skip-safety ticked (local): warning swaps, skip_safety=true, no snapshot_peer", async () => {
+    backupJobMock.mockResolvedValue({ id: "job-s1", stack: "costs", kind: "restore", phase: "done", status: "done", result: { snapshot: SNAP_LOCAL.id, healthy: true, detail: "safety backup skipped by operator choice" } });
+    render(<Backups />);
+    await waitFor(() => expect(screen.getByTestId("backupdash-restore-aaaa1111")).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId("backupdash-restore-aaaa1111"));
+    const modal = await screen.findByTestId("backupdash-restore-confirm");
+    await waitFor(() => expect(modal).toHaveTextContent("except in the safety backup"));
+    fireEvent.click(screen.getByTestId("backupdash-restore-skip-safety"));
+    expect(screen.getByTestId("backupdash-restore-skip-safety")).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByTestId("backupdash-restore-skip-warning")).toHaveTextContent("No safety backup will be taken — the current state is overwritten and cannot be brought back.");
+    expect(modal).toHaveTextContent("No safety backup will be taken — the current state is overwritten and cannot be brought back.");
+    expect(modal).not.toHaveTextContent("a copy of the current state is saved automatically before restoring");
+    expect(modal).not.toHaveTextContent("except in the safety backup");
+    fireEvent.click(screen.getByTestId("backupdash-restore-confirm-ack"));
+    fireEvent.click(screen.getByTestId("backupdash-restore-confirm-btn"));
+    await waitFor(() => expect(startBackupJobMock).toHaveBeenCalled());
+    const req = startBackupJobMock.mock.calls[0][1];
+    expect(req.skip_safety).toBe(true);
+    expect(req.snapshot_peer).toBeUndefined();
+  });
+
+  it("576 skip-safety ticked (cross-host): skip_safety=true rides with snapshot_peer, safety clause dropped", async () => {
+    backupJobMock.mockResolvedValue({ id: "job-s2", stack: "costs", kind: "restore", phase: "done", status: "done", result: { snapshot: SNAP_FOREIGN.id, healthy: true } });
+    render(<Backups />);
+    await waitFor(() => expect(screen.getByTestId("backupdash-restore-bbbb2222")).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId("backupdash-restore-bbbb2222"));
+    const modal = await screen.findByTestId("backupdash-restore-confirm");
+    await waitFor(() => expect(modal).toHaveTextContent("will be replaced by the copies from"));
+    expect(modal).toHaveTextContent("it will be fetched to this host, and a safety backup is saved here first.");
+    fireEvent.click(screen.getByTestId("backupdash-restore-skip-safety"));
+    expect(modal).toHaveTextContent("No safety backup will be taken");
+    expect(modal).not.toHaveTextContent("a safety backup is saved here first");
+    expect(modal).not.toHaveTextContent("except in the safety backup");
+    fireEvent.click(screen.getByTestId("backupdash-restore-confirm-ack"));
+    fireEvent.click(screen.getByTestId("backupdash-restore-confirm-btn"));
+    await waitFor(() => expect(startBackupJobMock).toHaveBeenCalled());
+    const req = startBackupJobMock.mock.calls[0][1];
+    expect(req.skip_safety).toBe(true);
+    expect(req.snapshot_peer).toBe(P1_PEER);
   });
 
   it("restore files-only (536d): volumes explicitly kept, no replaced claim", async () => {

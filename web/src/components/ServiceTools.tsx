@@ -423,6 +423,32 @@ export function ServiceTools({ stack, service, peer, tool, onChange, onClose, ke
     landAtLatest();
   }, [landAtLatest]);
 
+  const onLogsKeyDown = useCallback(
+    (e: React.KeyboardEvent) => {
+      if (!logsVisible || (e.key !== "End")) return;
+      const t = e.target as HTMLElement | null;
+      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable)) return;
+      e.preventDefault();
+      jumpToBottom();
+    },
+    [logsVisible, jumpToBottom],
+  );
+  // Body-focus End (wheel-held, never clicked the log) never
+  // bubbles through logs-view, so the same guarded handler also
+  // listens at window while the logs panel is visible (spec 3.2).
+  useEffect(() => {
+    if (!logsVisible) return;
+    const onWin = (e: KeyboardEvent) => {
+      if (e.key !== "End") return;
+      const t = e.target as HTMLElement | null;
+      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable)) return;
+      e.preventDefault();
+      jumpToBottom();
+    };
+    window.addEventListener("keydown", onWin);
+    return () => window.removeEventListener("keydown", onWin);
+  }, [logsVisible, jumpToBottom]);
+
   const logStatus = following
     ? `Following latest · ${bufferCount} lines${truncated ? ` · showing last ${tail}` : ""}`
     : `Scrolled up — ${newBelow} new below`;
@@ -1044,7 +1070,7 @@ export function ServiceTools({ stack, service, peer, tool, onChange, onClose, ke
       </div>
 
       {tool === "logs" && (
-        <div className="flex min-h-0 flex-1 flex-col" data-testid="logs-view">
+        <div className="flex min-h-0 flex-1 flex-col" data-testid="logs-view" onKeyDown={onLogsKeyDown}>
           {logsErr && (
             <p data-testid="logs-error" className="px-2 text-sm text-destructive">
               {logsErr}
@@ -1210,7 +1236,7 @@ export function ServiceTools({ stack, service, peer, tool, onChange, onClose, ke
                 <span className="text-xs font-medium">⌕</span>
               </Button>
               {searchOpen && (
-                <div className="relative flex w-44 flex-col gap-1">
+                <div className="relative flex w-[min(11rem,calc(100vw-2.5rem))] flex-col gap-1 self-end" data-testid="console-search-panel">
                   <input
                     className="h-8 rounded-md border bg-background px-2 font-mono text-xs"
                     value={searchQ}

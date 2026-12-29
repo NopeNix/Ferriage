@@ -618,6 +618,53 @@ describe("ComposeEditor predeploy behaviour (549)", () => {
     expect(log.some((l) => l.includes("backup-estimate"))).toBe(false);
   });
 
+  it("576 IO visibility-return: hidden->visible refetches note (compose-only->full) without dispatch, no loop", async () => {
+    let current = "compose-only";
+    const log: string[] = [];
+    type IOEntry = { isIntersecting: boolean; target: Element };
+    let ioCb: ((entries: IOEntry[]) => void) | null = null;
+    let observeCount = 0;
+    class MockIO {
+      constructor(cb: (entries: IOEntry[]) => void) { ioCb = cb; }
+      observe() { observeCount++; }
+      unobserve() {}
+      disconnect() {}
+    }
+    vi.stubGlobal("IntersectionObserver", MockIO);
+    vi.stubGlobal("fetch", vi.fn(async (url: URL | Request | string, init?: RequestInit) => {
+      const u = String(url);
+      const method = (init?.method ?? "GET").toUpperCase();
+      log.push(`${method} ${u}`);
+      if (u.includes("/auth/me")) return ok({ sub: "dev@example.com", csrf: "tok" });
+      if (u.includes("/backup-settings")) return ok({ stack: "demo", password_set: true, scope: { mode: "stack", predeploy_backup: current } });
+      if (u.includes("/compose")) return ok({ name: "demo", file: "compose.yaml", content: "services: {}\n" });
+      return ok({});
+    }));
+    try {
+      await renderDirty();
+      await waitFor(() => expect(screen.getByTestId("compose-backup-note")).toHaveTextContent("files-only backup"));
+      expect(ioCb).not.toBeNull();
+      expect(observeCount).toBeGreaterThanOrEqual(1);
+      const root = screen.getByTestId("compose-editor");
+      const fire = (vis: boolean) => act(() => { ioCb?.([{ isIntersecting: vis, target: root }]); });
+      // Mount fire (latch-skipped), then hidden, flip setting, visible.
+      fire(true);
+      fire(false);
+      current = "full";
+      const hitsBefore = log.filter((l) => l.includes("/backup-settings")).length;
+      fire(true);
+      await waitFor(() => expect(screen.getByTestId("compose-backup-note")).toHaveTextContent("full backup"));
+      expect(log.filter((l) => l.includes("/backup-settings")).length).toBe(hitsBefore + 1);
+      expect(log.some((l) => l.includes("/deploy") || l.includes("backup-jobs"))).toBe(false);
+      // Second visible fire without a hidden transition: no loop/refetch.
+      fire(true);
+      await act(async () => {});
+      expect(log.filter((l) => l.includes("/backup-settings")).length).toBe(hitsBefore + 1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("552b: triple-click during pending estimate => exactly 1 estimate POST + dialog once", async () => {
     let releaseEstimate: ((v: unknown) => void) | null = null;
     const estGate = new Promise<unknown>((res) => { releaseEstimate = res; });

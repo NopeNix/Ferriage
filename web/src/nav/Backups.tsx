@@ -1,5 +1,5 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, Check, Download, HardDrive, Loader2, RotateCcw, Scissors, Search, Trash2 } from "lucide-react";
+import { AlertTriangle, Check, Download, HardDrive, Loader2, RotateCcw, Scissors, Search, ShieldAlert, Trash2 } from "lucide-react";
 import { api } from "../api/client";
 import type { BackupDefaults, BackupDefaultsRequest, BackupEstimateResponse, BackupMeshListResponse, BackupPeerSummary, BackupSnapshot, BackupSummaryResponse, RepoBytesPoint } from "../api/types";
 import { useLiveTopic } from "../hooks/useLiveTopic";
@@ -9,6 +9,7 @@ import { cn } from "../lib/utils";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "../components/ui/card";
+import { Checkbox } from "../components/ui/checkbox";
 import { Input } from "../components/ui/input";
 import { TableCell, TableRow } from "../components/ui/table";
 import { DataTable } from "../components/DataTable";
@@ -38,6 +39,7 @@ export type BackupRow = BackupPeerSummary & { isSelf: boolean };
 export const NODE_SCOPE_TITLE = "Whole-node backup — managed from a stack";
 export const WHOLE_NODE_LABEL = "Whole node";
 const SAFETY_LINE = "Safety backup: a copy of the current state is saved automatically before restoring — you can restore that instead if anything goes wrong.";
+const SKIP_WARNING = "No safety backup will be taken — the current state is overwritten and cannot be brought back.";
 
 export interface DashRow {
   key: string;
@@ -695,6 +697,7 @@ export function Backups() {
   const [restoreVolumes, setRestoreVolumes] = useState(true);
   const [restoreFileItems, setRestoreFileItems] = useState<string[] | null>(null);
   const [restoreVolumeItems, setRestoreVolumeItems] = useState<string[] | null>(null);
+  const [skipSafety, setSkipSafety] = useState(false);
   const restoreTargetRef = useRef<DashRow | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<DashRow | null>(null);
   const [exportBusyKey, setExportBusyKey] = useState<string | null>(null);
@@ -874,7 +877,7 @@ export function Backups() {
     const lines: string[] = [
       `Restore ${r.stack} from backup ${snapshotShortId(r.snap)} (${snapshotWhen(r.snap)}).`,
     ];
-    if (r.snapshotPeer) lines.push(`This backup is stored on ${r.repoLabel}; it will be fetched to this host, and a safety backup is saved here first.`);
+    if (r.snapshotPeer) lines.push(skipSafety ? `This backup is stored on ${r.repoLabel}; it will be fetched to this host.` : `This backup is stored on ${r.repoLabel}; it will be fetched to this host, and a safety backup is saved here first.`);
     const est = restoreEstimate && restoreTarget && restoreEstimate.stack === r.stack ? restoreEstimate : null;
     if (est?.adopted === true) lines.push("If another tool (e.g. Portainer) manages this stack, it may overwrite this restore later.");
     return lines;
@@ -898,13 +901,14 @@ export function Backups() {
     restoreTargetRef.current = null;
     setRestoreEstimate(null);
     setRestoreTarget(null);
+    setSkipSafety(false);
     setStatus({ kind: "running", rowKey: t.key });
     const peerArg = t.ownerPeer === selfPeer ? undefined : t.ownerPeer;
     try {
       const job = await runBackupJobToSettled(
         t.stack,
         peerArg,
-        { kind: "restore", snapshot: t.snap.id, overwrite: true, restore_parts: restorePartsTokens(t.snap, restoreFileItems, restoreVolumeItems, restoreFiles, restoreVolumes), ...(t.snapshotPeer ? { snapshot_peer: t.snapshotPeer } : {}) },
+        { kind: "restore", snapshot: t.snap.id, overwrite: true, restore_parts: restorePartsTokens(t.snap, restoreFileItems, restoreVolumeItems, restoreFiles, restoreVolumes), ...(t.snapshotPeer ? { snapshot_peer: t.snapshotPeer } : {}), ...(skipSafety ? { skip_safety: true } : {}) },
         () => undefined,
         () => cancelledRef.current,
       );
@@ -1800,14 +1804,29 @@ export function Backups() {
           confirmDisabled={restoreTickedCount(restoreTarget.snap, restoreFiles, restoreVolumes, restoreFileItems, restoreVolumeItems) === 0}
           extra={(
             <div>
-              <RestorePartsPicker snap={restoreTarget.snap} adopted={restoreEstimate?.adopted === true} checkoutPath={restoreEstimate ? checkoutPathFromNotes(restoreEstimate.notes) : null} volumeNames={restoreEstimate ? (Array.isArray(restoreEstimate.volumes) ? restoreEstimate.volumes : []).map((v) => v.name || v.full).filter(Boolean) : []} currentFilesBytes={restoreEstimate?.files_bytes ?? null} currentFiles={restoreEstimate?.files ?? null} currentVolumes={restoreEstimate?.volumes ?? null} filesSelected={restoreFiles} volumesSelected={restoreVolumes} fileItems={restoreFileItems} volumeItems={restoreVolumeItems} onFiles={setRestoreFiles} onVolumes={setRestoreVolumes} onFileItems={setRestoreFileItems} onVolumeItems={setRestoreVolumeItems} testIdPrefix="backupdash-restore-parts" />
-              <p className="mt-3.5 rounded-md border border-destructive/25 bg-destructive/5 px-3 py-2 text-sm font-medium text-destructive" data-testid="backupdash-restore-confirm-safety">{SAFETY_LINE}</p>
+              <RestorePartsPicker snap={restoreTarget.snap} adopted={restoreEstimate?.adopted === true} checkoutPath={restoreEstimate ? checkoutPathFromNotes(restoreEstimate.notes) : null} volumeNames={restoreEstimate ? (Array.isArray(restoreEstimate.volumes) ? restoreEstimate.volumes : []).map((v) => v.name || v.full).filter(Boolean) : []} currentFilesBytes={restoreEstimate?.files_bytes ?? null} currentFiles={restoreEstimate?.files ?? null} currentVolumes={restoreEstimate?.volumes ?? null} skipSafety={skipSafety} filesSelected={restoreFiles} volumesSelected={restoreVolumes} fileItems={restoreFileItems} volumeItems={restoreVolumeItems} onFiles={setRestoreFiles} onVolumes={setRestoreVolumes} onFileItems={setRestoreFileItems} onVolumeItems={setRestoreVolumeItems} testIdPrefix="backupdash-restore-parts" />
+              <p className="mt-3.5 rounded-md border border-destructive/25 bg-destructive/5 px-3 py-2 text-sm font-medium text-destructive" data-testid="backupdash-restore-confirm-safety">{skipSafety ? SKIP_WARNING : SAFETY_LINE}</p>
+            <div className="mt-3.5 rounded-md border p-3">
+              <label className="flex min-h-10 cursor-pointer items-start gap-2.5 text-sm max-md:min-h-11 [@media(pointer:coarse)]:min-h-11" data-testid="backupdash-restore-skip-label">
+                <Checkbox checked={skipSafety} onCheckedChange={(v) => setSkipSafety(v === true)} data-testid="backupdash-restore-skip-safety" className="mt-0.5" />
+                <span className="min-w-0">
+                  <span className="font-medium leading-snug">Skip the safety backup</span>
+                  <span className="block text-xs leading-snug text-muted-foreground">Restore without first saving a safety backup of the current state. Faster, but there will be no backup to roll back to.</span>
+                </span>
+              </label>
+              {skipSafety && (
+                <p data-testid="backupdash-restore-skip-warning" className="mt-2 flex items-start gap-2 rounded-md border border-destructive/25 bg-destructive/5 px-3 py-2 text-sm font-medium text-destructive">
+                  <ShieldAlert className="mt-0.5 size-4 shrink-0" aria-hidden />
+                  <span>No safety backup will be taken — the current state is overwritten and cannot be brought back.</span>
+                </p>
+              )}
+            </div>
             </div>
           )}
           acknowledgeLabel={`I understand — restore the backup from ${snapshotWhen(restoreTarget.snap)} (${snapshotShortId(restoreTarget.snap)}).`}
           acknowledgeTestId="backupdash-restore-confirm-ack" confirmLabel="Restore"
           confirmTestId="backupdash-restore-confirm-btn" cancelTestId="backupdash-restore-confirm-cancel"
-          onConfirm={() => void doRestore()} onCancel={() => { restoreTargetRef.current = null; setRestoreEstimate(null); setRestoreTarget(null); setRestoreFiles(true); setRestoreVolumes(true); setRestoreFileItems(null); setRestoreVolumeItems(null); }} />
+          onConfirm={() => void doRestore()} onCancel={() => { restoreTargetRef.current = null; setRestoreEstimate(null); setRestoreTarget(null); setSkipSafety(false); setRestoreFiles(true); setRestoreVolumes(true); setRestoreFileItems(null); setRestoreVolumeItems(null); }} />
       )}
       {deleteTarget && (
         <ConfirmDestructive open={true} testId="backupdash-delete-confirm"

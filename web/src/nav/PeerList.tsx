@@ -1426,7 +1426,7 @@ export function PeerList() {
 
       <Card className="max-md:rounded-none max-md:border-x-0 max-md:shadow-none">
         <CardHeader className="max-md:px-3">
-          <CardTitle>Peers</CardTitle>
+          <CardTitle>Peers &amp; Performance</CardTitle>
           <CardDescription>
             This peer (self) plus one row per configured sync peer, live from <code className="font-mono">GET /peer/mesh</code> with stored history from
             each peer (ADR 0019).

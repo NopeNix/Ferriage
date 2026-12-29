@@ -139,6 +139,15 @@ describe("PeerList", () => {
     expect(screen.getByTestId("peer-count")).toHaveTextContent("3 peers");
   });
 
+  it("576: peers card title is Peers & Performance (old standalone Peers heading absent)", async () => {
+    peerMeshMock.mockResolvedValue(SELF);
+    render(<PeerList />);
+    await waitFor(() => expect(screen.getByTestId("peer-list")).toBeInTheDocument());
+    const titles = [...document.querySelectorAll("*")].filter((e) => e.children.length === 0 && (e.textContent ?? "").trim() === "Peers & Performance");
+    expect(titles.length).toBeGreaterThanOrEqual(1);
+    expect([...document.querySelectorAll("*")].filter((e) => e.children.length === 0 && (e.textContent ?? "").trim() === "Peers")).toHaveLength(0);
+  });
+
   it("renders live stat cells + sparklines from stored history", async () => {
     // Session 345 retry: closed view is now the deluxe table
     // (Host/Containers/Uptime/Commit columns per operator

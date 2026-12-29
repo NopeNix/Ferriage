@@ -304,6 +304,27 @@ export function ComposeEditor({ stack, peer, onSaved, fill, onDeploy, deploying 
       document.removeEventListener("visibilitychange", onFocus);
     };
   }, [fetchPredeploy]);
+  // 576 visibility-return: editor stays mounted-hidden across
+  // stack-detail tab switches — an IntersectionObserver on the
+  // root refetches while hidden→visible (latch: first fire is
+  // the mount fire, skipped; content must be loaded).
+  const ioLatchRef = useRef(false);
+  const ioWasVisibleRef = useRef<boolean | null>(null);
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || typeof IntersectionObserver === "undefined") return;
+    const io = new IntersectionObserver((entries) => {
+      for (const e of entries) {
+        const vis = e.isIntersecting;
+        const was = ioWasVisibleRef.current;
+        ioWasVisibleRef.current = vis;
+        if (!ioLatchRef.current) { ioLatchRef.current = true; continue; }
+        if (vis && was === false && content !== null) void fetchPredeploy();
+      }
+    });
+    io.observe(el);
+    return () => io.disconnect();
+  }, [fetchPredeploy, content]);
   // Synchronous busy latch: set before any async work on every
   // Save & Deploy entry; cleared on settle. Re-entrant
   // clicks/Enter while an estimate/job is in flight are no-ops.

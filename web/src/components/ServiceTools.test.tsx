@@ -569,6 +569,76 @@ describe("ServiceTools", () => {
     expect(screen.queryByTestId("logs-jump-bottom")).toBeNull();
   });
 
+  it("576 End reattaches when held (panel handler, Following, Jump gone, newBelow cleared)", async () => {
+    const src = mkLines(60);
+    mockLogs(() => src);
+    render(<ServiceTools stack="demo" service="app" tool="logs" onChange={() => {}} onClose={() => {}} />);
+    await waitFor(() => expect(screen.getByTestId("logviewer")).toHaveAttribute("data-follow", "true"));
+    fireScroll(0, 60, true);
+    fireScroll(10, 60);
+    await waitFor(() => expect(screen.getByTestId("logs-mode-status")).toHaveTextContent("Scrolled up"));
+    const panel = screen.getByTestId("logs-view");
+    const ev = new KeyboardEvent("keydown", { key: "End", bubbles: true, cancelable: true });
+    panel.dispatchEvent(ev);
+    await waitFor(() => expect(screen.getByTestId("logs-mode-status")).toHaveTextContent("Following latest"));
+    expect(ev.defaultPrevented).toBe(true);
+    expect(screen.getByTestId("logviewer")).toHaveAttribute("data-follow", "true");
+    expect(screen.queryByTestId("logs-jump-bottom")).toBeNull();
+    expect(screen.getByTestId("logs-mode-status")).toHaveTextContent("Following latest");
+  });
+
+  it("576 Ctrl+End reattaches when held", async () => {
+    const src = mkLines(60);
+    mockLogs(() => src);
+    render(<ServiceTools stack="demo" service="app" tool="logs" onChange={() => {}} onClose={() => {}} />);
+    await waitFor(() => expect(screen.getByTestId("logviewer")).toHaveAttribute("data-follow", "true"));
+    fireScroll(0, 60, true);
+    fireScroll(10, 60);
+    await waitFor(() => expect(screen.getByTestId("logs-jump-bottom")).toBeInTheDocument());
+    fireEvent.keyDown(screen.getByTestId("logs-view"), { key: "End", ctrlKey: true });
+    await waitFor(() => expect(screen.getByTestId("logs-mode-status")).toHaveTextContent("Following latest"));
+    expect(screen.getByTestId("logviewer")).toHaveAttribute("data-follow", "true");
+    expect(screen.queryByTestId("logs-jump-bottom")).toBeNull();
+  });
+
+  it("576 negative: End inside a form input does not reattach and is not prevented", async () => {
+    const src = mkLines(60);
+    mockLogs(() => src);
+    const { container } = render(<ServiceTools stack="demo" service="app" tool="logs" onChange={() => {}} onClose={() => {}} />);
+    await waitFor(() => expect(screen.getByTestId("logviewer")).toHaveAttribute("data-follow", "true"));
+    fireScroll(0, 60, true);
+    fireScroll(10, 60);
+    await waitFor(() => expect(screen.getByTestId("logs-jump-bottom")).toBeInTheDocument());
+    const input = document.createElement("input");
+    screen.getByTestId("logs-view").appendChild(input);
+    expect(container.contains(input)).toBe(true);
+    const ev = new KeyboardEvent("keydown", { key: "End", bubbles: true, cancelable: true });
+    input.dispatchEvent(ev);
+    expect(ev.defaultPrevented).toBe(false);
+    expect(screen.getByTestId("logs-mode-status")).toHaveTextContent("Scrolled up");
+    expect(screen.getByTestId("logviewer")).toHaveAttribute("data-follow", "false");
+    expect(screen.getByTestId("logs-jump-bottom")).toBeInTheDocument();
+  });
+
+  it("576 already-following End is a no-op (still Following, no Jump)", async () => {
+    const src = mkLines(60);
+    mockLogs(() => src);
+    render(<ServiceTools stack="demo" service="app" tool="logs" onChange={() => {}} onClose={() => {}} />);
+    await waitFor(() => expect(screen.getByTestId("logviewer")).toHaveAttribute("data-follow", "true"));
+    fireEvent.keyDown(screen.getByTestId("logs-view"), { key: "End" });
+    expect(screen.getByTestId("logs-mode-status")).toHaveTextContent("Following latest");
+    expect(screen.queryByTestId("logs-jump-bottom")).toBeNull();
+  });
+
+  it("576 item5: console search panel carries clamp class", async () => {
+    mockFetchKill(); stubWS();
+    render(<ServiceTools stack="demo" service="app" tool="console" onChange={() => {}} onClose={() => {}} />);
+    fireEvent.click(screen.getByTestId("console-search-toggle"));
+    const panel = screen.getByTestId("console-search-panel");
+    expect(panel.className).toContain("w-[min(11rem,calc(100vw-2.5rem))]");
+    expect(panel.className).toContain("self-end");
+  });
+
   it("S5 tail selector persists and refetches at latest", async () => {
     const src = mkLines(20);
     mockLogs(() => src);
