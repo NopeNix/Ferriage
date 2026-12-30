@@ -2835,7 +2835,8 @@ const Document = `{
           "sha256": { "type": "string" },
           "writable": { "type": "boolean" },
           "synced": { "type": "boolean" },
-          "source": { "type": "string", "enum": ["state", "adopted"] }
+          "source": { "type": "string", "enum": ["state", "adopted"] },
+          "origin_peer": { "type": "string", "description": "Ledger origin peer id when created on another peer (ADR 0058); omitted for own-origin/adopted rows" }
         }
       },
       "StackFilesList": {
@@ -2868,7 +2869,8 @@ const Document = `{
           "sha256": { "type": "string" },
           "writable": { "type": "boolean" },
           "synced": { "type": "boolean" },
-          "source": { "type": "string", "enum": ["state", "adopted"] }
+          "source": { "type": "string", "enum": ["state", "adopted"] },
+          "origin_peer": { "type": "string", "description": "Ledger origin peer id when created on another peer (ADR 0058); omitted for own-origin/adopted rows" }
         }
       },
       "StackFileWriteRequest": {

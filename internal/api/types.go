@@ -384,6 +384,10 @@ type StackFileInfo struct {
 	// only). Source mirrors it: "state" or "adopted".
 	Synced bool   `json:"synced"`
 	Source string `json:"source"`
+	// OriginPeer (ADR 0058) is the ledger origin peer id when
+	// this managed row was created on another peer; empty for
+	// own-origin, no-ledger-row, and adopted rows (additive).
+	OriginPeer string `json:"origin_peer,omitempty"`
 }
 
 // StackFilesList is the body of GET /stacks/{name}/files.
@@ -417,6 +421,9 @@ type StackFileRead struct {
 	Writable bool   `json:"writable"`
 	Synced   bool   `json:"synced"`
 	Source   string `json:"source"`
+	// OriginPeer (ADR 0058): additive, same semantics as
+	// StackFileInfo.OriginPeer.
+	OriginPeer string `json:"origin_peer,omitempty"`
 }
 
 // StackFileWriteRequest is the body of

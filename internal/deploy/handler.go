@@ -55,13 +55,35 @@ func RegisterWithPeer(mux *http.ServeMux, stateDir, peerID string, n *notify.Not
 	mux.HandleFunc("DELETE /stacks/{name}", h.remove)
 }
 
+// RegisterWithLedger is RegisterWithPeer plus the live ledger
+// (598 fix: remove tombstones must reach PublishOnce).
+func RegisterWithLedger(mux *http.ServeMux, stateDir, peerID string, n *notify.Notifier, bus interface{ Publish(events.Topic) }, ledger *sync.Ledger) {
+	h := &Handler{StateDir: stateDir, PeerID: peerID, Ledger: ledger, Cfg: DefaultConfig(), Notifier: n, Bus: bus, Jobs: newJobStore()}
+	mux.HandleFunc("POST /stacks/{name}/deploy", h.deploy)
+	mux.HandleFunc("POST /stacks/{name}/deploy-jobs", h.startDeployJob)
+	mux.HandleFunc("GET /stacks/{name}/deploy-jobs/{id}", h.getDeployJob)
+	mux.HandleFunc("POST /stacks/{name}/deploy-jobs/{id}/cancel", h.cancelDeployJob)
+	mux.HandleFunc("POST /stacks/{name}/start", h.start)
+	mux.HandleFunc("POST /stacks/{name}/stop", h.stop)
+	mux.HandleFunc("POST /stacks/{name}/restart", h.restart)
+	mux.HandleFunc("POST /stacks/{name}/down-v", h.downV)
+	mux.HandleFunc("POST /stacks/{name}/render", h.render)
+	mux.HandleFunc("POST /stacks/{name}/pull", h.pull)
+	mux.HandleFunc("DELETE /stacks/{name}", h.remove)
+}
+
 // Handler deploys stacks from the state directory.
 type Handler struct {
 	StateDir string
 	// PeerID is this peer's sync identity (remove's
 	// tombstone cursor). Empty disables immediate
 	// tombstones; the sync loop backstops it.
-	PeerID   string
+	PeerID string
+	// Ledger is the LIVE sync ledger shared with the Publisher
+	// (598: remove's tombstones must mutate the in-memory
+	// instance PublishOnce scans, else D6 suppresses emission
+	// forever). Nil = load per call (tests).
+	Ledger   *sync.Ledger
 	Cfg      Config
 	Notifier *notify.Notifier
 	// Lister overrides the adoption check (tests); nil = daemon.
@@ -800,9 +822,13 @@ func (h *Handler) deleteState(name, stackDir string) error {
 }
 
 func (h *Handler) localLedger() (*sync.Ledger, *sync.Store, error) {
-	ledger, err := sync.LoadLedger(h.StateDir)
-	if err != nil {
-		return nil, nil, err
+	ledger := h.Ledger
+	if ledger == nil {
+		var err error
+		ledger, err = sync.LoadLedger(h.StateDir)
+		if err != nil {
+			return nil, nil, err
+		}
 	}
 	store := sync.New(h.StateDir, h.PeerID)
 	store.SetOrigins(ledger.Origins())

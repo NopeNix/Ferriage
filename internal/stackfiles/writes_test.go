@@ -17,8 +17,10 @@ import (
 	"time"
 
 	"github.com/NopeNix/Ferriage/internal/adopt"
+	"github.com/NopeNix/Ferriage/internal/api"
 	"github.com/NopeNix/Ferriage/internal/events"
 	ferrsync "github.com/NopeNix/Ferriage/internal/sync"
+	"lukechampine.com/blake3"
 )
 
 // WP-7 587 §5.3 RED-first arms.
@@ -385,3 +387,279 @@ func TestWriteCapsAndBus(t *testing.T) {
 type fakeBus struct{ count int }
 
 func (f *fakeBus) Publish(events.Topic) { f.count++ }
+
+// --- WP-7 publish-origin Option C (598 §2.3) ---
+
+func blake3Of(s string) string {
+	s3 := blake3.Sum256([]byte(s))
+	return hex.EncodeToString(s3[:])
+}
+
+const publishedOriginCopy = "file changed outside Ferriage since it last synced — reload before saving"
+
+// seedLedgerRow writes a ledger row for s/<rel> as if pulled from
+// another peer (origin=foreign), with the given disk-relative
+// hashes. blob="" with sha=sha256(data) models a pre-0050 row.
+func seedLedgerRow(t *testing.T, root, rel string, data []byte, origin string, sha, blob string) {
+	t.Helper()
+	ledger, err := ferrsync.LoadLedger(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ledger.Entries["s/"+rel] = ferrsync.LedgerEntry{
+		UpdatedAt: time.Date(2026, 12, 30, 10, 0, 0, 0, time.UTC),
+		PeerID:    origin, OriginID: origin,
+		SHA256: sha, BlobHash: blob,
+	}
+	if err := ledger.Save(); err != nil {
+		t.Fatal(err)
+	}
+	_ = data
+}
+
+func ledgerRow(t *testing.T, root, rel string) ferrsync.LedgerEntry {
+	t.Helper()
+	led, err := ferrsync.LoadLedger(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, ok := led.Entries["s/"+rel]
+	if !ok {
+		t.Fatalf("ledger row s/%s missing", rel)
+	}
+	return e
+}
+
+func TestPublishOriginPutFlip(t *testing.T) {
+	root, _ := seedManaged(t)
+	orig := "CREATE TABLE t (id INT);\n"
+	seedLedgerRow(t, root, "init.sql", []byte(orig), "foreignpeer", shaOf(orig), blake3Of(orig))
+	h := &Handler{StateDir: root, PeerID: "selfpeer"}
+	mux := muxFor(h)
+	rec := putFile(t, mux, "s", "init.sql", "CREATE TABLE t (id INT, x TEXT);\n", shaOf(orig))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT flip: %d %s", rec.Code, rec.Body.String())
+	}
+	e := ledgerRow(t, root, "init.sql")
+	if e.OriginID != "selfpeer" || e.PeerID != "selfpeer" || e.Deleted {
+		t.Fatalf("flip row %+v", e)
+	}
+	if e.SHA256 != shaOf("CREATE TABLE t (id INT, x TEXT);\n") || e.BlobHash != blake3Of("CREATE TABLE t (id INT, x TEXT);\n") {
+		t.Fatalf("flip hashes sha=%s blob=%s", e.SHA256, e.BlobHash)
+	}
+	if e.UpdatedAt.Before(fileMtime(t, filepath.Join(root, "s", "init.sql"))) {
+		t.Fatalf("flip UpdatedAt %v before mtime", e.UpdatedAt)
+	}
+}
+
+func TestPublishOriginUploadOverwriteFlip(t *testing.T) {
+	root, _ := seedManaged(t)
+	orig := "CREATE TABLE t (id INT);\n"
+	seedLedgerRow(t, root, "init.sql", []byte(orig), "foreignpeer", shaOf(orig), blake3Of(orig))
+	h := &Handler{StateDir: root, PeerID: "selfpeer"}
+	mux := muxFor(h)
+	rec := uploadFile(t, mux, "s", "init.sql", strings.NewReader("NEWUP\n"), "?overwrite=true")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("upload flip: %d %s", rec.Code, rec.Body.String())
+	}
+	e := ledgerRow(t, root, "init.sql")
+	if e.OriginID != "selfpeer" || e.PeerID != "selfpeer" || e.SHA256 != shaOf("NEWUP\n") || e.BlobHash != blake3Of("NEWUP\n") {
+		t.Fatalf("upload flip row %+v", e)
+	}
+}
+
+func TestPublishOriginPrecondition409(t *testing.T) {
+	root, _ := seedManaged(t)
+	orig := "CREATE TABLE t (id INT);\n"
+	seedLedgerRow(t, root, "init.sql", []byte(orig), "foreignpeer", shaOf(orig), blake3Of(orig))
+	// Out-of-band disk edit: disk diverges from ledger lineage.
+	diverged := "CREATE TABLE t (id INT, hacked TEXT);\n"
+	if err := os.WriteFile(filepath.Join(root, "s", "init.sql"), []byte(diverged), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h := &Handler{StateDir: root, PeerID: "selfpeer"}
+	mux := muxFor(h)
+	// PUT based on the EDITED bytes (base matches disk, not ledger).
+	rec := putFile(t, mux, "s", "init.sql", "EVIL\n", shaOf(diverged))
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("precondition PUT: %d %s want 409", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), publishedOriginCopy) {
+		t.Fatalf("precondition body = %s want pinned copy", rec.Body.String())
+	}
+	e := ledgerRow(t, root, "init.sql")
+	if e.OriginID != "foreignpeer" || e.PeerID != "foreignpeer" {
+		t.Fatalf("origin must be unchanged after 409, got %+v", e)
+	}
+	b, _ := os.ReadFile(filepath.Join(root, "s", "init.sql"))
+	if string(b) != diverged {
+		t.Fatalf("409 must not write, disk=%q", b)
+	}
+	// Upload overwrite arm carries the same wall.
+	rec = uploadFile(t, mux, "s", "init.sql", strings.NewReader("UPBLESSED\n"), "?overwrite=true")
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), publishedOriginCopy) {
+		t.Fatalf("precondition upload: %d %s want 409 pinned", rec.Code, rec.Body.String())
+	}
+	e = ledgerRow(t, root, "init.sql")
+	if e.OriginID != "foreignpeer" {
+		t.Fatalf("upload 409 changed origin: %+v", e)
+	}
+}
+
+func TestPublishOriginPre0050Fallback(t *testing.T) {
+	orig := "CREATE TABLE t (id INT);\n"
+	// Arm A: pre-0050 row, BlobHash empty, SHA256 = real sha256 of
+	// synced bytes == base == disk sha256. Fallback allows + flips.
+	t.Run("sha-only allows", func(t *testing.T) {
+		root, _ := seedManaged(t)
+		seedLedgerRow(t, root, "init.sql", []byte(orig), "foreignpeer", shaOf(orig), "")
+		h := &Handler{StateDir: root, PeerID: "selfpeer"}
+		rec := putFile(t, muxFor(h), "s", "init.sql", "V2\n", shaOf(orig))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("pre-0050 sha arm: %d %s", rec.Code, rec.Body.String())
+		}
+		e := ledgerRow(t, root, "init.sql")
+		if e.OriginID != "selfpeer" || e.BlobHash != blake3Of("V2\n") {
+			t.Fatalf("pre-0050 flip row %+v", e)
+		}
+	})
+	// Arm B: pre-0050 row carrying blake3 in SHA256 (pull family-1
+	// placeholder, empty BlobHash): cross-domain equality via
+	// disk blake3 == ledger SHA256 allows. Mirrors pull.go:336.
+	t.Run("blake3-in-sha allows", func(t *testing.T) {
+		root, _ := seedManaged(t)
+		seedLedgerRow(t, root, "init.sql", []byte(orig), "foreignpeer", blake3Of(orig), "")
+		h := &Handler{StateDir: root, PeerID: "selfpeer"}
+		rec := putFile(t, muxFor(h), "s", "init.sql", "V2\n", shaOf(orig))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("pre-0050 blake3-in-sha arm: %d %s", rec.Code, rec.Body.String())
+		}
+	})
+	// Arm C: pre-0050 row whose SHA256 matches neither disk domain
+	// of the synced bytes (diverged disk) -> pinned 409.
+	t.Run("mismatch refuses", func(t *testing.T) {
+		root, _ := seedManaged(t)
+		seedLedgerRow(t, root, "init.sql", []byte(orig), "foreignpeer", shaOf("SOMEONE ELSES BYTES\n"), "")
+		h := &Handler{StateDir: root, PeerID: "selfpeer"}
+		rec := putFile(t, muxFor(h), "s", "init.sql", "V2\n", shaOf(orig))
+		if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), publishedOriginCopy) {
+			t.Fatalf("pre-0050 mismatch: %d %s want 409 pinned", rec.Code, rec.Body.String())
+		}
+		if e := ledgerRow(t, root, "init.sql"); e.OriginID != "foreignpeer" {
+			t.Fatalf("pre-0050 mismatch flipped origin: %+v", e)
+		}
+	})
+}
+
+func TestPublishOriginSameBytesReSave(t *testing.T) {
+	root, _ := seedManaged(t)
+	orig := "CREATE TABLE t (id INT);\n"
+	seedLedgerRow(t, root, "init.sql", []byte(orig), "foreignpeer", shaOf(orig), blake3Of(orig))
+	h := &Handler{StateDir: root, PeerID: "selfpeer"}
+	rec := putFile(t, muxFor(h), "s", "init.sql", orig, shaOf(orig))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("same-bytes PUT: %d %s", rec.Code, rec.Body.String())
+	}
+	e := ledgerRow(t, root, "init.sql")
+	if e.OriginID != "selfpeer" || e.BlobHash != blake3Of(orig) {
+		t.Fatalf("same-bytes flip row %+v", e)
+	}
+}
+
+func TestPublishOriginNewFileAndDeleteUnchanged(t *testing.T) {
+	root, _ := seedManaged(t)
+	h := &Handler{StateDir: root, PeerID: "selfpeer"}
+	mux := muxFor(h)
+	// New-file create: 200, no ledger row minted for the new path.
+	rec := putFile(t, mux, "s", "fresh.txt", "hi\n", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("new PUT: %d %s", rec.Code, rec.Body.String())
+	}
+	led, _ := ferrsync.LoadLedger(root)
+	if _, ok := led.Entries["s/fresh.txt"]; ok {
+		t.Fatalf("new-file create must not mint a ledger row")
+	}
+	// DELETE preserves the existing (foreign) origin.
+	orig := "CREATE TABLE t (id INT);\n"
+	seedLedgerRow(t, root, "init.sql", []byte(orig), "foreignpeer", shaOf(orig), blake3Of(orig))
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodDelete, "/stacks/s/files/init.sql", nil))
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("DELETE: %d %s", rec.Code, rec.Body.String())
+	}
+	e := ledgerRow(t, root, "init.sql")
+	if !e.Deleted || e.OriginID != "foreignpeer" || e.PeerID != "foreignpeer" || e.BlobHash != blake3Of(orig) {
+		t.Fatalf("DELETE must preserve origin, got %+v", e)
+	}
+}
+
+func TestPublishOriginListRow(t *testing.T) {
+	root, _ := seedManaged(t)
+	orig := "CREATE TABLE t (id INT);\n"
+	seedLedgerRow(t, root, "init.sql", []byte(orig), "foreignpeer", shaOf(orig), blake3Of(orig))
+	led, _ := ferrsync.LoadLedger(root)
+	led.Entries["s/compose.yaml"] = ferrsync.LedgerEntry{
+		UpdatedAt: time.Date(2026, 12, 30, 10, 0, 0, 0, time.UTC),
+		PeerID:    "selfpeer", OriginID: "selfpeer", SHA256: shaOf("services:\n  app:\n    image: x\n"), BlobHash: blake3Of("services:\n  app:\n    image: x\n"),
+	}
+	if err := led.Save(); err != nil {
+		t.Fatal(err)
+	}
+	h := &Handler{StateDir: root, PeerID: "selfpeer"}
+	rec := get(t, muxFor(h), "/stacks/s/files")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list: %d %s", rec.Code, rec.Body.String())
+	}
+	var list api.StackFilesList
+	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
+		t.Fatal(err)
+	}
+	byPath := map[string]api.StackFileInfo{}
+	for _, f := range list.Files {
+		byPath[f.Path] = f
+	}
+	if got := byPath["init.sql"].OriginPeer; got != "foreignpeer" {
+		t.Fatalf("init.sql origin_peer=%q want foreignpeer", got)
+	}
+	if got := byPath["compose.yaml"].OriginPeer; got != "" {
+		t.Fatalf("own-origin compose.yaml origin_peer=%q want empty (unlabelled)", got)
+	}
+	if got := byPath["sub/.env.example"].OriginPeer; got != "" {
+		t.Fatalf("no-ledger-row origin_peer=%q want empty", got)
+	}
+	// Read arm carries the same additive field.
+	rec = postRead(t, muxFor(h), "s", "init.sql")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("read: %d %s", rec.Code, rec.Body.String())
+	}
+	var rd api.StackFileRead
+	if err := json.Unmarshal(rec.Body.Bytes(), &rd); err != nil {
+		t.Fatal(err)
+	}
+	if rd.OriginPeer != "foreignpeer" {
+		t.Fatalf("read origin_peer=%q want foreignpeer", rd.OriginPeer)
+	}
+}
+
+// 598 live-fix arm: with the LIVE ledger shared (cmd/peer wiring),
+// the flip must mutate the in-memory instance Publisher guards
+// on — a fresh LoadLedger copy would leave PublishOnce seeing
+// the stale foreign origin forever (run1 G-A FAIL diagnosis).
+func TestPublishOriginFlipMutatesSharedLedger(t *testing.T) {
+	root, _ := seedManaged(t)
+	orig := "CREATE TABLE t (id INT);\n"
+	seedLedgerRow(t, root, "init.sql", []byte(orig), "foreignpeer", shaOf(orig), blake3Of(orig))
+	live, err := ferrsync.LoadLedger(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := &Handler{StateDir: root, PeerID: "selfpeer", Ledger: live}
+	rec := putFile(t, muxFor(h), "s", "init.sql", "V2SHARED\n", shaOf(orig))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("shared PUT: %d %s", rec.Code, rec.Body.String())
+	}
+	e, ok := live.Entries["s/init.sql"]
+	if !ok || e.OriginID != "selfpeer" || e.PeerID != "selfpeer" || e.BlobHash != blake3Of("V2SHARED\n") {
+		t.Fatalf("live ledger not mutated: %+v ok=%v", e, ok)
+	}
+}

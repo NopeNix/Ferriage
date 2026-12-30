@@ -54,6 +54,17 @@ const (
 // Handler serves the stack-files read + write routes.
 type Handler struct {
 	StateDir string
+	// PeerID is this peer's id (ADR 0058): base-checked writes
+	// re-author the ledger row to it, and list/read report
+	// foreign ledger origins against it. Empty (tests/old
+	// construction) disables the flip + origin labels.
+	PeerID string
+	// Ledger is the LIVE sync ledger shared with the Publisher
+	// (cmd/peer passes the same pointer Apply/PublishOnce use):
+	// the flip must mutate THAT instance or PublishOnce keeps
+	// guarding on the stale in-memory origin. Nil = load from
+	// disk per call (tests; flip then only persists).
+	Ledger *ferrsync.Ledger
 	// Bus receives a stacks-topic invalidation after a
 	// successful write (W1/W2/W3, compose PUT precedent).
 	// Nil = off (tests).
@@ -265,8 +276,42 @@ func (h *Handler) serveList(w http.ResponseWriter, r *http.Request) {
 	h.listAdopted(w, r, name, adopted)
 }
 
+// foreignOrigin reports the ledger origin for a state path
+// when it is another peer's (ADR 0058): origin = OriginID else
+// PeerID; foreign iff non-empty and != this peer. Ledger load
+// failure degrades to unlabelled (never a list/read error).
+func (h *Handler) foreignOrigin(ledger *ferrsync.Ledger, ledgerPath string) string {
+	if ledger == nil || h.PeerID == "" {
+		return ""
+	}
+	e, ok := ledger.Entries[ledgerPath]
+	if !ok || e.Deleted {
+		return ""
+	}
+	origin := e.OriginID
+	if origin == "" {
+		origin = e.PeerID
+	}
+	if origin == "" || origin == h.PeerID {
+		return ""
+	}
+	return origin
+}
+
+func (h *Handler) loadLedgerBestEffort() *ferrsync.Ledger {
+	if h.Ledger != nil {
+		return h.Ledger
+	}
+	ledger, err := ferrsync.LoadLedger(h.StateDir)
+	if err != nil {
+		return nil
+	}
+	return ledger
+}
+
 func (h *Handler) listState(w http.ResponseWriter, r *http.Request, name string) {
 	stackDir := filepath.Join(h.StateDir, name)
+	ledger := h.loadLedgerBestEffort()
 	var files []api.StackFileInfo
 	cap := h.listCap()
 	tooMany := false
@@ -331,6 +376,7 @@ func (h *Handler) listState(w http.ResponseWriter, r *http.Request, name string)
 			// legacy-owned row (§3.2 lists it writable).
 			Writable: true,
 		}
+		row.OriginPeer = h.foreignOrigin(ledger, name+"/"+relSlash)
 		row.Kind, row.SHA256 = h.kindAndSHA(p, info.Size())
 		files = append(files, row)
 		return nil
@@ -663,14 +709,15 @@ func findLabelled(s *adopt.Stack, rel string) (string, int, bool) {
 // --- L2 read ---
 
 type readResult struct {
-	data     []byte
-	size     int64
-	modified time.Time
-	kind     string
-	sha      string
-	writable bool
-	synced   bool
-	source   string
+	data       []byte
+	size       int64
+	modified   time.Time
+	kind       string
+	sha        string
+	writable   bool
+	synced     bool
+	source     string
+	originPeer string
 }
 
 func (h *Handler) serveRead(w http.ResponseWriter, r *http.Request) {
@@ -704,6 +751,7 @@ func (h *Handler) serveRead(w http.ResponseWriter, r *http.Request) {
 		Name: name, Path: rel, Kind: res.kind, Size: res.size,
 		Modified: rfc3339(res.modified), SHA256: res.sha,
 		Writable: res.writable, Synced: res.synced, Source: res.source,
+		OriginPeer: res.originPeer,
 	}
 	if res.kind == KindText {
 		out.Content = string(res.data)
@@ -738,7 +786,7 @@ func (h *Handler) readOne(ctx context.Context, name, rel, source string, adopted
 		if info.IsDir() || !info.Mode().IsRegular() {
 			return readResult{}, http.StatusNotFound, "file not found"
 		}
-		res := readResult{size: info.Size(), modified: info.ModTime(), writable: true, synced: true, source: "state"}
+		res := readResult{size: info.Size(), modified: info.ModTime(), writable: true, synced: true, source: "state", originPeer: h.foreignOrigin(h.loadLedgerBestEffort(), name+"/"+rel)}
 		if info.Size() > TextReadMaxBytes {
 			head, herr := readHead(abs, 8192)
 			if herr != nil {

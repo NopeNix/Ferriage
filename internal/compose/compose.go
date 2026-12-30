@@ -10,6 +10,8 @@ package compose
 import (
 	"archive/tar"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -18,13 +20,16 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/NopeNix/Ferriage/internal/adopt"
 	"github.com/NopeNix/Ferriage/internal/api"
 	"github.com/NopeNix/Ferriage/internal/deploy"
 	"github.com/NopeNix/Ferriage/internal/events"
 	"github.com/NopeNix/Ferriage/internal/state"
+	ferrsync "github.com/NopeNix/Ferriage/internal/sync"
 	"github.com/docker/docker/api/types/container"
+	"lukechampine.com/blake3"
 )
 
 // MaxBytes caps a single compose file write (4MB).
@@ -33,6 +38,14 @@ const MaxBytes = 4 << 20
 // Handler serves GET and PUT /stacks/{name}/compose.
 type Handler struct {
 	StateDir string
+	// PeerID is this peer's id (ADR 0058 Decision 5): a
+	// compose PUT replacing a state compose.yaml re-authors
+	// its ledger row to this peer when disk == ledger lineage.
+	// Empty disables the flip/precondition (tests/old wiring).
+	PeerID string
+	// Ledger is the LIVE sync ledger shared with the Publisher
+	// (same pointer as stackfiles; nil = load per call, tests).
+	Ledger *ferrsync.Ledger
 	// Lister overrides the adoption check (tests); nil = daemon.
 	Lister func(context.Context) ([]adopt.Stack, error)
 	// CopyFrom overrides the daemon client for the adopted
@@ -88,6 +101,22 @@ func Register(mux *http.ServeMux, stateDir string) {
 // RegisterWith wires the compose routes with an event bus.
 func RegisterWith(mux *http.ServeMux, stateDir string, bus interface{ Publish(events.Topic) }) {
 	h := &Handler{StateDir: stateDir, Bus: bus}
+	mux.HandleFunc("GET /stacks/{name}/compose", h.serveGet)
+	mux.HandleFunc("PUT /stacks/{name}/compose", h.servePut)
+}
+
+// RegisterWithPeer wires the compose routes with bus + peer id
+// (ADR 0058; cmd/peer precedent deploy.RegisterWithPeer).
+func RegisterWithPeer(mux *http.ServeMux, stateDir, peerID string, bus interface{ Publish(events.Topic) }) {
+	h := &Handler{StateDir: stateDir, PeerID: peerID, Bus: bus}
+	mux.HandleFunc("GET /stacks/{name}/compose", h.serveGet)
+	mux.HandleFunc("PUT /stacks/{name}/compose", h.servePut)
+}
+
+// RegisterWithLedger wires compose with the live ledger (598
+// fix: flip must mutate the Publisher's in-memory instance).
+func RegisterWithLedger(mux *http.ServeMux, stateDir, peerID string, bus interface{ Publish(events.Topic) }, ledger *ferrsync.Ledger) {
+	h := &Handler{StateDir: stateDir, PeerID: peerID, Bus: bus, Ledger: ledger}
 	mux.HandleFunc("GET /stacks/{name}/compose", h.serveGet)
 	mux.HandleFunc("PUT /stacks/{name}/compose", h.servePut)
 }
@@ -491,6 +520,72 @@ func (h *Handler) serveGet(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// ADR 0058 pinned 409 copy (compose arm, Decision 5).
+const msgChangedOutsideCompose = "file changed outside Ferriage since it last synced — reload before saving"
+
+func shaHexOf(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+func blake3HexOf(data []byte) string {
+	sum := blake3.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+// diskMatchesComposeLineage mirrors stackfiles'
+// diskMatchesLedgerLineage: primary BlobHash==blake3(disk),
+// fallback pull.go:336 cross-domain equality verbatim. No
+// ledger row -> true (genuine local write lineage).
+func diskMatchesComposeLineage(le ferrsync.LedgerEntry, has bool, diskSHA256, diskBlake3 string) bool {
+	if !has {
+		return true
+	}
+	if le.BlobHash != "" && le.BlobHash == diskBlake3 {
+		return true
+	}
+	return (diskBlake3 == le.BlobHash && le.BlobHash != "") ||
+		(diskSHA256 == le.SHA256 && le.SHA256 != "") ||
+		diskBlake3 == le.SHA256 ||
+		diskSHA256 == le.BlobHash
+}
+
+// reauthorComposeAfterWrite flips s/compose.yaml's ledger row
+// to this peer (ADR 0058). Best-effort like stackfiles'.
+func (h *Handler) loadLedgerBestEffort() *ferrsync.Ledger {
+	if h.Ledger != nil {
+		return h.Ledger
+	}
+	ledger, err := ferrsync.LoadLedger(h.StateDir)
+	if err != nil {
+		return nil
+	}
+	return ledger
+}
+
+func (h *Handler) reauthorComposeAfterWrite(name string, newData []byte) {
+	if h.PeerID == "" {
+		return
+	}
+	ledger := h.loadLedgerBestEffort()
+	if ledger == nil {
+		return
+	}
+	ts := time.Now().UTC()
+	if info, err := os.Stat(h.file(name)); err == nil && info.ModTime().After(ts) {
+		ts = info.ModTime()
+	}
+	ledger.Entries[name+"/compose.yaml"] = ferrsync.LedgerEntry{
+		Deleted:   false,
+		UpdatedAt: ts,
+		PeerID:    h.PeerID,
+		OriginID:  h.PeerID,
+		SHA256:    shaHexOf(newData),
+		BlobHash:  blake3HexOf(newData),
+	}
+	_ = ledger.Save()
+}
+
 func (h *Handler) servePut(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	if !validName(name) {
@@ -539,6 +634,21 @@ func (h *Handler) servePut(w http.ResponseWriter, r *http.Request) {
 	} else if !req.Overwrite {
 		writeErr(w, http.StatusConflict, fmt.Sprintf("stack %q already exists (set overwrite to replace its compose file)", name))
 		return
+	}
+	// ADR 0058 precondition (non-adopted arm only; adopted
+	// arm below is byte-identical): current disk bytes must
+	// still be the ledger lineage. Base = disk hashed here.
+	replacingCompose := adoptedPath == "" && fileExists(path)
+	if replacingCompose && h.PeerID != "" {
+		if cur, err := os.ReadFile(path); err == nil {
+			if ledger := h.loadLedgerBestEffort(); ledger != nil {
+				le, has := ledger.Entries[name+"/compose.yaml"]
+				if !diskMatchesComposeLineage(le, has, shaHexOf(cur), blake3HexOf(cur)) {
+					writeErr(w, http.StatusConflict, msgChangedOutsideCompose)
+					return
+				}
+			}
+		}
 	}
 	// Validation runs BEFORE the atomic rename, so an
 	// invalid compose can never be written through the
@@ -601,6 +711,9 @@ func (h *Handler) servePut(w http.ResponseWriter, r *http.Request) {
 		_ = os.Remove(tmp)
 		writeErr(w, http.StatusInternalServerError, "replace compose file failed")
 		return
+	}
+	if replacingCompose {
+		h.reauthorComposeAfterWrite(name, []byte(req.Content))
 	}
 	if h.Bus != nil {
 		h.Bus.Publish(events.TopicStacks)

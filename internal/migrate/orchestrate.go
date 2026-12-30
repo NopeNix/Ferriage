@@ -35,6 +35,10 @@ type Orchestrator struct {
 	Store    *Store
 	StateDir string // reporting peer's state dir (local files only)
 	PeerID   string
+	// Ledger is the LIVE sync ledger shared with the Publisher
+	// (598: deleteLocalState tombstones must reach it). Nil =
+	// load per call (tests).
+	Ledger   *sync.Ledger
 	SelfURL  string // "" when unknown; self client uses Base ""
 	HTTP     *http.Client
 	Bus      interface{ Publish(string) }
@@ -815,9 +819,13 @@ func (o *Orchestrator) deleteLocalState(name string) error {
 
 func (o *Orchestrator) localLedger() (*sync.Ledger, *sync.Store, error) {
 	stateDir := o.StateDir
-	ledger, err := sync.LoadLedger(stateDir)
-	if err != nil {
-		return nil, nil, err
+	ledger := o.Ledger
+	if ledger == nil {
+		var err error
+		ledger, err = sync.LoadLedger(stateDir)
+		if err != nil {
+			return nil, nil, err
+		}
 	}
 	store := sync.New(stateDir, o.PeerID)
 	store.SetOrigins(ledger.Origins())

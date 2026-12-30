@@ -2,6 +2,8 @@ package compose
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -9,8 +11,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/NopeNix/Ferriage/internal/adopt"
+	ferrsync "github.com/NopeNix/Ferriage/internal/sync"
+	"lukechampine.com/blake3"
 )
 
 func TestGetPutRoundTrip(t *testing.T) {
@@ -446,5 +451,73 @@ func TestPutInvalidComposeRejected(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join(stack, "compose.yaml"))
 	if err != nil || string(data) != original {
 		t.Fatalf("file mutated on rejected PUT: %q err=%v", data, err)
+	}
+}
+
+// WP-7 publish-origin Option C (598, ADR 0058 Decision 5):
+// compose PUT on a non-origin ledger row re-authors only when
+// disk == ledger lineage; diverged disk -> pinned 409.
+func TestComposePublishOriginFlipAndPrecondition(t *testing.T) {
+	seed := func(t *testing.T, disk string, leSHA, leBlob string) (string, *Handler, *http.ServeMux) {
+		t.Helper()
+		dir := t.TempDir()
+		stack := filepath.Join(dir, "s")
+		if err := os.MkdirAll(stack, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(stack, "compose.yaml"), []byte(disk), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		ledger, err := ferrsync.LoadLedger(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ledger.Entries["s/compose.yaml"] = ferrsync.LedgerEntry{
+			UpdatedAt: time.Date(2026, 12, 30, 10, 0, 0, 0, time.UTC),
+			PeerID:    "foreignpeer", OriginID: "foreignpeer", SHA256: leSHA, BlobHash: leBlob,
+		}
+		if err := ledger.Save(); err != nil {
+			t.Fatal(err)
+		}
+		h := &Handler{StateDir: dir, PeerID: "selfpeer", Validate: func(context.Context, string) error { return nil }}
+		mux := http.NewServeMux()
+		mux.HandleFunc("PUT /stacks/{name}/compose", h.servePut)
+		return dir, h, mux
+	}
+	sha := func(s string) string { sum := sha256.Sum256([]byte(s)); return hex.EncodeToString(sum[:]) }
+	b3 := func(s string) string { sum := blake3.Sum256([]byte(s)); return hex.EncodeToString(sum[:]) }
+	const orig = "services: {}\n"
+	const pinned = "file changed outside Ferriage since it last synced — reload before saving"
+
+	// Flip arm: disk == lineage -> PUT re-authors to self.
+	dir, _, mux := seed(t, orig, sha(orig), b3(orig))
+	body := `{"content":"services:\n  app:\n    image: x\n","overwrite":true}`
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("PUT", "/stacks/s/compose", strings.NewReader(body)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("compose flip PUT: %d %s", rec.Code, rec.Body.String())
+	}
+	led, _ := ferrsync.LoadLedger(dir)
+	e := led.Entries["s/compose.yaml"]
+	want := "services:\n  app:\n    image: x\n"
+	if e.OriginID != "selfpeer" || e.PeerID != "selfpeer" || e.SHA256 != sha(want) || e.BlobHash != b3(want) || e.Deleted {
+		t.Fatalf("compose flip row %+v", e)
+	}
+
+	// Precondition arm: disk diverged from lineage -> pinned 409,
+	// origin unchanged, disk untouched.
+	dir, _, mux = seed(t, "services: {evil: true}\n", sha(orig), b3(orig))
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("PUT", "/stacks/s/compose", strings.NewReader(body)))
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), pinned) {
+		t.Fatalf("compose precondition: %d %s want 409 pinned", rec.Code, rec.Body.String())
+	}
+	led, _ = ferrsync.LoadLedger(dir)
+	if e := led.Entries["s/compose.yaml"]; e.OriginID != "foreignpeer" {
+		t.Fatalf("compose precondition flipped origin: %+v", e)
+	}
+	data, _ := os.ReadFile(filepath.Join(dir, "s", "compose.yaml"))
+	if string(data) != "services: {evil: true}\n" {
+		t.Fatalf("compose precondition wrote disk: %q", data)
 	}
 }

@@ -181,15 +181,15 @@ func main() {
 	if notifier.Enabled() {
 		log.Printf("ferriage notify: %d channel(s) enabled (FERRIAGE_NOTIFY_URLS)", notifier.Channels())
 	}
-	deploy.RegisterWithPeer(mux, stateDir, idn.ID(), notifier, bus)
+	deploy.RegisterWithLedger(mux, stateDir, idn.ID(), notifier, bus, ledger)
 	logs.RegisterWithStateDir(mux, stateDir)
 	stats.RegisterWithStateDir(mux, stateDir)
 	exec.RegisterWithStateDir(mux, stateDir)
 	services.RegisterWithStateDir(mux, stateDir, bus)
-	compose.RegisterWith(mux, stateDir, bus)
+	compose.RegisterWithLedger(mux, stateDir, idn.ID(), bus, ledger)
 	// WP-7 stack-files (585 reads + 587 writes): RegisterWith
 	// so successful writes publish TopicStacks (§3.1).
-	stackfiles.RegisterWith(mux, &stackfiles.Handler{StateDir: stateDir, Bus: bus})
+	stackfiles.RegisterWith(mux, &stackfiles.Handler{StateDir: stateDir, PeerID: idn.ID(), Ledger: ledger, Bus: bus})
 	console.RegisterWithStateDir(mux, stateDir)
 	onboardHandler := &onboard.Handler{StateDir: stateDir, SelfURL: selfURL, Notifier: notifier, Bus: bus, Config: peerCfg}
 	onboardHandler.RegisterHandler(mux)
@@ -475,6 +475,7 @@ func main() {
 		Store:           migrateStore,
 		StateDir:        stateDir,
 		PeerID:          idn.ID(),
+		Ledger:          ledger,
 		SelfURL:         selfURL,
 		HTTP:            meshClient,
 		Carrier:         quic,

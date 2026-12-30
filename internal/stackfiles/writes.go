@@ -27,10 +27,12 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/NopeNix/Ferriage/internal/api"
 	"github.com/NopeNix/Ferriage/internal/events"
 	ferrsync "github.com/NopeNix/Ferriage/internal/sync"
+	"lukechampine.com/blake3"
 )
 
 // Write caps (§2.5/§2.6).
@@ -45,7 +47,85 @@ const (
 const (
 	msgUseComposeEditor = "use the compose editor"
 	msgAdoptedWrite     = "adopted stacks are read-only here — adopt into Ferriage to add files"
+	// ADR 0058 pinned 409 copy (spec §2.3.2/§3): disk diverged
+	// from the ledger lineage — re-authorship would bless an
+	// unreviewed out-of-band change.
+	msgChangedOutside = "file changed outside Ferriage since it last synced — reload before saving"
 )
+
+// blake3Hex is the content-address hash (Entry.BlobHash domain).
+func blake3Hex(data []byte) string {
+	sum := blake3.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+// diskMatchesLedgerLineage is the ADR 0058 precondition: the
+// current disk bytes are still the synced lineage recorded in
+// the ledger row. Primary arm mirrors spec §2.3.2 — ledger
+// BlobHash (blake3) equals blake3(disk). When the ledger row
+// carries no BlobHash (pre-0050) or its SHA256 holds the blake3
+// placeholder, fall back to pull.go:336's exact cross-domain
+// equality with disk hashes as `l` and the ledger row as `le`:
+//
+//	(l.BlobHash == le.BlobHash && le.BlobHash != "") ||
+//	(l.SHA256 == le.SHA256 && le.SHA256 != "") ||
+//	l.BlobHash == le.SHA256 || l.SHA256 == le.BlobHash
+//
+// No ledger row → for a pre-existing file this means the file
+// was never pulled lineage (locally created): there is nothing
+// to diverge from, so the check passes (publish treats it as a
+// genuine local write, publish.go:200-203). A Deleted row is
+// NOT lineage for live bytes: disk must match it identically
+// or the save refuses (a revive goes through the normal
+// newer-than-tombstone machinery only when bytes match the
+// tombstoned lineage — otherwise pinned 409 tells the caller
+// to reload).
+func diskMatchesLedgerLineage(le ferrsync.LedgerEntry, has bool, diskSHA256, diskBlake3 string) bool {
+	if !has {
+		return true
+	}
+	if le.BlobHash != "" && le.BlobHash == diskBlake3 {
+		return true
+	}
+	// pull.go:336 cross-domain equality, verbatim shape.
+	if (diskBlake3 == le.BlobHash && le.BlobHash != "") ||
+		(diskSHA256 == le.SHA256 && le.SHA256 != "") ||
+		diskBlake3 == le.SHA256 ||
+		diskSHA256 == le.BlobHash {
+		return true
+	}
+	return false
+}
+
+// reauthorAfterWrite flips the ledger row for a replaced file
+// to this peer as origin (ADR 0058 Decision 1), so PublishOnce's
+// untouched guard passes next tick. Best-effort like
+// tombstoneDeleted: a ledger failure never fails the write
+// (sync backstops via its own scans), but the save itself has
+// already landed on disk.
+func (h *Handler) reauthorAfterWrite(name, rel string, newData []byte) {
+	if h.PeerID == "" {
+		return
+	}
+	ledger := h.loadLedgerBestEffort()
+	if ledger == nil {
+		return
+	}
+	abs := filepath.Join(h.StateDir, filepath.FromSlash(name+"/"+rel))
+	ts := time.Now().UTC()
+	if info, err := os.Stat(abs); err == nil && info.ModTime().After(ts) {
+		ts = info.ModTime()
+	}
+	ledger.Entries[name+"/"+rel] = ferrsync.LedgerEntry{
+		Deleted:   false,
+		UpdatedAt: ts,
+		PeerID:    h.PeerID,
+		OriginID:  h.PeerID,
+		SHA256:    shaHex(newData),
+		BlobHash:  blake3Hex(newData),
+	}
+	_ = ledger.Save()
+}
 
 // publishStacks fires the stacks-topic invalidation (compose
 // PUT precedent). Nil Bus is a no-op (tests).
@@ -150,6 +230,20 @@ func (h *Handler) servePutFile(w http.ResponseWriter, r *http.Request) {
 			h.writeChangedElsewhere(w, name, cur)
 			return
 		}
+		// ADR 0058 precondition: disk must still be the ledger
+		// lineage, else re-authorship would bless an
+		// out-of-band change. Runs only when this handler has
+		// a peer identity; without one (legacy/tests) the
+		// base-hash guard above remains the only fence.
+		if h.PeerID != "" {
+			if ledger := h.loadLedgerBestEffort(); ledger != nil {
+				le, has := ledger.Entries[name+"/"+rel]
+				if !diskMatchesLedgerLineage(le, has, cur, blake3Hex(data)) {
+					writeErr(w, http.StatusConflict, msgChangedOutside)
+					return
+				}
+			}
+		}
 	} else {
 		if req.BaseSHA256 != "" {
 			h.writeChangedElsewhere(w, name, "")
@@ -174,6 +268,12 @@ func (h *Handler) servePutFile(w http.ResponseWriter, r *http.Request) {
 		_ = os.Remove(tmp)
 		writeErr(w, http.StatusInternalServerError, "replace file failed")
 		return
+	}
+	// ADR 0058: a save replacing existing bytes re-authors the
+	// ledger row to this peer (new-file creates are own-origin
+	// by birth — publish treats no-row as a genuine local write).
+	if exists {
+		h.reauthorAfterWrite(name, rel, []byte(req.Content))
 	}
 	h.publishStacks()
 	out, aerr := h.writeResult(rel, abs, []byte(req.Content))
@@ -262,9 +362,11 @@ func (h *Handler) serveUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	overwrite := r.URL.Query().Get("overwrite") == "true"
+	replacing := false
 	// Collision check BEFORE streaming (refuse 409 with the
 	// existing identity, §2.5). Dirs are not overwriteable.
 	if info, err := os.Lstat(abs); err == nil {
+		replacing = true
 		if info.Mode()&os.ModeSymlink != 0 {
 			writeErr(w, http.StatusBadRequest, "symlinked paths are not editable")
 			return
@@ -286,6 +388,22 @@ func (h *Handler) serveUpload(w http.ResponseWriter, r *http.Request) {
 				Size: info.Size(), Modified: rfc3339(info.ModTime()),
 			})
 			return
+		}
+		// ADR 0058 precondition (upload-overwrite arm): the
+		// bytes being replaced must still be the ledger lineage.
+		if h.PeerID != "" {
+			data, rerr := os.ReadFile(abs)
+			if rerr != nil {
+				writeErr(w, http.StatusInternalServerError, "read file failed")
+				return
+			}
+			if ledger := h.loadLedgerBestEffort(); ledger != nil {
+				le, has := ledger.Entries[name+"/"+rel]
+				if !diskMatchesLedgerLineage(le, has, shaHex(data), blake3Hex(data)) {
+					writeErr(w, http.StatusConflict, msgChangedOutside)
+					return
+				}
+			}
 		}
 	}
 	dir := filepath.Dir(abs)
@@ -340,6 +458,12 @@ func (h *Handler) serveUpload(w http.ResponseWriter, r *http.Request) {
 		_ = os.Remove(tmpPath)
 		writeErr(w, http.StatusInternalServerError, "replace file failed")
 		return
+	}
+	// ADR 0058: overwrite replacing existing bytes re-authors.
+	if replacing {
+		if newData, rerr := os.ReadFile(abs); rerr == nil {
+			h.reauthorAfterWrite(name, rel, newData)
+		}
 	}
 	h.publishStacks()
 	info, serr := os.Stat(abs)
@@ -403,8 +527,8 @@ func (h *Handler) serveDeleteFile(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) tombstoneDeleted(name, rel, abs string, info os.FileInfo) {
-	ledger, err := ferrsync.LoadLedger(h.StateDir)
-	if err != nil {
+	ledger := h.loadLedgerBestEffort()
+	if ledger == nil {
 		return
 	}
 	ledgerPath := name + "/" + rel
