@@ -796,6 +796,15 @@ func (h *Handler) deleteState(name, stackDir string) error {
 					if cur, ok := ledger.Entries[e.Path]; ok && cur.UpdatedAt.After(ts) {
 						ts = cur.UpdatedAt
 					}
+					// ADR 0060 (WP-7 D6): also stamp the deletion
+					// wall-time — max(lineage, now). A lineage-only
+					// stamp loses to the deleted file's own
+					// publish-tick Set stamp in PublishOnce's D6
+					// arm, so the marker never emits and Apply
+					// resurrects the file (never-flipped shape).
+					if now := time.Now().UTC(); now.After(ts) {
+						ts = now
+					}
 					ledger.Entries[e.Path] = sync.LedgerEntry{
 						Deleted:   true,
 						UpdatedAt: ts,

@@ -16,6 +16,7 @@ import (
 
 	"github.com/NopeNix/Ferriage/internal/api"
 	"github.com/NopeNix/Ferriage/internal/state"
+	"github.com/NopeNix/Ferriage/internal/sync"
 )
 
 // fakePeer is a minimal in-memory peer: stacks, compose,
@@ -554,6 +555,59 @@ func TestMigratePreserveStopped(t *testing.T) {
 	// (ADR 0030), so the 0/0 row is badged "stopped".
 	if got := state.NewStoppedStore(o.StateDir).StoppedBy("db"); got == "" {
 		t.Errorf("preserve-stopped local target has no stopped_by marker")
+	}
+}
+
+// TestDeleteLocalStateStampsTombstoneAtDeletionTime is the
+// WP-7 D6 arm (coder 608, ADR 0060 accepted, spec §3.1): migrate's
+// deleteLocalState must stamp max(lineage, deletion wall-time)
+// AND carry BlobHash (both were missing pre-A). None existed
+// before this arm.
+func TestDeleteLocalStateStampsTombstoneAtDeletionTime(t *testing.T) {
+	dir := t.TempDir()
+	stateDir := filepath.Join(dir, "stacks")
+	store, err := Open(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := &Orchestrator{Store: store, StateDir: stateDir, PeerID: "test-peer"}
+	stackDir := filepath.Join(stateDir, "web")
+	if err := os.MkdirAll(stackDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	full := filepath.Join(stackDir, "compose.yaml")
+	content := []byte("services: {}\n")
+	if err := os.WriteFile(full, content, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	lineage := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Microsecond)
+	if err := os.Chtimes(full, lineage, lineage); err != nil {
+		t.Fatal(err)
+	}
+	before := time.Now().UTC()
+	if err := o.deleteLocalState("web"); err != nil {
+		t.Fatalf("deleteLocalState: %v", err)
+	}
+	after := time.Now().UTC()
+	if _, err := os.Stat(stackDir); !os.IsNotExist(err) {
+		t.Errorf("state dir still exists")
+	}
+	ledger, err := sync.LoadLedger(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	le, ok := ledger.Entries["web/compose.yaml"]
+	if !ok {
+		t.Fatal("ledger lost the tombstone row")
+	}
+	if !le.Deleted {
+		t.Errorf("tombstone not deleted: %+v", le)
+	}
+	if le.UpdatedAt.Before(lineage) || le.UpdatedAt.Before(before) || le.UpdatedAt.After(after) {
+		t.Errorf("tombstone stamp %v, want max(lineage %v, deletion wall-time in [%v,%v]) (ADR 0060)", le.UpdatedAt, lineage, before, after)
+	}
+	if le.BlobHash == "" {
+		t.Errorf("tombstone BlobHash empty, want carried from manifest entry (ADR 0060): %+v", le)
 	}
 }
 

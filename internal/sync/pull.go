@@ -213,6 +213,20 @@ func Apply(ctx context.Context, store *Store, ledger *Ledger, fetch Fetcher, bas
 					}
 					continue // stale: not newer than the delete
 				}
+				// ADR 0060 Option C backstop (WP-7 D6): any-bytes
+				// time-strict guard before the pullOne fallthrough.
+				// Supersedes newer's PeerID/SHA tie-break at equal
+				// stamps for tombstoned paths (ratified in ADR
+				// 0060): a row at or before the tombstone stamp
+				// honors dead for any bytes; strictly-after rows
+				// still revive through the arms above/below.
+				if le.Deleted && !r.UpdatedAt.After(le.UpdatedAt) {
+					if !honoredLogged[r.Path] {
+						honoredLogged[r.Path] = true
+						log.Printf("sync: tombstone honored-dead %s (backstop)", r.Path)
+					}
+					continue
+				}
 			}
 			if err := pullOne(ctx, store, fetch, base, r); err != nil {
 				// WP-7 p1-sync (spec §2.3): collect, don't

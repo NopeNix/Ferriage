@@ -275,6 +275,16 @@ func TestRemoveAdoptedWithServicesIs409(t *testing.T) {
 // row stamp (@T2, advanced by origin-clear). Pre-fix it wrote
 // e.UpdatedAt (T1) and destroyed the lineage. Coverage lives in
 // remove_test.go (owns TestRemoveDeletesDirAndTombstones).
+//
+// CONTRACT CHANGE (coder 608, ADR 0060 accepted — not a
+// weakening): deleteState now stamps max(T1, T2, deletion
+// wall-time) per spec §2.1/§3.2. In this real-clock harness
+// deletionNow > T2, so the old `== T2` expectation becomes
+// `>= T2 && Deleted && BlobHash carried` (lineage is the floor,
+// never lowered) plus the deletion-moment window; the exact-max
+// pin lives in the sync fake-relative arm
+// (TestD6StampExactMaxEmission). The superseded expectation is
+// replaced by strictly stronger assertions.
 func TestDeleteStatePreservesAdvancedLineage(t *testing.T) {
 	stateDir := t.TempDir()
 	const stack = "web"
@@ -307,9 +317,11 @@ func TestDeleteStatePreservesAdvancedLineage(t *testing.T) {
 	}
 
 	h := &Handler{StateDir: stateDir, PeerID: peerID}
+	before := time.Now().UTC()
 	if err := h.deleteState(stack, dir); err != nil {
 		t.Fatal(err)
 	}
+	after := time.Now().UTC()
 	got, err := sync.LoadLedger(stateDir)
 	if err != nil {
 		t.Fatal(err)
@@ -321,7 +333,17 @@ func TestDeleteStatePreservesAdvancedLineage(t *testing.T) {
 	if !le.Deleted {
 		t.Errorf("tombstone not deleted: %+v", le)
 	}
-	if !le.UpdatedAt.Equal(t2) {
-		t.Errorf("tombstone UpdatedAt = %v, want T2=%v (max of manifest stamp %v and existing row stamp)", le.UpdatedAt, t2, t1)
+	// ADR 0060 contract: stamp == max(T1, T2, deletionNow);
+	// deletionNow > T2 in this harness, so >= T2 floor plus
+	// the deletion window. BlobHash carried from the
+	// manifest entry (non-empty for a real file).
+	if le.UpdatedAt.Before(t2) {
+		t.Errorf("tombstone UpdatedAt = %v, want >= T2=%v (lineage floor preserved)", le.UpdatedAt, t2)
+	}
+	if le.UpdatedAt.Before(before) || le.UpdatedAt.After(after) {
+		t.Errorf("tombstone UpdatedAt = %v, want deletion wall-time in [%v,%v] (max with T2=%v)", le.UpdatedAt, before, after, t2)
+	}
+	if le.BlobHash == "" {
+		t.Errorf("tombstone BlobHash empty, want carried from manifest entry: %+v", le)
 	}
 }

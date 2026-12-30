@@ -538,6 +538,14 @@ func (h *Handler) tombstoneDeleted(name, rel, abs string, info os.FileInfo) {
 		sha = shaHex(data)
 	}
 	ts := info.ModTime()
+	// ADR 0060 (WP-7 D6): stamp max(lineage, deletion wall-time)
+	// — the newest moment this tombstone kills. A lineage-only
+	// stamp loses to the deleted file's own publish-tick Set
+	// stamp in PublishOnce's D6 arm, so the marker never emits
+	// and Apply resurrects the file (never-flipped shape).
+	if now := time.Now().UTC(); now.After(ts) {
+		ts = now
+	}
 	peerID := ""
 	if cur, ok := ledger.Entries[ledgerPath]; ok {
 		if cur.UpdatedAt.After(ts) {

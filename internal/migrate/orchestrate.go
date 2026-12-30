@@ -792,13 +792,30 @@ func (o *Orchestrator) deleteLocalState(name string) error {
 	if m, err := store.BuildManifest(); err == nil {
 		for _, e := range m.Entries {
 			if strings.HasPrefix(e.Path, name+"/") {
+				// ADR 0060 (WP-7 D6): stamp max(lineage, cur,
+				// deletion wall-time) and carry BlobHash —
+				// aligning this writer with stackfiles/deploy.
+				// A lineage-only stamp loses to the deleted
+				// file's own publish-tick Set stamp in
+				// PublishOnce's D6 arm, so the marker never
+				// emits and Apply resurrects the file.
+				ts := e.UpdatedAt
+				if ledger != nil {
+					if cur, ok := ledger.Entries[e.Path]; ok && cur.UpdatedAt.After(ts) {
+						ts = cur.UpdatedAt
+					}
+				}
+				if now := time.Now().UTC(); now.After(ts) {
+					ts = now
+				}
 				if ledger != nil {
 					ledger.Entries[e.Path] = sync.LedgerEntry{
 						Deleted:   true,
-						UpdatedAt: e.UpdatedAt,
+						UpdatedAt: ts,
 						PeerID:    e.PeerID,
 						OriginID:  e.OriginID,
 						SHA256:    e.SHA256,
+						BlobHash:  e.BlobHash,
 					}
 				}
 			}
