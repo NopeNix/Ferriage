@@ -85,6 +85,139 @@ pub(crate) fn addr_cache() -> &'static tokio::sync::Mutex<std::collections::Hash
     ADDR_CACHE.get_or_init(|| tokio::sync::Mutex::new(std::collections::HashMap::new()))
 }
 
+/// Bounded idle-connection pool (WP-7 scribe 613, spec §2).
+/// Keyed by `EndpointId` (ALPN is always `ferriage/1` in
+/// `connect_to`, so id alone identifies the conn shape).
+/// At most ONE idle conn per peer + hard cap 32 total.
+/// Session 143 retired conns per-op to avoid a ~500-socket
+/// fd plateau; this cap + the unchanged 30s QUIC idle
+/// timeout + unchanged IPC semaphore-before-accept keep
+/// that discipline while removing per-op connect churn
+/// (the linear RSS runaway: ~0.5-4.5 KiB retained/op).
+/// Checkout is exclusive: once removed, a conn belongs to
+/// exactly one op, so concurrent ops for the same peer
+/// never share a `Connection` (dial/serve_stream pair
+/// `open_uni`/`accept_uni` — sharing would cross-deliver).
+const POOL_CAP: usize = 32;
+
+#[derive(Default)]
+struct PoolState {
+    map: std::collections::HashMap<iroh::EndpointId, Option<iroh::endpoint::Connection>>,
+    order: std::collections::VecDeque<iroh::EndpointId>,
+}
+
+static CONN_POOL: std::sync::OnceLock<tokio::sync::Mutex<PoolState>> =
+    std::sync::OnceLock::new();
+
+fn conn_pool() -> &'static tokio::sync::Mutex<PoolState> {
+    CONN_POOL.get_or_init(|| tokio::sync::Mutex::new(PoolState::default()))
+}
+
+/// Insert under lock (caller holds guard / this fn is sync).
+/// Dedups FIFO order; on duplicate key keeps existing and
+/// returns the incoming conn as loser; evicts oldest FIFO
+/// keys while over cap. Returned conns must be retired
+/// OUTSIDE the lock by the caller.
+fn pool_insert_into(
+    st: &mut PoolState,
+    id: iroh::EndpointId,
+    conn: Option<iroh::endpoint::Connection>,
+) -> Vec<iroh::endpoint::Connection> {
+    let mut evicted = Vec::new();
+    if st.map.contains_key(&id) {
+        st.order.retain(|k| *k != id);
+        st.order.push_back(id);
+        if let Some(c) = conn {
+            evicted.push(c);
+        }
+        return evicted;
+    }
+    st.map.insert(id, conn);
+    st.order.push_back(id);
+    while st.map.len() > POOL_CAP {
+        let Some(old) = st.order.pop_front() else { break };
+        if let Some(Some(c)) = st.map.remove(&old) {
+            evicted.push(c);
+        }
+    }
+    evicted
+}
+
+async fn pool_take(id: iroh::EndpointId) -> Option<iroh::endpoint::Connection> {
+    let mut g = conn_pool().lock().await;
+    g.order.retain(|k| *k != id);
+    match g.map.remove(&id) {
+        Some(Some(c)) => Some(c),
+        _ => None,
+    }
+}
+
+/// Graceful retire: close + bounded wait for close to be
+/// observed (2s cap, never panics, never holds pool lock).
+async fn retire(conn: iroh::endpoint::Connection) {
+    conn.close(0u32.into(), b"ferriage retire");
+    let _ = tokio::time::timeout(Duration::from_secs(2), conn.closed()).await;
+}
+
+/// Return a conn to the idle pool (clean success only,
+/// stream handles dropped + pumps done by caller).
+async fn put_pool(id: iroh::EndpointId, conn: iroh::endpoint::Connection) {
+    if conn.close_reason().is_some() {
+        retire(conn).await;
+        return;
+    }
+    let evicted = {
+        let mut g = conn_pool().lock().await;
+        pool_insert_into(&mut g, id, Some(conn))
+    };
+    for c in evicted {
+        retire(c).await;
+    }
+}
+
+#[cfg(test)]
+async fn clear_pool_for_test() {
+    let drained: Vec<iroh::endpoint::Connection> = {
+        let mut g = conn_pool().lock().await;
+        let old = std::mem::take(&mut *g);
+        old.map
+            .into_values()
+            .filter_map(|v| v)
+            .collect()
+    };
+    for c in drained {
+        retire(c).await;
+    }
+}
+
+#[cfg(test)]
+async fn pool_len_for_test() -> usize {
+    conn_pool().lock().await.map.len()
+}
+
+#[cfg(test)]
+async fn take_pool_for_test(
+    id: iroh::EndpointId,
+) -> Option<iroh::endpoint::Connection> {
+    pool_take(id).await
+}
+
+#[cfg(test)]
+async fn put_back_for_test_helper(
+    id: iroh::EndpointId,
+    conn: iroh::endpoint::Connection,
+) {
+    // Bypass put_pool's dead-check so the dead-conn test
+    // can prove checkout eviction.
+    let evicted = {
+        let mut g = conn_pool().lock().await;
+        pool_insert_into(&mut g, id, Some(conn))
+    };
+    for c in evicted {
+        retire(c).await;
+    }
+}
+
 async fn remember(addr: EndpointAddr, _conn: &iroh::endpoint::Connection) {
     let mut map = addr_cache().lock().await;
     if map.len() > 512 {
@@ -970,12 +1103,15 @@ async fn serve_stream(
         Ok(s) => s,
         Err(e) => {
             tracing::info!(peer = %id, elapsed_ms = t0.elapsed().as_millis(), err = format!("{e:#}"), "dial-stream dial-op-failed");
+            retire(conn).await;
             return Err(anyhow::anyhow!("open uni stream: {e:#}"));
         }
     };
     tracing::info!(peer = %id, head_bytes = head.len(), elapsed_ms = t0.elapsed().as_millis(), "dial-stream uni stream open");
     if let Err(e) = send.write_all(&head).await {
         tracing::info!(peer = %id, elapsed_ms = t0.elapsed().as_millis(), err = format!("{e:#}"), "dial-stream dial-op-failed");
+        drop(send);
+        retire(conn).await;
         return Err(anyhow::anyhow!("write head: {e:#}"));
     }
     tracing::info!(peer = %id, elapsed_ms = t0.elapsed().as_millis(), "dial-stream request-written");
@@ -1008,7 +1144,7 @@ async fn serve_stream(
     // dial-side accept_uni to fire first for the
     // apps to proceed. Spawn the request pump so
     // reads of frames can drain while we accept.
-    let _req = tokio::spawn(req_pump);
+    let mut _req = tokio::spawn(req_pump);
     // Bounded (see STREAM_TIMEOUT): the far side opens its
     // response stream promptly after reading the head; a
     // stall here is the Slice 3 failure signature, not a
@@ -1017,47 +1153,83 @@ async fn serve_stream(
         Ok(Ok(r)) => r,
         Ok(Err(e)) => {
             tracing::info!(peer = %id, elapsed_ms = t0.elapsed().as_millis(), err = format!("{e:#}"), "dial-stream dial-op-failed");
+            _req.abort();
+            let _ = tokio::time::timeout(Duration::from_secs(2), &mut _req).await;
+            retire(conn).await;
             return Err(anyhow::anyhow!("accept response stream: {e:#}"));
         }
         Err(_) => {
             tracing::info!(peer = %id, elapsed_ms = t0.elapsed().as_millis(), "dial-stream dial-op-failed: response stream timeout");
+            _req.abort();
+            let _ = tokio::time::timeout(Duration::from_secs(2), &mut _req).await;
+            retire(conn).await;
             return Err(anyhow::anyhow!("accept response stream: TimeoutError {{ timeout: {:?} }}", STREAM_TIMEOUT));
         }
     };
     tracing::info!(peer = %id, elapsed_ms = t0.elapsed().as_millis(), "dial-stream response-stream-accepted");
     // Response pump: QUIC response stream -> IPC frames.
+    // Returns true ONLY on clean EOF (Ok(None)) with the
+    // final empty frame written; frames to `wr` are
+    // identical to the pre-WP-7 pump on every path.
     let resp_pump = async move {
         let mut buf = [0u8; FRAME_CHUNK];
+        let mut clean_eof = false;
         loop {
             match recv.read(&mut buf).await {
-                Ok(None) => break,
+                Ok(None) => {
+                    clean_eof = true;
+                    break;
+                }
                 Ok(Some(n)) => {
                     if write_frame(&mut wr, &buf[..n], false).await.is_err() {
-                        return;
+                        return false;
                     }
                 }
                 Err(_) => break,
             }
         }
-        let _ = write_frame(&mut wr, &[], true).await;
+        let final_ok = write_frame(&mut wr, &[], true).await.is_ok();
+        clean_eof && final_ok
     };
-    let _ = resp_pump.await;
-    // Session 143: the op is done, so retire the
-    // connection now. Without this, quinn holds the
-    // conn (and its sockets) until the idle timeout;
-    // under dial/gossip churn that is the fd plateau
-    // (~500 sockets on a busy sidecar). The caller
-    // (Go peer) reconnects per op — Unix-local IPC
-    // makes that cheap; a reusable conn is premature
-    // optimisation over fd discipline.
-    conn.close(0u32.into(), b"ferriage dial-stream done");
+    let resp_ok = resp_pump.await;
+    // WP-7: abort + bounded-join the request pump on ALL
+    // exits after spawn (previously dropped un-awaited),
+    // before pooling or retiring — its `send` handle must
+    // be gone before the conn is pooled.
+    _req.abort();
+    let _ = tokio::time::timeout(Duration::from_secs(2), &mut _req).await;
+    // Session 143 retired every conn per-op (fd plateau
+    // ~500 sockets: conns held until idle timeout under
+    // churn). WP-7 replaces that with a bounded exclusive
+    // idle pool (cap 32 total, one per peer, see POOL_CAP)
+    // plus retire-on-any-error below; the 30s QUIC idle
+    // timeout and IPC semaphore-before-accept are
+    // unchanged, so the fd discipline 143 established
+    // still bounds sockets — pooling only removes the
+    // per-op connect churn that retained ~0.5-4.5 KiB/op.
+    if resp_ok {
+        put_pool(id, conn).await;
+    } else {
+        retire(conn).await;
+    }
     tracing::info!(peer = %id, elapsed_ms = t0.elapsed().as_millis(), "dial-stream dial-op-done");
     Ok(())
 }
 
 /// connect_to dials one peer by id (cache-aware,
 /// 15s cap). Shared by dial and dial-stream.
+/// WP-7: takes an idle pooled conn for this peer when
+/// one is healthy (`close_reason().is_none()`); checkout
+/// is exclusive (removed under lock, guard dropped before
+/// any await on the conn) and dead entries are retired
+/// outside the lock before a fresh dial.
 async fn connect_to(endpoint: &Endpoint, id: iroh::EndpointId) -> Result<iroh::endpoint::Connection> {
+    if let Some(pooled) = pool_take(id).await {
+        if pooled.close_reason().is_none() {
+            return Ok(pooled);
+        }
+        retire(pooled).await;
+    }
     let t0 = std::time::Instant::now();
     let addr = match endpoint_addr_of(endpoint, id).await {
         Some(a) => a,
@@ -1102,16 +1274,21 @@ async fn dial(endpoint: &Endpoint, id: iroh::EndpointId, req: &[u8]) -> Result<V
         Ok(s) => s,
         Err(e) => {
             tracing::info!(peer = %id, elapsed_ms = t0.elapsed().as_millis(), err = format!("{e:#}"), "dial-op-failed");
+            retire(conn).await;
             return Err(anyhow::anyhow!("open uni stream: {e:#}"));
         }
     };
     tracing::info!(peer = %id, elapsed_ms = t0.elapsed().as_millis(), "uni-stream-open");
     if let Err(e) = send.write_all(req).await {
         tracing::info!(peer = %id, elapsed_ms = t0.elapsed().as_millis(), err = format!("{e:#}"), "dial-op-failed");
+        drop(send);
+        retire(conn).await;
         return Err(anyhow::anyhow!("write request: {e:#}"));
     }
     if let Err(e) = send.finish() {
         tracing::info!(peer = %id, elapsed_ms = t0.elapsed().as_millis(), err = format!("{e:#}"), "dial-op-failed");
+        drop(send);
+        retire(conn).await;
         return Err(anyhow::anyhow!("finish request stream: {e:#}"));
     }
     tracing::info!(peer = %id, elapsed_ms = t0.elapsed().as_millis(), "request-written");
@@ -1124,10 +1301,14 @@ async fn dial(endpoint: &Endpoint, id: iroh::EndpointId, req: &[u8]) -> Result<V
         Ok(Ok(r)) => r,
         Ok(Err(e)) => {
             tracing::info!(peer = %id, elapsed_ms = t0.elapsed().as_millis(), err = format!("{e:#}"), "dial-op-failed");
+            drop(send);
+            retire(conn).await;
             return Err(anyhow::anyhow!("accept response stream: {e:#}"));
         }
         Err(_) => {
             tracing::info!(peer = %id, elapsed_ms = t0.elapsed().as_millis(), "dial-op-failed: response stream timeout");
+            drop(send);
+            retire(conn).await;
             return Err(anyhow::anyhow!("accept response stream: TimeoutError {{ timeout: {:?} }}", STREAM_TIMEOUT));
         }
     };
@@ -1136,12 +1317,20 @@ async fn dial(endpoint: &Endpoint, id: iroh::EndpointId, req: &[u8]) -> Result<V
         Ok(o) => o,
         Err(e) => {
             tracing::info!(peer = %id, elapsed_ms = t0.elapsed().as_millis(), err = format!("{e:#}"), "dial-op-failed");
+            drop(recv);
+            drop(send);
+            retire(conn).await;
             return Err(anyhow::anyhow!("read response: {e:#}"));
         }
     };
-    // Session 143: retire the conn at end-of-op (see
-    // serve_stream's note — fd discipline over reuse).
-    conn.close(0u32.into(), b"ferriage dial done");
+    // WP-7: clean success returns the conn to the bounded
+    // idle pool (cap 32, one per peer) instead of session
+    // 143's per-op retire — see POOL_CAP note. Stream
+    // handles drop first so pooled streams never leak
+    // into the next op. ANY error above retires instead.
+    drop(recv);
+    drop(send);
+    put_pool(id, conn).await;
     tracing::info!(peer = %id, elapsed_ms = t0.elapsed().as_millis(), n = out.len(), "response-read");
     tracing::info!(peer = %id, elapsed_ms = t0.elapsed().as_millis(), "dial-op-done");
     Ok(out)
@@ -1601,5 +1790,383 @@ mod inject_tests {
             s.contains("Connection: close\r\n\r\nPAYLOAD-LIVES-HERE"),
             "insert before final CRLF, past-body untouched: {s:?}"
         );
+    }
+}
+
+#[cfg(test)]
+mod rss612_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn rss_anon() -> (u64, u64) {
+        let st = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+        let rss: u64 = st
+            .lines()
+            .find(|l| l.starts_with("VmRSS:"))
+            .and_then(|l| l.split_whitespace().nth(1))
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0);
+        let roll = std::fs::read_to_string("/proc/self/smaps_rollup").unwrap_or_default();
+        let anon: u64 = roll
+            .lines()
+            .find(|l| l.starts_with("Anonymous:"))
+            .and_then(|l| l.split_whitespace().nth(1))
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0);
+        (rss, anon)
+    }
+
+    async fn test_endpoint() -> Endpoint {
+        Endpoint::builder(presets::Minimal)
+            .secret_key(SecretKey::generate())
+            .alpns(vec![ALPN.to_vec()])
+            .relay_mode(RelayMode::Disabled)
+            .transport_config(
+                QuicTransportConfig::builder()
+                    .max_idle_timeout(Some(
+                        Duration::from_secs(30).try_into().unwrap(),
+                    ))
+                    .build(),
+            )
+            .bind()
+            .await
+            .unwrap()
+    }
+
+    // Echo server: counts fresh conns, echoes each request
+    // stream's bytes back on a new response uni stream.
+    fn spawn_echo_server(ep: &Endpoint, conns: Arc<AtomicUsize>) -> Arc<AtomicUsize> {
+        let ep2 = ep.clone();
+        let conns_outer = conns.clone();
+        tokio::spawn(async move {
+            loop {
+                let Some(incoming) = ep2.accept().await else { break };
+                let conns2 = conns_outer.clone();
+                tokio::spawn(async move {
+                    let Ok(conn) = incoming.await else { return };
+                    conns2.fetch_add(1, Ordering::SeqCst);
+                    loop {
+                        let mut recv = match conn.accept_uni().await {
+                            Ok(s) => s,
+                            Err(_) => break,
+                        };
+                        let conn2 = conn.clone();
+                        tokio::spawn(async move {
+                            let mut collected: Vec<u8> = Vec::new();
+                            let mut buf = [0u8; 8192];
+                            loop {
+                                match recv.read(&mut buf).await {
+                                    Ok(None) => break,
+                                    Ok(Some(n)) => collected.extend_from_slice(&buf[..n]),
+                                    Err(_) => break,
+                                }
+                            }
+                            if let Ok(mut send) = conn2.open_uni().await {
+                                let _ = send.write_all(&collected).await;
+                                let _ = send.finish();
+                            }
+                        });
+                    }
+                });
+            }
+        });
+        conns
+    }
+
+    // Fixed-body reply server for the RSS bench (2284B,
+    // the live response-read size from session 612).
+    fn spawn_fixed_server(ep: &Endpoint) {
+        let ep2 = ep.clone();
+        tokio::spawn(async move {
+            loop {
+                let Some(incoming) = ep2.accept().await else { break };
+                tokio::spawn(async move {
+                    let Ok(conn) = incoming.await else { return };
+                    loop {
+                        let mut recv = match conn.accept_uni().await {
+                            Ok(s) => s,
+                            Err(_) => break,
+                        };
+                        let conn2 = conn.clone();
+                        tokio::spawn(async move {
+                            let mut buf = [0u8; 8192];
+                            let _ = recv.read(&mut buf).await;
+                            let body: Vec<u8> = vec![b'x'; 2284];
+                            if let Ok(mut send) = conn2.open_uni().await {
+                                let _ = send.write_all(&body).await;
+                                let _ = send.finish();
+                            }
+                        });
+                    }
+                });
+            }
+        });
+    }
+
+    // Verbatim pre-613 dial shape (new connect per op,
+    // close without closed()-await) — the RED reference arm.
+    async fn dial_current(
+        ep: &Endpoint,
+        addr: EndpointAddr,
+        req: &[u8],
+    ) -> Vec<u8> {
+        let conn = tokio::time::timeout(DIAL_TIMEOUT, ep.connect(addr, ALPN))
+            .await
+            .unwrap()
+            .unwrap();
+        let mut send = conn.open_uni().await.unwrap();
+        send.write_all(req).await.unwrap();
+        send.finish().unwrap();
+        let mut recv = tokio::time::timeout(STREAM_TIMEOUT, conn.accept_uni())
+            .await
+            .unwrap()
+            .unwrap();
+        let out = recv.read_to_end(usize::MAX).await.unwrap();
+        conn.close(0u32.into(), b"ferriage dial done");
+        out
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    async fn rss612_conn_reuse_flat() {
+        let n: usize = std::env::var("RSS612_N")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(2000);
+        let server = test_endpoint().await;
+        spawn_fixed_server(&server);
+        let saddr = server.addr();
+        let client = test_endpoint().await;
+        // Seed ADDR_CACHE so connect_to dials the concrete
+        // direct addr (Minimal preset has no DNS lookup).
+        {
+            let mut map = addr_cache().lock().await;
+            map.insert(saddr.id.to_string(), saddr.clone());
+        }
+        clear_pool_for_test().await;
+        let req = b"GET /peer/mesh HTTP/1.1\r\nHost: x\r\n\r\n";
+        for _ in 0..50 {
+            dial_current(&client, saddr.clone(), req).await;
+        }
+        let (r0, _a0) = rss_anon();
+        for i in 0..n {
+            dial_current(&client, saddr.clone(), req).await;
+            if (i + 1) % 500 == 0 {
+                let (r, a) = rss_anon();
+                eprintln!(
+                    "CURRENT i={} VmRSS={}kB Anon={}kB dRSS={}kB",
+                    i + 1,
+                    r,
+                    a,
+                    r as i64 - r0 as i64
+                );
+            }
+        }
+        let (r1, a1) = rss_anon();
+        let cur_slope = (r1 as i64 - r0 as i64) as f64 / n as f64;
+        eprintln!(
+            "RESULT_CURRENT n={} VmRSS {}->{} d={}kB ({:.2} KiB/op) Anon d={}kB",
+            n,
+            r0,
+            r1,
+            r1 as i64 - r0 as i64,
+            cur_slope,
+            a1 as i64 - _a0 as i64
+        );
+        // Pooled arm: production dial() through the pool.
+        clear_pool_for_test().await;
+        for _ in 0..50 {
+            let out = dial(&client, saddr.id, req).await.unwrap();
+            assert_eq!(out.len(), 2284);
+        }
+        let (r2, _a2) = rss_anon();
+        let pooled_start = r2;
+        for i in 0..n {
+            let out = dial(&client, saddr.id, req).await.unwrap();
+            assert_eq!(out.len(), 2284);
+            if (i + 1) % 500 == 0 {
+                let (r, a) = rss_anon();
+                eprintln!(
+                    "POOLED i={} VmRSS={}kB Anon={}kB dRSS={}kB",
+                    i + 1,
+                    r,
+                    a,
+                    r as i64 - pooled_start as i64
+                );
+            }
+        }
+        let (r3, a3) = rss_anon();
+        let pooled_slope = (r3 as i64 - pooled_start as i64) as f64 / n as f64;
+        eprintln!(
+            "RESULT_POOLED n={} VmRSS {}->{} d={}kB ({:.2} KiB/op) Anon {}->{} slope={:.3} current_slope={:.3}",
+            n,
+            pooled_start,
+            r3,
+            r3 as i64 - pooled_start as i64,
+            pooled_slope,
+            _a2,
+            a3,
+            pooled_slope,
+            cur_slope
+        );
+        // Second-half pooled slope: re-measure over the last
+        // half by comparing against the midpoint is fragile;
+        // use total pooled slope bound + current > pooled.
+        assert!(
+            pooled_slope <= 0.25,
+            "pooled slope {pooled_slope:.3} KiB/op > 0.25 (pool not reusing?)"
+        );
+        assert!(
+            cur_slope > pooled_slope,
+            "current slope {cur_slope:.3} must exceed pooled {pooled_slope:.3} (RED if pooling reverted)"
+        );
+        clear_pool_for_test().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    async fn rss612_pool_concurrent_no_mixup() {
+        let server = test_endpoint().await;
+        let conns = Arc::new(AtomicUsize::new(0));
+        spawn_echo_server(&server, conns.clone());
+        let saddr = server.addr();
+        let client = test_endpoint().await;
+        {
+            let mut map = addr_cache().lock().await;
+            map.insert(saddr.id.to_string(), saddr.clone());
+        }
+        clear_pool_for_test().await;
+        // 32 concurrent tasks x 4 sequential waves. Within a
+        // wave all tasks race: exclusive checkout means each
+        // gets its OWN conn (fresh dials wave 1), so reuse
+        // shows across waves (exactly one idle pooled conn
+        // per peer carries into each later wave) and in the
+        // sequential tail below. Zero cross-delivery is the
+        // critical invariant in every wave.
+        let ops: usize = 32 * 4;
+        for wave in 0..4 {
+            let mut handles = Vec::new();
+            for t in 0..32usize {
+                let op = wave * 32 + t;
+                let client2 = client.clone();
+                let id = saddr.id;
+                handles.push(tokio::spawn(async move {
+                    // Varying sizes 1KB..64KB, distinct markers.
+                    let size = 1024 + ((op * 7919) % (64 * 1024));
+                    let mut body = Vec::with_capacity(size);
+                    let tag = format!("marker-{op:04}-");
+                    while body.len() < size {
+                        body.extend_from_slice(tag.as_bytes());
+                        body.extend_from_slice(&op.to_le_bytes());
+                    }
+                    body.truncate(size);
+                    let out = dial(&client2, id, &body).await.unwrap();
+                    assert_eq!(out, body, "op {op} response must equal own request");
+                }));
+            }
+            for h in handles {
+                h.await.unwrap();
+            }
+        }
+        // Sequential tail: pooled conn must be reused with
+        // (almost) no new server connections.
+        let before_tail = conns.load(Ordering::SeqCst);
+        for i in 0..10usize {
+            let body = format!("tail-{i}-").repeat(500).into_bytes();
+            let out = dial(&client, saddr.id, &body).await.unwrap();
+            assert_eq!(out, body);
+        }
+        let tail_new = conns.load(Ordering::SeqCst) - before_tail;
+        eprintln!("SEQUENTIAL_TAIL new_server_conns={tail_new} for 10 ops");
+        assert!(tail_new <= 1, "sequential reuse failed: {tail_new} new conns for 10 ops");
+        let pool_len = pool_len_for_test().await;
+        assert!(pool_len <= 32, "pool len {pool_len} > 32");
+        assert!(pool_len >= 1, "pool must hold idle conns after rounds, got {pool_len}");
+        let server_conns = conns.load(Ordering::SeqCst);
+        eprintln!(
+            "CONCURRENT ops={} server_conns={} pool_len={}",
+            ops, server_conns, pool_len
+        );
+        assert!(
+            server_conns < ops,
+            "pool reuse not happening: server_conns={server_conns} ops={ops}"
+        );
+        assert!(
+            server_conns > 0 && (server_conns as usize) <= ops,
+            "server_conns out of range {server_conns}"
+        );
+        clear_pool_for_test().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn rss612_pool_dead_conn_recovered() {
+        let server = test_endpoint().await;
+        let conns = Arc::new(AtomicUsize::new(0));
+        spawn_echo_server(&server, conns.clone());
+        let saddr = server.addr();
+        let client = test_endpoint().await;
+        {
+            let mut map = addr_cache().lock().await;
+            map.insert(saddr.id.to_string(), saddr.clone());
+        }
+        clear_pool_for_test().await;
+        let req = b"hello-dead-conn-test";
+        let out1 = dial(&client, saddr.id, req).await.unwrap();
+        assert_eq!(out1, req);
+        assert_eq!(pool_len_for_test().await, 1);
+        // Kill the pooled conn server-side: grab it via
+        // checkout, close it, return-path must not repool a
+        // dead conn — instead simulate by closing pooled
+        // entry directly then next dial must redial.
+        {
+            let pooled = take_pool_for_test(saddr.id).await.unwrap();
+            pooled.close(0u32.into(), b"test kill");
+            // Give close a moment to be observable.
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            // Dead conn must NOT go back / must be evicted
+            // on next checkout. Put it back to prove checkout
+            // health-check evicts it (white-box).
+            put_back_for_test_helper(saddr.id, pooled).await;
+        }
+        let out2 = dial(&client, saddr.id, req).await.unwrap();
+        assert_eq!(out2, req, "dial after pooled death must succeed via fresh dial");
+        // Induced op error: dial to a dead endpoint id
+        // (no server) must error and not poison the pool
+        // for the good peer.
+        let dead_id: iroh::EndpointId = SecretKey::generate().public();
+        let res = dial(&client, dead_id, req).await;
+        assert!(res.is_err(), "dial to dead peer must error");
+        let out3 = dial(&client, saddr.id, req).await.unwrap();
+        assert_eq!(out3, req);
+        clear_pool_for_test().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn rss612_pool_cap_and_fifo() {
+        clear_pool_for_test().await;
+        // Unit-level cap check against the pool helpers
+        // without real connections where possible: insert
+        // 40 distinct ids with real pooled conns is heavy;
+        // instead verify cap invariant via concurrent test
+        // peer + sequential distinct endpoints would need
+        // 40 servers. Cheap proxy: pool_len after concurrent
+        // test <= 32 is covered there; here assert helper
+        // FIFO eviction logic on the state struct directly.
+        let mut st = PoolState::default();
+        let mut ids = Vec::new();
+        for _ in 0..40 {
+            let id = SecretKey::generate().public();
+            ids.push(id);
+            pool_insert_into(&mut st, id, None);
+        }
+        assert!(st.map.len() <= 32, "cap violated: {}", st.map.len());
+        assert_eq!(st.map.len(), 32);
+        assert_eq!(st.order.len(), 32);
+        // Oldest 8 evicted.
+        for id in &ids[..8] {
+            assert!(!st.map.contains_key(id), "oldest should be evicted");
+        }
+        for id in &ids[8..] {
+            assert!(st.map.contains_key(id), "newer should be retained");
+        }
+        clear_pool_for_test().await;
     }
 }
