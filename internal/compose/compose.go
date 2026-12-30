@@ -100,7 +100,12 @@ func Register(mux *http.ServeMux, stateDir string) {
 
 // RegisterWith wires the compose routes with an event bus.
 func RegisterWith(mux *http.ServeMux, stateDir string, bus interface{ Publish(events.Topic) }) {
-	h := &Handler{StateDir: stateDir, Bus: bus}
+	register(mux, &Handler{StateDir: stateDir, Bus: bus})
+}
+
+// register wires the compose route table onto mux (602 fold-in:
+// the three Register* forms differed only in fields set).
+func register(mux *http.ServeMux, h *Handler) {
 	mux.HandleFunc("GET /stacks/{name}/compose", h.serveGet)
 	mux.HandleFunc("PUT /stacks/{name}/compose", h.servePut)
 }
@@ -108,17 +113,13 @@ func RegisterWith(mux *http.ServeMux, stateDir string, bus interface{ Publish(ev
 // RegisterWithPeer wires the compose routes with bus + peer id
 // (ADR 0058; cmd/peer precedent deploy.RegisterWithPeer).
 func RegisterWithPeer(mux *http.ServeMux, stateDir, peerID string, bus interface{ Publish(events.Topic) }) {
-	h := &Handler{StateDir: stateDir, PeerID: peerID, Bus: bus}
-	mux.HandleFunc("GET /stacks/{name}/compose", h.serveGet)
-	mux.HandleFunc("PUT /stacks/{name}/compose", h.servePut)
+	register(mux, &Handler{StateDir: stateDir, PeerID: peerID, Bus: bus})
 }
 
 // RegisterWithLedger wires compose with the live ledger (598
 // fix: flip must mutate the Publisher's in-memory instance).
 func RegisterWithLedger(mux *http.ServeMux, stateDir, peerID string, bus interface{ Publish(events.Topic) }, ledger *ferrsync.Ledger) {
-	h := &Handler{StateDir: stateDir, PeerID: peerID, Bus: bus, Ledger: ledger}
-	mux.HandleFunc("GET /stacks/{name}/compose", h.serveGet)
-	mux.HandleFunc("PUT /stacks/{name}/compose", h.servePut)
+	register(mux, &Handler{StateDir: stateDir, PeerID: peerID, Bus: bus, Ledger: ledger})
 }
 
 func (h *Handler) file(name string) string {

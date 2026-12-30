@@ -41,7 +41,12 @@ func RegisterWith(mux *http.ServeMux, stateDir string, n *notify.Notifier, bus i
 
 // RegisterWithPeer is RegisterWith plus the peer identity.
 func RegisterWithPeer(mux *http.ServeMux, stateDir, peerID string, n *notify.Notifier, bus interface{ Publish(events.Topic) }) {
-	h := &Handler{StateDir: stateDir, PeerID: peerID, Cfg: DefaultConfig(), Notifier: n, Bus: bus, Jobs: newJobStore()}
+	register(mux, &Handler{StateDir: stateDir, PeerID: peerID, Cfg: DefaultConfig(), Notifier: n, Bus: bus, Jobs: newJobStore()})
+}
+
+// register wires the deploy route table onto mux (602 fold-in:
+// RegisterWithPeer/RegisterWithLedger differed only in Ledger).
+func register(mux *http.ServeMux, h *Handler) {
 	mux.HandleFunc("POST /stacks/{name}/deploy", h.deploy)
 	mux.HandleFunc("POST /stacks/{name}/deploy-jobs", h.startDeployJob)
 	mux.HandleFunc("GET /stacks/{name}/deploy-jobs/{id}", h.getDeployJob)
@@ -58,18 +63,7 @@ func RegisterWithPeer(mux *http.ServeMux, stateDir, peerID string, n *notify.Not
 // RegisterWithLedger is RegisterWithPeer plus the live ledger
 // (598 fix: remove tombstones must reach PublishOnce).
 func RegisterWithLedger(mux *http.ServeMux, stateDir, peerID string, n *notify.Notifier, bus interface{ Publish(events.Topic) }, ledger *sync.Ledger) {
-	h := &Handler{StateDir: stateDir, PeerID: peerID, Ledger: ledger, Cfg: DefaultConfig(), Notifier: n, Bus: bus, Jobs: newJobStore()}
-	mux.HandleFunc("POST /stacks/{name}/deploy", h.deploy)
-	mux.HandleFunc("POST /stacks/{name}/deploy-jobs", h.startDeployJob)
-	mux.HandleFunc("GET /stacks/{name}/deploy-jobs/{id}", h.getDeployJob)
-	mux.HandleFunc("POST /stacks/{name}/deploy-jobs/{id}/cancel", h.cancelDeployJob)
-	mux.HandleFunc("POST /stacks/{name}/start", h.start)
-	mux.HandleFunc("POST /stacks/{name}/stop", h.stop)
-	mux.HandleFunc("POST /stacks/{name}/restart", h.restart)
-	mux.HandleFunc("POST /stacks/{name}/down-v", h.downV)
-	mux.HandleFunc("POST /stacks/{name}/render", h.render)
-	mux.HandleFunc("POST /stacks/{name}/pull", h.pull)
-	mux.HandleFunc("DELETE /stacks/{name}", h.remove)
+	register(mux, &Handler{StateDir: stateDir, PeerID: peerID, Ledger: ledger, Cfg: DefaultConfig(), Notifier: n, Bus: bus, Jobs: newJobStore()})
 }
 
 // Handler deploys stacks from the state directory.

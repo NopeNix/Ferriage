@@ -481,7 +481,7 @@ export function StackFilesExplorer({ stack, peer, onSelectFile, dirtyPaths, onAd
                                 data-testid={`stack-files-origin-${file.path}`}
                                 title={`Created on peer ${file.origin_peer} — saving here makes this peer its new home`}
                               >
-                                created on *{shortPeerLabel(file.origin_peer)}*
+                                created on {shortPeerLabel(file.origin_peer)}
                               </Badge>
                             )}
                             {!file.writable && (

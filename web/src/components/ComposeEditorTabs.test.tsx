@@ -675,7 +675,7 @@ describe("WP-7 publish-origin Option C (598, ADR 0058)", () => {
     fireEvent.click(screen.getByTestId("stack-files-chip"));
     await waitFor(() => expect(screen.getByTestId("stack-files-row-init.sql")).toBeInTheDocument());
     const badge = screen.getByTestId("stack-files-origin-init.sql");
-    expect(badge).toHaveTextContent("created on *c3e30701…*");
+    expect(badge).toHaveTextContent("created on c3e30701…");
     expect(badge.getAttribute("title")).toContain("c3e3070125b56c4b");
     expect(screen.queryByTestId("stack-files-origin-compose.yaml")).toBeNull();
   });
