@@ -233,9 +233,14 @@ func TestSyncOnceDetailedCountsAndOutcomes(t *testing.T) {
 }
 
 // abortFetcher serves a manifest for peer-a whose single
-// entry's blob fetch fails (so Apply fails mid-round and
-// SyncOnceDetailed aborts), and delegates everything else
-// to the wrapped docFetcher. WP-7 F2a arm.
+// entry's blob fetch fails, and delegates everything else
+// to the wrapped docFetcher. WP-7 F2a arm, amended by the
+// WP-7 p1-sync slice (spec §2.3, session 592): a per-entry
+// blob failure is now collected by Apply and recorded as a
+// partial-success failure outcome for that peer only —
+// the round CONTINUES. The round-abort arm survives only
+// for a failed Apply precondition (BuildManifest error),
+// whose shape is non-per-entry and cannot be collected.
 type abortFetcher struct {
 	inner    *docFetcher
 	manifest *sync.Manifest
@@ -255,13 +260,20 @@ func (f *abortFetcher) GetBlob(ctx context.Context, base, path string) ([]byte, 
 	return f.inner.GetBlob(ctx, base, path)
 }
 
-// TestSyncOnceApplyAbortFillsLaterPeers (WP-7 §4.2b, F2a):
-// when Apply fails for an early peer, every later
-// configured peer must appear in the outcome map with a
-// non-nil "not attempted (round aborted)" error — never a
-// missing/zero-value success — and feeding those outcomes
-// through the tracker must record them as failures with
-// no last_success_at advance.
+// TestSyncOnceApplyAbortFillsLaterPeers (WP-7 §4.2b, F2a;
+// contract amended session 592, spec §2.3): when peer-a's
+// single entry fails its blob fetch, Apply collects it as
+// a PullFailure and completes; peer-a's outcome is that
+// failure (partial success), later peers are ATTEMPTED
+// and succeed — never "not attempted (round aborted)" —
+// and the round error is nil. The BuildManifest-
+// precondition abort arm (and its F2a later-peer fill) is
+// unchanged and still covered by the err arm in
+// SyncOnceDetailed. Deliberate S14-contract diffs vs the
+// pre-592 version: (1) round err nil, not the apply error;
+// (2) later peers success with last_success_at stamped,
+// cf=0 — not not-attempted failures; (3) only peer-a
+// accumulates consecutive failures.
 func TestSyncOnceApplyAbortFillsLaterPeers(t *testing.T) {
 	a := newMeshPeer(t, "peer-a")
 	b := newMeshPeer(t, "peer-b")
@@ -269,7 +281,8 @@ func TestSyncOnceApplyAbortFillsLaterPeers(t *testing.T) {
 	peers := map[string]*meshPeer{"peer-a": a, "peer-b": b, "peer-c": c}
 	inner := &docFetcher{store: b.store, peers: peers}
 	// peer-a offers one NEWER entry whose blob fetch will
-	// fail, so Apply returns an error on the first peer.
+	// fail — collected as a PullFailure under the 592
+	// partial-success contract, not an Apply abort.
 	poison := &sync.Manifest{
 		PeerID: "peer-a", GeneratedAt: time.Now().UTC(),
 		Entries: []sync.Entry{{
@@ -280,43 +293,53 @@ func TestSyncOnceApplyAbortFillsLaterPeers(t *testing.T) {
 	}
 	fetch := &abortFetcher{inner: inner, manifest: poison}
 	roundPeers := []string{"peer-a", "peer-b", "peer-c"}
-	_, outcomes, err := sync.SyncOnceDetailed(context.Background(), b.store, b.ledger, fetch, roundPeers)
-	if err == nil {
-		t.Fatal("Apply-failure round must return the apply error")
+	stats, outcomes, err := sync.SyncOnceDetailed(context.Background(), b.store, b.ledger, fetch, roundPeers)
+	if err != nil {
+		t.Fatalf("partial-success round must return nil error, got: %v", err)
+	}
+	if len(stats.PullFailures) != 1 || stats.PullFailures[0].Path != "web/compose.yaml" {
+		t.Fatalf("PullFailures = %+v, want exactly peer-a's poisoned entry", stats.PullFailures)
 	}
 	if outcomes["peer-a"].Err == nil {
-		t.Fatal("peer-a outcome must carry the apply error")
+		t.Fatal("peer-a outcome must carry the collected blob failure")
+	}
+	if got := outcomes["peer-a"].Err.Error(); !strings.Contains(got, "blob fetch exploded") {
+		t.Fatalf("peer-a error = %q, want blob-fetch cause", got)
 	}
 	for _, later := range []string{"peer-b", "peer-c"} {
 		o, ok := outcomes[later]
 		if !ok {
-			t.Fatalf("%s missing from outcome map after abort (F2a)", later)
+			t.Fatalf("%s missing from outcome map (round must continue)", later)
 		}
-		if o.Err == nil {
-			t.Fatalf("%s outcome Err nil after abort, want not-attempted failure (F2a)", later)
-		}
-		if got := o.Err.Error(); !strings.Contains(got, "not attempted (round aborted)") {
-			t.Fatalf("%s error = %q, want not-attempted marker", later, got)
+		if o.Err != nil {
+			t.Fatalf("%s outcome Err = %v, want success (round continued post-592)", later, o.Err)
 		}
 	}
-	// Tracker leg: later peers are failures, never
-	// success-cleared; ok_rounds_total does not move.
+	// Tracker leg: only peer-a fails; later peers succeed
+	// (last_success_at stamped, cf cleared); a round with
+	// any failing peer is still not an ok round (F1).
 	at := time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC)
 	tr := pinnedTracker(at)
-	tr.RecordRound(roundPeers, at, sync.RoundStats{}, err, outcomes)
+	tr.RecordRound(roundPeers, at, stats, err, outcomes)
 	for _, u := range roundPeers {
 		tr.RecordPeerResult(u, outcomes[u].Err, outcomes[u].Dur)
 	}
 	snap := tr.Snapshot()
 	if snap.RoundsTotal != 1 || snap.OKRoundsTotal != 0 {
-		t.Fatalf("rounds = %d/%d, want 1/0 after abort", snap.RoundsTotal, snap.OKRoundsTotal)
+		t.Fatalf("rounds = %d/%d, want 1/0 (peer-a failed)", snap.RoundsTotal, snap.OKRoundsTotal)
 	}
 	for _, row := range snap.Peers {
-		if row.ConsecutiveFailures < 1 {
-			t.Fatalf("row %s consecutive_failures = %d, want >=1 (F2a)", row.URL, row.ConsecutiveFailures)
+		if row.URL == "peer-a" {
+			if row.ConsecutiveFailures < 1 {
+				t.Fatalf("peer-a consecutive_failures = %d, want >=1", row.ConsecutiveFailures)
+			}
+			if row.LastSuccessAt != "" {
+				t.Fatalf("peer-a last_success_at = %q, want empty (never succeeded)", row.LastSuccessAt)
+			}
+			continue
 		}
-		if row.LastSuccessAt != "" {
-			t.Fatalf("row %s last_success_at = %q, want empty (never succeeded)", row.URL, row.LastSuccessAt)
+		if row.ConsecutiveFailures != 0 || row.LastSuccessAt == "" {
+			t.Fatalf("row %s = %+v, want success post-592 (round continued)", row.URL, row)
 		}
 	}
 }

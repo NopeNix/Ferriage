@@ -66,11 +66,32 @@ func newer(r, l Entry) bool {
 // Step 1: without it the delete arm is invisible — only
 // a silent counter). It is observability only, never
 // serialized on the wire or in the tracker.
+//
+// PullFailures (WP-7 p1-sync, spec §2.3): per-entry pull
+// failures collected inside Apply instead of aborting it —
+// a single poisoned entry (doc head has the row, blob store
+// cannot export it) must not zero the whole round. The
+// failed entry's ledger row is NOT written, so it is
+// re-offered next round; SyncOnceDetailed records it as a
+// partial-success failure outcome for that peer and the
+// round continues. In-process only, like the rest of
+// RoundStats: no JSON tag, never on the wire or API.
 type RoundStats struct {
 	FilesPulled  int64
 	FilesDeleted int64
 	BytesPulled  int64
 	DeletedPaths []string
+	PullFailures []PullFailure
+}
+
+// PullFailure is one entry whose blob could not be pulled
+// in an Apply call (WP-7 p1-sync, spec §2.3). Err is the
+// pullOne error verbatim (blob export, hash verify, or
+// write) — never wrapped here, so ErrorKind classifies the
+// cause.
+type PullFailure struct {
+	Path string
+	Err  error
 }
 
 // Apply reconciles one fetched manifest into the local store under the
@@ -194,7 +215,15 @@ func Apply(ctx context.Context, store *Store, ledger *Ledger, fetch Fetcher, bas
 				}
 			}
 			if err := pullOne(ctx, store, fetch, base, r); err != nil {
-				return stats, err
+				// WP-7 p1-sync (spec §2.3): collect, don't
+				// abort. The failed entry's ledger row is
+				// NOT written (re-offered next round); the
+				// loop continues so later entries in this
+				// manifest still land and Save() below is
+				// still reached. Only BuildManifest
+				// precondition failure keeps aborting.
+				stats.PullFailures = append(stats.PullFailures, PullFailure{Path: r.Path, Err: err})
+				continue
 			}
 			stats.FilesPulled++
 			stats.BytesPulled += r.Size
@@ -220,7 +249,12 @@ func Apply(ctx context.Context, store *Store, ledger *Ledger, fetch Fetcher, bas
 			continue // local write is newer; keep it, converge later
 		}
 		if err := pullOne(ctx, store, fetch, base, r); err != nil {
-			return stats, err
+			// WP-7 p1-sync (spec §2.3): same collect-and-
+			// continue as the absent-local arm — the older
+			// ledger row stays (no false convergence), the
+			// entry is re-offered next round.
+			stats.PullFailures = append(stats.PullFailures, PullFailure{Path: r.Path, Err: err})
+			continue
 		}
 		stats.FilesPulled++
 		stats.BytesPulled += r.Size
@@ -486,6 +520,29 @@ func SyncOnceDetailed(ctx context.Context, store *Store, ledger *Ledger, fetch F
 			}
 			return stats, perPeer, wrapped
 		}
+		if len(st.PullFailures) > 0 {
+			// WP-7 p1-sync (spec §2.3): Apply completed the
+			// pull but collected per-entry failures — a
+			// partial success for THIS peer. Record the
+			// failure outcome (cf increments for this peer
+			// only, honest per ADR 0018) and CONTINUE the
+			// round: later peers are attempted normally,
+			// never "not attempted (round aborted)". Only a
+			// failed Apply precondition (BuildManifest,
+			// the err arm above) keeps the abort. Round
+			// error contract untouched: partial success
+			// does not by itself error the round (the peer
+			// is not appended to errs, so a round where
+			// every dialed peer partially failed still
+			// returns nil, mirroring the fallback arm
+			// below). The first failure's error leads so
+			// last_error names the poisoned entry; all
+			// failures ride in RoundStats.PullFailures.
+			first := st.PullFailures[0]
+			wrapped := fmt.Errorf("sync: apply %s: sync: blob %s: %w", base, first.Path, first.Err)
+			perPeer[base] = PeerOutcome{Err: wrapped, Dur: time.Since(start)}
+			continue
+		}
 		if m.fallbackErr != nil {
 			// F3 (WP-7 sync-status honesty): the manifest
 			// came from CarrierFetcher's local-head
@@ -517,6 +574,7 @@ func addInto(dst *RoundStats, src RoundStats) {
 	dst.FilesDeleted += src.FilesDeleted
 	dst.BytesPulled += src.BytesPulled
 	dst.DeletedPaths = append(dst.DeletedPaths, src.DeletedPaths...)
+	dst.PullFailures = append(dst.PullFailures, src.PullFailures...)
 }
 
 // ErrorKind classifies a sync/mesh transport error for

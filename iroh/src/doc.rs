@@ -499,12 +499,100 @@ impl Substrate {
         if entry.content_hash().to_string() != hash {
             anyhow::bail!("export entry hash does not match LWW winner");
         }
+        let content_hash = entry.content_hash();
         let prog = doc
             .export_file(&self.blobs, entry, &tmp_abs, ExportMode::Copy)
             .await
             .context("export_file")?;
-        prog.await.context("export_file progress")?;
-        Ok(std::fs::metadata(&tmp_abs).map(|m| m.len()).unwrap_or(0))
+        match prog.await.context("export_file progress") {
+            Ok(_) => Ok(std::fs::metadata(&tmp_abs).map(|m| m.len()).unwrap_or(0)),
+            Err(e) => {
+                // WP-7 p1-sync (spec §2.3 Change 2): the doc
+                // head has the row but the blob store cannot
+                // export it ("no entry found" — iroh-blobs 0.103
+                // store/fs.rs raises io::ErrorKind::NotFound
+                // with that message when the blob was never
+                // fetched). One best-effort heal before giving
+                // up: ask the doc's sync peers to re-serve the
+                // blob via iroh_blobs::Downloader (the same API
+                // blob_fetch uses, doc.rs blob_fetch), own
+                // author first (the originator most likely
+                // holds it), then retry the export once. The
+                // doc sync session is already running
+                // (start_sync); this forces the missing blob
+                // itself. If no peer serves it (or the fetch
+                // errors), return a distinct typed
+                // `blob_missing` error — the Go side now
+                // collects it per-entry and skips loudly
+                // instead of aborting the round (the p1
+                // onlyond/test.yml poison). IPC shape
+                // ({size}/{error}) unchanged.
+                let blob_missing: anyhow::Error = anyhow::Error::msg(format!(
+                    "blob_missing: export_file progress: {e:#}"
+                ));
+                // Best-effort re-fetch, bounded: the
+                // downloader has no built-in per-call
+                // deadline in this pinned version, so cap
+                // the whole attempt (the Go carrier call
+                // also has its own timeout behind this).
+                let heal = async {
+                    let peers = doc.get_sync_peers().await.ok().flatten().unwrap_or_default();
+                    let mut providers: Vec<iroh::EndpointId> = Vec::new();
+                    // Own author (originator) first.
+                    if let Ok(id) = iroh::PublicKey::from_bytes(&author.to_bytes()).map_err(|_| ()) {
+                        let _ = id;
+                    }
+                    for p in &peers {
+                        if let Ok(pk) = iroh::PublicKey::from_bytes(p) {
+                            if !providers.contains(&pk) {
+                                providers.push(pk);
+                            }
+                        }
+                    }
+                    if author_str != self.endpoint.id().to_string() {
+                        if let Ok(pk) = author_str.parse::<iroh::PublicKey>() {
+                            if !providers.contains(&pk) {
+                                providers.insert(0, pk);
+                            }
+                        }
+                    }
+                    if providers.is_empty() {
+                        return Err(anyhow::anyhow!("no sync peers to re-fetch from"));
+                    }
+                    let dl = iroh_blobs::api::downloader::Downloader::new(&self.blobs, &self.endpoint);
+                    let prog = dl.download(content_hash, providers);
+                    prog.await.context("blob re-fetch download")?;
+                    Ok::<(), anyhow::Error>(())
+                };
+                match tokio::time::timeout(std::time::Duration::from_secs(45), heal).await {
+                    Ok(Ok(())) => {
+                        tracing::warn!(path, hash = %content_hash, "blob re-fetch landed; retrying export");
+                        let entry2 = doc
+                            .get_exact(author, path.as_bytes(), false)
+                            .await?
+                            .context("exact entry not found (post-refetch)")?;
+                        let prog2 = doc
+                            .export_file(&self.blobs, entry2, &tmp_abs, ExportMode::Copy)
+                            .await
+                            .context("export_file (retry)")?;
+                        match prog2.await.context("export_file progress (retry)") {
+                            Ok(_) => Ok(std::fs::metadata(&tmp_abs).map(|m| m.len()).unwrap_or(0)),
+                            Err(e2) => Err(anyhow::Error::from(blob_missing).context(format!(
+                                "blob still unexportable after re-fetch: {e2:#}"
+                            ))),
+                        }
+                    }
+                    Ok(Err(heal_err)) => {
+                        tracing::warn!(path, hash = %content_hash, heal = %format!("{heal_err:#}"), "blob re-fetch failed; reporting blob_missing");
+                        Err(blob_missing.context(format!("re-fetch heal failed: {heal_err:#}")))
+                    }
+                    Err(_elapsed) => {
+                        tracing::warn!(path, hash = %content_hash, "blob re-fetch timed out; reporting blob_missing");
+                        Err(blob_missing.context("re-fetch heal timed out after 45s"))
+                    }
+                }
+            }
+        }
     }
 
     /// Start sync over dial candidates (bare
