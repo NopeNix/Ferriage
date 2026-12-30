@@ -439,7 +439,11 @@ export function ComposeEditor({ stack, peer, onSaved, fill, onDeploy, deploying 
         return true;
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
-        if (/^409\s|changed on .* since you opened it/i.test(msg)) {
+        if (/changed outside Ferriage since it last synced/i.test(msg)) {
+          // ADR 0058 pinned copy: calm conflict strip (same
+          // amber pane as base-hash conflicts), never raw red.
+          patchTab(path, { conflict: "This file changed outside Ferriage since it last synced — reload before saving" });
+        } else if (/^409\s|changed on .* since you opened it/i.test(msg)) {
           patchTab(path, { conflict: msg });
         } else {
           patchTab(path, { error: msg });

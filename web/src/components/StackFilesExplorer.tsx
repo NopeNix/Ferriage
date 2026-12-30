@@ -22,6 +22,7 @@ import {
 import { api } from "../api/client";
 import type { StackFileInfo } from "../api/types";
 import { classifyAdoptedComposeError } from "../lib/adoptedCompose";
+import { shortPeerLabel } from "./MigrateDialog";
 import { fmtBytes } from "../nav/statsfmt";
 import { cn } from "../lib/utils";
 import { Badge } from "./ui/badge";
@@ -471,6 +472,16 @@ export function StackFilesExplorer({ stack, peer, onSelectFile, dirtyPaths, onAd
                             {isEnvPath(file.path) && (
                               <Badge variant="secondary" className="shrink-0" data-testid={`stack-files-secrets-${file.path}`}>
                                 secrets
+                              </Badge>
+                            )}
+                            {file.origin_peer && (
+                              <Badge
+                                variant="outline"
+                                className="shrink-0"
+                                data-testid={`stack-files-origin-${file.path}`}
+                                title={`Created on peer ${file.origin_peer} — saving here makes this peer its new home`}
+                              >
+                                created on *{shortPeerLabel(file.origin_peer)}*
                               </Badge>
                             )}
                             {!file.writable && (

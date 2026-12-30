@@ -1001,6 +1001,7 @@ export interface StackFileInfo {
   writable: boolean;
   synced: boolean;
   source: string;
+  origin_peer?: string;
 }
 
 export interface StackFileRead {
@@ -1014,6 +1015,7 @@ export interface StackFileRead {
   writable: boolean;
   synced: boolean;
   source: string;
+  origin_peer?: string;
 }
 
 export interface StackFileReadRequest {

@@ -661,4 +661,59 @@ describe("WP-7 tabs workspace (588)", () => {
     // Row is now nowrap: picker/strip/pinned share one line.
     expect((row as HTMLElement).className).not.toContain("flex-wrap");
   });
+
+describe("WP-7 publish-origin Option C (598, ADR 0058)", () => {
+  it("origin badge on foreign-origin rows only, short peer label", async () => {
+    mockApi({
+      files: [
+        { path: "compose.yaml", size: 14, mtime: MTIME, kind: "text", sha256: "c0ffee00", writable: true, synced: true, source: "state" },
+        { path: "init.sql", size: 27, mtime: MTIME, kind: "text", sha256: "def456", writable: true, synced: true, source: "state", origin_peer: "c3e3070125b56c4bc80cdd0f1c13e7ee0565785527dd18cffd919fd09815ffc4" },
+      ],
+    });
+    render(<ComposeEditor stack="demo" />);
+    await waitFor(() => expect(screen.getByTestId("compose-monaco")).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId("stack-files-chip"));
+    await waitFor(() => expect(screen.getByTestId("stack-files-row-init.sql")).toBeInTheDocument());
+    const badge = screen.getByTestId("stack-files-origin-init.sql");
+    expect(badge).toHaveTextContent("created on *c3e30701…*");
+    expect(badge.getAttribute("title")).toContain("c3e3070125b56c4b");
+    expect(screen.queryByTestId("stack-files-origin-compose.yaml")).toBeNull();
+  });
+
+  it("pinned outside-Ferriage 409 paints calm conflict strip, not raw red", async () => {
+    // Reuse the 409 mock plumbing but with the pinned body: the
+    // stub returns the changed-on body for all 409s; drive the
+    // pinned copy through a custom fetch stub instead.
+    const origFetch = globalThis.fetch;
+    vi.stubGlobal("fetch", vi.fn(async (url: unknown, init?: RequestInit) => {
+      const u = String(url);
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (u.includes("/auth/me")) return ok({ sub: "dev@example.com", csrf: "tok" });
+      if (u.includes("/backup-settings")) return ok({ stack: "demo", password_set: true, scope: { mode: "stack", predeploy_backup: "none" } });
+      if (u.includes("/files/read")) return ok({ name: "demo", path: "init.sql", kind: "text", content: "CREATE TABLE t (id INT);\n", size: 27, mtime: MTIME, sha256: "def456", writable: true, synced: true, source: "state" });
+      if (u.includes("/files/") && method === "PUT") return ok({ error: "file changed outside Ferriage since it last synced — reload before saving" }, 409);
+      if (u.includes("/files")) return ok({ name: "demo", source: "state", synced: true, files: FILES });
+      if (u.includes("/compose") && method === "PUT") return ok({ name: "demo", file: "compose.yaml", content: "services: {}\n" });
+      if (u.includes("/compose")) return ok({ name: "demo", file: "compose.yaml", content: "services: {}\n" });
+      return ok({});
+    }));
+    try {
+      render(<ComposeEditor stack="demo" />);
+      await waitFor(() => expect(screen.getByTestId("compose-monaco")).toBeInTheDocument());
+      await openViaPicker("init.sql");
+      await waitFor(() => expect(screen.getByTestId("stack-file-monaco")).toBeInTheDocument());
+      fireEvent.click(screen.getByTestId("monaco-stub-edit"));
+      await waitFor(() => expect(screen.getByTestId("stack-file-dirty-init.sql")).toBeInTheDocument());
+      fireEvent.click(screen.getByTestId("stack-file-save"));
+      await waitFor(() => expect(screen.getByTestId("stack-file-conflict")).toBeInTheDocument());
+      const strip = screen.getByTestId("stack-file-conflict");
+      expect(strip).toHaveTextContent("changed outside Ferriage since it last synced — reload before saving");
+      expect(strip.textContent).not.toContain("409");
+      expect(strip.className).not.toContain("text-destructive");
+    } finally {
+      vi.stubGlobal("fetch", origFetch);
+    }
+  });
+});
+
 });
