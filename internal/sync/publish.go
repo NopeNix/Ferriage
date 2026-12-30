@@ -230,6 +230,33 @@ func (p *Publisher) PublishOnce(ctx context.Context) error {
 				}
 			}
 		}
+		// WP-7 publish-origin companion (ADR 0059): content-
+		// winner lineage skip, mirroring the marker-skip
+		// arithmetic above. Doc-row stamps are Set times, not
+		// lineage: re-setting superseded bytes mints a fresh
+		// stamp every tick that wins LWW over the true
+		// editor's row (tester 598 arms a+b). If a non-marker
+		// head winner is newer than this peer's lineage
+		// (max of disk mtime, manifest stamp, ledger stamp),
+		// the head has already superseded these bytes — skip
+		// the Set. Only ever suppresses a Set; a genuine
+		// newer local edit has lineage above the winner and
+		// still publishes. Same-blob winners are exempt:
+		// the origin must still import its authentic row
+		// over a foreign same-bytes row (doc_test origin
+		// first-row arm); self same-blob is deduped below.
+		if winner, ok := headWinner[e.Path]; ok && !winnerIsMarker[e.Path] && winner.BlobHash != e.BlobHash {
+			lineage := e.MTime
+			if !e.UpdatedAt.IsZero() && e.UpdatedAt.After(lineage) {
+				lineage = e.UpdatedAt
+			}
+			if le, has := p.Ledger.Entries[e.Path]; has && le.UpdatedAt.After(lineage) {
+				lineage = le.UpdatedAt
+			}
+			if winner.UpdatedAt.After(lineage) {
+				continue
+			}
+		}
 		abs, err := p.Store.Resolve(e.Path)
 		if err != nil {
 			return err
